@@ -117,6 +117,9 @@ describe('ConnectedServiceRecoveryPolicy', () => {
     ['rate_limit', 'provider'],
     ['rate_limit', 'unknown'],
     ['capacity', 'provider'],
+    ['rate_limit', 'organization'],
+    ['rate_limit', 'workspace'],
+    ['capacity', 'organization'],
   ] as const)(
     'does not switch accounts for %s evidence with %s scope',
     (kind, quotaScope) => {
@@ -141,6 +144,25 @@ describe('ConnectedServiceRecoveryPolicy', () => {
         profileId: 'primary',
         groupId: 'main',
         retryAfterMs: 30_000,
+      });
+    },
+  );
+
+  it.each(['organization', 'workspace'] as const)(
+    'rotates an API-key pool member on a typed usage limit with %s scope', (quotaScope) => {
+      expect(decideConnectedServiceRecovery({
+        actor: 'automatic',
+        issue: { ...baseIssue, kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope },
+        selection: { kind: 'group', serviceId: 'openai-codex', groupId: 'main', activeProfileId: 'primary' },
+      })).toEqual({
+        action: 'switch_account',
+        mode: 'delegate_to_group_switch',
+        serviceId: 'openai-codex',
+        groupId: 'main',
+        fromProfileId: 'primary',
+        toProfileId: null,
+        reason: 'usage_limit',
+        actor: 'automatic',
       });
     },
   );

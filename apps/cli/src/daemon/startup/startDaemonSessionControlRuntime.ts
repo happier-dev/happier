@@ -8714,6 +8714,14 @@ export async function startDaemonSessionControlRuntime(
           qualifiedRuntimeAuthService &&
           runtimeAuthServiceKey
             ? {
+                confirmMemberQuotaExhausted: async (request) => {
+                  if (request.serviceId !== runtimeAuthServiceKey) return 'unavailable';
+                  await assertSessionAccountCurrent(input.sessionId, accountContext);
+                  return await qualifiedCoordinator.confirmMemberQuotaExhausted({
+                    ...request,
+                    serviceId: qualifiedRuntimeAuthService,
+                  });
+                },
                 observeCurrentGenerationForRecovery: async (observation) => {
                   if (observation.serviceId !== runtimeAuthServiceKey) throw new Error('qualified_connected_account_runtime_auth_service_mismatch');
                   await assertSessionAccountCurrent(input.sessionId, accountContext);
@@ -9896,16 +9904,21 @@ export async function startDaemonSessionControlRuntime(
             await executionRunAccountAccess.assertCurrent(parentSessionId, context);
             if (!isCurrent()) return { status: 'failed' as const, reason: 'runtime_recovery_stale' };
             const result = await recoverConnectedServiceRuntimeFailure({ scope, selection, classification, signal, isCurrent, continuation, temporaryThrottleScheduler, refreshCredential, onRecoveryWaiting, nowMs: () => Date.now(),
-              switchCoordinator: { switchAfterClassifiedFailure: async (input) => {
-                if (!coordinator || !isCurrent()) return { status: 'stale_context', generation: selection.kind === 'group' ? selection.generation : 0 };
-                await executionRunAccountAccess.assertCurrent(parentSessionId, context);
-                const switched = await coordinator.switchAfterClassifiedFailure({ ...input, serviceId: service,
-                  ...(selection.kind === 'group' && selection.credentialRevision ? { expectedFailureSource: {
-                    profileId: selection.activeProfileId, groupGeneration: selection.generation,
-                    credentialRevision: selection.credentialRevision, isCurrent,
-                  } } : {}) });
-                return switched;
-              } },
+              switchCoordinator: {
+                confirmMemberQuotaExhausted: async (input) => {
+                  if (!coordinator || !isCurrent()) return 'unavailable';
+                  return await coordinator.confirmMemberQuotaExhausted({ ...input, serviceId: service });
+                },
+                switchAfterClassifiedFailure: async (input) => {
+                  if (!coordinator || !isCurrent()) return { status: 'stale_context', generation: selection.kind === 'group' ? selection.generation : 0 };
+                  await executionRunAccountAccess.assertCurrent(parentSessionId, context);
+                  return await coordinator.switchAfterClassifiedFailure({ ...input, serviceId: service,
+                    ...(selection.kind === 'group' && selection.credentialRevision ? { expectedFailureSource: {
+                      profileId: selection.activeProfileId, groupGeneration: selection.generation,
+                      credentialRevision: selection.credentialRevision, isCurrent,
+                    } } : {}) });
+                },
+              },
             });
             await executionRunAccountAccess.assertCurrent(parentSessionId, context);
             return isCurrent() ? result

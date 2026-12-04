@@ -163,6 +163,11 @@ const parseClaudeTuiResetText: ClaudeRuntimeResetTextEvidenceParser = (text, { n
       ...base,
       day: base.day + 1,
     });
+  } else if (resetAtMs < nowMs && explicitMonth) {
+    // The text carries no year: take the occurrence nearest to now, so
+    // "resets Jan 1" on Dec 31 is next year while a just-elapsed reset stays put.
+    const nextYearMs = zonedLocalDateTimeToUtcMs({ ...base, year: base.year + 1 });
+    if (nextYearMs !== null && nextYearMs - nowMs < nowMs - resetAtMs) resetAtMs = nextYearMs;
   }
   return resetAtMs === null ? null : timingFromTimestamp(resetAtMs, nowMs);
 };

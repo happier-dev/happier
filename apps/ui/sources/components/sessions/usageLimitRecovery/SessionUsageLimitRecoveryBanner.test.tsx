@@ -100,6 +100,14 @@ describe('overload recovery countdown', () => {
         await act(async () => { screen.pressByTestId('recovery-switch-account'); });
         expect(openAccountSwitcher).toHaveBeenCalledOnce();
     });
+    it('opens the account picker on terminal pool exhaustion even when the Settings link is unavailable', async () => {
+        const openAccountSwitcher = vi.fn();
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Provider pool exhausted" body="Choose another provider" hasPinnedPool
+            onUseAnotherAccount={openAccountSwitcher} />);
+        await act(async () => { screen.pressByTestId('recovery-switch-account'); });
+        expect(openAccountSwitcher).toHaveBeenCalledOnce();
+    });
     it('renders the quota retry time and a live duration together, then returns to wait copy', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(Math.max(Date.now(), sessionListRuntimeClock.getNowMs()));

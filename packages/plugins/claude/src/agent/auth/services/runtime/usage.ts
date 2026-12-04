@@ -11,7 +11,7 @@ export type NormalizedClaudeUsageLimitDetails = Readonly<{
   resetAtMs: number | null;
   retryAfterMs: number | null;
   limitCategory?: 'usage_limit' | 'rate_limit' | 'capacity';
-  quotaScope: 'account' | 'provider' | 'unknown';
+  quotaScope: 'account' | 'organization' | 'provider' | 'unknown';
   recoverability: 'wait';
   providerLimitId?: string;
   planType: string | null;
@@ -286,6 +286,19 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
   return undefined;
 }
 
+// Anthropic API 429s whose `error.details.error_code` names an organization spend cap
+// (anthropic-sdk-typescript@554d74b2 src/core/error-classes.ts:295-296, resources/shared.ts:204-221).
+// No retry-after is sent; the cap lifts only when the organization's spend allows it again.
+const ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES = new Set(['enforced_spend_limit_reached', 'contract_spend_limit_reached']);
+
+function hasOrganizationSpendLimitCode(records: readonly Record<string, unknown>[]): boolean {
+  return records.some((record) => [record, isRecord(record.error) ? record.error : null].some((source) => {
+    const details = isRecord(source?.details) ? source.details : null;
+    const code = readString(details?.error_code ?? details?.errorCode);
+    return code !== null && ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES.has(code);
+  }));
+}
+
 function readSyntheticResetAtMs(records: readonly Record<string, unknown>[]): number | null {
   return readTimestampMs(readFirstField(records, [
     'resetAtMs',
@@ -323,7 +336,8 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     'status_code',
   ]));
   const hasRateLimitEvidence = records.some(containsRateLimitEvidence);
-  const hasDeclaredUsageLimit = records.some((source) => source.apiError === 'usage_limit_reached');
+  const organizationSpendLimit = hasOrganizationSpendLimitCode(records);
+  const hasDeclaredUsageLimit = organizationSpendLimit || records.some((source) => source.apiError === 'usage_limit_reached');
   const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
   const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
   const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);
@@ -374,7 +388,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
           ? { limitCategory: 'usage_limit' as const }
           : {}),
     quotaScope: hasProviderCapacityEvidence || hasTransientThrottleEvidence
-      ? 'provider' : hasUsageLimitEvidence ? 'account' : 'unknown',
+      ? 'provider' : organizationSpendLimit ? 'organization' : hasUsageLimitEvidence ? 'account' : 'unknown',
     recoverability: 'wait',
     ...(providerLimitId ? { providerLimitId } : {}),
     planType: null,
@@ -444,13 +458,18 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
   const overageStatus = normalizeOverageStatus(overageStatusRaw);
   const overageResetAtMs = readTimestampMs(info.overageResetsAt ?? info.overage_resets_at);
   const overageDisabledReason = readString(info.overageDisabledReason ?? info.overage_disabled_reason);
+  // SDKRateLimitInfo (agent SDK 0.3.332): the window id is optional and `errorCode: 'credits_required'`
+  // names a credit depletion on its own; `limitScope` names a shared budget (e.g. a team's `group_pool`),
+  // which is not this member account's own allowance.
+  const creditsRequired = readString(info.errorCode ?? info.error_code) === 'credits_required';
+  const sharedBudget = readString(info.limitScope ?? info.limit_scope) !== null;
 
   return {
     v: 1,
     resetAtMs: readTimestampMs(info.resetsAt ?? info.resets_at) ?? limitedWindow?.resetsAtMs ?? null,
     retryAfterMs: null,
-    limitCategory: rateLimitType ? 'usage_limit' : 'rate_limit',
-    quotaScope: rateLimitType ? 'account' : 'unknown',
+    limitCategory: rateLimitType || creditsRequired ? 'usage_limit' : 'rate_limit',
+    quotaScope: rateLimitType && !sharedBudget ? 'account' : 'unknown',
     recoverability: 'wait',
     ...(rateLimitType ? { providerLimitId: rateLimitType } : {}),
     planType: null,

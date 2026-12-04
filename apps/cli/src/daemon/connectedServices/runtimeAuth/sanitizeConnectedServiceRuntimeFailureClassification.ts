@@ -189,6 +189,9 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
     resetsAtMs: readNullableTimestampMs(value.resetsAtMs),
     ...(value.retryAfterMs === undefined ? {} : { retryAfterMs }),
     ...(quotaScope ? { quotaScope } : {}),
+    ...(kind === 'usage_limit' && quotaScope === 'unknown'
+      && source === 'stable_provider_message' && value.pendingQuotaScope === 'account'
+      ? { pendingQuotaScope: 'account' as const } : {}),
     ...(providerLimitIdSource === undefined ? {} : { providerLimitId }),
     ...(value.sourceProviderAccountId === null ? { sourceProviderAccountId: null }
       : sourceProviderAccountId ? { sourceProviderAccountId } : {}),
@@ -208,4 +211,14 @@ export function sanitizeConnectedServiceRuntimeFailureClassification(
     source,
     ...(value.recoveryAction === undefined ? {} : { recoveryAction }),
   };
+}
+
+export function readConnectedServiceRuntimeFailureFromDiagnostic(
+  diagnostic: unknown,
+): ConnectedServiceRuntimeFailureClassification | null {
+  if (!isRecord(diagnostic)) return null;
+  const details = isRecord(diagnostic.details) ? diagnostic.details : null;
+  return sanitizeConnectedServiceRuntimeFailureClassification(
+    diagnostic.runtimeAuthClassification ?? details?.runtimeAuthClassification,
+  );
 }

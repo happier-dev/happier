@@ -480,6 +480,17 @@ describe('Codex provider credits', () => {
     }
   });
 
+  // openai/codex@065e18b0 app-server-protocol/src/protocol/v2/account.rs:826-840: RateLimitSnapshot
+  // `spendControlReached` (null = unavailable) beside `credits`.
+  it('marks app-server credits spent when the workspace spend control is reached', () => {
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: true },
+    }))).toMatchObject({ isExhausted: true });
+    expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: null },
+    }))).toMatchObject({ isExhausted: false });
+  });
+
   it('adds no credit meter for accounts without credits and keeps recovery readiness on included windows', () => {
     expect(creditMeter(mapCodexRateLimitSnapshotToUsageMeters({
       rate_limit: { primary_window: spentWindow },

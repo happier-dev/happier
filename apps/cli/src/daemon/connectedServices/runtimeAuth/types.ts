@@ -33,6 +33,8 @@ export type ConnectedServiceRuntimeFailureClassification =
   AgentConnectedAccountRuntimeFailureClassificationV1 & Readonly<{
     /** Host association with the exact accepted public runtime issue. */
     runtimeIssueFingerprint?: string | null;
+    /** Declared provider output needs the selected member's quota confirmation. */
+    pendingQuotaScope?: 'account';
   }>;
 export type ConnectedServiceRuntimeAuthTargetInput = Readonly<{
   target: Readonly<{ agentId: string; targetId?: string | null }>;

@@ -256,8 +256,11 @@ function buildCodexCreditMeter(
   const balance = readFiniteNumber(credits.balance);
   const spendControl = isRecord(root.spend_control) ? root.spend_control
     : isRecord(root.spendControl) ? root.spendControl : null;
+  // App-server `RateLimitSnapshot.spendControlReached` (null = unavailable; openai/codex@065e18b0
+  // app-server-protocol/src/protocol/v2/account.rs:836-837).
   const blocked = readBoolean(credits.overage_limit_reached ?? credits.overageLimitReached) === true
-    || readBoolean(spendControl?.reached) === true;
+    || readBoolean(spendControl?.reached) === true
+    || readBoolean(root.spendControlReached ?? nested.spendControlReached) === true;
   return {
     meterId: 'credits',
     label: 'Credits',

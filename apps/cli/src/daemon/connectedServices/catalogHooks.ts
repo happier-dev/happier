@@ -30,7 +30,10 @@ import type {
 import { REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON } from './verifyResumeReachableTypes';
 import { verifyDeclaredResumeReachability } from './stateSharing/verifyDeclaredResumeFileReachability';
 import type { ConnectedServiceRuntimeTarget } from './runtimeRegistry/target';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from './runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import {
+  readConnectedServiceRuntimeFailureFromDiagnostic,
+  sanitizeConnectedServiceRuntimeFailureClassification,
+} from './runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 
 export async function getConnectedServiceMaterializedHomeFreshness(
   agentId: CatalogAgentId,
@@ -91,6 +94,8 @@ export async function getConnectedServiceRuntimeAuthAdapter(
 export async function classifyConnectedServiceRuntimeFailureForTarget(input: Readonly<{
   target: ConnectedServiceRuntimeTarget; diagnostic: unknown;
 }>) {
+  const declaredFailure = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
+  if (declaredFailure?.pendingQuotaScope) return declaredFailure;
   const agentId = resolveCatalogAgentId(input.target.agentId);
   if (!agentId) return null;
   const adapter = await getConnectedServiceRuntimeAuthAdapter(agentId);

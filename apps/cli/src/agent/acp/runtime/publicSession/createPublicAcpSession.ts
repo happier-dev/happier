@@ -909,7 +909,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             groupId: selection?.kind === 'group' ? selection.groupId : null,
             ...(selection?.kind === 'group' ? { groupGeneration: selection.generation } : {}),
             ...(selection?.credentialRevision ? { expectedCredentialRevision: selection.credentialRevision } : {}),
-            resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', planType: null,
+            resetsAtMs: null, retryAfterMs: null, quotaScope: 'unknown', planType: null,
+            ...(selection?.kind === 'group' ? { pendingQuotaScope: 'account' } : {}),
             source: 'stable_provider_message',
           },
         } };

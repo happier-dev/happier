@@ -150,6 +150,27 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
     } })).toMatchObject({ providerLimitId: 'unknown_window', utilization: utilization === undefined ? null : 95, resetAtMs: null });
   });
 
+  // @anthropic-ai/claude-agent-sdk@0.3.332 sdk.d.ts:6358-6384 (SDKRateLimitInfo: optional window id,
+  // `errorCode: 'credits_required'`, `limitScope` naming a shared budget).
+  it('reads a rejected credit requirement as a usage limit even without a window id', () => {
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info: {
+      status: 'rejected', errorCode: 'credits_required',
+    } })).toMatchObject({ limitCategory: 'usage_limit', quotaScope: 'unknown' });
+  });
+  it('does not call a shared budget denial the member account\'s own limit', () => {
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info: {
+      status: 'rejected', rateLimitType: 'overage', limitScope: 'group_pool',
+    } })).toMatchObject({ limitCategory: 'usage_limit', quotaScope: 'unknown', providerLimitId: 'overage' });
+  });
+
+  // anthropic-sdk-typescript@554d74b2 src/core/error-classes.ts:295-296, resources/shared.ts:204-221:
+  // these 429s carry `error.details.error_code` and are organization spend caps, not throttles.
+  it.each(['enforced_spend_limit_reached', 'contract_spend_limit_reached'])('reads the %s spend cap as an organization usage limit', (code) => {
+    expect(mapClaudeProviderFailureToUsageDetails({ status: 429, error: { type: 'error', error: {
+      type: 'rate_limit_error', message: 'Request blocked', details: { error_code: code },
+    } } })).toMatchObject({ limitCategory: 'usage_limit', quotaScope: 'organization' });
+  });
+
   it('maps synthetic Claude assistant API-error rate-limit records that report 429 via error_status', () => {
     expect(mapClaudeRateLimitEventToUsageDetails({
       type: 'assistant',

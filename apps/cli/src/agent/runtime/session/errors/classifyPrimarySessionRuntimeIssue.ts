@@ -15,7 +15,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creati
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
 import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
@@ -378,12 +378,6 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-function readRuntimeAuthClassification(error: unknown): Readonly<Record<string, unknown>> | null {
-  const record = readRecord(error);
-  return sanitizeConnectedServiceRuntimeFailureClassification(record?.runtimeAuthClassification
-    ?? readRecord(record?.details)?.runtimeAuthClassification);
-}
-
 function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
 ): SessionRuntimeUsageLimitDetailsV1 | null {
@@ -587,7 +581,7 @@ export function classifyPrimarySessionRuntimeIssue(
       return new URL(homeError.config.url, homeError.config.baseURL ?? homeBase).href.startsWith(homeBase);
     } catch { return false; }
   })() && ['server_error', 'timeout', 'network'].includes(classifyServerEndpointError(homeError).kind));
-  const runtimeAuthClassification = readRuntimeAuthClassification(input.error);
+  const runtimeAuthClassification = readConnectedServiceRuntimeFailureFromDiagnostic(input.error);
   const runtimeAuthUsageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(
     runtimeAuthClassification,
   );
