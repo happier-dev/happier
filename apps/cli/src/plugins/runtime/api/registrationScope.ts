@@ -1,5 +1,10 @@
 import { createPluginRegistrationScope as createPrivateRegistrationScope } from '@happier-dev/cli-common/plugins/registration/scope';
-import type { PluginRegistrationRight, PluginRegistrationScopeParams, PluginRegistrationScopeTarget } from '@happier-dev/cli-common/plugins/registration/scope';
+import type {
+    PluginRegistrationRight,
+    PluginRegistrationScopeParams,
+    PluginRegistrationScopeTarget,
+    PluginRuntimeRegistration as HostPluginRuntimeRegistration,
+} from '@happier-dev/cli-common/plugins/registration/scope';
 import type { PluginApi, PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginTestkitRegistrationByFamily } from '@happier-dev/plugin-sdk/testing';
@@ -12,6 +17,7 @@ export type PluginAgentRuntimeRegistration = PluginTestkitRegistrationByFamily['
 // them. An Action remains uncallable until its realm dispatcher supplies the
 // corresponding public context.
 type CapturedActionHandler = (input: never, context: never) => ReturnType<ActionHandler>;
+type DevicePoolRegistration = HostPluginRuntimeRegistration & Readonly<{ family: 'devicePools' }>;
 export type PluginRuntimeRegistration<TRealm extends 'daemon' | 'account' = 'daemon'> = {
     [TFamily in keyof PluginTestkitRegistrationByFamily]: Readonly<{
         family: TFamily;
@@ -22,7 +28,7 @@ export type PluginRuntimeRegistration<TRealm extends 'daemon' | 'account' = 'dae
                     : PluginTestkitRegistrationByFamily[TFamily]
                 : PluginTestkitRegistrationByFamily[TFamily];
     }>;
-}[keyof PluginTestkitRegistrationByFamily];
+}[keyof PluginTestkitRegistrationByFamily] | (TRealm extends 'daemon' ? DevicePoolRegistration : never);
 
 type RegistrationScope<TApi, TRealm extends 'daemon' | 'account' = 'daemon'> = Readonly<{
     api: TApi;
