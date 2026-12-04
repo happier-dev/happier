@@ -928,7 +928,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
           applications: [
             {
               file: 'package.json',
-              framework: 'nextjs',
+              framework: 'Next.js 15',
               runtime: 'node',
               start: { kind: 'script', target: 'pnpm start' },
               port: 3000,
@@ -1013,6 +1013,21 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     [],
   );
 
+  const specimenActions = React.useMemo<
+    NonNullable<React.ComponentProps<typeof DeploymentEnvironmentDraft>['actions']>
+  >(
+    () => ({
+      prepareCreate: async () => ({
+        review: null,
+        run: async () => ({ ok: false as const, error: 'specimen_noop' }),
+      }),
+      checkPlatformTarget: async () => ({ ok: false as const, error: 'specimen_noop' }),
+      inspectPlatformTarget: async () => ({ ok: false as const, error: 'specimen_noop' }),
+      link: async () => ({ ok: false as const, error: 'specimen_noop' }),
+    }),
+    [],
+  );
+
   return (
     <CorePluginUiPresentationScope>
       <DeploymentEnvironmentDraft
@@ -1021,7 +1036,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         source={specimenSource}
         initialStep="configure"
         phone={phone}
-        actions={null}
+        actions={specimenActions}
         initialMachineId={MACHINE_ID}
         prepareRailpack={prepareRailpack}
         steps={stepsHost}

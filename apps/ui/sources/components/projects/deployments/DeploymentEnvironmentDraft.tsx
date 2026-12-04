@@ -100,8 +100,8 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { DeploymentPreparationEntry, useRecognizedApplications } from './DeploymentPreparation';
 import type { RecognizedRepositoryRead } from './DeploymentPreparationRecognized';
 import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
-import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS, readDeploymentRailpackDraft, useOpenDeploymentRailpackSetup,
-  type DeploymentRailpackPreparation } from './DeploymentRailpackFields';
+import { DeploymentRailpackFields, EMPTY_RAILPACK_FIELDS, readDeploymentRailpackDraft, resolveDeploymentRailpackHints, useOpenDeploymentRailpackSetup,
+  type DeploymentRailpackFieldKey, type DeploymentRailpackPreparation } from './DeploymentRailpackFields';
 import { DeploymentManagedDataProvisionEditor, type ManagedDataProvisionDraft } from './DeploymentManagedData';
 
 import type { createDeploymentActions } from './deploymentActions';
@@ -614,6 +614,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;
+    const steppedRailpack = stepped && railpack;
     const railpackBuilder = railpack ? machines.find(machine => machine.id === (railpackBuilderId ?? chosen?.id)) ?? null : null;
     const railpackDraft = readDeploymentRailpackDraft(railpackFields);
     const platformStatus = platforms.state.status;
@@ -1713,7 +1714,66 @@ export const DeploymentEnvironmentDraft = React.memo(
                   accessibilityLabel={t('projects.deployments.composeFile')} value={composeDocument}
                   onChangeText={setComposeDocument} multiline growWithText monospace autoCapitalize="none" autoComplete="off" />}
               />
-            ) : <>
+            ) : steppedRailpack ? <>
+            {/* Stepped Railpack Setup (deploy-flow-final-1203 f-d1): compact 2-column Branch|Build with and Start|Port,
+                with Repository folder, Framework, Builds on and Review Railpack setup behind More build settings. */}
+            <HappierFieldRow testID="project-deployments.draft.pair.build">
+              {[
+                <ProjectRefSelect
+                  key="ref"
+                  testID="project-deployments.draft.ref"
+                  title={t('projects.deployments.branch')}
+                  value={ref}
+                  defaultLabel={
+                    defaultBranch
+                      ? t('projects.deployments.branchDefault', { ref: defaultBranch })
+                      : t('projects.deployments.branchChoose')
+                  }
+                  defaultIsPrompt={!defaultBranch}
+                  compact={false}
+                  onChange={setRef}
+                />,
+                <SegmentedChoiceItem
+                  key="buildStrategy"
+                  title={t('projects.deployments.preparation.railpack.buildStrategy')}
+                  testIDPrefix="project-deployments.draft.buildStrategy"
+                  accessoryLayout="stacked"
+                  value={repositoryBuild}
+                  onChange={setRepositoryBuild}
+                  options={[{ id: 'compose', label: t('projects.deployments.compose') }, { id: 'railpack', label: 'Railpack' }]}
+                />,
+              ]}
+            </HappierFieldRow>
+            <SteppedRailpackBuildFields
+              lifetime={props.lifetime}
+              sourceId={sourceId ?? ''}
+              repository={source?.repository?.repository.nameWithOwner ?? null}
+              value={railpackFields}
+              hint={props.prepareRailpack?.recognized ?? null}
+              onChange={setRailpackFields}
+              disabled={saving}
+              invalidField={railpackDraft.invalidField}
+              builderCustomized={railpackBuilderId !== null}
+              builderField={
+                <SessionMachineField testID="project-deployments.draft.railpack.builder" title={t('projects.deployments.buildsOn')}
+                  serverId={props.lifetime?.scope.serverId ?? ''} machines={machines} machineId={railpackBuilder?.id ?? null}
+                  onSelectMachine={machine => setRailpackBuilderId(machine.id)} disabled={saving} />
+              }
+              reviewSetupItem={railpackBuilder && props.lifetime ? (
+                <Item title={t('projects.deployments.preparation.railpack.reviewSetup')}
+                  testID="project-deployments.draft.railpack.setup" onPress={() => openRailpackSetup(props.lifetime!.scope, railpackBuilder.id)} />
+              ) : null}
+            />
+            {!onPlatform && props.lifetime && source?.repository && rootCompose === 'absent' ? (
+              <Item testID="project-deployments.draft.agent" title={t('projects.deployments.preparation.askAgent')}
+                subtitle={t('projects.deployments.preparation.askAgentBody')} subtitleLines={0}
+                showChevron={false} accessoryLayout={props.phone ? 'stacked' : 'adaptive'}
+                rightElement={<View style={styles.agentEntries}>
+                  <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={source.id} mode="prepare" emphasis="secondary" inDraft />
+                  <DeploymentPreparationEntry lifetime={props.lifetime} projectSourceId={source.id} mode="import" emphasis="plain" />
+                </View>} />
+            ) : null}
+            </> : <>
             {/* The branch is the code's second fact, after the repository and before how it is built (lab dt10-m-setup). */}
             <ProjectRefSelect
               testID="project-deployments.draft.ref"
@@ -1991,7 +2051,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const codeSection = hasCodeSection ? (
           <View key="code" testID="project-deployments.draft.map.code" style={styles.setupSection}>
             <FieldCardRowsContext.Provider value>
-            {source?.repository ? (
+            {source?.repository && !steppedRailpack ? (
               <View style={styles.mapField}>
                 <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
                   <FieldValue value={source.repository.repository.nameWithOwner} />
@@ -2230,12 +2290,133 @@ export const DeploymentEnvironmentDraft = React.memo(
   },
 );
 
+const MORE_RAILPACK_FIELDS: readonly DeploymentRailpackFieldKey[] = ['root', 'framework'];
+
 function DeploymentRailpackAuthorFields({ lifetime, sourceId, hint, ...fields }: Omit<
   React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized'
 > & Readonly<{ lifetime: ServerAccountScopeLifetime | null; sourceId: string; hint: RecognizedRepositoryRead | null }>) {
   const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
   const recognized = useRecognizedApplications(lifetime, checkout, hint === null);
   return <DeploymentRailpackFields {...fields} testID="project-deployments.draft.railpack" recognized={hint ?? recognized.read} />;
+}
+
+function SteppedRailpackBuildFields(props: Omit<
+  React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized' | 'fields' | 'showFoundHeader'
+> & Readonly<{
+  lifetime: ServerAccountScopeLifetime | null;
+  sourceId: string;
+  hint: RecognizedRepositoryRead | null;
+  builderCustomized: boolean;
+  builderField: React.ReactNode;
+  reviewSetupItem: React.ReactNode;
+}>) {
+  const { lifetime, sourceId, hint, builderCustomized, builderField, reviewSetupItem, ...fields } = props;
+  const { theme } = useUnistyles();
+  const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
+  const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
+  const recognized = hint ?? recognizedRead.read;
+  const { hints } = resolveDeploymentRailpackHints(recognized, fields.value.root);
+  const [edited, setEdited] = React.useState<Readonly<{ start?: boolean; port?: boolean }>>({});
+  const [moreBuildSettingsOpen, setMoreBuildSettingsOpen] = React.useState(false);
+  const moreOpen = moreBuildSettingsOpen || fields.invalidField === 'root' || fields.invalidField === 'framework';
+  const asFound = fields.value.root.trim() === '' && fields.value.framework.trim() === '' && !builderCustomized;
+  const startValue = edited.start || fields.value.start !== '' ? fields.value.start : (hints.start ?? '');
+  const portValue = edited.port || fields.value.port !== '' ? fields.value.port : (hints.port != null ? String(hints.port) : '');
+
+  return (
+    <>
+      <HappierFieldRow testID="project-deployments.draft.pair.railpack">
+        {[
+          <Item
+            key="start"
+            testID="project-deployments.draft.railpack.start.row"
+            title={t('projects.deployments.preparation.railpack.start')}
+            accessoryLayout="stacked"
+            showChevron={false}
+            subtitle={fields.invalidField === 'start' ? t('errors.invalidFormat') : undefined}
+            rightElement={
+              <FieldTextInput
+                testID="project-deployments.draft.railpack.start"
+                accessibilityLabel={t('projects.deployments.preparation.railpack.start')}
+                value={startValue}
+                placeholder={hints.start ?? t('projects.deployments.preparation.railpack.decidesAtBuild')}
+                onChangeText={text => {
+                  setEdited(current => (current.start ? current : { ...current, start: true }));
+                  fields.onChange(current => ({ ...current, start: text }));
+                }}
+                editable={!fields.disabled}
+                monospace
+                autoCapitalize="none"
+                autoComplete="off"
+              />
+            }
+          />,
+          <Item
+            key="port"
+            testID="project-deployments.draft.railpack.port.row"
+            title={t('projects.deployments.preparation.railpack.port')}
+            accessoryLayout="stacked"
+            showChevron={false}
+            subtitle={fields.invalidField === 'port' ? t('errors.invalidFormat') : undefined}
+            rightElement={
+              <FieldTextInput
+                testID="project-deployments.draft.railpack.port"
+                accessibilityLabel={t('projects.deployments.preparation.railpack.port')}
+                value={portValue}
+                placeholder={hints.port != null ? String(hints.port) : t('projects.deployments.preparation.railpack.decidesAtBuild')}
+                onChangeText={text => {
+                  setEdited(current => (current.port ? current : { ...current, port: true }));
+                  fields.onChange(current => ({ ...current, port: text }));
+                }}
+                editable={!fields.disabled}
+                monospace
+                autoCapitalize="none"
+                autoComplete="off"
+                keyboardType="number-pad"
+              />
+            }
+          />,
+        ]}
+      </HappierFieldRow>
+      {hints.framework ? (
+        <View style={styles.mapField}>
+          <Text variant="meta" testID="project-deployments.draft.railpack.foundCaption" style={{ color: theme.colors.text.tertiary }}>
+            {t('projects.deployments.preparation.railpack.foundFramework', { framework: hints.framework })}
+          </Text>
+        </View>
+      ) : null}
+      <HappierPressable
+        testID="project-deployments.draft.railpack.moreSettings"
+        accessibilityRole="button"
+        expanded={moreOpen}
+        onPress={() => setMoreBuildSettingsOpen(open => !open)}
+        style={[styles.mapField, styles.moreBuildSettingsToggle]}
+      >
+        <Icon name={moreOpen ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+          {t('projects.deployments.preparation.railpack.moreBuildSettings')}
+        </Text>
+        <Text variant="meta" style={{ color: theme.colors.text.tertiary }}>
+          {asFound
+            ? t('projects.deployments.preparation.railpack.moreBuildSettingsAsFound')
+            : t('projects.deployments.preparation.railpack.moreBuildSettingsSummary')}
+        </Text>
+      </HappierPressable>
+      {moreOpen ? (
+        <View testID="project-deployments.draft.railpack.moreSettings.body" style={styles.setupSection}>
+          <DeploymentRailpackFields
+            {...fields}
+            testID="project-deployments.draft.railpack"
+            recognized={recognized}
+            fields={MORE_RAILPACK_FIELDS}
+            showFoundHeader={false}
+          />
+          {builderField}
+          {reviewSetupItem}
+        </View>
+      ) : null}
+    </>
+  );
 }
 
 type DraftCopyDataChoice = Exclude<DeploymentEnvironmentCopyChoicesV1['data'][number], { kind: 'createEmpty' }>
@@ -2298,6 +2479,7 @@ const styles = StyleSheet.create((theme) => ({
   compareLine: { marginTop: theme.space.s12, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s16 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, paddingVertical: theme.space.s4 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.

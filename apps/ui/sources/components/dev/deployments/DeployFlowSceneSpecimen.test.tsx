@@ -59,9 +59,20 @@ describe('DeployFlowSceneSpecimen', () => {
       header: 'question',
       screenKey: 'f-d1',
     }));
+    const lastChrome = setChrome.mock.calls.at(-1)?.[0];
+    const footerChildren = React.Children.toArray(lastChrome?.footer?.props?.children);
+    const primaryButton = footerChildren[0] as React.ReactElement<{ title?: string; disabled?: boolean }> | undefined;
+    expect(primaryButton?.props?.title).toBe('Deploy');
+    expect(primaryButton?.props?.disabled).toBe(false);
     const setupText = setup.getTextContent();
     expect(setupText).not.toContain('Needs an online Machine to continue');
+    expect(setupText).not.toContain('fathom/storefront');
     expect(setupText).toContain('Railpack');
+    expect(setupText).toContain('Railpack found Next.js 15');
+    expect(setupText).toContain('More build settings');
+    expect(setup.findByTestId('project-deployments.draft.pair.build')).not.toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.pair.railpack')).not.toBeNull();
+    expect(setup.findByTestId('project-deployments.draft.railpack.moreSettings')).not.toBeNull();
     await setup.unmount();
   });
 

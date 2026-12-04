@@ -37,7 +37,28 @@ const FIELD_LABELS = {
   root: `${COPY}.railpack.root`, framework: `${COPY}.framework`, start: `${COPY}.railpack.start`, port: `${COPY}.listeningPort`,
 } as const;
 const FIELDS = ['root', 'framework', 'start', 'port'] as const;
+export type DeploymentRailpackFieldKey = (typeof FIELDS)[number];
 export type DeploymentRailpackInvalidField = ReturnType<typeof readDeploymentRailpackDraft>['invalidField'];
+
+export function resolveDeploymentRailpackHints(
+  recognized: RecognizedRepositoryRead | null | undefined,
+  rootValue: string,
+) {
+  const applications = recognized?.status === 'ready' ? recognized.facts.applications : [];
+  const containingFolder = (file: string) => file.split('/').slice(0, -1).join('/') || '.';
+  const root = rootValue.trim().replace(/\/$/u, '');
+  const candidates = root ? applications.filter(app => containingFolder(app.file) === root) : applications;
+  const app = candidates.length === 1 ? candidates[0] : null;
+  return {
+    app,
+    hints: {
+      root: app ? containingFolder(app.file) : null,
+      framework: app?.framework ? describeDetectedApplicationStack({ framework: app.framework, runtime: null }) : null,
+      start: app?.start?.target ?? null,
+      port: app?.port ?? null,
+    },
+  };
+}
 
 export function readDeploymentRailpackRecovery(code: string | undefined) {
   switch (code) {
@@ -60,16 +81,16 @@ export function DeploymentRailpackFields(props: Readonly<{
   focus?: 'start' | 'port';
   disabled?: boolean;
   invalidField?: DeploymentRailpackInvalidField;
+  /** Optional subset of fields to render (defaults to all four). */
+  fields?: readonly DeploymentRailpackFieldKey[];
+  /** Whether to show the leading "What we found" summary row (defaults to true). */
+  showFoundHeader?: boolean;
 }>) {
   // Which fields the person opened to change; a typed value or a refused field stays open.
   const [opened, setOpened] = React.useState<ReadonlySet<string>>(NO_OPENED);
-  const applications = props.recognized?.status === 'ready' ? props.recognized.facts.applications : [];
-  const containingFolder = (file: string) => file.split('/').slice(0, -1).join('/') || '.';
-  const root = props.value.root.trim().replace(/\/$/u, '');
-  const candidates = root ? applications.filter(app => containingFolder(app.file) === root) : applications;
-  const app = candidates.length === 1 ? candidates[0] : null;
-  const hints = { root: app ? containingFolder(app.file) : null, framework: app?.framework ? describeDetectedApplicationStack({ framework: app.framework, runtime: null }) : null,
-    start: app?.start?.target, port: app?.port };
+  const { app, hints } = resolveDeploymentRailpackHints(props.recognized, props.value.root);
+  const visibleFields = props.fields ?? FIELDS;
+  const showFoundHeader = props.showFoundHeader ?? true;
   const input = (key: (typeof FIELDS)[number], title: string) => <FieldTextInput testID={`${props.testID}.${key}`} accessibilityLabel={title}
     value={props.value[key]} onChangeText={text => props.onChange(current => ({ ...current, [key]: text }))}
     editable={!props.disabled} autoFocus={props.focus === key || opened.has(key)} monospace={key !== 'framework'} autoCapitalize="none"
@@ -85,10 +106,10 @@ export function DeploymentRailpackFields(props: Readonly<{
   // or that Railpack decides it, and opens a field only when the person changes it.
   return <>
     {/* No read (no checkout to inspect yet) says nothing rather than "Loading" that never ends. */}
-    {props.recognized == null ? null : <Item testID={`${props.testID}.found`} mode="info" showChevron={false}
+    {!showFoundHeader || props.recognized == null ? null : <Item testID={`${props.testID}.found`} mode="info" showChevron={false}
       title={props.repository ? t(`${COPY}.railpack.whatWeFound`, { repo: props.repository }) : t(`${COPY}.railpack.whatWeFoundHere`)}
       subtitle={recognizedSummary(props.recognized, app !== null) ?? undefined} subtitleLines={0} />}
-    {FIELDS.map(key => {
+    {visibleFields.map(key => {
       const title = t(FIELD_LABELS[key]);
       const hint = hints[key];
       const open = opened.has(key) || props.value[key] !== '' || props.invalidField === key;

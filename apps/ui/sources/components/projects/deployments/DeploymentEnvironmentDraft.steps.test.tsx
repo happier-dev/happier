@@ -1710,6 +1710,143 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       }
     },
   );
+
+  it('pairs Branch|Build with and Start command|Port in stepped Railpack Setup and folds Repository folder, Framework, Builds on and Review setup into More build settings (f-d1)', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy Railpack compact',
+      serverUrl: 'https://deploy-stepped-railpack-compact.example',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'c'.repeat(32)}`,
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources/source-railpack-compact', {
+        body: {
+          ok: true,
+          canManage: true,
+          source: {
+            id: 'source-railpack-compact',
+            revision: 1,
+            name: 'storefront',
+            owner: { kind: 'account', accountId: 'alice' },
+            audience: [],
+            createdByAccountId: 'alice',
+            repository: {
+              provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+              repository: { nameWithOwner: 'fathom/storefront', cloneUrl: 'https://github.com/fathom/storefront.git' },
+              protocol: 'https',
+            },
+            defaultRef: 'main',
+          },
+        },
+      });
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const { HappierFieldRow } = await import('@happier-dev/plugin-ui/presentation');
+      const actions = createDeploymentActions(account.accountLifetime, 'source-railpack-compact');
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDraft
+          lifetime={account.accountLifetime}
+          sourceId="source-railpack-compact"
+          initialStep="configure"
+          initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+          prepareRailpack={{
+            scope: account.accountLifetime.scope,
+            recognized: {
+              status: 'ready',
+              facts: {
+                rootFiles: ['package.json'],
+                environmentExample: null,
+                healthPath: null,
+                staticOutputDirectory: null,
+                partial: false,
+                applications: [
+                  {
+                    file: 'package.json',
+                    framework: 'Next.js 15',
+                    runtime: 'node',
+                    start: { kind: 'script', target: 'pnpm start' },
+                    port: 3000,
+                  },
+                ],
+              },
+            },
+          }}
+          phone={false}
+          actions={actions}
+          steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+          onApprovalRequested={() => {}}
+          onSaved={() => {}}
+          onDiscard={() => {}}
+        />,
+      );
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().source?.repository).toBe(true));
+      await settle(() => expect(frame().step).toBe('configure'));
+
+      const codeSection = screen.findByTestId('project-deployments.draft.map.code');
+      expect(codeSection).not.toBeNull();
+      const hasTestId = (root: NonNullable<typeof codeSection>, id: string) =>
+        root.findAll(node => node.props.testID === id).length > 0;
+      const codeRows = codeSection!.findAllByType(HappierFieldRow);
+      expect(codeRows.map(row => row.props.testID)).toEqual([
+        'project-deployments.draft.pair.build',
+        'project-deployments.draft.pair.railpack',
+      ]);
+      expect(hasTestId(codeRows[0]!, 'project-deployments.draft.ref')).toBe(true);
+      expect(hasTestId(codeRows[0]!, 'project-deployments.draft.buildStrategy:compose')).toBe(true);
+      expect(hasTestId(codeRows[0]!, 'project-deployments.draft.buildStrategy:railpack')).toBe(true);
+      expect(hasTestId(codeRows[1]!, 'project-deployments.draft.railpack.start')).toBe(true);
+      expect(hasTestId(codeRows[1]!, 'project-deployments.draft.railpack.port')).toBe(true);
+
+      // Prefilled direct inputs + quiet framework caption, without redundant Repository row.
+      expect(field(screen, 'project-deployments.draft.railpack.start').props.value).toBe('pnpm start');
+      expect(field(screen, 'project-deployments.draft.railpack.port').props.value).toBe('3000');
+      expect(screen.findByTestId('project-deployments.draft.railpack.foundCaption')?.props.children).toBe('Railpack found Next.js 15');
+      expect(screen.getTextContent()).not.toContain('fathom/storefront');
+
+      // Direct edits update the inputs.
+      await act(async () => screen.changeTextByTestId('project-deployments.draft.railpack.start', 'npm run serve'));
+      await act(async () => screen.changeTextByTestId('project-deployments.draft.railpack.port', '8080'));
+      expect(field(screen, 'project-deployments.draft.railpack.start').props.value).toBe('npm run serve');
+      expect(field(screen, 'project-deployments.draft.railpack.port').props.value).toBe('8080');
+
+      // More build settings starts collapsed and reveals Repository folder, Framework, Builds on and Review setup.
+      expect(screen.findByTestId('project-deployments.draft.railpack.moreSettings')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.moreSettings.body')).toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.builder')).toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.setup')).toBeNull();
+      expect(screen.getTextContent()).toContain('More build settings');
+      expect(screen.getTextContent()).toContain('app folder, framework · as found');
+
+      await act(async () => screen.findByTestId('project-deployments.draft.railpack.moreSettings')!.props.onPress());
+      expect(screen.findByTestId('project-deployments.draft.railpack.moreSettings.body')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.root.row')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.framework.row')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.builder')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.railpack.setup')).not.toBeNull();
+
+      // Auto-stays open when root is invalid even if the user clicks the toggle to collapse it.
+      await act(async () => screen.findByTestId('project-deployments.draft.railpack.root.change')!.props.onPress());
+      await act(async () => screen.changeTextByTestId('project-deployments.draft.railpack.root', '../escape'));
+      await act(async () => screen.findByTestId('project-deployments.draft.railpack.moreSettings')!.props.onPress());
+      expect(screen.findByTestId('project-deployments.draft.railpack.moreSettings.body')).not.toBeNull();
+
+      await screen.unmount();
+    } finally {
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
 });
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
