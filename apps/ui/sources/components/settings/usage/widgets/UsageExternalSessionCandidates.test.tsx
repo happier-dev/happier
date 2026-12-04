@@ -416,7 +416,7 @@ describe('Usage shared outside-session candidates', () => {
         const untitled = '3d66ec14-078d-45b7-8c4c-51195c04b8c8';
         const transport = rpc.getMockImplementation();
         rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
-            ? { ok: true, candidates: [{ remoteSessionId: 'outside', title: 'Native work', updatedAtMs: 100, messageCount: 12 },
+            ? { ok: true, candidates: [{ remoteSessionId: 'outside', title: 'Native work', updatedAtMs: 100, messageCount: 12, cwd: '/root/fixture-project' },
                 { remoteSessionId: untitled, cwd: '/root/fixture-project', createdAtMs: Date.UTC(2026, 9, 14, 12), updatedAtMs: Date.UTC(2026, 9, 15, 12) }], nextCursor: null } : transport?.(call));
         const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
         // A short list reads whole, with no fold (81 R8).
@@ -425,6 +425,11 @@ describe('Usage shared outside-session candidates', () => {
         expect(screen.findByTestId(`outside.continue.${untitled}`)).toBeTruthy();
         const texts = screen.findByTestId('outside')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
         expect(texts).toEqual(expect.arrayContaining(['Native work', expect.stringMatching(/Oct 14, 2026.*fixture-project/)]));
+        expect(texts.findIndex(text => /Oct 14, 2026.*fixture-project/.test(text))).toBeLessThan(texts.indexOf('Native work'));
+        const { HappierListItem } = await import('@happier-dev/plugin-ui/presentation');
+        const rows = screen.findAllByType(HappierListItem).filter(row => row.props.testID?.startsWith('outside.row.'));
+        expect(rows[0]?.props.subtitle).toContain('/root/fixture-project');
+        expect(rows[1]?.props.subtitle).not.toContain('/root/fixture-project');
         expect(texts.some(text => text.includes(untitled))).toBe(false);
     });
     it('leads a long consented list with its first rows and keeps the rest one Show all away (81 R8)', async () => {

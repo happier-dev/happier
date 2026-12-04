@@ -189,18 +189,22 @@ function UsageOutsideCandidateList(props: Readonly<{
     const [toggled, setToggled] = React.useState<boolean | null>(null);
     const open = toggled ?? props.openOnArrival;
     // A short list leads with its most recent rows; the rest is one Show all away (81 R8), as every led Usage list.
-    const { rows, hidden } = leadingUsageRows(props.candidates, open);
+    const candidates = [...props.candidates].sort((a, b) =>
+        (b.sourceDates?.createdAtMs ?? b.updatedAtMs) - (a.sourceDates?.createdAtMs ?? a.updatedAtMs));
+    const { rows, hidden } = leadingUsageRows(candidates, open);
+    const firstPath = candidates[0] && readExternalSessionBrowseCandidatePath(candidates[0]);
+    const sharedPath = firstPath && candidates.every(candidate => readExternalSessionBrowseCandidatePath(candidate) === firstPath);
     const title = t('externalSessions.settingsTitle');
     return <View testID={props.testID} style={styles.list}>
         <HappierList accessibilityLabel={title}>
             <HappierListSection title={title} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined}>
-                {rows.map(candidate => {
+                {rows.map((candidate, index) => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
                     const identity = resolveExternalSessionBrowseCandidateIdentityPresentation({ remoteSessionId: candidate.remoteSessionId,
                         title: candidate.title, path: readExternalSessionBrowseCandidatePath(candidate), homeDir: props.homeDir,
                         firstActivityAtMs: candidate.sourceDates?.createdAtMs });
                     const subtitle = [candidate.messageCount ? t('externalSessions.browseContentMessageCount', { count: candidate.messageCount }) : null,
-                        identity.secondaryLabel].filter(Boolean).join(' · ');
+                        sharedPath && index > 0 ? null : identity.secondaryLabel].filter(Boolean).join(' · ');
                     return <HappierListItem key={key} theme={theme} testID={`${props.testID}.row.${key}`} density="compact"
                         title={identity.title} titleNumberOfLines={1} subtitle={subtitle || undefined} subtitleNumberOfLines={1}
                         icon={<UsageAgentMark agentId={props.agentId} serverId={props.serverId} />} accessoryOutsidePressable accessoryWraps
