@@ -1,6 +1,8 @@
 import React from 'react';
 import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { Text } from '@/components/ui/text/Text';
 import { BaseModal } from './BaseModal';
 import { RetainedModalFrame } from './RetainedModalFrame';
 import {
@@ -195,8 +197,9 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             {content}
         </ModalCardFrame>
             {chrome?.contentReady === false ? <View accessibilityRole="progressbar" accessibilityLabel={t('common.loading')}
-                style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' }}>
+                pointerEvents="none" style={styles.loading}>
                 <ActivitySpinner />
+                <Text variant="body" style={styles.loadingText}>{t('common.loading')}</Text>
             </View> : null}
         </>;
         return <RetainedModalFrame frame={frame}>{retainedFrame => {
@@ -235,6 +238,14 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
         {invoke => renderModal(() => { void invoke('close'); })}
     </ModalCommands>;
 }
+
+const styles = StyleSheet.create(theme => ({
+    loading: {
+        position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
+        alignItems: 'center', justifyContent: 'center', gap: theme.space.s8,
+    },
+    loadingText: { color: theme.colors.text.secondary },
+}));
 
 /** The window gap an anchored card keeps, as the other anchored panels do. */
 const ANCHORED_CARD_EDGE_PADDING_PX = 8;

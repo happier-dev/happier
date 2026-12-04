@@ -1,16 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierField, HappierFieldBoxTrigger, HappierPressable, HappierRadioChoiceList, HappierSegmentedChoice, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierChoiceField, HappierField, HappierRadioChoiceList, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
   RoundButtonSizeScope,
 } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,7 +18,6 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { readConnectedServiceSettingsErrorDetailsCode, resolveConnectedServiceSettingsErrorMessage } from '../connectedServiceSettingsErrors';
@@ -499,22 +496,36 @@ function ConnectSheetSavedTeam(props: Readonly<{
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const colors = resolveFieldBoxColors(theme);
   const execution = useMountedActionExecution(useActiveServerAccountScope());
-  const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<unknown>(null);
   const chosen = props.selection.scopes.find((scope) => scope.id === props.selection.selectedScopeId);
+  const target = { kind: 'account' as const, account: props.account };
+  const readConfiguration = async () => {
+    const description = await execution.executeForPresentation('connectedServices.configuration.get', { target });
+    if (!description) return null;
+    if (!description.ok) throw createActionExecuteFailureError(description);
+    return CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(description.result);
+  };
+  const refreshConfiguration = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const configuration = await readConfiguration();
+      if (configuration && execution.isCurrent()) setFailure(null);
+    } catch (error) {
+      if (execution.isCurrent()) setFailure(error);
+    } finally {
+      if (execution.isCurrent()) setBusy(false);
+    }
+  };
   const changeTeam = async (teamId: string) => {
     if (busy || teamId === props.selection.selectedScopeId) return;
     setBusy(true);
     setFailure(null);
     try {
-      const target = { kind: 'account' as const, account: props.account };
-      const description = await execution.executeForPresentation('connectedServices.configuration.get', { target });
-      if (!description) return;
-      if (!description.ok) throw createActionExecuteFailureError(description);
-      const configuration = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(description.result);
+      const configuration = await readConfiguration();
+      if (!configuration) return;
       const replacement = await execution.executeForPresentation('connectedServices.configuration.replace', {
         target, expectedRevision: configuration.configuration.revision, values: { teamId }, secretValues: {},
       });
@@ -533,41 +544,17 @@ function ConnectSheetSavedTeam(props: Readonly<{
   return (
     <View testID="connect-sheet:saved-team">
       <HappierField label={t('connectedServicesSetup.savedTeam')} theme={pluginTheme}>
-        <DropdownMenu
-          open={open}
-          onOpenChange={setOpen}
-          popoverAccessibilityLabel={t('connectedServicesSetup.savedTeam')}
-          selectedId={props.selection.selectedScopeId}
-          items={props.selection.scopes.map(scope => ({ id: scope.id, title: scope.label, subtitle: scope.detail, checked: scope.id === props.selection.selectedScopeId,
-            testID: `connect-sheet:saved-team:option:${scope.id}`, icon: props.mark }))}
-          onSelect={teamId => { void changeTeam(teamId); }}
-          variant="selectable"
-          search={false}
-          matchTriggerWidth
-          connectToTrigger
-          trigger={({ toggle }) => <HappierPressable
-            testID="connect-sheet:saved-team:select"
-            accessibilityRole="button"
-            accessibilityLabel={`${t('connectedServicesSetup.savedTeam')}: ${chosen.label}`}
-            expanded={open}
-            hasPopup="menu"
-            onPress={toggle}
-            disabled={busy}
-            busy={busy}
-          ><HappierFieldBoxTrigger
-            colors={colors}
-            span="row"
-            leading={props.mark}
-            trailing={<View style={styles.teamTrailing}>
-              {chosen.detail ? <Text variant="meta" numberOfLines={1} style={styles.teamDetail}>{chosen.detail}</Text> : null}
-              {busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                : <Icon name="chevron-down" size={14} color={theme.colors.text.secondary} />}
-            </View>}
-          >
-            <Text testID="connect-sheet:saved-team:value" numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: chosen.label, placeholder: chosen.label, colors }).style, styles.teamValue]}>
-              {chosen.label}
-            </Text>
-          </HappierFieldBoxTrigger></HappierPressable>}
+        <HappierChoiceField<string>
+          testID="connect-sheet:saved-team:select"
+          label={t('connectedServicesSetup.savedTeam')}
+          theme={pluginTheme}
+          options={props.selection.scopes.map(scope => ({ value: scope.id, label: scope.label, description: scope.detail,
+            testID: `connect-sheet:saved-team:option:${scope.id}` }))}
+          value={props.selection.selectedScopeId}
+          leading={props.mark}
+          fact={chosen.detail ? { text: chosen.detail } : undefined}
+          busy={busy}
+          onChange={teamId => { if (typeof teamId === 'string') void changeTeam(teamId); }}
         />
       </HappierField>
       <ConnectedAccountActionApprovalNotice execution={execution} testID="connect-sheet:saved-team:approval" />
@@ -575,6 +562,8 @@ function ConnectSheetSavedTeam(props: Readonly<{
         title={resolveConnectedServiceSettingsErrorMessage(failure)} diagnosticCode={failureCode}
         action={failureCode === CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT ? {
           label: t('connectedServices.detail.actions.reconnect'), testID: 'connect-sheet:saved-team:reconnect', onPress: props.onReconnect,
+        } : failureCode === 'connected_account_configuration_changed' ? {
+          label: t('common.refresh'), testID: 'connect-sheet:saved-team:refresh', onPress: refreshConfiguration,
         } : undefined} /> : null}
     </View>
   );
@@ -619,18 +608,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   trustText: {
     flexShrink: 1,
-    color: theme.colors.text.secondary,
-  },
-  teamValue: {
-    flex: 1,
-  },
-  teamTrailing: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-  },
-  teamDetail: {
-    flexShrink: 0,
     color: theme.colors.text.secondary,
   },
   body: {

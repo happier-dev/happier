@@ -40,6 +40,46 @@ const fields = z.array(PluginSettingFieldV2Schema).parse([
 ]).map(field => ({ ...field, secret: Boolean(field.secret) }));
 
 describe('ConnectedAccountManualForm', () => {
+    it.each(['ios', 'android'] as const)('offers paste without a drop affordance for a secret document on %s', async platform => {
+        const { Platform } = await import('react-native');
+        const previous = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        try {
+            const jsonFields = z.array(PluginSettingFieldV2Schema).parse([
+                { id: 'credentials', title: 'Service account JSON', schema: { type: 'string' }, secret: true,
+                    presentation: { control: 'textarea', placeholder: 'Paste or drop JSON' } },
+            ]).map(field => ({ ...field, secret: Boolean(field.secret) }));
+            const screen = await renderScreen(<ConnectedAccountManualForm embedded title="Service account" submitting={false}
+                fields={jsonFields} onSubmit={vi.fn()} />);
+            expect(screen.findHostByTestId('connected-account-manual:credentials')!.props.placeholder)
+                .toBe('connectedServicesSettings.secretJsonPaste');
+            await screen.unmount();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });
+        }
+    });
+
+    it('collapses pasted service-account JSON to safe metadata and submits the original document', async () => {
+        const onSubmit = vi.fn();
+        const jsonFields = z.array(PluginSettingFieldV2Schema).parse([
+            { id: 'credentials', title: 'Service account JSON', schema: { type: 'string', minLength: 1 }, secret: true,
+                presentation: { control: 'textarea', placeholder: 'Paste or drop JSON' } },
+        ]).map(field => ({ ...field, secret: Boolean(field.secret) }));
+        const screen = await renderScreen(<ConnectedAccountManualForm embedded title="Service account" submitting={false}
+            fields={jsonFields} onSubmit={onSubmit} />);
+        const secret = JSON.stringify({ project_id: 'studio', private_key: 'PRIVATE KEY MUST STAY HIDDEN' });
+        await act(async () => { screen.changeTextByTestId('connected-account-manual:credentials', secret); });
+        const input = screen.findHostByTestId('connected-account-manual:credentials')!;
+        expect(input.props.multiline).toBe(false);
+        expect(input.props.value).toBe('connectedServicesSettings.serviceAccountJson · studio');
+        expect(screen.findHostByTestId('connected-account-manual:credentials.mask')!.props.children).toBe('· ••••');
+        expect(input.props.editable).toBe(false);
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        expect(onSubmit).toHaveBeenCalledWith({ fields: { credentials: secret } });
+        await screen.pressByTestIdAsync('connected-account-manual:credentials.clear');
+        expect(screen.findHostByTestId('connected-account-manual:credentials')!.props.value).toBe('');
+    });
+
     it('offers clear only for a filled secret and removes it after clearing', async () => {
         const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}
             fields={[fields[1]]} guided={{ consoleUrl: 'https://provider.example/keys', steps: ['Create a key'] }}

@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -7,6 +8,25 @@ import { HappierChoiceField } from './ChoiceField.js';
 const theme = createSurfaceContext().theme;
 
 describe('choice field', () => {
+  it('keeps its reading while busy, replaces the caret with progress, and cannot open until settled', async () => {
+    const renderField = (busy: boolean) => <HappierChoiceField
+      label="Team" options={[{ value: 'studio', label: 'Fathom Studio' }, { value: 'solo', label: 'Solo' }]}
+      value="studio" onChange={() => undefined} busy={busy} theme={theme} testID="team" />;
+    const view = mountThroughReactNativeWeb(renderField(true));
+    onTestFinished(() => view.unmount());
+    const field = () => view.container.querySelector<HTMLElement>('[data-testid="team.trigger"]')!;
+    expect(field().getAttribute('aria-busy')).toBe('true');
+    expect(field().getAttribute('aria-disabled')).toBe('true');
+    expect(field().textContent).toContain('Fathom Studio');
+    expect(field().querySelector('[data-testid="team.spinner"]')).not.toBeNull();
+    await act(async () => field().click());
+    expect(view.container.querySelector('[data-testid="team"]')).toBeNull();
+    await view.render(renderField(false));
+    expect(field().getAttribute('aria-busy')).not.toBe('true');
+    expect(field().querySelector('[data-testid="team.spinner"]')).toBeNull();
+    await act(async () => field().click());
+    expect(view.container.querySelector('[data-testid="team"]')).not.toBeNull();
+  });
   it('leads its closed reading with the chosen value’s glyph (a compact kind select)', () => {
     const view = mountThroughReactNativeWeb(
       <HappierChoiceField

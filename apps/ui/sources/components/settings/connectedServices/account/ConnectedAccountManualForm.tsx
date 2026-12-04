@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useUnistyles } from 'react-native-unistyles';
@@ -47,7 +47,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     accessories: { flexDirection: 'row', alignItems: 'center' },
     note: {  ...Typography.variant('meta'),  color: theme.colors.text.secondary },
     lead: { ...Typography.variant('body'), color: theme.colors.text.secondary },
-    guide: { paddingBottom: theme.space.s8 },
 }));
 
 type ManualAuthenticationField =
@@ -190,6 +189,16 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             .sort(compareFields),
         [props.fields],
     );
+    const secretDocumentDetails = React.useMemo(() => new Map(fields.flatMap(field => {
+        if (field.secret !== true || field.presentation?.control !== 'textarea') return [];
+        try {
+            const document: unknown = JSON.parse(draft[field.id] ?? '');
+            if (document && typeof document === 'object' && 'project_id' in document && typeof document.project_id === 'string') {
+                return [[field.id, document.project_id] as const];
+            }
+        } catch { /* An incomplete document has no safe metadata yet; descriptor validation remains authoritative. */ }
+        return [];
+    })), [draft, fields]);
     const validators = React.useMemo(() => new Map(fields.map((field) => {
         try {
             return [field.id, compilePluginJsonSchema(field.schema)] as const;
@@ -273,12 +282,16 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             multiline={field.presentation?.control === 'textarea'}
             monospace={field.secret === true && field.presentation?.control === 'textarea'}
             acceptTextFileDrop={field.secret === true && field.presentation?.control === 'textarea'}
-            placeholder={resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
+            secretDocument={field.secret === true && field.presentation?.control === 'textarea'
+                ? { label: t('connectedServicesSettings.serviceAccountJson'), detail: secretDocumentDetails.get(field.id) }
+                : undefined}
+            placeholder={field.secret === true && field.presentation?.control === 'textarea'
+                ? t(Platform.OS === 'web' ? 'connectedServicesSettings.secretJsonPasteOrDrop' : 'connectedServicesSettings.secretJsonPaste')
+                : resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
-            trailing={props.guided && field.secret ? <View style={styles.accessories}>
-                {field.presentation?.control !== 'textarea' ? <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
+            trailing={props.guided && field.secret && field.presentation?.control !== 'textarea' ? <View style={styles.accessories}>
+                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} disabled={props.submitting} onPress={() => setRevealed((value) => !value)} />
-                : null}
                 {draft[field.id] ? <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t('connectedServicesSettings.keyClear')} disabled={props.submitting || !draft[field.id]} onPress={() => setDraft((value) => ({ ...value, [field.id]: '' }))} />
                 : null}
@@ -397,7 +410,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                     onSelect={index => chooseSecretMode(index === 0 ? 'new' : 'saved')}
                 />
             ) : null}
-            {guided && mode === 'new' ? contentRow(<View style={inSheet ? styles.guide : undefined}><ConnectedAccountGuide guide={guided} /></View>) : null}
+            {guided && mode === 'new' ? contentRow(<ConnectedAccountGuide guide={guided} />) : null}
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}

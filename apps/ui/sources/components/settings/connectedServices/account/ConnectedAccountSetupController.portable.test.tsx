@@ -1431,11 +1431,12 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
         metadata: { kind: 'token', scopes: [], scopeSelection: profile.scopeSelection },
         content: seal('credential', { v: 1, values: { token: 'fixture-scope-token' } }),
     } }) });
-    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/configuration', { select: () => ({ body: {
+    let configurationReads = 0;
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/configuration', { select: () => { configurationReads += 1; return { body: {
         target: { kind: 'account', ref: account }, authenticationModeId: 'token', revisionSemantics: 'revisioned',
         credentialRevision, configurationRevision: profile.configurationRevision,
         configurationContent: seal('configuration', { values: { teamId: profile.scopeSelection!.selectedScopeId }, secretRefs: {} }),
-    } }) });
+    } }; } });
     let release!: () => void;
     const holdWrite = new Promise<void>(resolve => { release = resolve; });
     let writes = 0;
@@ -1456,7 +1457,7 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
     try {
         await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved:scope-switch')).not.toBeNull());
         await screen.pressByTestIdAsync('connect-sheet:saved:scope-switch');
-        await screen.pressByTestIdAsync('connect-sheet:saved-team:select');
+        await screen.pressByTestIdAsync('connect-sheet:saved-team:select.trigger');
         await act(async () => { reportPopoverContentLayout(screen.tree, { width: 400, height: 140 }); });
         await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:option:team_fixture')).not.toBeNull());
         await screen.pressByTestIdAsync('connect-sheet:saved-team:option:team_fixture');
@@ -1471,16 +1472,21 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
             expect(screen.getTextContent()).not.toContain('Fixture team');
         } else {
             await vi.waitFor(() => expect(writes, screen.getTextContent()).toBe(1), { timeout: 10_000 });
-            expect(screen.findHostByTestId('connect-sheet:saved-team:select')!.props.accessibilityState).toMatchObject({ busy: true });
-            expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Original Team');
+            expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+            expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityLabel).toContain('Original Team');
             release();
             if (outcome === 'conflict') {
                 await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:failure-details-toggle'), screen.getTextContent()).not.toBeNull());
                 await screen.pressByTestIdAsync('connect-sheet:saved-team:failure-details-toggle');
                 expect(screen.getTextContent()).toContain('connected_account_configuration_changed');
-                expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Original Team');
+                expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityLabel).toContain('Original Team');
+                const readsBeforeRefresh = configurationReads;
+                await screen.pressByTestIdAsync('connect-sheet:saved-team:refresh');
+                await vi.waitFor(() => expect(configurationReads).toBeGreaterThan(readsBeforeRefresh));
+                await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:failure')).toBeNull());
+                expect(writes).toBe(1);
             } else {
-                await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Fixture team'));
+                await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityLabel).toContain('Fixture team'));
                 expect(screen.findHostByTestId('connect-sheet:saved-team:failure'), screen.getTextContent()).toBeNull();
             }
         }

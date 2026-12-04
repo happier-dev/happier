@@ -19,6 +19,8 @@ import { Typography } from '@/constants/Typography';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 /**
  * An inline field action's square (reveal, clear, choose another): a quiet icon button at the field's end, inside the
@@ -48,6 +50,8 @@ export type FieldTextInputProps = Readonly<{
     multiline?: boolean;
     /** A document field can replace its draft with the contents of a dropped text file on web. */
     acceptTextFileDrop?: boolean;
+    /** A secret document is accepted once, then shown only as safe metadata and a fixed mask. */
+    secretDocument?: Readonly<{ label: string; detail?: string }>;
     /** A multiline field's minimum height, in lines (default 3): a JSON document needs more room than a note. */
     minLines?: number;
     /** A multiline field grows with its text so the whole value stays visible (a decision, a title); `document` always does. */
@@ -104,7 +108,15 @@ export type FieldTextInputProps = Readonly<{
 export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeof TextInput>, FieldTextInputProps>(
     function FieldTextInput(props, ref) {
         const host = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
-        const [dropFailed, setDropFailed] = React.useState(false);
+        const [dropFailure, setDropFailure] = React.useState<'file_read_failed' | null>(null);
+        const [droppedDocument, setDroppedDocument] = React.useState<Readonly<{ value: string; name: string }> | null>(null);
+        const filledSecretDocument = Boolean(props.secretDocument && props.value);
+        const multiline = props.multiline && !filledSecretDocument;
+        const handleChangeText = React.useCallback((value: string) => {
+            setDropFailure(null);
+            setDroppedDocument(null);
+            props.onChangeText(value);
+        }, [props.onChangeText]);
         const attach = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
             host.current = node;
             if (typeof ref === 'function') ref(node);
@@ -122,9 +134,13 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 if (props.editable === false) return;
                 const file = extractWebAttachmentFilesFromDataTransfer(event.dataTransfer)[0];
                 if (!file) return;
-                void file.text().then(text => {
-                    if (current) { setDropFailed(false); props.onChangeText(text); }
-                }, () => { if (current) setDropFailed(true); });
+                void Promise.resolve().then(() => file.text()).then(text => {
+                    if (current) {
+                        setDropFailure(null);
+                        setDroppedDocument({ value: text, name: file.name });
+                        props.onChangeText(text);
+                    }
+                }, () => { if (current) setDropFailure('file_read_failed'); });
             };
             input.addEventListener('dragover', drag);
             input.addEventListener('drop', drop);
@@ -133,20 +149,33 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 input.removeEventListener('dragover', drag);
                 input.removeEventListener('drop', drop);
             };
-        }, [props.acceptTextFileDrop, props.editable, props.onChangeText]);
+        }, [props.acceptTextFileDrop, props.editable, props.onChangeText, multiline]);
         const { theme } = useUnistyles();
         const styles = stylesheet;
         const surfaceState = resolveThemeSurfaceState('input', { disabled: props.editable === false });
         const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
         const textSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'input', part: 'text', state: surfaceState } : undefined);
-        const error = props.error || (dropFailed ? t('common.error') : null);
+        const error = dropFailure === 'file_read_failed' ? t('files.fileReadFailed') : props.error || null;
         const invalid = Boolean(error) || props.invalid === true;
-        const emptyDrop = props.acceptTextFileDrop && !props.value;
+        const emptyDrop = Platform.OS === 'web' && props.acceptTextFileDrop && !props.value;
+        const displayedValue = filledSecretDocument ? [
+            droppedDocument?.value === props.value && droppedDocument.name ? droppedDocument.name : props.secretDocument!.label,
+            props.secretDocument!.detail,
+        ].filter(Boolean).join(' · ') : props.secretDocument ? '' : props.value;
+        const replaceDocument = () => { handleChangeText(''); };
+        // The textarea host is recreated when the summary is cleared; focus its new host after commit.
+        const focusReplacement = React.useRef(false);
+        React.useLayoutEffect(() => {
+            if (focusReplacement.current && !filledSecretDocument) {
+                focusReplacement.current = false;
+                host.current?.focus();
+            }
+        }, [filledSecretDocument]);
         const presentation = props.presentation ?? 'field';
         // A surface that sets its controls at one height of its own (a signed-out step) draws this box at that height.
         const scopeHeightPx = useHappierFieldBoxScopeHeight();
         const inputMetrics = resolveHappierFieldTextInputMetrics({
-            multiline: props.multiline,
+            multiline,
             minLines: props.minLines,
             presentation,
             ...(scopeHeightPx === null ? {} : { heightPx: scopeHeightPx }),
@@ -154,7 +183,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
         const hitArea = useHappierHitArea({ restingStyle: () => inputMetrics });
         const colors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
         // A document grows with its text instead of scrolling inside a fixed box.
-        const grows = (presentation === 'document' || props.growWithText === true) && props.multiline === true;
+        const grows = (presentation === 'document' || props.growWithText === true) && multiline === true;
         // The web reports the taller of the text and the box, so a height is only true under the minimum it was measured
         // with. When the minimum changes (Describe's tall field settles to a note) it is dropped and measured again: the
         // handler's new identity makes the input re-measure itself once the box has its new size.
@@ -169,11 +198,20 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             <HappierFieldTextBox
                 themeSurface={{ surface: 'input', part: 'root', state: surfaceState }}
                 presentation={presentation}
-                multiline={props.multiline}
+                multiline={multiline}
                 acceptsDrop={emptyDrop}
                 colors={colors}
                 leading={props.leading}
-                trailing={props.trailing}
+                trailing={filledSecretDocument ? <View style={styles.documentActions}>
+                    <Text testID={props.testID ? `${props.testID}.mask` : undefined} variant="body" numberOfLines={1}
+                        style={{ flexShrink: 0, color: colors.valueColor }}>· ••••</Text>
+                    <TextLinkButton testID={props.testID ? `${props.testID}.replace` : undefined}
+                        label={t('secrets.actions.replace')} size="meta" disabled={props.editable === false}
+                        onPress={() => { focusReplacement.current = true; replaceDocument(); }} />
+                    <IconButton testID={props.testID ? `${props.testID}.clear` : undefined} iconName="x" variant="plain"
+                        size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('common.remove')}
+                        disabled={props.editable === false} onPress={replaceDocument} />
+                </View> : props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
                 style={props.style as HappierFieldTextBoxProps['style']}
                 error={error ? (
@@ -191,8 +229,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     {...{ dataSet: themeSurfaceDataSet('input', 'text', surfaceState) }}
                     ref={attach}
                     testID={props.testID}
-                    value={props.value}
-                    onChangeText={props.onChangeText}
+                    value={displayedValue}
+                    onChangeText={handleChangeText}
                     placeholder={emptyDrop ? undefined : props.placeholder}
                     placeholderTextColor={theme.colors.input.placeholder}
                     accessibilityLabel={props.accessibilityLabel}
@@ -204,7 +242,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     autoCorrect={false}
                     autoFocus={props.autoFocus}
                     selectTextOnFocus={props.selectTextOnFocus}
-                    secureTextEntry={props.secureTextEntry}
+                    secureTextEntry={props.secretDocument ? false : props.secureTextEntry}
                     contextMenuHidden={props.contextMenuHidden}
                     keyboardType={props.keyboardType}
                     inputMode={props.inputMode}
@@ -217,9 +255,9 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     maxLength={props.maxLength}
                     // A multiline field keeps the platform default: Return inserts a newline and
                     // keeps focus. Only a single-line field leaves on Return unless it submits.
-                    blurOnSubmit={props.multiline ? undefined : !props.onSubmitEditing}
-                    multiline={props.multiline}
-                    editable={props.editable}
+                    blurOnSubmit={multiline ? undefined : !props.onSubmitEditing}
+                    multiline={multiline}
+                    editable={filledSecretDocument ? false : props.editable}
                     {...(Platform.OS === 'web' ? {} : { hitSlop: hitArea.hitSlop, onLayout: hitArea.onLayout })}
                     {...(grows ? { onContentSizeChange: handleContentSizeChange, scrollEnabled: false } : {})}
                     style={[
@@ -229,9 +267,9 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         // The mono face is for what is typed (a path, a command); an empty field's placeholder is
                         // prose ("Whole repository") on an ordinary configuration field, unless it is the value
                         // the empty field stands for.
-                        props.monospace && (props.value || props.placeholderIsValue) ? styles.inputMono : null,
+                        props.monospace && !props.secretDocument && (props.value || props.placeholderIsValue) ? styles.inputMono : null,
                         // A one-line field too narrow for its placeholder ends it with an ellipsis, never a clipped word.
-                        Platform.OS === 'web' && !props.multiline ? WEB_ONE_LINE_OVERFLOW : null,
+                        Platform.OS === 'web' && !multiline ? WEB_ONE_LINE_OVERFLOW : null,
                         grows && contentHeight !== null ? { height: Math.max(contentHeight, 0) } : null,
                         props.textAlign ? { textAlign: props.textAlign, fontVariant: ['tabular-nums'] } : null,
                         // A right-aligned value keeps a word space before its trailing unit.
@@ -253,6 +291,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
 const stylesheet = StyleSheet.create((theme) => ({
+    documentActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     dropPlaceholder: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4 },
     input: {
         ...Typography.default(),

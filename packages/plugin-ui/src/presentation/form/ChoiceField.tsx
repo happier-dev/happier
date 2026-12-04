@@ -10,6 +10,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierFocusable } from '../portableTypes.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { HappierSpinner, iconMatchedSpinnerSize } from '../feedback/Spinner.js';
 import { settleHappierRaisedEdge } from '../layout/raisedEdge.js';
 import { HappierScrollArea } from '../layout/Layout.js';
 import { HappierSurface } from '../layout/Surface.js';
@@ -69,6 +70,8 @@ export function HappierChoiceField<Value = string>(
     minimumSelections?: number;
     required?: boolean;
     disabled?: boolean;
+    /** A pending choice keeps its reading, shows progress instead of the caret, and cannot be changed. */
+    busy?: boolean;
     /** The reading while nothing is chosen ("All agents"); the shared "Choose…" when absent. */
     placeholder?: string;
     /**
@@ -123,7 +126,8 @@ export function HappierChoiceField<Value = string>(
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
   // The value takes the host's regular face, as a text field's value does (the box sets its size).
   const valueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
-  const plan = planHappierSelectOptions(props);
+  const disabled = props.disabled === true || props.busy === true;
+  const plan = planHappierSelectOptions({ ...props, disabled });
   const chosen = plan.options.filter((entry) => entry.selected);
   // One choice is named; several are counted, so the trigger stays one line.
   // The host's own reading names a value the choices cannot (a period; a picker's value) and keeps a
@@ -155,7 +159,6 @@ export function HappierChoiceField<Value = string>(
       placeholderColor: palette.placeholder,
     },
   });
-  const disabled = props.disabled === true;
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const anchorRef = useRef<View | null>(null);
@@ -272,6 +275,7 @@ export function HappierChoiceField<Value = string>(
         accessibilityLabel={`${props.label}: ${props.accessibilityReading ?? summary ?? placeholder}${props.fact ? ` · ${props.fact.text}` : ''}`}
         controlRef={props.controlRef}
         disabled={disabled}
+        busy={props.busy}
         expanded={props.onOpen === undefined ? open : undefined}
         onPress={() => {
           if (props.onOpen) props.onOpen();
@@ -279,7 +283,7 @@ export function HappierChoiceField<Value = string>(
         }}
         // A field box that cannot open yet (its choices are loading or failed) reads as unavailable, not as a
         // field that ignores the press.
-        style={{ alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE, opacity: disabled ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }}
+        style={{ alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE, opacity: disabled && !props.busy ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }}
       >
         {(state) => (
           <HappierFieldBoxTrigger
@@ -304,10 +308,14 @@ export function HappierChoiceField<Value = string>(
                     {...(props.testID === undefined ? {} : { testID: `${props.testID}.fact` })}
                   />
                 ) : null}
-                <HappierFieldBoxChevron
+                {props.busy ? <HappierSpinner
+                  size={iconMatchedSpinnerSize(theme.typography.label.fontSize)}
+                  color={theme.colors.secondaryText}
+                  testID={props.testID === undefined ? undefined : `${props.testID}.spinner`}
+                /> : <HappierFieldBoxChevron
                   open={open}
                   color={theme.colors.secondaryText}
-                />
+                />}
               </>
             }
           >

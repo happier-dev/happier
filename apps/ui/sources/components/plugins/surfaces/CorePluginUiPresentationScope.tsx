@@ -14,6 +14,8 @@ import { renderCoreDestinationRow } from '@/components/appShell/workspace/usePlu
 /** Core uses the same public presenters and real platform bindings as an installed plugin, without plugin state. */
 export function CorePluginUiPresentationScope(props: Readonly<{
   renderPageScroller?: (children: React.ReactNode) => React.ReactNode;
+  /** Core modal chrome fills a missing host without replacing a mounted plugin's presentation. */
+  inherit?: boolean;
   children: React.ReactNode;
 }>) {
   const { theme } = useUnistyles();
@@ -35,7 +37,7 @@ export function CorePluginUiPresentationScope(props: Readonly<{
     }),
     ...(renderPageScroller === undefined ? {} : { renderPageScroller }),
   }) as unknown as PluginUiPresentationHost, [mediaStage, palette, renderPageScroller, surface.direction]);
-  return <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost}>
+  return <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost} inherit={props.inherit}>
     {props.children}
   </PluginUiHostPresentationScope>;
 }

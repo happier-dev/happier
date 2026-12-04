@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Animated, Platform, ScrollView, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Dimensions, Platform, ScrollView, StyleSheet as NativeStyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { shadowLevelStyle } from '@/shadowElevation';
@@ -22,7 +22,9 @@ import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentatio
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { resolveOverlayMotionPreset, useOverlayMotionAnimation } from '@/components/ui/overlays/motion/overlayMotion';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 
 /** A flow sheet's one gutter: a phone bottom sheet's 20 (the question head's words stand on it too), else 24. */
 function resolveFlowSheetGutterPx(theme: Readonly<{ space: Readonly<{ s24: number }> }>, bottomSheet: boolean): number {
@@ -258,6 +260,22 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // On the web a press or key anywhere in the card is heard in the capture phase, before a control moves the flow on.
     // react-native-web drops capture-phase pointer props, so the frame listens on its own element.
     const frameRef = React.useRef<unknown>(null);
+    const contentReady = props.contentReady !== false;
+    const heldContent = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (!contentReady) heldContent.current = true;
+    }, [contentReady]);
+    const revealPreset = React.useMemo(() => resolveOverlayMotionPreset({
+        kind: 'modal', direction: sheet ? 'bottom' : 'center',
+        travelPx: sheet ? Dimensions.get('window').height : undefined,
+    }), [sheet]);
+    // The shell enters while initial reads settle. Once held content is ready, the mounted card gets
+    // that same entrance; ordinary cards keep their shell's motion as their only entrance.
+    const revealMotion = useOverlayMotionAnimation({
+        visible: contentReady, disabled: !heldContent.current || !contentReady,
+        preset: revealPreset, elementRef: frameRef, material: true,
+    });
+    const revealStyle = heldContent.current ? NativeStyleSheet.flatten(revealMotion.style) : undefined;
     React.useLayoutEffect(() => {
         const element = frameRef.current;
         if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && element instanceof HTMLElement) {
@@ -339,6 +357,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     );
 
     return (
+        <CorePluginUiPresentationScope inherit>
         <Animated.View
             ref={frameRef as React.Ref<View>}
             testID={props.testID}
@@ -352,7 +371,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             {...(dismiss || bounded ? { onLayout: onFrameLayout } : {})}
             {...(bounded && Platform.OS !== 'web' ? { onTouchStart: keepActedHeight } : {})}
             style={[
-                dismiss ? { transform: [{ translateY: drag.offset }] } : null,
+                revealStyle,
+                dismiss ? { transform: [
+                    ...(Array.isArray(revealStyle?.transform) ? revealStyle.transform : []),
+                    { translateY: drag.offset },
+                ] } : null,
                 // Native Animated flattens this array; one registered frame keeps its complete Unistyles link.
                 framed ? (fullscreen ? styles.fullscreenFrame : styles.shadowFrame(sheet)) : null,
                 sheet
@@ -463,6 +486,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             </GlassSurface>
             </GlassLivePictureBackdropContext.Provider>
         </Animated.View>
+        </CorePluginUiPresentationScope>
     );
 }
 
