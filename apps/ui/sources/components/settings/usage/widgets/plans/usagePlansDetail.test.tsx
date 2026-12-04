@@ -2056,9 +2056,16 @@ it('uses the no-upcoming-resets line when the last reading has no reset and its 
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetsNoneConnected'));
 });
 
-it('says "nothing connected" once across the four Plans widgets', async () => {
+it('shows one connect scene across Plans for an online Machine and an Account with no connected services', async () => {
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota: { status: 'available', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
+  const { projectUsageQuotaAccountSources } = await import('@happier-dev/protocol/usage/resolveUsagePageAggregation');
+  const nowMs = Date.now();
+  const scope = storage.getState().profileScope!;
+  const machine = createMachineFixture({ id: 'desk', activeAt: nowMs });
+  storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+  recordMachineRequestSucceeded({ ...scope, machineId: machine.id });
+  const quota = projectUsageQuotaAccountSources(mountedProfile.connectedAccountsV4, () => undefined).unavailable;
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs, quota }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false,
     refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('../UsageCapacityWidget');

@@ -313,8 +313,8 @@ export function projectUsagePlans(
   }));
   const readAccounts = accounts.filter(account => account.observedAtMs !== null);
   const unreadAccounts = accounts.filter(account => account.observedAtMs === null);
-  const noPlansConnected = accounts.length === 0 && quota?.length === 0
-    && sourceStates?.some(state => state.source === 'quota' && state.status === 'available') === true;
+  const noPlansConnected = accounts.length === 0 && sourceStates?.some(state => state.source === 'quota'
+    && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
 }
