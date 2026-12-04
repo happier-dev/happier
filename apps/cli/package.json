@@ -227,6 +227,9 @@
     "@happier-dev/plugins-scm-gitlab",
     "@happier-dev/plugins-scm-sapling",
     "@happier-dev/plugins-sentry",
+    "@happier-dev/plugins-seo",
+    "@happier-dev/plugins-seo-dataforseo",
+    "@happier-dev/plugins-social",
     "@happier-dev/plugins-telemetry",
     "@happier-dev/plugins-triage",
     "@happier-dev/plugins-vercel-ai-gateway",
@@ -475,7 +478,10 @@
     "@happier-dev/plugins-machine-ssh": "0.0.0",
     "@happier-dev/plugins-bot-templates": "0.0.0",
     "@happier-dev/plugins-design": "0.0.0",
-    "@happier-dev/plugins-document-previews": "0.0.0"
+    "@happier-dev/plugins-document-previews": "0.0.0",
+    "@happier-dev/plugins-seo": "0.0.0",
+    "@happier-dev/plugins-seo-dataforseo": "0.0.0",
+    "@happier-dev/plugins-social": "0.0.0"
   },
   "devDependencies": {
     "@huggingface/transformers": "^3.8.1",

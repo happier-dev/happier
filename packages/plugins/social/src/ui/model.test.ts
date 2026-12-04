@@ -77,6 +77,23 @@ describe('the Social queue', () => {
       { group: 'needsYou', attention: { kind: 'notConfirmed', code: 'publish_in_progress' } },
     ]);
   });
+
+  it('removes a reconciled verified_unsent failure from Queue while preserving any published prefix', () => {
+    const account = ACCOUNTS[0]!;
+    const settledFailure = {
+      ...SCHEDULED[0]!, id: 'reconciled-failed', accountId: account.id, occurrence: undefined, automationEnabled: false,
+      outcome: { status: 'failed', code: 'verified_unsent' },
+    } as const;
+    const settledPartial = {
+      ...PARTIAL, id: 'reconciled-partial', accountId: account.id, occurrence: undefined, automationEnabled: false,
+      outcome: { status: 'partial', posts: [{ id: 'a', url: 'https://x.com/fathomdev/status/101' }], failedIndex: 1, cause: { code: 'verified_unsent' } },
+    } as const;
+    expect(projectSocialQueue({ posts: [settledFailure, settledPartial], accounts: [account], now: NOW, timeZone: ZONE })).toEqual([]);
+    expect(projectSocialPublished({
+      accounts: [account],
+      posts: [{ ...settledPartial, account: { accountId: account.id, service: { localId: account.network } } }],
+    })).toMatchObject([{ id: 'a', url: 'https://x.com/fathomdev/status/101' }]);
+  });
   it('leads with what needs you, then the days posts go out; published and cancelled posts leave it', () => {
     expect(queue.map((post) => [post.id, post.group])).toEqual([
       ['unconfirmed-monorepos', 'needsYou'],

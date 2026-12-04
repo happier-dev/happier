@@ -91,7 +91,7 @@ function OutcomeForm({ post, reconcile }: {
       <Button title={t('plugins.social.recovery.published', 'Mark as published')}
         disabled={busy || posts.some(({ id, url }) => !id.trim() || !/^https:\/\//u.test(url))}
         onPress={() => settle({ status: 'published', posts })} />
-      {attention?.kind === 'notConfirmed' && !attention.reconciledFailure && <Button
+      {attention?.kind === 'notConfirmed' && <Button
         title={t('plugins.social.recovery.failed', 'Mark as failed')} variant="secondary" disabled={busy}
         onPress={() => settle({ status: 'failed' })} />}
     </Row>

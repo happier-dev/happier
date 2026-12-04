@@ -169,15 +169,17 @@ describe('Social native surfaces', () => {
   it('shows an unconfirmed claim without offering a second send', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
+    let outcome: Record<string, unknown> = { status: 'outcome_unknown', code: 'publish_in_progress' };
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         if (typeof action !== 'string' && action.localId === 'scheduled-reconcile') {
           calls.push([action.localId, input]);
-          return { status: 'failed', code: 'verified_unsent' };
+          outcome = { status: 'failed', code: 'verified_unsent' };
+          return outcome;
         }
         return action === 'connectedServices.accounts.list' ? nativeAccounts : {
         items: [{ id: 'claimed', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Claimed release' }],
-          automation: null, outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } }],
+          automation: null, outcome }],
         nextCursor: null,
         };
       },
@@ -191,6 +193,7 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('button', { name: 'Record outcome' }));
     await page.press(await page.getByRole('button', { name: 'Mark as failed' }));
     expect(calls).toEqual([['scheduled-reconcile', { scheduledPostId: 'claimed', account: nativeAccount, resolution: { status: 'failed' } }]]);
+    expect(byTestId('social.post.detail.claimed')).toBeNull();
   });
 
   it('uses the account profile and lets a person load and answer a published comment', async () => {

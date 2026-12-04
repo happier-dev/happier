@@ -120,8 +120,8 @@ export function attentionWords(
     case 'notConfirmed':
       return {
         tone: 'warning',
-        word: attention.reconciledFailure ? t('plugins.social.state.failed.recorded', 'Failed') : t('plugins.social.state.notConfirmed', 'Not confirmed'),
-        reason: attention.reconciledFailure ? t('plugins.social.state.failed.reconciled', 'Marked as failed. Check the original post on the network.') : attention.code ? t(
+        word: t('plugins.social.state.notConfirmed', 'Not confirmed'),
+        reason: attention.code ? t(
           'plugins.social.state.notConfirmed.claim',
           'A send was started. Check the network for this post.',
         ) : t(

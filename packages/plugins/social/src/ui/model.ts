@@ -82,7 +82,7 @@ export type SocialScheduledPostFacts = Readonly<{
 export type SocialPostAttention =
   | Readonly<{ kind: 'missed'; machineName: string }>
   | Readonly<{ kind: 'mediaMissing'; fileName: string; directory: string }>
-  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code; published?: readonly SocialPublishedPostRef[]; reconciledFailure?: boolean }>
+  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code; published?: readonly SocialPublishedPostRef[] }>
   | Readonly<{
       kind: 'partial';
       published: readonly SocialPublishedPostRef[];
@@ -195,15 +195,12 @@ function attentionOf(
   account: SocialAccountFacts,
 ): SocialPostAttention | null {
   const { outcome, occurrence } = post;
-  if (outcome?.status === 'outcome_unknown' ||
-      (outcome?.status === 'failed' && outcome.code === 'verified_unsent') ||
-      (outcome?.status === 'partial' && outcome.cause.code === 'verified_unsent'))
+  if (outcome?.status === 'outcome_unknown')
     return {
       kind: 'notConfirmed',
       profileUrl: ('profileUrl' in outcome && outcome.profileUrl) || account.profileUrl,
       ...('code' in outcome && outcome.code === 'publish_in_progress' ? { code: outcome.code } : {}),
       ...('posts' in outcome && outcome.posts?.length ? { published: outcome.posts } : {}),
-      ...(outcome.status !== 'outcome_unknown' ? { reconciledFailure: true } : {}),
     };
   if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts?.length && outcome.failedIndex !== undefined))
     return {
@@ -272,7 +269,12 @@ export function projectSocialQueue(
   for (const post of input.posts) {
     const account = accounts.get(post.accountId);
     if (account === undefined) continue;
-    if (post.outcome?.status === 'published' || post.outcome?.status === 'cancelled') continue;
+    if (
+      post.outcome?.status === 'published' ||
+      post.outcome?.status === 'cancelled' ||
+      (post.outcome?.status === 'failed' && post.outcome.code === 'verified_unsent') ||
+      (post.outcome?.status === 'partial' && post.outcome.cause.code === 'verified_unsent')
+    ) continue;
     if (post.outcome === null && !post.automationEnabled) continue;
     const attention = attentionOf(post, account);
     queued.push({
