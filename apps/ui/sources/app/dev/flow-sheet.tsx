@@ -220,7 +220,7 @@ function StartBody(
         options={[
           {
             id: 'machine', title: 'A machine you have', tag: 'Last used',
-            description: 'vps-1, vps-ams, build-box · deploys are free', leading: glyph('server'),
+            description: 'vps-1, vps-ams, build-box · deploys are free', leading: glyph('hard-drives'),
             detail: (
               <HappierField label="Machine" theme={pluginTheme}>
                 <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
