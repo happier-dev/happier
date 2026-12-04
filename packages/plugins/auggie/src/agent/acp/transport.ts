@@ -1,4 +1,5 @@
 import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { CHANGE_TITLE_TOOL_NAME_ALIASES } from '@happier-dev/plugin-sdk/sessions';
 
 type AuggieAcpRuntimeDefinition = NonNullable<AgentAcpRuntimeOptions['definition']>;
 
@@ -11,7 +12,7 @@ export const AUGGIE_TOOL_NAME_INFERENCE = Object.freeze({
   patterns: [
     {
       name: 'change_title',
-      patterns: ['change_title', 'change-title', 'update_title', 'update-title', 'set_title', 'set-title'],
+      patterns: [...CHANGE_TITLE_TOOL_NAME_ALIASES, 'update_title', 'update-title', 'set_title', 'set-title'],
       inputFields: ['title'],
     },
     {

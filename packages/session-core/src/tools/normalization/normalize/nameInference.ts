@@ -1,6 +1,6 @@
 import { asRecord, firstNonEmptyString, hasNonEmptyRecord } from "./_shared.js";
 import { canonicalizeGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
-import { isChangeTitleToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
+import { isChangeTitleToolNameAlias, resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 
 function isLegacySlashChangeTitleName(name: string): boolean {
     const normalized = typeof name === 'string' ? name.trim().toLowerCase() : '';
@@ -46,7 +46,6 @@ function canonicalizeToolNameNonV2(toolName: string, input: unknown, description
     if (toolName === 'CodexReasoning' || toolName === 'GeminiReasoning' || toolName === 'think') return 'Reasoning';
     const genericSubAgentToolName = canonicalizeGenericSubAgentToolName(toolName);
     if (genericSubAgentToolName) return genericSubAgentToolName;
-    if (toolName === 'exit_plan_mode') return 'ExitPlanMode';
 
     if (isUiChangeTitleAlias(toolName)) {
         const contradictoryWrappedToolName = extractContradictoryWrappedToolName({ toolName, input, description });
@@ -55,8 +54,8 @@ function canonicalizeToolNameNonV2(toolName: string, input: unknown, description
     }
 
     const lower = toolName.toLowerCase();
-    if (lower === 'patch') return 'Patch';
-    if (lower === 'diff') return 'Diff';
+    const alias = resolveCanonicalToolNameAliasV2(toolName, inputObj);
+    if (alias) return alias;
     if (
         lower === 'execute' ||
         lower === 'shell' ||
@@ -66,17 +65,13 @@ function canonicalizeToolNameNonV2(toolName: string, input: unknown, description
     ) {
         return 'Bash';
     }
-    if (lower === 'read' || lower === 'read_file' || lower === 'readfile') return 'Read';
+    if (lower === 'read') return 'Read';
     if (lower === 'delete' || lower === 'remove') {
         const changes = asRecord(inputObj?.changes);
         if (changes && Object.keys(changes).length > 0) return 'Patch';
         return 'Delete';
     }
     if (lower === 'edit') {
-        if (hasNonEmptyRecord(inputObj?.changes)) return 'Patch';
-        return 'Edit';
-    }
-    if (lower === 'edit_file' || lower === 'editfile') {
         if (hasNonEmptyRecord(inputObj?.changes)) return 'Patch';
         return 'Edit';
     }
@@ -88,12 +83,6 @@ function canonicalizeToolNameNonV2(toolName: string, input: unknown, description
         const hasTodos = Array.isArray(inputObj?.todos) && inputObj?.todos.length > 0;
         return hasTodos ? 'TodoWrite' : 'Write';
     }
-
-    if (lower === 'glob') return 'Glob';
-    if (lower === 'grep') return 'Grep';
-    if (lower === 'ls') return 'LS';
-    if (lower === 'web_fetch' || lower === 'webfetch') return 'WebFetch';
-    if (lower === 'web_search' || lower === 'websearch') return 'WebSearch';
 
     if (lower === 'search') {
         const hasQuery =

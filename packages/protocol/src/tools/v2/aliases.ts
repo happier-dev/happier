@@ -1,6 +1,43 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+const CANONICAL_TOOL_NAME_ALIASES = new Map([
+  ['read_file', 'Read'],
+  ['readfile', 'Read'],
+  ['view_file', 'Read'],
+  ['write_to_file', 'Write'],
+  ['apply_diff', 'Patch'],
+  ['apply_patch', 'Patch'],
+  ['patch', 'Patch'],
+  ['diff', 'Diff'],
+  ['glob', 'Glob'],
+  ['grep', 'Grep'],
+  ['grep_search', 'Grep'],
+  ['ls', 'LS'],
+  ['ls_files', 'LS'],
+  ['list_files', 'LS'],
+  ['list_dir', 'LS'],
+  ['list_directory', 'LS'],
+  ['search_code', 'CodeSearch'],
+  ['code_search', 'CodeSearch'],
+  ['webfetch', 'WebFetch'],
+  ['web_fetch', 'WebFetch'],
+  ['websearch', 'WebSearch'],
+  ['web_search', 'WebSearch'],
+  ['exit_plan_mode', 'ExitPlanMode'],
+]);
+
+export function resolveCanonicalToolNameAliasV2(name: string, input: unknown): string | null {
+  const lower = name.toLowerCase();
+  if (lower === 'edit_file' || lower === 'editfile') {
+    const changes = input && typeof input === 'object' && 'changes' in input ? input.changes : null;
+    return changes && typeof changes === 'object' && !Array.isArray(changes) && Object.keys(changes).length > 0
+      ? 'Patch'
+      : 'Edit';
+  }
+  return CANONICAL_TOOL_NAME_ALIASES.get(lower) ?? null;
+}
+
 /** The existing native shell family, shared by canonicalization and typed bridge provenance. */
 export function isShellToolNameAlias(name: string): boolean {
   const lower = name.toLowerCase();

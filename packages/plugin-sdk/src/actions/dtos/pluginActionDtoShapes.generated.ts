@@ -6928,6 +6928,51 @@ export type ActionDtoShape_221c9999d9a17248 = [
         exclude: readonly Readonly<ActionDtoShape_453f80457e2b9e28>[];
     }
 ][0];
+export type ActionDtoShape_221e2e94768d7396 = [
+    {
+        anchor: ActionDtoShape_20372eb0207b3e90;
+        snapshot: ActionDtoShape_7e71857eb2c4810e;
+        body: ActionDtoShape_901fa24a18da7c0e;
+        bodyVersion: number;
+        edits: ActionDtoShape_6058e59634a0bd4b[];
+        author: ActionDtoShape_1be70c8feb7101a8;
+        state: 'delegated' | 'dismissed' | 'open' | 'pending_review' | 'proposed' | 'resolved';
+        flags: ActionDtoShape_366161cae4a4efec;
+        dispositions: Record<string, 'blocking' | 'satisfied' | 'working'>;
+        threadId: string;
+        transitions: ActionDtoShape_eac7913d0096e0a3[];
+        createdAt: number;
+        updatedAt: number;
+        serverRevision: number;
+        v: 1;
+        id: string;
+        accountId: string;
+        roundOrdinal?: number | undefined;
+        appearances?: ActionDtoShape_efb4f8f0629587ea;
+        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
+        extensions?: Record<string, JSONType> | undefined;
+        finding?: ActionDtoShape_a9b546c5f19bf164;
+        workspaceId?: string | undefined;
+        sessionId?: string | undefined;
+        runId?: string | undefined;
+        engineId?: string | undefined;
+        findingId?: string | undefined;
+        findingIdentity?: string | undefined;
+        findingSeverity?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
+        reviewedFingerprint?: null | string | undefined;
+        reviewTriageStatus?: 'accept' | 'defer' | 'needs_refinement' | 'reject' | undefined;
+        parentCommentId?: string | undefined;
+        evidence?: ActionDtoShape_6ba25142cafa1d96;
+        tombstone?: ActionDtoShape_e523eb128c7eaadb;
+        fingerprint?: ActionDtoShape_736860472d471e91;
+        linkedRefs?: ActionDtoShape_82cbfbae38e1a213;
+        suggestedFix?: ActionDtoShape_3b7e745427aece02;
+        metadata?: ActionDtoShape_2176cfaed38b48da;
+        reviewId?: string | undefined;
+        projectId?: string | undefined;
+        workspace?: ActionDtoShape_7539b2446ccfdfd4;
+    }
+][0];
 export type ActionDtoShape_22213d7e1beab006 = [
     undefined | ActionDtoShape_43423d5f0b6778f2
 ][0];
@@ -13714,6 +13759,11 @@ export type ActionDtoShape_458d62161720828c = [
 ][0];
 export type ActionDtoShape_45922cb943da8234 = [
     undefined | ActionDtoShape_37a9c657ef9bbc80
+][0];
+export type ActionDtoShape_45aeea80cfb0c8ed = [
+    {
+        comment: ActionDtoShape_221e2e94768d7396;
+    }
 ][0];
 export type ActionDtoShape_45aefa6141b6a9ef = [
     undefined | ActionDtoShape_292930ce58461303
@@ -20753,27 +20803,6 @@ export type ActionDtoShape_6b058d6dc8e3bfca = [
 ][0];
 export type ActionDtoShape_6b06c5ec190a9355 = [
     undefined | ActionDtoShape_660a1e4c28084bab
-][0];
-export type ActionDtoShape_6b107db9ad79232d = [
-    {
-        id: string;
-        title: string;
-        summary: string;
-        category: 'correctness' | 'docs' | 'maintainability' | 'performance' | 'security' | 'style' | 'testing';
-        severity: 'blocker' | 'high' | 'low' | 'medium' | 'nit';
-        publicationPlacement?: 'summary' | undefined;
-        evidence?: string | undefined;
-        suggestion?: string | undefined;
-        confidence?: number | undefined;
-        extensions?: Record<string, JSONType> | undefined;
-        filePath?: string | undefined;
-        startLine?: number | undefined;
-        endLine?: number | undefined;
-        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
-        whyItMatters?: string | undefined;
-        patch?: string | undefined;
-        attributionConfidence?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_6b17364acd23667c = [
     undefined | ActionDtoShape_99df551dad1c88fd
@@ -32304,51 +32333,6 @@ export type ActionDtoShape_a8087b95f57a6867 = [
 export type ActionDtoShape_a8140c9a8f04c694 = [
     ActionDtoShape_d827ae3bfbf8d25c | ActionDtoShape_f7c802bc8bcea2f3
 ][0];
-export type ActionDtoShape_a817176f9f05507e = [
-    {
-        anchor: ActionDtoShape_20372eb0207b3e90;
-        snapshot: ActionDtoShape_7e71857eb2c4810e;
-        body: ActionDtoShape_901fa24a18da7c0e;
-        bodyVersion: number;
-        edits: ActionDtoShape_6058e59634a0bd4b[];
-        author: ActionDtoShape_1be70c8feb7101a8;
-        state: 'delegated' | 'dismissed' | 'open' | 'pending_review' | 'proposed' | 'resolved';
-        flags: ActionDtoShape_366161cae4a4efec;
-        dispositions: Record<string, 'blocking' | 'satisfied' | 'working'>;
-        threadId: string;
-        transitions: ActionDtoShape_eac7913d0096e0a3[];
-        createdAt: number;
-        updatedAt: number;
-        serverRevision: number;
-        v: 1;
-        id: string;
-        accountId: string;
-        roundOrdinal?: number | undefined;
-        appearances?: ActionDtoShape_efb4f8f0629587ea;
-        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
-        extensions?: Record<string, JSONType> | undefined;
-        finding?: ActionDtoShape_be0eb0413daee9a3;
-        workspaceId?: string | undefined;
-        sessionId?: string | undefined;
-        runId?: string | undefined;
-        engineId?: string | undefined;
-        findingId?: string | undefined;
-        findingIdentity?: string | undefined;
-        findingSeverity?: 'blocker' | 'high' | 'low' | 'medium' | 'nit' | undefined;
-        reviewedFingerprint?: null | string | undefined;
-        reviewTriageStatus?: 'accept' | 'defer' | 'needs_refinement' | 'reject' | undefined;
-        parentCommentId?: string | undefined;
-        evidence?: ActionDtoShape_6ba25142cafa1d96;
-        tombstone?: ActionDtoShape_e523eb128c7eaadb;
-        fingerprint?: ActionDtoShape_736860472d471e91;
-        linkedRefs?: ActionDtoShape_82cbfbae38e1a213;
-        suggestedFix?: ActionDtoShape_3b7e745427aece02;
-        metadata?: ActionDtoShape_2176cfaed38b48da;
-        reviewId?: string | undefined;
-        projectId?: string | undefined;
-        workspace?: ActionDtoShape_7539b2446ccfdfd4;
-    }
-][0];
 export type ActionDtoShape_a81a8b80aa2a3cb8 = [
     {
         source: string;
@@ -32549,6 +32533,9 @@ export type ActionDtoShape_a99a12b4cc36e29b = [
 ][0];
 export type ActionDtoShape_a9abf07dd8704681 = [
     ActionDtoShape_841cbb3db43576e5 | ActionDtoShape_8b3151fa4fa855e3
+][0];
+export type ActionDtoShape_a9b546c5f19bf164 = [
+    undefined | ActionDtoShape_b183cc5c92dcd570
 ][0];
 export type ActionDtoShape_a9c5aac060e27941 = [
     {
@@ -34069,6 +34056,27 @@ export type ActionDtoShape_b180b89a16d2254f = [
         title: string;
         definition: Readonly<ActionDtoShape_844b2945b1e8ea0d>;
         trigger: ActionDtoShape_daea5d5c0899e3a8;
+    }
+][0];
+export type ActionDtoShape_b183cc5c92dcd570 = [
+    {
+        id: string;
+        title: string;
+        summary: string;
+        category: 'correctness' | 'docs' | 'maintainability' | 'performance' | 'security' | 'style' | 'testing';
+        severity: 'blocker' | 'high' | 'low' | 'medium' | 'nit';
+        publicationPlacement?: 'summary' | undefined;
+        evidence?: string | undefined;
+        suggestion?: string | undefined;
+        confidence?: number | undefined;
+        patch?: string | undefined;
+        extensions?: Record<string, JSONType> | undefined;
+        filePath?: string | undefined;
+        startLine?: number | undefined;
+        endLine?: number | undefined;
+        scopeAttribution?: 'in_selected_changes' | 'pre_existing' | 'unknown' | undefined;
+        whyItMatters?: string | undefined;
+        attributionConfidence?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_b18f9f3aa8f650df = [
@@ -36626,9 +36634,6 @@ export type ActionDtoShape_be0699bcb523364c = [
         resetAtMs: number;
         usedBeforeReset: null | number;
     }
-][0];
-export type ActionDtoShape_be0eb0413daee9a3 = [
-    undefined | ActionDtoShape_6b107db9ad79232d
 ][0];
 export type ActionDtoShape_be1cd9908e054b69 = [
     {
@@ -41759,11 +41764,6 @@ export type ActionDtoShape_d9050d14420d05d7 = [
     {
         key: string;
         selection: ActionDtoShape_23ac5549d840cb02;
-    }
-][0];
-export type ActionDtoShape_d9168055bd788165 = [
-    {
-        comment: ActionDtoShape_a817176f9f05507e;
     }
 ][0];
 export type ActionDtoShape_d91f84b6bfec9dfa = [

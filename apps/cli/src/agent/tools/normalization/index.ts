@@ -1,7 +1,7 @@
 import { withUnrepresentedRaw } from './rawRetention';
 import { projectHappierToolInputForObservation } from '../happierTools/resultObservation';
 import type { ToolHappierMetaV3, ToolNormalizationSourceV3 } from '@happier-dev/protocol';
-import { isChangeTitleToolNameAlias, isShellToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
+import { isChangeTitleToolNameAlias, isShellToolNameAlias, resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 import { normalizeBashInput, normalizeBashResult } from './families/execute';
 import { normalizeReadInput, normalizeReadResult } from './families/read';
 import { normalizeEditInput, normalizeEditResult } from './families/edit';
@@ -138,13 +138,9 @@ export function canonicalizeToolNameV2(opts: {
         if (hasQueryLike) return 'CodeSearch';
     }
 
-    // Common provider variants (underscore-based).
-    // Keep this list provider-agnostic: normalize obvious synonyms to our canonical tool families.
-    if (lower === 'read_file') return 'Read';
-    if (lower === 'write_file' || lower === 'write_to_file') return 'Write';
-    if (lower === 'apply_diff' || lower === 'apply_patch') return 'Patch';
-    if (lower === 'list_files' || lower === 'ls_files') return 'LS';
-    if (lower === 'search_code' || lower === 'code_search') return 'CodeSearch';
+    const alias = resolveCanonicalToolNameAliasV2(name, record);
+    if (alias) return alias;
+    if (lower === 'write_file') return 'Write';
 
     // Shell / terminal.
     if (isShellToolNameAlias(name)) return 'Bash';
@@ -199,7 +195,6 @@ export function canonicalizeToolNameV2(opts: {
     }
 
     // Search / listing.
-    if (lower === 'glob') return 'Glob';
     if (lower === 'find') {
         const record = asRecord(opts.toolInput) ?? {};
 
@@ -229,14 +224,10 @@ export function canonicalizeToolNameV2(opts: {
         }
         return 'Glob';
     }
-    if (lower === 'grep') return 'Grep';
-    if (lower === 'ls') return 'LS';
     if (lower === 'search' && inferredFromTitle === 'WebSearch') return inferredFromTitle;
     if (lower === 'search') return 'CodeSearch';
 
     // Web.
-    if (lower === 'webfetch' || lower === 'web_fetch') return 'WebFetch';
-    if (lower === 'websearch' || lower === 'web_search') return 'WebSearch';
     if (lower === 'fetch') {
         const record = asRecord(opts.toolInput) ?? {};
         const urlCandidate =
@@ -281,7 +272,6 @@ export function canonicalizeToolNameV2(opts: {
     if (lower === 'todowrite') return 'TodoWrite';
     if (lower === 'todoread') return 'TodoRead';
 
-    if (lower === 'exit_plan_mode') return 'ExitPlanMode';
     if (lower === 'askuserquestion' || lower === 'ask_user_question') return 'AskUserQuestion';
     if (isChangeTitleToolNameAlias(lower)) return 'change_title';
     return name;

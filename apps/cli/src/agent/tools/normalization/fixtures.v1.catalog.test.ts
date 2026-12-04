@@ -1,12 +1,54 @@
+import { readFileSync } from 'node:fs';
+import { normalizeToolCallForRendering } from '@happier-dev/session-core';
 import { canonicalizeCodexRolloutToolName } from '../../../../../../packages/plugins/codex/src/agent/rollout/projection/toolInvocation';
 import { buildGeminiAcpToolNameResolver } from '../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
 import { toolNormalizationSource } from './fixtures.v1.testkit';
 import { describe, expect, it } from 'vitest';
 
+import { normalizeAntigravityToolName } from '../../../../../../packages/plugins/antigravity/src/agent/normalize/toolNames';
 import { normalizeToolCallV2, normalizeToolResultV2 } from './index';
 import { asRecord, firstFixtureEvent, loadFixtureV1 } from './fixtures.v1.testkit';
 
 describe('tool normalization fixtures (v1): catalog coverage', () => {
+  it('uses the same tool families when recording and rendering Antigravity transcript calls', () => {
+    const records = readFileSync(new URL(
+      '../../../../../../packages/plugins/antigravity/src/agent/cliPrint/transcript/__fixtures__/transcript_full.semantic.sanitized.jsonl',
+      import.meta.url,
+    ), 'utf8').trim().split('\n').map((line): unknown => JSON.parse(line));
+    const calls = records.flatMap((record) => {
+      const tools = asRecord(record)?.tool_calls;
+      return Array.isArray(tools) ? tools.flatMap((tool) => {
+        const call = asRecord(tool);
+        return typeof call?.name === 'string' ? [{ name: call.name, args: call.args }] : [];
+      }) : [];
+    });
+    const emitted = calls.map(({ name, args }) => ({
+      recorded: normalizeToolCallV2({
+        source: toolNormalizationSource('acp', 'antigravity'), toolName: name, rawInput: args,
+      }).canonicalToolName,
+      rendered: normalizeToolCallForRendering({ name, input: args, state: 'running', createdAt: 0,
+        startedAt: null, completedAt: null, description: null }).name,
+    }));
+    expect(emitted).toEqual([
+      { recorded: 'LS', rendered: 'LS' },
+      { recorded: 'Read', rendered: 'Read' },
+    ]);
+  });
+
+  it('uses the Antigravity edit alias for both individual edits and retained batch changes', () => {
+    const name = normalizeAntigravityToolName({ sourceName: 'file_action', input: { action: 'replace' } });
+    for (const [input, expected] of [
+      [{ path: '/repo/file.ts', action: 'replace' }, 'Edit'],
+      [{ changes: { '/repo/file.ts': { type: 'update', unified_diff: '@@ -1 +1 @@\n-a\n+b' } } }, 'Patch'],
+    ] as const) {
+      expect(normalizeToolCallV2({
+        source: toolNormalizationSource('acp', 'antigravity'), toolName: name, rawInput: input,
+      }).canonicalToolName).toBe(expected);
+      expect(normalizeToolCallForRendering({ name, input, state: 'running', createdAt: 0,
+        startedAt: null, completedAt: null, description: null }).name).toBe(expected);
+    }
+  });
+
   it('includes baseline coverage across protocols/providers', () => {
     const fixtures = loadFixtureV1();
     const keys = Object.keys(fixtures.examples);

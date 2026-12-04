@@ -177,6 +177,22 @@ export function parseHappierToolsRunCommand(command: string): { code: string; ra
   return { code: hereDoc?.[4] ?? inline ?? rawCommand, raw };
 }
 
+export function extractHappierToolsShellBridgeCommand(
+  input: unknown,
+  readCommand: (value: unknown) => string | null,
+): HappierToolsShellBridgeCommand | null {
+  const record = input && typeof input === 'object' && !Array.isArray(input) ? input : null;
+  const embedded: unknown = record && Reflect.get(record, 'happierToolsShellBridge');
+  if (embedded && typeof embedded === 'object' && !Array.isArray(embedded)
+    && 'kind' in embedded && (embedded.kind === 'call' || embedded.kind === 'list')
+    && 'rawCommand' in embedded && typeof embedded.rawCommand === 'string') {
+    // Older recorded bridge details can predate additive metadata.
+    return embedded as HappierToolsShellBridgeCommand;
+  }
+  const command = readCommand(input);
+  return command ? parseHappierToolsShellBridgeCommand(command) : null;
+}
+
 export function parseHappierToolsShellBridgeCommand(command: string): HappierToolsShellBridgeCommand | null {
   const rawCommand = String(command ?? '').trim();
   if (!rawCommand) return null;
