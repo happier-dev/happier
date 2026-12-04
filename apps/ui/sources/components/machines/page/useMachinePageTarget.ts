@@ -18,7 +18,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
-import { useMachineLastSeenOnOpen } from '@/hooks/machine/useMachineLastSeenOnOpen';
+import { useMachineLastSeenSnapshotOnOpen } from '@/hooks/machine/useMachineLastSeenOnOpen';
 
 /** The Home that lists this machine: the focused Home first, else the first Home that has it. */
 export function resolveMachineServerIdFromList(params: Readonly<{
@@ -143,7 +143,9 @@ export function useMachinePageTarget(view: 'facts' | 'full' = 'full'): MachinePa
     const serverId = naming.serverId;
     // The Home that lists the machine owns its row, whether or not that Home is the focused one.
     const machine = useServerScopedMachinePresentation(serverId, machineId, view);
-    const lastSeenOnOpen = useMachineLastSeenOnOpen(machine ? [{ serverId, machineId }] : []);
+    const hasMachine = Boolean(machine);
+    const lastSeenTargets = React.useMemo(() => hasMachine ? [{ serverId, machineId }] : [], [hasMachine, machineId, serverId]);
+    const lastSeenOnOpen = useMachineLastSeenSnapshotOnOpen(lastSeenTargets);
     const lastSeenAtOnOpen = lastSeenOnOpen.get(resolveServerProfileScopeIdForIdentifier(serverId))?.get(machineId) ?? machine?.activeAt ?? null;
     const [isServerSwitching, setIsServerSwitching] = React.useState(false);
     const [isHydratingMachine, setIsHydratingMachine] = React.useState(() => Boolean(machineId) && !machine);

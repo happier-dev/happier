@@ -674,7 +674,7 @@ it('applies F8 preferences, Board positions and a plain Session only in the demo
 it('settles D2 class (ii) secondary reads once with the production readers', async () => {
     const { story, scope } = await bootDemoRuntime(new URL('/?capture', location.origin));
     const { act, renderHook } = await import('@/dev/testkit/hooks/renderHook');
-    const { useMachineLastSeenOnOpen } = await import('@/hooks/machine/useMachineLastSeenOnOpen');
+    const { useMachineLastSeenSnapshotOnOpen } = await import('@/hooks/machine/useMachineLastSeenOnOpen');
     const { useWorkflowSections } = await import('@/components/workflows/library/useWorkflowSections');
     const { useActionOperationTaskQuestion } = await import('@/components/inbox/actionOperations/useActionOperationTaskQuestion');
     const { useScmDiffSummaryBinding } = await import('@/components/sessions/files/comparison/useScmDiffSummaryBinding');
@@ -696,7 +696,7 @@ it('settles D2 class (ii) secondary reads once with the production readers', asy
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
         const hook = await renderHook(() => ({
-            lastSeen: useMachineLastSeenOnOpen([{ serverId: scope.serverId, machineId }]),
+            lastSeen: useMachineLastSeenSnapshotOnOpen([{ serverId: scope.serverId, machineId }]),
             workflowSections: useWorkflowSections(true, lifetime, [story.workflow.id]),
             question: useActionOperationTaskQuestion(operation),
             draft: useScmDiffSummaryBinding({ host: { sessionId: story.featuredSessionId }, serverId: scope.serverId,
