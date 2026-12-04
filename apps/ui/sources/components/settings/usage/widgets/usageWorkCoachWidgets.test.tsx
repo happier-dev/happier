@@ -2461,9 +2461,10 @@ describe('Work and Coach widget bodies', () => {
     expect(outcomes.findByType(OutcomeFunnel).props.steps.find((step: React.ComponentProps<typeof OutcomeFunnel>['steps'][number]) => step.id === 'merged')?.value).toBe(state === 'merged' ? 1 : 0);
     const efficiency = await renderScreen(<UsageEfficiencyWidget {...props} slice={unread} id="usage_efficiency" testID="efficiency" />);
     const perMerge = () => efficiency.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'efficiency.perMergedPr')?.props;
-    expect(perMerge()).toMatchObject({ value: '—', caption: t('usage.board.page.notMeasuredYet') });
+    // Unread merges, or none to divide by, give the ratio no slot (82B B2).
+    expect(perMerge()).toBeUndefined();
     await efficiency.update(<UsageEfficiencyWidget {...props} slice={measured} id="usage_efficiency" testID="efficiency" />);
-    expect(perMerge()?.caption).toBe(t(state === 'merged' ? 'usage.board.page.linkedByEvidence' : 'usage.board.page.noneLinkedByEvidence'));
+    expect(perMerge()?.caption).toBe(state === 'merged' ? t('usage.board.page.linkedByEvidence') : undefined);
     const ledger = await renderScreen(<UsageProjectLedgerWidget {...props} slice={unread} id="usage_project_ledger" testID="ledger" />);
     await ledger.pressByTestIdAsync('ledger.project.p1.toggle');
     expect(ledger.getTextContent()).toContain(witness.pullRequest.title);
@@ -2548,13 +2549,13 @@ describe('Work and Coach widget bodies', () => {
     expect(mergedFunnelStep()?.value).toBe(1);
     await screen.update(renderWork(pending));
     expect(screen.getTextContent()).toContain(witness.pullRequest.title);
-    expect.soft(mergedFigure()).toMatchObject({ value: '—', caption: t('usage.board.page.notMeasuredYet') });
+    expect.soft(mergedFigure()).toBeUndefined();
     expect.soft(mergedFunnelStep()?.value).toBeNull();
     await screen.update(renderWork(failed));
     expect(screen.getTextContent()).toContain(witness.pullRequest.title);
     expect(failed.results[0]?.sources).toContainEqual({ source: 'work', status: 'stale', asOfMs: 900,
       errorCode: 'work_evidence_failed', unreadSessions: { failed: 2 } });
-    expect.soft(mergedFigure()).toMatchObject({ value: '—', caption: t('usage.board.page.notMeasuredYet') });
+    expect.soft(mergedFigure()).toBeUndefined();
     expect.soft(mergedFunnelStep()?.value).toBeNull();
   });
 

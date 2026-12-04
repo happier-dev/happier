@@ -26,7 +26,7 @@ import type {
   UsageWorkMoneyBasis,
 } from './usageWorkPresentation';
 
-export { USAGE_WORK_UNALLOCATED_REASONS, usageWorkAllocationReasonLabel, usageWorkLinksNotice, usageWorkPageReadLabel } from './usageWorkPresentation';
+export { USAGE_WORK_UNALLOCATED_REASONS, usageWorkAllocationReasonLabel, usageWorkLinksNotice, usageWorkPageEmptyLine, usageWorkPageReadLabel } from './usageWorkPresentation';
 
 /** The parts the Work bodies share: identity marks, an in-place disclosure and a Session's rows. */
 

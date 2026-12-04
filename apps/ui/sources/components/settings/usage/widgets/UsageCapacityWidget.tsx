@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -58,6 +58,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatConnectedServiceQuotaAllowance } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 import { resolveBundledAgentIdFromPluginId } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { useUsageAgentColor } from '../usageAccent';
+import { usageChartValuesLabels } from './usageChartHost';
 
 /**
  * Below this width per account the per-account cells cannot hold a figure and a name side by side, so they become
@@ -237,6 +238,8 @@ function runKey(run: Run): string {
 
 export function UsageCapacityWidget(props: UsageBodyProps) {
   const chartTheme = useUsagePluginTheme();
+  const [valuesOpen, setValuesOpen] = React.useState(false);
+  const valuesLabels = usageChartValuesLabels();
   const presentation = useWidgetPresentation();
   const width = presentation?.geometry?.width ?? null;
   // A tile says the order as Now → Next → Then (lab `p2pool` U2); the full body lists it with reasons (U1).
@@ -532,12 +535,15 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           <Text style={[styles.subline, text.detail]}>{unreadNames.join(', ')}</Text>
         </UsagePlanDisclosure>
       ) : null}
+      {/* Exact values open from the card's ⋯ like every chart's (82B #7); off a frame the toggle stays here. */}
       {projection.accounts.some(account => account.windows.length > 0) ? (
-        <UsagePlanDisclosure title={t('usage.board.charts.showValues')}
-          name={`${t('usage.widgets.usage_capacity')}: ${t('usage.board.charts.showValues')}`}
-          testID={`${props.testID}.values`}>
-          <CapacityExactValues accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.values.rows`} />
-        </UsagePlanDisclosure>
+        <HappierDataValuesToggle theme={chartTheme} expanded={valuesOpen} onPress={() => setValuesOpen(open => !open)}
+          label={valuesOpen ? valuesLabels.hide : valuesLabels.show}
+          accessibilityLabel={`${t('usage.widgets.usage_capacity')}: ${valuesOpen ? valuesLabels.hide : valuesLabels.show}`}
+          style={styles.valuesToggle} testID={`${props.testID}.values`} />
+      ) : null}
+      {valuesOpen && projection.accounts.some(account => account.windows.length > 0) ? (
+        <CapacityExactValues accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.values.rows`} />
       ) : null}
       {/* Beside other widgets the meters are said once; the switching order lives with the full view (Plans). */}
       {/* A tile says the order as Now → Next → Then; a full view keeps the order's rows at every width, a phone included,
@@ -830,6 +836,7 @@ function CapacityCell(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  valuesToggle: { alignSelf: 'flex-start' },
   body: { gap: 18 },
   hero: { gap: theme.space.s2 },
   nextMeter: { alignSelf: 'stretch' },

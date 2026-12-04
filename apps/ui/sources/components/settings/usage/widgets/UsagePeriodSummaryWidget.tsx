@@ -12,9 +12,10 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
-  readUsageSourceNeedsNewerServer,
   joinUsageCaption, useUsageCardCaptionFacts,
   useUsageCostBasisChipRepeatsPage,
+  usageKnownStats,
+  type UsageStatCandidate,
 } from './usageBodyKit';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
 import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
@@ -101,15 +102,13 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   ]
     .filter(Boolean)
     .join(' · ');
-  // A figure this Home's server is too old to read will not arrive by waiting: its slot says so in the header's words.
-  const unmeasured = (source: 'how_you_work' | 'work') => readUsageSourceNeedsNewerServer(props.slice, source)
-    ? t('usage.board.page.needsNewerServer') : t('usage.board.page.notMeasuredYet');
-  const stats: UsageSummaryMetric[] = [];
+  // A figure this query did not produce gets no slot (`usageKnownStats`, 82B B2); the page header says what was not read.
+  const stats: UsageStatCandidate<UsageSummaryMetric>[] = [];
   // The column carries the metric the hero does not: in Cost mode the hero already says the cost and why it may be
   // unavailable, so the column shows the tokens and the one cost message is said once (R135 N2).
   if (cost)
     stats.push(
-      { id: 'tokens', label: t('usage.tokens'), value: tokens ?? UNKNOWN_VALUE, valueFormatter: formatTokenCount },
+      { id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount },
     );
   else if (invoice?.amountUsd != null)
     stats.push(
@@ -118,20 +117,15 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     );
   else
     stats.push(
-      { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd ?? UNKNOWN_VALUE,
+      { id: 'cost', label: t('usage.cost'), value: selectedCost.amountUsd,
         valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
         ...(selectedCost.amountUsd !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) },
     );
   if (props.query.includeWorkEvidence)
     stats.push(
-      { id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged ?? UNKNOWN_VALUE,
-        // Every figure, a zero or a dash included, says why it reads as it does in the same caption slot.
-        caption:
-          merged === null
-            ? unmeasured('work')
-            : merged > 0
-              ? t('usage.board.page.linkedByEvidence')
-              : t('usage.board.page.noneLinkedByEvidence'),
+      { id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged,
+        // A measured figure, a zero included, says what counted it.
+        caption: merged !== null && merged > 0 ? t('usage.board.page.linkedByEvidence') : t('usage.board.page.noneLinkedByEvidence'),
       },
     );
   // The query chooses the statistic; asynchronous arrivals only replace its
@@ -140,20 +134,19 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
     const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
     // When the two formatted readings agree, the caption would repeat the headline.
-    const caption = elapsedTime === null ? unmeasured('how_you_work')
-      : elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
+    const caption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
     stats.push(
-      { id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime ?? UNKNOWN_VALUE, caption },
+      { id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption },
     );
   } else
     stats.push(
-      { id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays ?? UNKNOWN_VALUE,
+      { id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
         caption: view.hero.longestStreakDays === null ? undefined : t('usage.board.page.longestStreak', {
           count: view.hero.longestStreakDays,
         }) },
     );
   return (
-    <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID} stats={stats}
+    <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID} stats={usageKnownStats<UsageSummaryMetric>(stats)}
       spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
       subline={subline} sublineStyle={styles.subline} hero={{
           id: 'total',

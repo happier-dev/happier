@@ -81,11 +81,13 @@ async function mount(denied = false, queryResponse?: () => Response | Promise<Re
   return await renderMountedCurrentUiContext(<Body />, { withModalProvider: storySlice !== undefined });
 }
 
-// Owner decision 2026-11-29 (W2): Recap's active days and streak count days with recorded usage, and its caption says so.
-it('names in its caption that its active days are days with recorded usage', async () => {
+// Owner decision 2026-11-29 (W2) counts the Recap's days with recorded usage; 82B Recap #3: the caption says the card is
+// private and the period, never the day basis beside a streak it may withhold.
+it('keeps its caption to the period and privacy, without the day basis', async () => {
   let caption: string | null = null;
   await mount(false, undefined, true, shownQuery, 'available', accounting, undefined, next => { caption = next; });
-  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
+  expect(caption).toContain(t('usage.board.recap.captionPeriod'));
+  expect(caption).not.toContain(t('usage.board.charts.activeBasis_usage'));
 });
 
 // Acceptance 78 N4 (lab urecap-M): the period by Agent is the report's second part, drawn inside it before its highlights.

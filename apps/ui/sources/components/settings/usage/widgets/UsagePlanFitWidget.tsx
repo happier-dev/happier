@@ -16,7 +16,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { UsageBodyInsufficient, UsageBodyReading, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
+import { UsageBodyReading, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
 import { summarizeUsagePlanFit, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
@@ -62,6 +62,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
           replacesContent={props.slice.planInsights?.recordedWeek.status !== 'available'}
           slice={props.slice}
           noPlansConnected={projection.noPlansConnected}
+          promise={t('usage.board.plans.planFitNoneConnected')}
           onRetry={props.model.refresh}
         />
         {props.slice.planInsights?.recordedWeek.status === 'available'
@@ -134,21 +135,22 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   // Plan fit answers "what does each plan cost"; while no plan has a price, a row per plan only repeats that it has
   // none (nine rows on a pooled Account, and again on Costs). The widget says so once and keeps every plan, with its
   // ended windows and its price editor, one press away (acceptance 11-21 #3).
+  // The card is then its one line (82B Costs #1): the line itself opens the plans, their price editors and the pace
+  // target, so nothing else stands at rest under it.
   if (nothingYet || noPriceOnce) {
     return (
       <View style={styles.body} testID={`${props.testID}.planFit`}>
-        <UsageBodyInsufficient testID={`${props.testID}.nothingYet`} replacesContent={false}
+        <UsagePlanDisclosure testID={`${props.testID}.plans`}
           title={nothingYet ? t(sharedFitReason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
             : sharedFitReason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable' : 'usage.board.plans.fitNoneEndedOnce')
-            : t('usage.board.plans.planNoPriceAll')}
-          {...(nothingYet ? { reason: t('usage.board.plans.fitNoneEndedReason') } : {})} />
-        <UsagePlanDisclosure testID={`${props.testID}.plans`} title={t('usage.board.plans.fitPlans', { count: drawn.length })}>
+            : t('usage.board.plans.planNoPriceAll')}>
+          {nothingYet ? <Text style={[styles.note, text.detail]}>{t('usage.board.plans.fitNoneEndedReason')}</Text> : null}
           {planRows}
+          {paceTargetLink}
         </UsagePlanDisclosure>
         {recordedWeek}
         <UsagePlanAccountStates accounts={projection.accounts} nameOf={nameOf} slice={props.slice}
           onRetry={props.model.refresh} testID={`${props.testID}.state`} promise={t('usage.board.plans.planFitNoneConnected')} />
-        {paceTargetLink}
       </View>
     );
   }

@@ -671,15 +671,14 @@ describe('one selected money basis across Usage bodies', () => {
     await screen.update(bodies(changed));
     expect(metrics().map(metric => metric.props.comparison?.value)).toEqual(['▼ 50%', '▼ 50%']);
   });
-  it('keeps unrequested calendar evidence unavailable in the period summary', async () => {
+  it('gives unrequested calendar evidence no slot in the period summary (82B B2)', async () => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, metric: 'tokens', includeSessionEvidence: false, includeWorkEvidence: false });
     const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} query={query}
       id="usage_period_summary" testID="summary" />);
-    const metric = screen.findAllByType(HappierDataMetric)
-      .find(value => value.props.label === t('usage.board.page.activeDays'));
-    expect(metric?.props.value).toBe('—');
-    expect(metric?.props.caption).toBeUndefined();
+    const labels = screen.findAllByType(HappierDataMetric).map(value => value.props.label);
+    expect(labels).not.toContain(t('usage.board.page.activeDays'));
+    expect(screen.findAllByType(HappierDataMetric).every(value => value.props.value !== '—' || value.props.testID === 'summary.hero')).toBe(true);
   });
 
   it('renders unpriced tokens from the canonical cost facts, never as money or a fabricated model estimate', async () => {
@@ -924,8 +923,9 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metrics.find(metric => metric.props.testID === 'whole-summary.hero')?.props.value).toBe(selected ?? '—');
     // Estimated money has 20 witnessed tokens. The aggregate report has no
     // tokens in its cost fact, and the mixed amount has no joint token basis.
+    // A ratio without its basis gets no slot (82B B2).
     expect(metrics.find(metric => metric.props.testID === 'whole-efficiency.perMtok')?.props.value)
-      .toBe(costBasis === 'estimated' ? 300_000 : '—');
+      .toBe(costBasis === 'estimated' ? 300_000 : undefined);
     // Each kind of money is said once in Cost facts: by the lead when it is that money (D2), else by its fact.
     const said = metrics.filter(metric => /^whole-facts\.(total|fact\.)/.test(String(metric.props.testID)))
       .map(metric => metric.props.value);
@@ -1004,7 +1004,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metrics.find(metric => metric.props.testID === 'summary.hero')?.props.label).toBe(t('usage.cost'));
     expect(metrics.find(metric => metric.props.label === t('usage.tokens'))?.props.value).toBe(props.slice.accounting!.totals.tokens.total);
   });
-  it('keeps the Agent time slot stable and publishes only complete interval figures', async () => {
+  it('publishes only complete interval figures, and an unknown Agent time takes no slot (82B B2)', async () => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, includeSessionEvidence: true });
     const accounting = [{ query, status: 'available' as const, value: props.slice.accounting! }];
@@ -1029,18 +1029,15 @@ describe('one selected money basis across Usage bodies', () => {
       slice={cold.results[0]!} id="usage_period_summary" testID="summary" />);
     const statLabels = () => screen.findAllByType(HappierDataMetric)
       .filter(metric => metric.props.size === 'stat').map(metric => metric.props.label);
-    // A Cost-mode hero is the cost, so the first column is the tokens (R135 N2).
-    const expectedLabels = [t('usage.tokens'), t('usage.board.page.mergedPrs'), t('usage.board.page.agentTime')];
-    for (const [batch, expected] of [[cold, '—'], [partial, '—'], [complete, formatUsageDurationCompact(3_600_000)], [completeIntervals, formatUsageDurationCompact(3_600_000)], [measuredZero, formatUsageDurationCompact(0)], [pending, formatUsageDurationCompact(3_600_000)], [partial, '—'], [refused, '—']] as const) {
+    // A Cost-mode hero is the cost, so the first column is the tokens (R135 N2); merged work this fixture never read
+    // and an Agent time without complete intervals take no slot.
+    for (const [batch, expected] of [[cold, null], [partial, null], [complete, formatUsageDurationCompact(3_600_000)], [completeIntervals, formatUsageDurationCompact(3_600_000)], [measuredZero, formatUsageDurationCompact(0)], [pending, formatUsageDurationCompact(3_600_000)], [partial, null], [refused, null]] as const) {
       await screen.update(<UsagePeriodSummaryWidget {...props} query={query}
         slice={batch.results[0]!} id="usage_period_summary" testID="summary" />);
-      expect(statLabels()).toEqual(expectedLabels);
+      expect(statLabels()).toEqual(expected === null ? [t('usage.tokens')] : [t('usage.tokens'), t('usage.board.page.agentTime')]);
       expect(screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === t('usage.board.page.agentTime'))?.props.value)
-        .toBe(expected);
-      // A dash carries its quiet reason in the caption slot, so the three cells stay even.
-      const stat = (label: string) => screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === label)!;
-      expect(stat(t('usage.board.page.agentTime')).props.caption === t('usage.board.page.notMeasuredYet')).toBe(expected === '—');
-      expect(stat(t('usage.board.page.mergedPrs')).props.caption).toEqual(expect.any(String));
+        .toBe(expected ?? undefined);
+      expect(screen.getTextContent()).not.toContain(t('usage.board.page.notMeasuredYet'));
     }
   });
   it('presents Agent time once as a duration without a second raw-seconds detail', async () => {
@@ -1113,11 +1110,11 @@ describe('one selected money basis across Usage bodies', () => {
       </WidgetFrameBodyCaptionContext.Provider>
     </>);
     const reason = t(apiPriced ? 'usage.board.page.costBasisUnavailable' : 'usage.board.page.factUnpriced');
-    for (const testID of ['missing-summary.hero', 'missing-efficiency.perMtok']) {
-      const metric = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === testID);
-      expect.soft(metric?.props.value).toBe('—');
-      expect.soft(metric?.props.caption).toBe(reason);
-    }
+    // The hero says why its figure is missing; the derived ratio has no slot of its own (82B B2).
+    const hero = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'missing-summary.hero');
+    expect.soft(hero?.props.value).toBe('—');
+    expect.soft(hero?.props.caption).toBe(reason);
+    expect(screen.findAllByType(HappierDataMetric).some(metric => metric.props.testID === 'missing-efficiency.perMtok')).toBe(false);
     expect(frame.read()).toContain(reason);
   });
   it('says no API-price value when only a zero-token row carries an API figure (lab fidelity D15)', async () => {
@@ -1214,7 +1211,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(merged()?.props.value).toBe(0);
     expect(merged()?.props.caption).toBe(t('usage.board.page.noneLinkedByEvidence'));
   });
-  it('says Agent time and merged work need a newer server, not "not measured yet", when this Home\'s server is too old to read them', async () => {
+  it('gives Agent time and merged work no slot when this Home\'s server is too old to read them; the page header says why (82B B2)', async () => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, includeSessionEvidence: true, includeWorkEvidence: true });
     const accounting = [{ query, status: 'available' as const, value: props.slice.accounting! }];
@@ -1223,10 +1220,10 @@ describe('one selected money basis across Usage bodies', () => {
     const slice = resolveUsagePageAggregation({ queries: [query], accounting,
       sources: [{ source: 'how_you_work', ...tooOld('session.detail') }, { source: 'work', ...tooOld('work.outcomes') }] }, bundledUsageModelPriceCatalog).results[0]!;
     const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} query={query} slice={slice} id="usage_period_summary" testID="summary" />);
-    const caption = (label: string) => screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === label)?.props.caption;
-    // Waiting cannot fill these in: the slot says why once, in the same words as the page header, and keeps its place.
-    expect(caption(t('usage.board.page.agentTime'))).toBe(t('usage.board.page.needsNewerServer'));
-    expect(caption(t('usage.board.page.mergedPrs'))).toBe(t('usage.board.page.needsNewerServer'));
+    const labels = screen.findAllByType(HappierDataMetric).map(metric => metric.props.label);
+    expect(labels).not.toContain(t('usage.board.page.agentTime'));
+    expect(labels).not.toContain(t('usage.board.page.mergedPrs'));
+    expect(screen.getTextContent()).not.toContain(t('usage.board.page.notMeasuredYet'));
   });
   it('uses reported then priced money per real QA row across Daily, Flow, Breakdowns, Leaders, Efficiency and Work', async () => {
     const query = normalizeUsageQuery({ metric: 'cost', breakdown: ['agent'], timeZoneOffsetMinutes: 120 });
@@ -1276,8 +1273,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(caption.read()).toContain(t('usage.board.page.kindMixed'));
     expect(screen.findByType(RankedRows).props.rows.find((row: { id: string }) => row.id === 'claude').annotation ?? '')
       .not.toContain(t('usage.board.page.kindMixed'));
-    expect(screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'qa-cost-efficiency.perMtok')?.props.value)
-      .toBe('—');
+    expect(screen.findAllByType(HappierDataMetric).some(metric => metric.props.testID === 'qa-cost-efficiency.perMtok')).toBe(false);
   });
   it('groups the real QA Haiku aliases once, conserves their tokens, and keeps Haiku 5.5 distinct', async () => {
     const query = normalizeUsageQuery({ breakdown: ['model'], metric: 'tokens' });
@@ -1360,14 +1356,14 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'efficiency.perMtok')?.props.comparison)
       .toMatchObject({ value: previousTokens === 23 ? '▼ 8%' : '▲ 228×', meaning: previousTokens === 23 ? 'good' : 'bad' });
   });
-  it('keeps its efficiency figures in their slots, an unknown one a quiet dash with its reason, never a bold word', async () => {
+  it('draws only the efficiency figures this read produced: an unknown one takes no slot, never a dash (82B B2)', async () => {
     const props = mountedCosts();
     const screen = await renderScreen(<UsageEfficiencyWidget {...props} id="usage_efficiency" testID="efficiency" />);
     const metrics = screen.findAllByType(HappierDataMetric).filter(metric => String(metric.props.testID).startsWith('efficiency.'));
-    // No figure that can never have a value: "No kept change" has no producer yet (acceptance follow-up #22).
-    expect(metrics.map(metric => metric.props.testID)).toEqual(['efficiency.cacheHit', 'efficiency.perMtok', 'efficiency.perMergedPr']);
-    expect(metrics.slice(2).map(metric => [metric.props.value, metric.props.caption]))
-      .toEqual([['—', t('usage.board.page.notMeasuredYet')]]);
+    // Merged work was not read here, so cost per merged PR has no slot (and no "not measured yet").
+    expect(metrics.map(metric => metric.props.testID)).toEqual(['efficiency.cacheHit', 'efficiency.perMtok']);
+    expect(metrics.some(metric => metric.props.value === '—')).toBe(false);
+    expect(screen.getTextContent()).not.toContain(t('usage.board.page.notMeasuredYet'));
   });
   it('omits the per-merged-PR figure for one Session while keeping its applicable ratios', async () => {
     const props = mountedCosts();

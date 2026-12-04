@@ -41,7 +41,6 @@ import {
   type UsageBodyProps,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
-import { usageActiveDayBasis } from './usageChartHost';
 import { RecapStorySurface } from './recap/RecapStorySurface';
 import { openUsageRecapComposer } from './recap/UsageRecapComposer';
 import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
@@ -231,15 +230,20 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       value: formatUsageDuration(fastest.ms), detail: usageWorkPullRequestTitle(fastest.pullRequest) });
     return rows;
   }, [props.slice, props.query.metric, shownQuery, props.testID]);
-  // One fact row (lab urecap-M): the period's measure first, then the streak, the go-to model and the busiest window. The
+  // One fact row (lab urecap-M): the period's measure first, then the streak, the busiest window and the go-to model. The
   // measure's cell is named by what it counts, since the sentence and the caption already say the period (V12).
   // A lower bound reads as the Period summary sets it: a small "at least" before the figure, so the cell's value is the
   // figure alone and fits its column on a phone (R2, finding 13).
   const usageQualifier = cards.find(card => card.id === 'usage')?.qualifier;
   const facts = React.useMemo((): FactStripFact[] => {
-    const order = ['usage', 'streak', 'model', 'rhythm'];
-    return [...highlights].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
+    // A fact the period did not produce (the card model's "—") gets no cell (82B B2); a model id is a long identifier,
+    // so its cell takes two shares (a phone row) and stays one line at the strip's value size (82B N-E). It goes last,
+    // so the short figures pair up on a phone.
+    const order = ['usage', 'streak', 'rhythm', 'model'];
+    return [...highlights].filter(highlight => highlight.value !== '—')
+      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
       key: highlight.id, testID: highlight.testID, value: highlight.value, detail: highlight.detail,
+      ...(highlight.id === 'model' ? { wide: true } : {}),
       ...(highlight.id === 'usage' && usageQualifier
         ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{usageQualifier}</Text> } : {}),
       label: highlight.id === 'usage' ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : highlight.label,
@@ -247,9 +251,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     }));
   }, [highlights, usageQualifier, appTheme.colors.text.secondary, props.query.metric]);
   const phone = useDeviceType() === 'phone';
-  // Its active days and streak count days with recorded usage (W2).
+  // The caption says the card is private; what a streak counts opens from the streak, not a caption beside it (82B Recap #3).
   const { period: cardPeriod } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(cardPeriod, t('usage.board.recap.captionPeriod'), usageActiveDayBasis('usage')));
+  useWidgetFrameBodyCaption(joinUsageCaption(cardPeriod, t('usage.board.recap.captionPeriod')));
 
   const openComposer = React.useCallback((invocation: CurrentUiContextCommandInvocation) => {
     openUsageRecapComposer({ query: shownQuery, serverId: props.serverId,

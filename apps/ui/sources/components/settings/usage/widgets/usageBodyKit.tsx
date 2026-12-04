@@ -834,6 +834,16 @@ export function UsageBodyReadFailed(props: Readonly<{
  * the header's word ("Not read", "Partial"). It replaces the body, so the card fits the line rather than holding its
  * grid room around it.
  */
+/**
+ * A stat this query did not produce gets no slot: never a dash over "not measured yet" (82B B2, the owner's "one quiet
+ * system"). Bodies list each candidate with `value: null` for an unknown and draw only what this keeps; a card left with
+ * nothing collapses to its one dependency line.
+ */
+export type UsageStatCandidate<T extends Readonly<{ value: unknown }>> = Omit<T, 'value'> & Readonly<{ value: T['value'] | null }>;
+export function usageKnownStats<T extends Readonly<{ value: unknown }>>(stats: readonly UsageStatCandidate<T>[]): T[] {
+  return stats.filter(stat => stat.value !== null) as T[];
+}
+
 export function UsageBodyPageLine(props: Readonly<{ testID: string; title: string }>) {
   return <SurfaceStateCard testID={props.testID} kind="empty" layout="inline" size="line" replacesContent title={props.title} />;
 }

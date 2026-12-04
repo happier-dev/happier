@@ -408,8 +408,16 @@ const MachineSources = React.memo(function MachineSources(
   const tracked = rows.filter(row => row.status.kind !== 'found' && row.status.kind !== 'missing');
   const found = rows.filter(row => row.status.kind === 'found');
   // One Agent's folders sit together (what is counted first), so a name never repeats across separate status groups.
-  const listed = [...tracked, ...found].map(row => ({ ...row, agent: usageAgentTitle(usageSourceAgentKey(row.source)) }))
+  const allListed = [...tracked, ...found].map(row => ({ ...row, agent: usageAgentTitle(usageSourceAgentKey(row.source)) }))
     .sort((a, b) => a.agent.localeCompare(b.agent));
+  // An Agent with nothing readable here yet has nothing to act on: such Agents fold into one line, as missing ones do
+  // (82B Sources #1), and each opens with its folder on demand.
+  const unreadableAgents = new Set(groupUsageSourceRows(allListed)
+    .filter(group => group.rows.every(row => row.status.kind === 'unsupported' && row.source.consent !== 'enabled'
+      && !row.source.externalSessionSource))
+    .map(group => group.agentId));
+  const listed = allListed.filter(row => !unreadableAgents.has(usageSourceAgentKey(row.source)));
+  const unreadable = allListed.filter(row => unreadableAgents.has(usageSourceAgentKey(row.source)));
   const missing = rows.filter(row => row.status.kind === 'missing').map(row => row.source);
   const counted = scoped.filter(source => source.consent === 'enabled').length;
   const discovering = snapshot.pending.some(operation => operation.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID);
@@ -476,7 +484,7 @@ const MachineSources = React.memo(function MachineSources(
         <SurfaceFreshnessLine testID={`${props.testID}.dismissalReadWarning`} tone="warning"
           reason={t('usage.board.sources.dismissalsUnreadable')} />
       ) : null}
-      {snapshot.approval || (controller && listed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
+      {snapshot.approval || (controller && allListed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
       {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
@@ -500,6 +508,14 @@ const MachineSources = React.memo(function MachineSources(
           : <UsageSourceAgentGroup key={group.agentId} agentId={group.agentId} agent={group.agent} rows={group.rows}
             serverId={props.serverId} visible={near} renderRow={renderListed} testID={groupTestID} importLine={renderImport(groupTestID)} />;
       }) : null}
+      {controller && unreadable.length > 0 ? (
+        <NotReadableSources agents={[...new Set(unreadable.map(row => row.agent))]} testID={`${props.testID}.notReadable`} visible={near}>
+          {unreadable.map(row => (
+            <TrackedSourceRow key={row.source.sourceId} {...rowProps(row.source)} controller={controller} importLine={null}
+              status={row.status} wide={props.wide} visible={near} outside={null} grouped={{ statusSaid: true }} />
+          ))}
+        </NotReadableSources>
+      ) : null}
       {controller && missing.length > 0 ? (
         <MissingSources sources={missing} controller={controller} machineName={props.machineName} serverId={props.serverId}
           busy={snapshot.pending} testID={`${props.testID}.missing`} visible={near} />
@@ -799,6 +815,31 @@ function SourceOptions(props: Readonly<{ testID: string; agent: string; accessib
 
 const MISSING_NAMED = 2;
 
+/** One line however many Agents it names: the first two by name, the rest counted (82 #14). */
+function nameUsageSourceAgents(agents: readonly string[]): string {
+  return agents.length > MISSING_NAMED + 1 ? `${agents.slice(0, MISSING_NAMED).join(', ')} +${agents.length - MISSING_NAMED}`
+    : agents.join(', ');
+}
+
+/** Agents with nothing readable on this machine yet: one quiet line, their folders behind Show all. */
+function NotReadableSources(props: Readonly<{ agents: readonly string[]; testID: string; visible: boolean; children: React.ReactNode }>) {
+  const text = usePlanText();
+  const [open, setOpen] = React.useState(false);
+  const line = t('usage.board.sources.notReadableAgents', { agents: nameUsageSourceAgents(props.agents) });
+  const toggle = useUsageDisclosureCommand(line, open, () => setOpen(value => !value), props.visible);
+  if (!props.visible) return null;
+  return (
+    <View testID={props.testID} style={styles.missing}>
+      <View style={styles.missingLine}>
+        <Text style={[styles.note, text.detail, styles.missingText]} accessibilityLabel={line}>{line}</Text>
+        <RoundButton size="small" display="inverted" title={t(open ? 'common.done' : 'usage.showAll')}
+          onPress={toggle} testID={`${props.testID}.toggle`} />
+      </View>
+      {open ? props.children : null}
+    </View>
+  );
+}
+
 /** Agents whose folder was not found on this machine: one quiet line, with a folder choice per Agent on demand. */
 function MissingSources(props: Readonly<{
   sources: readonly UsageSourceV1[];
@@ -814,10 +855,8 @@ function MissingSources(props: Readonly<{
   const toggle = useUsageDisclosureCommand(t('usage.board.sources.chooseFolders'), open, () => setOpen(value => !value), props.visible);
   if (!props.visible) return null;
   const agents = [...new Set(props.sources.map(source => usageAgentTitle(usageSourceAgentKey(source))))];
-  // One line however many are missing: the first two by name, the rest counted; each is named under Choose folders (82 #14).
-  const named = agents.length > MISSING_NAMED + 1 ? `${agents.slice(0, MISSING_NAMED).join(', ')} +${agents.length - MISSING_NAMED}`
-    : agents.join(', ');
-  const line = t('usage.board.sources.notFoundAgents', { agents: named });
+  // Each is named under Choose folders.
+  const line = t('usage.board.sources.notFoundAgents', { agents: nameUsageSourceAgents(agents) });
   return (
     <View testID={props.testID} style={styles.missing}>
       <View style={styles.missingLine}>

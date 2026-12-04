@@ -172,13 +172,10 @@ function memberReason(
   return [
     member.evidence?.decision === 'selected'
       ? t(BASIS_KEYS[trace.selectionBasis])
-      : member.rank === null
-        ? null
-        : t(
-            member.rank === nextRank
-              ? 'usage.board.plans.usedFirstNext'
-              : 'usage.board.plans.queueAfterThat',
-          ),
+      // The row's number already says its place: only the next one is named, never "after that" on each (82B Plans #2).
+      : member.rank !== null && member.rank === nextRank
+        ? t('usage.board.plans.usedFirstNext')
+        : null,
     deadline !== null && deadline > nowMs
       ? t('usage.board.plans.queueDeadline', {
           time: formatMoment(deadline, nowMs),

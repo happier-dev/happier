@@ -514,6 +514,9 @@ export function UsagePlansNothingRead(
   if (outstanding && pageHasDetail) return reading;
   if (outstanding) return <>{reading}{coverage}</>;
   if (props.noPlansConnected) {
+    // Where Limits is not beside it to say the cause, a card keeps its one line rather than standing title-only (82B B2).
+    if (!props.ownsCause && props.replacesContent !== false && props.promise)
+      return <UsagePlanPromiseLine testID={props.testID} promise={props.promise} />;
     if (!props.ownsCause || props.replacesContent === false) return null;
     return (
       <SurfaceStateCard

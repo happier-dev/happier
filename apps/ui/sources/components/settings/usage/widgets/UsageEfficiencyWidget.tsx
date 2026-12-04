@@ -67,10 +67,8 @@ function selectEfficiencyPerMergedPr({ query, slice }: Pick<UsageBodyProps, 'que
  * Ratios need their basis; without one the fact is absent rather than a misleading zero.
  */
 export function UsageEfficiencyWidget(props: UsageBodyProps) {
+  // The legend, table and tooltip keep the word for an unknown cell; an unknown figure gets no slot.
   const unknownValue = t('usage.board.plans.cellUnknown');
-  // A ratio without its basis is a quiet dash in its figure slot; its caption says why (unknowns stay quiet, never a
-  // bold word as the figure). The legend, table and tooltip keep the word, where it reads as a cell, not a figure.
-  const unknownFigure = '—';
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
@@ -125,32 +123,30 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getPreferredLanguage());
   const exactCacheBasis = view.cacheSavings?.cacheSavingsUsd != null
     ? `USD ${formatHappierDataValue(view.cacheSavings.cacheSavingsUsd, getPreferredLanguage())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
+  const figures = [efficiency.cacheHitRatePct, efficiency.costPerMtokUsd, perMergedPr?.costUsd ?? null].filter(value => value !== null).length;
   const cacheFigure = <HappierDataMetric testID={`${props.testID}.cacheHit`} theme={chartTheme} size="stat" showLabel
-    label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? unknownFigure}
+    label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? 0}
     valueFormatter={value => `${Math.round(value)}%`} caption={cacheCaption} />;
   const cacheHidden = exactCacheRate !== null && (`${Math.round(efficiency.cacheHitRatePct!)}%` !== exactCacheRate
     || !cacheDetail.includes(formatHappierDataValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
   return (
     <View style={styles.body} testID={`${props.testID}.efficiency`}>
-      {/* The figures keep their slots: an unknown is a quiet dash with its reason beneath. A figure with no producer
-          (work that kept no change) is not drawn until its fact exists (acceptance follow-up #22). */}
-      <View style={styles.grid}>
-        <View style={cellStyle}>
+      {/* A figure this query did not produce gets no slot (82B B2, as `usageKnownStats` decides for stat lists): the
+          card keeps what it measured, and the page header says what was not read. */}
+      {figures > 0 ? <View style={styles.grid}>
+        {efficiency.cacheHitRatePct !== null ? <View style={cellStyle}>
           {cacheHidden && exactCacheRate ? <ChartDatum testID={`${props.testID}.cacheHit.detail`}
             datum={{ label: t('usage.board.page.cacheHit'), value: exactCacheRate, subtitle: `${exactCacheBasis} · ${cacheCaption}` }}>{cacheFigure}</ChartDatum> : cacheFigure}
-        </View>
-        <View style={cellStyle}>
+        </View> : null}
+        {efficiency.costPerMtokUsd !== null ? <View style={cellStyle}>
           <HappierDataMetric
             testID={`${props.testID}.perMtok`}
             theme={chartTheme}
             size="stat"
             showLabel
             label={t('usage.board.page.perMillionTokens')}
-            value={efficiency.costPerMtokUsd ?? unknownFigure}
-            caption={
-              efficiency.costPerMtokUsd === null && view.pageCost.amountUsd !== null
-                ? t('common.unavailable') : costCaption
-            }
+            value={efficiency.costPerMtokUsd}
+            caption={costCaption}
             valueFormatter={(value) => formatUsageCost(value, efficiency.currency)}
             {...(perMtokComparison !== null
               ? {
@@ -164,26 +160,20 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
                 ? { comparisonRoom: { value: '▼ 100%', label: t('usage.board.page.vsBefore') } }
                 : {})}
           />
-        </View>
-        {perMergedPr && <View style={cellStyle}>
+        </View> : null}
+        {perMergedPr?.costUsd != null ? <View style={cellStyle}>
           <HappierDataMetric
             testID={`${props.testID}.perMergedPr`}
             theme={chartTheme}
             size="stat"
             showLabel
             label={t('usage.board.page.perMergedPr')}
-            value={perMergedPr.costUsd ?? unknownFigure}
+            value={perMergedPr.costUsd}
             valueFormatter={(value) => formatUsageCost(value, efficiency.currency)}
-            caption={
-              perMergedPr.merged === null
-                ? t('usage.board.page.notMeasuredYet')
-                : perMergedPr.merged === 0
-                  ? t('usage.board.page.noneLinkedByEvidence')
-                  : t('usage.board.page.linkedByEvidence')
-            }
+            caption={t('usage.board.page.linkedByEvidence')}
           />
-        </View>}
-      </View>
+        </View> : null}
+      </View> : null}
       {segments.length > 0 ? (
         <View style={styles.mixSlot}>
         <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">

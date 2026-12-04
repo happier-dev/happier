@@ -12,7 +12,7 @@ import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels, usagePlanetLabels,
-  usageRecordsCaption, usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
+  usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
 } from './usageChartLabels';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import {
@@ -33,7 +33,7 @@ import {
 } from './usageChartModels';
 import { readUsageChartSources } from './usageSourceSelection';
 import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
-import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageReadLabel } from './UsageWorkParts';
+import { UsageWorkPendingNotice, UsageWorkReading, usageWorkLinksNotice, usageWorkPageEmptyLine } from './UsageWorkParts';
 
 export type UsageChartStyleBodyProps = UsageBodyProps;
 
@@ -346,7 +346,7 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
     if (evidence === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;
     const { cause } = notice;
     if (evidence === 'unavailable' || evidence === 'partial')
-      return pageHasDetail ? <UsageBodyPageLine testID={`${props.testID}.unavailable`} title={usageWorkPageReadLabel(evidence, readUsagePageWorkOffline([props.slice]))} />
+      return pageHasDetail ? <UsageBodyPageLine testID={`${props.testID}.unavailable`} title={usageWorkPageEmptyLine(readUsagePageWorkOffline([props.slice]))} />
         : <UsageBodyInsufficient testID={`${props.testID}.unavailable`} title={t('usage.board.charts.shippedUnavailableTitle')} reason={cause ?? undefined} />;
     return <UsageBodyInsufficient testID={`${props.testID}.empty`} title={t('usage.board.charts.shippedEmptyTitle')} reason={cause ?? t('usage.board.charts.shippedEmptyReason')} />;
   }
@@ -474,7 +474,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   ].filter((record): record is NonNullable<typeof record> => record !== null);
   if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
-    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} caption={usageRecordsCaption()} testID={`${props.testID}.recordsList`} />
+    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} testID={`${props.testID}.recordsList`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

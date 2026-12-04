@@ -57,6 +57,14 @@ export function usageWorkAllocationReasonLabel(reason: UsageWorkUnallocatedReaso
 }
 
 /** A Work figure that waits only on offline Machines says when it fills, in the header's terms (design clarity 1203 #25). */
+/**
+ * The one line a Work card keeps when the page header already says its read was partial or failed (82B B2): what the
+ * card shows once it can, never the header's state word again ("Partial", "Not read").
+ */
+export function usageWorkPageEmptyLine(machinesOffline: boolean): string {
+  return t(machinesOffline ? 'usage.board.page.workAppearsWhenOnline' : 'usage.board.page.workAppearsWhenRead');
+}
+
 export function usageWorkPageReadLabel(state: 'partial' | 'unavailable', machinesOffline = false): string {
   return t(state === 'partial' ? 'usage.board.charts.coveragePartialShort'
     : machinesOffline ? 'usage.board.page.workAppearsWhenOnline' : 'usage.board.page.notReadTitle');

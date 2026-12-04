@@ -626,7 +626,7 @@ describe('Usage Sources body', () => {
     const boundary = machineBoundary({ ...found, consent: 'disabled', status: 'unsupported' });
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.claude-default';
-    await vi.waitFor(() => expect(screen.findByTestId(card)).toBeTruthy());
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy());
     expect(screen.getTextContent()).not.toContain('usage.board.sources.privacyShort');
     const readable = await mount(machineBoundary().executor);
     await vi.waitFor(() => expect(readable.findByTestId(`${card}.add`)).toBeTruthy());
@@ -760,6 +760,21 @@ describe('Usage Sources body', () => {
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-work.add')).toBeTruthy());
     expect(screen.getTextContent().split('usage.board.sources.privacyShort')).toHaveLength(2);
+  });
+
+  it('folds Agents with nothing readable on the machine into one line, each folder one press away (82B Sources #1)', async () => {
+    const unreadable = (localId: string): UsageSourceV1 => ({ ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
+      consent: 'disabled', status: 'unsupported' });
+    const boundary = machineBoundary(found, [found, unreadable('cursor'), unreadable('devin'), unreadable('gemini'), unreadable('kiro')]);
+    const screen = await mount(boundary.executor);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy());
+    // The readable Agent keeps its row; the four unreadable ones are one line, never four rows of a disabled switch.
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeFalsy();
+    expect(screen.getTextContent().split('usage.board.sources.notReadableAgents').length - 1).toBe(1);
+    await screen.pressByTestIdAsync('sources.machine.mac.notReadable.toggle');
+    expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.kiro-default')).toBeTruthy();
   });
 
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {

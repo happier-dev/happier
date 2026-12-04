@@ -586,10 +586,10 @@ it('exposes all capacity windows through one exact-values disclosure', async () 
   expect(spoken.slice(0, reset + 1).filter(part => part.includes('70%'))).toEqual(['70%']);
   expect(caption).toBe(remaining + 1);
   expect(reset).toBeGreaterThan(caption);
-  expect(screen.findByTestId('cap.values-header')?.props.accessibilityLabel).toContain(t('usage.board.charts.showValues'));
+  expect(screen.findByTestId('cap.values')?.props.accessibilityLabel).toContain(t('usage.board.charts.showValues'));
   expect(screen.findAllByType(ChartDatum).every(node => node.props.datum.keyboard === false)).toBe(true);
   expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'cap.tightest-datum')[0]?.props.focusable).toBe(false);
-  await screen.pressByTestIdAsync('cap.values-header');
+  await screen.pressByTestIdAsync('cap.values');
   expect(screen.getTextContent()).toContain('69.88%');
   expect(screen.getTextContent()).toContain('87.66%');
 });
@@ -657,7 +657,7 @@ it('says once that no plan has anything to compare yet, and keeps every plan one
     resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]));
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const screen = await renderPlanAccessibility(<UsagePlanFitWidget {...bodyProps(reads)} id="usage_plan_fit" testID="fit" />);
-  expect(screen.findByTestId('fit.nothingYet')).toBeTruthy();
+  expect(screen.findByTestId('fit.plans-header')).toBeTruthy();
   expect(screen.findByTestId('fit.plan.first')).toBeFalsy();
   await screen.pressByTestIdAsync('fit.plans-header');
   expect(screen.findByTestId('fit.plan.first')).toBeTruthy();
@@ -740,7 +740,7 @@ it('shows the canonical capacity weather and insufficient model/reset basis insi
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const screen = await renderScreen(wrap(<UsagePlanFitWidget {...bodyProps([read, other])} id="usage_plan_fit" testID="fit" />));
   // No plan has a price, an ended window or known terms yet: that is one line, and the plans wait one press away.
-  expect(screen.findByTestId('fit.nothingYet')).toBeTruthy();
+  expect(screen.findByTestId('fit.plans-header')).toBeTruthy();
   await screen.pressByTestIdAsync('fit.plans-header');
   // A plan is one row; its basis lines open under Details.
   expect(screen.findByTestId('fit.plan.work.weather.weekly')).toBeFalsy();
@@ -1500,8 +1500,11 @@ it('keeps the recorded week and the pace target beside the one "nothing yet" lin
     } }] }, bundledUsageModelPriceCatalog).results[0]!;
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const screen = await renderScreen(wrap(<UsagePlanFitWidget {...base} slice={slice} id="usage_plan_fit" testID="fit" />));
-  expect(screen.findByTestId('fit.nothingYet')).toBeTruthy();
+  expect(screen.findByTestId('fit.plans-header')).toBeTruthy();
   expect(screen.findByTestId('fit.recordedWeek')).toBeTruthy();
+  // The pace target opens with the plans from the one line (82B Costs #1).
+  expect(screen.findByTestId('fit.paceTarget')).toBeFalsy();
+  await screen.pressByTestIdAsync('fit.plans-header');
   expect(screen.findByTestId('fit.paceTarget')).toBeTruthy();
   const { SETTINGS_ROUTES } = await import('@/components/settings/catalog/routes');
   const { router } = await import('expo-router');
@@ -2081,9 +2084,11 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   </>));
   const cause = t('usage.board.plans.capacitySignInTitle');
   expect(screen.getTextContent().split(cause).length - 1).toBe(1);
+  // Plan fit can stand on a view without Limits (Costs), so it keeps its one dependency line rather than a title-only
+  // card (82B B2); Projections and Resets leave the page beside Limits (`omitUsagePlanDependentPlacements`).
   const titles = screen.findAllByType(SurfaceStateCard).map((state) => state.props.title);
-  expect(titles).toEqual([cause]);
-  expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.scene)).toEqual(['connectAccount']);
+  expect(titles).toEqual([cause, t('usage.board.plans.planFitNoneConnected')]);
+  expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.scene ?? null)).toEqual(['connectAccount', null]);
 });
 
 it('asks whose order to show when several Machines are in scope, instead of calling the order unreadable (QA U2)', async () => {

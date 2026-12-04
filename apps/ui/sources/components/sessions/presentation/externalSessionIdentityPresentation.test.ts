@@ -59,6 +59,17 @@ describe('resolveExternalSessionIdentityPresentation', () => {
         }).title).toBe('Untitled session');
     });
 
+    it('names an untitled session by its first day without this year, and with an earlier one (82B #12)', () => {
+        const thisYear = new Date(new Date().getFullYear(), 10, 15, 12).getTime();
+        const earlier = new Date(new Date().getFullYear() - 1, 10, 15, 12).getTime();
+        const title = (firstActivityAtMs: number) => resolveExternalSessionBrowseCandidateIdentityPresentation({
+            remoteSessionId: 'native-session-3', path: '/Users/alice/work/api', homeDir: '/Users/alice', firstActivityAtMs,
+        }).title;
+        expect(title(thisYear)).not.toContain(String(new Date().getFullYear()));
+        expect(title(thisYear)).toContain('api');
+        expect(title(earlier)).toContain(String(new Date().getFullYear() - 1));
+    });
+
     it('labels an internal thread by kind and, when its title is known, by its parent', () => {
         expect(resolveExternalSessionBrowseCandidateIdentityPresentation({
             remoteSessionId: 'thread-a',

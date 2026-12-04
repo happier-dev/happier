@@ -29,7 +29,7 @@ import {
   UsageWorkSessionRows,
   usageWorkPullRequestState,
   usageWorkLinksNotice,
-  usageWorkPageReadLabel,
+  usageWorkPageEmptyLine,
   usageWorkPullRequestTitle,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
@@ -70,7 +70,7 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
   if (presentation.kind === 'unavailable' || presentation.kind === 'partial') {
     // On the Usage page the header says the Work read with its Details and Retry; this body keeps one quiet line in
     // the header's word and never repeats the cause (USAGE-DESIGN-PASS-57 #8).
-    if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageReadLabel(presentation.kind, readUsagePageWorkOffline([props.slice]))} />;
+    if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageEmptyLine(readUsagePageWorkOffline([props.slice]))} />;
     const notice = usageWorkLinksNotice(props.slice);
     return (
       <View style={styles.body}>
