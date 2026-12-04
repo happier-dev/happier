@@ -243,7 +243,8 @@ export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServic
                     if (state.event !== changedEvent || change.deploymentId !== undefined && !state.config.previewChildren
                         || state.config.environmentId !== undefined && !state.config.previewChildren && state.config.environmentId !== change.environmentId) continue;
                     const entry: PendingReceipt = entries.get(state.config.serverId) ?? {
-                        environmentId: change.environmentId, latest: change.deploymentId === undefined,
+                        environmentId: change.environmentId,
+                        ...(change.deploymentId === undefined ? { latest: true as const } : {}),
                     };
                     entries.set(state.config.serverId, entry);
                     state.pending.set(change.deploymentId ?? `environment:${change.environmentId}`, entry);

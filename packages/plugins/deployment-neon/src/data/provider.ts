@@ -236,7 +236,7 @@ export async function saveConnections(input: Input & SaveIntent & { endpointId: 
     }
     finally { bytes.fill(0); }
   }));
-  const refs: ConnectionResult['connections'] = {};
+  const refs: { -readonly [K in keyof ConnectionResult['connections']]: ConnectionResult['connections'][K] } = {};
   const settledByName = new Map(pendingNames.map((name, index) => [name, settled[index]!] as const));
   let firstError: unknown;
   let hasError = false;
