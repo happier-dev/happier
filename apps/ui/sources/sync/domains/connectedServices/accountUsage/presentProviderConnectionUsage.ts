@@ -82,20 +82,23 @@ const ACCOUNT_LIMIT_SCOPES = new Set<
   NonNullable<ConnectedServiceQuotaMeterV1['limitScope']>
 >(['account', 'workspace', 'organization']);
 
-/** The lowest reported fraction wins. Without comparable windows, prefer the account balance. */
+/** Prefer a reported amount. Within comparable amounts, the lowest remaining fraction wins. */
 export function selectProviderConnectionUsageSummaryMeter(
   presentation: Pick<ProviderConnectionUsagePresentation, 'groups'>,
 ): ProviderUsageMeterPresentation | null {
   const account = presentation.groups.find(group => group.scope === 'account');
   const key = presentation.groups.find(group => group.scope === 'key');
+  const hasAmount = (meter: ProviderUsageMeterPresentation) => meter.amount !== null;
   const hasRemaining = (meter: ProviderUsageMeterPresentation) =>
     meter.amount !== null && meter.amount.kind !== 'used';
+  const meters = presentation.groups.flatMap(group => group.meters);
   const constrained = selectLeastRemainingQuotaMeter(
-    presentation.groups.flatMap(group => group.meters),
-    meter => meter.remainingPct,
+    meters,
+    meter => hasAmount(meter) ? meter.remainingPct : null,
   );
   return constrained?.meter ?? account?.meters.find(hasRemaining) ?? key?.meters.find(hasRemaining)
-    ?? account?.meters[0] ?? key?.meters[0] ?? null;
+    ?? account?.meters.find(hasAmount) ?? key?.meters.find(hasAmount)
+    ?? selectLeastRemainingQuotaMeter(meters, meter => meter.remainingPct)?.meter ?? null;
 }
 
 function finite(value: number | null | undefined): number | null {

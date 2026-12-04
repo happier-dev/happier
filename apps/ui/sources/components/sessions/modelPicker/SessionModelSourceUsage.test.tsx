@@ -107,6 +107,21 @@ describe('SessionModelSourceUsage', () => {
         expect(screen.getTextContent()).not.toContain(formatUsageCost(3.2, 'USD'));
     });
 
+    it('shows the remaining percentage when the source reports no amount', async () => {
+        const { screen } = await renderFact({ presentation: presentation({ groups: [
+            { scope: 'account', meters: [{ ...credits, amount: null, remainingPct: 0 }] },
+        ] }) });
+        expect(screen.getTextContent()).toContain('Credits 0%');
+    });
+
+    it('omits the meter label when the source reports neither an amount nor a percentage', async () => {
+        const { screen } = await renderFact({ presentation: presentation({ groups: [
+            { scope: 'account', meters: [{ ...credits, amount: null, remainingPct: null }] },
+        ] }) });
+        expect(screen.findByTestId('model-picker-source-usage:meter')).toBeNull();
+        expect(screen.findByTestId('model-picker-source-usage:details')).toBeTruthy();
+    });
+
     it('renders nothing for a source that reports no usage', async () => {
         const { screen } = await renderFact({ supported: false });
         expect(screen.findByTestId('model-picker-source-usage')).toBeNull();

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { formatPercent } from '@happier-dev/protocol/usage/usageFormatting';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -52,7 +53,8 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
                             meter.tone === 'warning' ? styles.amountWarning : null,
                             meter.tone === 'danger' ? styles.amountDanger : null,
                         ]}>
-                            {formatProviderUsageAmount(meter.amount, meter.unit, meter.currency)}
+                            {formatProviderUsageAmount(meter.amount, meter.unit, meter.currency)
+                                ?? (meter.remainingPct === null ? null : formatPercent(meter.remainingPct))}
                         </Text>
                     </Text>
                 ) : !failure && usage.refreshing && !props.onOpenApproval ? (
