@@ -1650,6 +1650,10 @@ describe('Usage page batch', () => {
           expect(screen.findByTestId('output-demand.unavailable')).toBeNull();
           expect(screen.findByTestId('output-demand.machines-values-toggle')).toBeNull();
         }
+        if (entry.id === 'usage_score') expect(slices[0]?.requestedQuery, 'Score can render without opening missing transcripts')
+          .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
+        if (entry.id === 'usage_constellation') expect(slices[0]?.requestedQuery)
+          .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: true });
         if (entry.id === 'usage_period_summary') expect(slices[0]?.requestedQuery).toMatchObject({
           workProjection: 'summary', includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: false,
         });

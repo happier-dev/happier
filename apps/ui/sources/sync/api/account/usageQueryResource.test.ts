@@ -25,6 +25,7 @@ import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transi
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch } from './usageQueryResource';
 import type { UsageQueryReprojection } from './usageQueryProjection';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { storage } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange, publishHomeAccountChangeWake, subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildConnectedAccountCatalogPhysicalKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -9206,6 +9207,98 @@ describe('usage query captured Resource adapter', () => {
     expect(grown.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
     expect(grown.results[0]?.howYouWork?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
   });
+
+  it('opens the two Agents demands with bounded overlap across a 3,200-Session stream', async () => {
+    const ids = Array.from({ length: 3_200 }, (_, index) => `stream-member-${index}`);
+    const records = new Map(ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({
+      id, createdAt: 1, updatedAt: 900, seq: 1, metadataVersion: 1, agentStateVersion: 1,
+    })] as const));
+    const turns = [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const,
+      startedAt: 100, terminalAt: 400, updatedAt: 900 }];
+    const writes = new Map<string, number>();
+    const evidence = { summary: [] as number[], transcript: [] as number[] };
+    const streamedBytes = { summary: 0, transcript: 0 };
+    const { loadSyncTuning } = await import('@/sync/runtime/syncTuning');
+    const limit = loadSyncTuning().sessionListHydrationConcurrencyLimit;
+    let active = 0;
+    let peak = 0;
+    const encoder = new TextEncoder();
+    const captured = await context(async request => {
+      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.method === 'PUT' && /^\/v2\/sessions\/[^/]+\/system-records$/.test(request.path)) {
+        const previous = writes.get(request.path) ?? 0;
+        writes.set(request.path, previous + 1);
+        if (previous === 0) {
+          peak = Math.max(peak, ++active);
+          await new Promise<void>(resolve => setTimeout(resolve, 1));
+          active--;
+        }
+        return successfulUsageFactWrite(request.body);
+      }
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const [demand] = UsageSessionEvidenceRequestSchema.parse(request.body).requests;
+      const selected = demand!.sessionIds ?? ids;
+      const phase = demand!.query.includeTranscriptEvidence ? 'transcript' : 'summary';
+      evidence[phase].push(selected.length);
+      expect(new Set(selected).size).toBe(selected.length);
+      expect(selected.every(id => records.has(id))).toBe(true);
+      let index = -1;
+      return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+        if (index >= selected.length) {
+          if (phase === 'summary' && !demand!.sessionIds) {
+            // The app shell's ordinary Session hydration overlaps the evidence window read.
+            storage.getState().applySessions(ids.slice(0, 1_911).map(id => {
+              const record = records.get(id)!;
+              return createSessionFixture({ id, serverId: captured.accountLifetime.scope.serverId,
+                seq: record.seq, createdAt: record.createdAt, updatedAt: record.updatedAt, active: record.active,
+                metadataVersion: record.metadataVersion, agentStateVersion: record.agentStateVersion,
+                metadataLayoutVersion: record.metadataLayoutVersion, encryptionMode: record.encryptionMode,
+                access: normalizeSessionAccessProjection(record) ?? undefined,
+                sessionTurns: { v: 1, sessionId: id, updatedAt: 900, turns },
+              });
+            }));
+          }
+          controller.close();
+          return;
+        }
+        const id = selected[index];
+        const row = id === undefined ? { requests: [{ query: demand!.query, sessionIds: selected }] }
+          : { sessionId: id,
+            detail: { status: 200, body: { session: records.get(id)! } },
+            turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns } },
+            ...(phase === 'transcript' ? { messageEvidence: { acceptedInputs: [{
+              inputId: 'input', workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200, deliveryKind: 'steer', turnId: 'turn',
+            }] }, messagesComplete: true } : {}),
+          };
+        const chunk = encoder.encode(JSON.stringify(row) + '\n');
+        streamedBytes[phase] += chunk.byteLength;
+        index++;
+        controller.enqueue(chunk);
+      } }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const base = { period: { startMs: 0, endMs: 1000 }, includeAccounting: true, includeWorkEvidence: false,
+      includeQuota: false, includeQuotaHistory: false, includeComparison: false, includeCoach: false };
+    const score = normalizeUsageQuery({ ...base, includeActivity: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
+    const constellation = normalizeUsageQuery({ ...base, includeActivity: true, includeTranscriptEvidence: true });
+    const started = performance.now();
+    const first = await readUiUsageQueryBatch(captured, { queries: [score] });
+    const scoreMs = performance.now() - started;
+    expect(first.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(ids.length * 300);
+    expect.soft(evidence, 'Score alone opens only admitted summary evidence').toEqual({ summary: [ids.length], transcript: [] });
+    const constellationStarted = performance.now();
+    const result = await readUiUsageQueryBatch(captured, { queries: [score, constellation] });
+    const constellationMs = performance.now() - constellationStarted;
+    console.info('Agents fixture counts', { sessions: ids.length, scoreMs: Math.round(scoreMs),
+      constellationMs: Math.round(constellationMs), requests: evidence, streamedBytes, peak, factWrites: writes.size });
+    expect(result.results[0]?.howYouWork?.intervals).toEqual(first.results[0]?.howYouWork?.intervals);
+    expect(result.results[1]?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
+    expect.soft(evidence, 'the second card reuses every admitted summary and opens each demanded transcript once')
+      .toEqual({ summary: [ids.length], transcript: [ids.length] });
+    expect(writes.size).toBe(ids.length);
+    expect(new Set(writes.values())).toEqual(new Set([2]));
+    expect.soft(peak, 'a one-row chunk can advance while a preceding Session is waiting on transport').toBeGreaterThan(1);
+    expect(peak, 'private Session opening uses the configured hydration concurrency').toBeLessThanOrEqual(limit);
+  }, 120_000);
 
   it('settles a summary slice while a sibling transcript in the same batch is held or fails', async () => {
     const transcript = createDeferred<Response>();

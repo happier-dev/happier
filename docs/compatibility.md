@@ -2072,7 +2072,7 @@ grouped pricing operands, persisted formats and query wire epoch stay the same.
 ## Compact Usage transcript reads (unreleased 0.3)
 
 The UI Usage query accepts optional `deferUnconvertedTranscripts: true` for
-the Period summary and compact Coach. Its absence preserves the direct query
+the Period summary, Score, and compact Coach. Its absence preserves the direct query
 window policy. The analytics and Session evidence request builders strip the
 field, so the Home endpoints receive the existing request shapes. The CLI
 already uses `includeTranscriptEvidence` to decide whether to read messages.

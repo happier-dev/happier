@@ -89,6 +89,8 @@ import { createUsageQueryResourceContent } from './usageQueryResourceEncoding';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { createUsageQuerySessionInputs, getUsageQuerySessionInputDemand, usageSessionInputDemandCovers, type SessionInputDemand, type SessionInputEvidence, type UsageSessionEvidenceKind, type OpenedUsageSessionSelection, type SessionInputReader, type SessionInputSelectionReader, type SessionInputSelectionProjector } from './usageQuerySessionInputs';
 import { UsageQueryEvidencePhase } from './usageQueryEvidencePhase';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
@@ -767,8 +769,10 @@ function sessionEvidenceBatchReadError(error: unknown): unknown {
         ? new SessionEvidenceBatchReadError(error.httpStatus, readUsageHistoryFailure(error).errorCode) : error;
 }
 
+const sessionOpeningConcurrency = loadSyncTuning().sessionListHydrationConcurrencyLimit;
+
 type SelectionInputs = Readonly<{ inputs: ReadonlyMap<string, { value: SessionInputEvidence } | { error: unknown }>;
-    demand: ReturnType<typeof getUsageQuerySessionInputDemand>; isInputCurrent(sessionId: string): boolean }>;
+    demand: SessionInputDemand; isInputCurrent(sessionId: string, value?: SessionInputEvidence): boolean }>;
 
 type UsageActivityAdmission = Readonly<{ subjects: readonly string[]; opened: OpenedUsageSessionSelection; asOfMs: number | undefined }>;
 type OpenedHowYouWorkSnapshot = HowYouWorkReadSnapshot & Readonly<{ opened?: OpenedUsageSessionSelection }>;
@@ -790,8 +794,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const active = captureActiveServerAccountScopeLifetime();
     const idsByQuery = new Map<string, readonly string[]>();
     const readProjected = async (query: UsageQuery, sessionIds: readonly string[] | undefined,
-        phaseSignal = signal,
-        consumeResult?: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>,
+        phaseSignal: AbortSignal | undefined,
+        consumeResult: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>,
         candidateSessionIds?: readonly string[], readWorkFacts = false): Promise<UsageSessionEvidenceResponse> => {
         const currentness = await readAccountCurrentnessSource();
         const input = UsageSessionEvidenceRequestSchema.parse({ nowMs, ...(readWorkFacts ? {
@@ -821,17 +825,31 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     observeAdmission(row.sessionId, new SessionPartsHttpError(row.detail.status, row.detail.body));
                 } else if (row.detail?.status === 200 || row.workFacts) observeAdmission(row.sessionId, true);
             };
-            if (response.headers.get('content-type')?.includes('application/x-ndjson')) {
+            const schedule = createTaskLimiter(sessionOpeningConcurrency);
+            const opening = new Set<Promise<void>>();
+            let openingFailure: { error: unknown } | undefined;
+            const queueRow = async (row: UsageSessionEvidenceResponse['results'][number]) => {
+                if (openingFailure) throw openingFailure.error;
+                const task = schedule(() => {
+                    phaseSignal?.throwIfAborted();
+                    return consumeResult(row);
+                }).catch(error => { openingFailure ??= { error }; }).finally(() => { opening.delete(task); });
+                opening.add(task);
+                // Keep the stream under backpressure as soon as the Session
+                // hydration owner has queued work. Single-row chunks can overlap.
+                if (schedule.hasWaitingTasks()) await Promise.race(opening);
+            };
+            const readStream = async () => {
                 const pending: UsageSessionEvidenceResponse['results'] = [];
                 const decoder = createUsageSessionEvidenceStreamDecoder({
                     onRequests: admitSelection,
-                    onResult: result => { admitRow(result); (consumeResult ? pending : body.results).push(result); },
+                    onResult: result => { admitRow(result); pending.push(result); },
                 });
                 const write = (text: string) => {
                     try { decoder.write(text); } catch { throw new SessionPartsInvalidResponseError(); }
                 };
                 const consumePending = async () => {
-                    for (const row of pending) await consumeResult!(row);
+                    for (const row of pending) await queueRow(row);
                     pending.length = 0;
                 };
                 const consumeChunk = async (text: string) => {
@@ -875,17 +893,24 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 }
                 try { decoder.finish(); } catch { throw new SessionPartsInvalidResponseError(); }
                 await consumePending();
-            } else {
-                const payload: unknown = await response.json().catch(() => null);
-                const parsed = UsageSessionEvidenceResponseSchema.safeParse(payload);
-                if (!parsed.success) throw new SessionPartsInvalidResponseError();
-                admitSelection(parsed.data.requests);
-                for (const row of parsed.data.results) {
-                    admitRow(row);
-                    if (consumeResult) await consumeResult(row);
-                    else body.results.push(row);
+            };
+            try {
+                if (response.headers.get('content-type')?.includes('application/x-ndjson')) await readStream();
+                else {
+                    const payload: unknown = await response.json().catch(() => null);
+                    const parsed = UsageSessionEvidenceResponseSchema.safeParse(payload);
+                    if (!parsed.success) throw new SessionPartsInvalidResponseError();
+                    admitSelection(parsed.data.requests);
+                    for (const row of parsed.data.results) {
+                        admitRow(row);
+                        await queueRow(row);
+                    }
                 }
+            } finally {
+                // A failed tail must leave the preceding admitted rows available.
+                await Promise.all(opening);
             }
+            if (openingFailure) throw openingFailure.error;
             admission.finish();
             requireCurrent(context, phaseSignal);
             currentness.assertCurrent();
@@ -904,8 +929,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority'),
             import('@/sync/api/session/sessionDetailAccessProjection'), readAccountCurrentnessSource(),
         ]);
-        let authority: Awaited<ReturnType<typeof captureServerRequestAuthorityForServerAccountScope>> | undefined;
-        const openAuthority = async () => authority ??= await captureServerRequestAuthorityForServerAccountScope({
+        let authority: ReturnType<typeof captureServerRequestAuthorityForServerAccountScope> | undefined;
+        const openAuthority = () => authority ??= captureServerRequestAuthorityForServerAccountScope({
             scope: context.accountLifetime.scope, activeRequest: context.request, signal: ownerSignal,
         });
         try {
@@ -932,7 +957,10 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                         detail: projectSessionUsageWorkEvidence(session), completeMessageCoverage: false };
                 },
             });
-        } finally { await authority?.release(); }
+        } finally {
+            // A rejected capture already supplies the primary error.
+            await authority?.then(opened => opened.release(), () => undefined);
+        }
     };
     const discovered = new Map<string, SelectionInputs>();
     for (const query of queries) {
@@ -1224,7 +1252,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         try {
             const discovery = discovered.get(getUsageQueryKey(query));
             const inputs = new Map(discovery && usageSessionInputDemandCovers(discovery.demand, summaryDemandKey)
-                ? [...discovery.inputs].filter(([id]) => discovery.isInputCurrent(id)) : []);
+                ? [...discovery.inputs].filter(([id, input]) => discovery.isInputCurrent(id, 'value' in input ? input.value : undefined)) : []);
             // Accounting can witness historical Sessions absent from current discovery.
             // Hydrate them only when their existing private input needs admission.
             const missingIds = requests.map(request => request.sessionId).filter(id => !inputs.has(id));
@@ -1287,16 +1315,16 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             } catch (error) { completed.set(request.sessionId, { error }); }
         };
         try {
-            // Each opaque row is opened and projected before reading the next
-            // chunk. Only its facts survive, and each Session settles independently
-            // if the remaining stream fails.
+            // The stream owns bounded Session opening. Only the projected facts
+            // survive after each row finishes.
             if (messageIds.length) await readProjected(transcriptQuery, messageIds, ownerSignal, async row => {
                 await open(byId.get(row.sessionId)!, row);
             });
             if (contextIds.length) await readProjected(summaryQuery, contextIds, ownerSignal, async row => {
                 await open(byId.get(row.sessionId)!, row);
             });
-            await Promise.all(requests.filter(request => !completed.has(request.sessionId)).map(request => open(request)));
+            await runTasksWithLimit(requests.filter(request => !completed.has(request.sessionId)).map(request => () => open(request)),
+                sessionOpeningConcurrency);
             for (const request of requests) {
                 const result = completed.get(request.sessionId)!;
                 if ('error' in result) request.reject(result.error);

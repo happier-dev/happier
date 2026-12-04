@@ -79,7 +79,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_footprint: { includeSessionEvidence: false, includeWorkEvidence: false },
   usage_source_coverage: { includeSessionEvidence: false, includeWorkEvidence: false },
   usage_unpriced: { includeSessionEvidence: false, includeWorkEvidence: false },
-  usage_score: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false },
+  usage_score: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false, deferUnconvertedTranscripts: true },
   usage_orbit: { includeActivity: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_constellation: { includeActivity: true, includeSessionEvidence: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
   usage_planet: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false },

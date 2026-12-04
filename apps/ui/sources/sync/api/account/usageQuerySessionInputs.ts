@@ -55,9 +55,10 @@ export type SessionInputReader = (sessionId: string, readTranscript: boolean,
     signal?: AbortSignal) => SessionInputEvidence | null | Promise<SessionInputEvidence | null>;
 /** Selected ids, plus the rows a selection read opened for the borrowers of that same read. */
 export type SessionInputSelection = Readonly<{ ids: readonly string[]; rows?: unknown }>;
+type IsSelectedInputCurrent = (sessionId: string, value?: SessionInputEvidence) => boolean;
 export type SessionInputSelectionReader = (demandKey: string,
     /** Without candidates, discover the whole window; with them, answer only which of them belong to it. */
-    load: (isInputCurrent: (sessionId: string) => boolean, signal: AbortSignal,
+    load: (isInputCurrent: IsSelectedInputCurrent, signal: AbortSignal,
         candidateSessionIds?: readonly string[]) => Promise<SessionInputSelection>,
     signal?: AbortSignal) => Promise<SessionInputSelection>;
 
@@ -265,8 +266,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         // content version; the canonical finite witness fences identity changes.
         return [version(session), session?.sessionTurns?.updatedAt ?? null, version(readSessionRow(id, state))] as const;
     };
-    const matchesOpenedInput = (id: string, value: SessionInputEvidence) => {
-        const state = readRegisteredStorageState();
+    const matchesOpenedInput = (id: string, value: SessionInputEvidence, state = readRegisteredStorageState()) => {
         const session = readSessionState(id, state);
         const row = readSessionRow(id, state);
         if (!session && !row) return false;
@@ -419,7 +419,13 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         const start = (selection: Selection, candidateSessionIds?: readonly string[]) => {
             const admittedState = readRegisteredStorageState();
             const started = startSharedRead(input.signal, loadSignal => Promise.resolve()
-                .then(() => load(id => areSnapshotProjectionsEquivalent(readBasis(id, admittedState), readBasis(id)), loadSignal, candidateSessionIds)));
+                .then(() => load((id, value) => {
+                    const state = readRegisteredStorageState();
+                    // Session hydration can race the window stream. An exact local
+                    // match witnesses the already-opened input just as on reconcile.
+                    return areSnapshotProjectionsEquivalent(readBasis(id, admittedState), readBasis(id, state))
+                        || value !== undefined && matchesOpenedInput(id, value, state);
+                }, loadSignal, candidateSessionIds)));
             selection.shared = started.shared;
             return started.read;
         };
