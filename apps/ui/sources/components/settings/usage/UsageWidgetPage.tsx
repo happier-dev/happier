@@ -684,7 +684,7 @@ function resolveUsagePageNotice(
   startSession: (() => void) | null,
   pageUnread: boolean,
 ): UsagePageNotice | null {
-  if (pageUnread) return { testID: 'usage-page.header.freshness', reason: '', tone: 'neutral' };
+  if (pageUnread) return null;  // The page's error body owns the failed read and its recovery.
   const { pending, failure, newerServer, partial } = facts;
   // A refusal is disclosed independently. This line owns recovery for the unread data and Views.
   if (failure?.reason) {
@@ -788,7 +788,9 @@ function UsagePageHeader(
     );
     const resolved = resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
       retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true);
-    const showFreshness = !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0;
+    const showFreshness = !props.pageUnread && (
+      !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0
+    );
     if (!scopeRefusal && !showFreshness) return null;
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
     // The short word stands in only when the sentence is longer; Details is offered only when opening adds text.

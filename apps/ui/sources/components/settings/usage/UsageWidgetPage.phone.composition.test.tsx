@@ -294,7 +294,7 @@ it('folds every card into one Error state with Retry when nothing of the page wa
   expect(phone.findByTestId('usage-page.unread.retry')).toBeTruthy();
   expect(phone.findByTestId('usage-page.header.retry')).toBeNull();
   const header = phone.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'usage-page.header.freshness');
-  expect(header?.props.reason).toBe('');
+  expect(header).toBeUndefined();
   expect(phone.findHostByTestId('usage-page.cards')!.props.accessibilityElementsHidden).toBe(true);
 });
 
