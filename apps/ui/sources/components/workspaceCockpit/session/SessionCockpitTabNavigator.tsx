@@ -18,6 +18,7 @@ import {
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { PluginSurfacePaneLaunchScope } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { PluginDetailsDestinationLaunchScope } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppRightSidebarTabInputs } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
@@ -306,6 +307,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                     onStateChange={handleNavigatorStateChange}
                 >
                     <PluginSurfacePaneLaunchScope>
+                    <PluginDetailsDestinationLaunchScope>
                         <Tab.Navigator
                             backBehavior="history"
                             initialRouteName={initialSurface}
@@ -355,6 +357,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                 </Tab.Screen>
                             ))}
                         </Tab.Navigator>
+                    </PluginDetailsDestinationLaunchScope>
                     </PluginSurfacePaneLaunchScope>
                 </NavigationContainer>
             </NavigationIndependentTree>

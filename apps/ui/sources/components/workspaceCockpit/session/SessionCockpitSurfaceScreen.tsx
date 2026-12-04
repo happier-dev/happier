@@ -42,6 +42,7 @@ import type { AttachmentDraft } from '@/components/sessions/attachments/attachme
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { TranscriptExperience } from '@/components/sessions/transcript/viewport/lifecycle/transcriptSameSessionHandoff';
 import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
+import { PluginDetailsDestinationLaunchScope, usePluginDetailsPaneLaunchStaging, usePluginDetailsDestinationNavigationOwners } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
 import { SessionPaneLazyLoader } from '@/components/sessions/panes/SessionPaneLazyLoader';
 import { PaneRegionProvider } from '@/components/appShell/panes/paneRegion';
 import {
@@ -146,13 +147,15 @@ const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
  */
 export const SessionCockpitSurfaceScreen = React.memo((props: SessionCockpitSurfaceScreenProps) => {
     const inheritedPaneLaunchScope = usePluginSurfacePaneLaunchScope();
-    return inheritedPaneLaunchScope
+    const inheritedDetailsLaunchScope = usePluginDetailsPaneLaunchStaging();
+    const content = inheritedPaneLaunchScope
         ? <SessionCockpitSurfaceScreenContent {...props} />
         : (
             <PluginSurfacePaneLaunchScope>
                 <SessionCockpitSurfaceScreenContent {...props} />
             </PluginSurfacePaneLaunchScope>
         );
+    return inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope>{content}</PluginDetailsDestinationLaunchScope>;
 });
 
 /** The pane facts the cockpit renders from; a Details tab or bottom-panel edit keeps the same value. */
@@ -373,6 +376,20 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         surfaceNavigation.switchSurface(targetTab.id as SessionMobileSurface);
         return { ok: true as const };
     }, [findPluginMobileTab, paneLaunchStore, selectRightDestination, surfaceNavigation]);
+    const detailsOwners = usePluginDetailsDestinationNavigationOwners({
+        targetKind: 'session',
+        projection: pluginProjection.pluginUiProjection,
+        mount: {
+            sessionId: props.sessionId,
+            machineId: pluginProjection.machineId,
+            serverId: pluginProjection.serverId,
+            platform: pluginProjection.platform,
+            formFactor: runtimeAdmission.formFactor,
+            projectionPhase: pluginProjection.phase,
+            projectionInteractionEnabled: pluginProjection.interactionEnabled,
+        },
+        openTab: pane.openDetailsTab,
+    });
     const openSurface = React.useMemo(() => createPluginSurfaceDestinationOpenSurfaceHandler({
         placements: pluginProjection.pluginUiProjection
             ? selectPluginDestinationSurfacePlacements(pluginProjection.pluginUiProjection)
@@ -381,10 +398,11 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         accountLifetime,
         scopedLaunchFacts,
         runtimeAdmission,
-        handlers: { rightSidebarTab: openPluginMobileTab },
+        handlers: { rightSidebarTab: openPluginMobileTab, detailsTab: detailsOwners?.detailsTab },
         enclosingOpenSurface: enclosingNavigation?.openSurface,
     }), [
         accountLifetime,
+        detailsOwners,
         enclosingNavigation,
         openPluginMobileTab,
         pluginProjection.pluginUiProjection,

@@ -133,6 +133,12 @@ function resolveSessionPaneLayout(input: ResolvePaneLayoutInput): Omit<ResolvedP
 
     if (rightOpen && detailsOpen) {
         if (fitsThreeDockedPreferred) return { kind: 'threePane', right: 'docked', details: 'docked' };
+        // The opener is transient and absent after restore. Stored preferred widths alone
+        // must not float a restored tab; clamp all three columns unless a live resize opts out.
+        if (input.detailsOpenedFrom == null && input.destinationOwnsDetails !== true && fitsThreeDocked
+            && !input.rightPreferOverlayWhenPreferredDoesNotFit && !input.detailsPreferOverlayWhenPreferredDoesNotFit) {
+            return { kind: 'threePane', right: 'docked', details: 'docked' };
+        }
         // Opened from the transcript: the side column folds to its rail (it stays open, only
         // hidden, so closing Details brings it back) and Details docks beside what was clicked.
         if (input.detailsOpenedFrom === 'main' && fitsMainPlusDetails) {

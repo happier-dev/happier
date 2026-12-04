@@ -2,6 +2,26 @@ import { describe, expect, it } from 'vitest';
 import { resolveDestinationListYields, resolvePaneLayout } from './paneBreakpoints';
 
 describe('resolvePaneLayout', () => {
+    it('keeps restored Details docked beside the rail when all three minimum widths fit', async () => {
+        const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
+        const { normalizePersistedPaneScopes, serializePersistedPaneScope } = await import('@/components/appShell/panes/model/paneScopePersistence');
+        const { createPluginDetailsDestinationTab } = await import('@/components/appShell/panes/details/workspace/pluginDetailsDestinationResource');
+        const scopeId = 'session:retained';
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 1 }), { type: 'activateScope', scopeId });
+        state = appPaneReduce(state, { type: 'openRight', scopeId });
+        state = appPaneReduce(state, { type: 'openDetailsTab', scopeId, origin: 'side', openAs: 'pinned', tab:
+            createPluginDetailsDestinationTab({ destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, title: 'Statement' }) });
+        const scope = state.scopes[scopeId]!;
+        const restored = normalizePersistedPaneScopes({ [scopeId]: serializePersistedPaneScope(scope, { preserveDesktopVisibility: false }) }, true)[scopeId]!;
+        const input = { containerWidthPx: 1008, deviceType: 'tablet' as const, multiPaneEnabled: true,
+            mainMinPxThreePane: 320, rightPreferredPx: 380, detailsPreferredPx: 600,
+            rightOpen: restored.right.isOpen, detailsOpen: restored.details.isOpen };
+        // A fresh load has no transient opener; it must retain the docked composition.
+        expect(resolvePaneLayout({ ...input, detailsOpenedFrom: scope.details.openedFrom })).toMatchObject({ kind: 'threePane' });
+        expect(resolvePaneLayout({ ...input, detailsOpenedFrom: restored.details.openedFrom })).toMatchObject({ kind: 'threePane', right: 'docked', details: 'docked' });
+        expect(resolvePaneLayout({ ...input, detailsPreferOverlayWhenPreferredDoesNotFit: true })).toMatchObject({ details: 'overlay' });
+    });
+
     it('never docks an item opened over its page, so the page keeps its width at every size', () => {
         const input = { deviceType: 'tablet' as const, multiPaneEnabled: true, detailsOpen: true, detailsOverPage: true,
             detailsPreferredPx: 750, rightPreferredPx: 380 };
@@ -136,7 +156,7 @@ describe('resolvePaneLayout', () => {
         })).toEqual({ main: 'docked', kind: 'threePane', right: 'docked', details: 'docked' });
     });
 
-    it('prefers overlay details when three-pane mins fit but preferred widths do not', () => {
+    it('honors an explicit overlay preference when three-pane mins fit but preferred widths do not', () => {
         expect(resolvePaneLayout({
             containerWidthPx: 1100,
             deviceType: 'tablet',
@@ -145,6 +165,7 @@ describe('resolvePaneLayout', () => {
             detailsOpen: true,
             rightPreferredPx: 560,
             detailsPreferredPx: 700,
+            detailsPreferOverlayWhenPreferredDoesNotFit: true,
         })).toEqual({ main: 'docked', kind: 'twoPane', right: 'docked', details: 'overlay' });
     });
 

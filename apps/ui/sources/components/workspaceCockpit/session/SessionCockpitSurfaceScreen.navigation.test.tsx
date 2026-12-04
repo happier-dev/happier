@@ -492,12 +492,14 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
     events: string[];
     initialSurface?: SessionMobileSurface;
     routeServerId?: string;
+    presentPanes?: boolean;
     enclosingBinding?: import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation').PluginSurfaceDestinationNavigationBinding;
 }>>> {
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
     const { PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { SessionCockpitSurfaceNavigationProvider } = await import('./SessionCockpitSurfaceNavigation');
+    const { SessionCockpitPanePresentationBoundary } = await import('./SessionCockpitTabNavigator');
     const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
     const { PluginSurfacePaneLaunchScope, PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
     const { SessionBoardContinuityProvider } = await import('@/components/sessions/board/SessionBoardContinuity');
@@ -506,6 +508,7 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
         events: string[];
         initialSurface?: SessionMobileSurface;
         routeServerId?: string;
+        presentPanes?: boolean;
         enclosingBinding?: import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation').PluginSurfaceDestinationNavigationBinding;
     }>) {
         const [surface, setSurface] = React.useState<SessionMobileSurface>(props.initialSurface ?? 'navigation');
@@ -513,6 +516,22 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
             props.events.push(`surface:${next}`);
             setSurface(next);
         }, [props.events]);
+        const content = (
+            <SessionBoardContinuityProvider sessionId="session-1" serverId="server-1">
+                <SessionCockpitSurfaceScreen
+                    catalog={resolveSessionCockpitMobileCatalog({ terminalTabAvailable: false,
+                        pluginPlacements: cockpitPluginProjectionState.value.pluginUiProjection
+                            ? selectPluginRightSidebarTabPlacements(cockpitPluginProjectionState.value.pluginUiProjection, 'session') : [],
+                        runtimeAdmission: { platform: cockpitPluginProjectionState.value.platform, formFactor: cockpitDeviceType.value === 'phone' ? 'phone' : 'tablet' },
+                    })}
+                    sessionId="session-1"
+                    routeHydrationState={{ kind: 'available', sessionId: 'session-1', serverId: props.routeServerId ?? 'server-1' }}
+                    scopeId="session:session-1"
+                    surface={surface}
+                    terminalTabAvailable={false}
+                />
+            </SessionBoardContinuityProvider>
+        );
 
         return (
             <PresentedDetailNavigationProvider><AppPaneProvider>
@@ -520,20 +539,13 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
                 <SessionCockpitChromeRegistryProvider>
                     <SessionCockpitSurfaceNavigationProvider value={{ switchSurface, returnToPreviousSurface: () => switchSurface('chat') }}>
                         <PluginSurfacePaneLaunchScope>
-                            <SessionBoardContinuityProvider sessionId="session-1" serverId="server-1">
-                                <SessionCockpitSurfaceScreen
-                                    catalog={resolveSessionCockpitMobileCatalog({ terminalTabAvailable: false,
-                                        pluginPlacements: cockpitPluginProjectionState.value.pluginUiProjection
-                                            ? selectPluginRightSidebarTabPlacements(cockpitPluginProjectionState.value.pluginUiProjection, 'session') : [],
-                                        runtimeAdmission: { platform: cockpitPluginProjectionState.value.platform, formFactor: cockpitDeviceType.value === 'phone' ? 'phone' : 'tablet' },
-                                    })}
-                                    sessionId="session-1"
-                                    routeHydrationState={{ kind: 'available', sessionId: 'session-1', serverId: props.routeServerId ?? 'server-1' }}
-                                    scopeId="session:session-1"
-                                    surface={surface}
-                                    terminalTabAvailable={false}
-                                />
-                            </SessionBoardContinuityProvider>
+                            {props.presentPanes ? (
+                                <SessionCockpitPanePresentationBoundary cockpit scopeId="session:session-1"
+                                    sessionId="session-1" serverId={props.routeServerId ?? 'server-1'} catalog={[]}
+                                    navigate={switchSurface} commitSurface={() => {}}>
+                                    {content}
+                                </SessionCockpitPanePresentationBoundary>
+                            ) : content}
                         </PluginSurfacePaneLaunchScope>
                     </SessionCockpitSurfaceNavigationProvider>
                 </SessionCockpitChromeRegistryProvider>
@@ -1335,6 +1347,33 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(events).toEqual([`surface:${REVIEW_PLUGIN_SURFACE}`]);
         expect(screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput)
             .toEqual({ issueId: '42' });
+        await screen.unmount();
+        await connection.dispose();
+    });
+
+    it('opens a plugin Details tab from the phone rail through the incumbent Details owner', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-details.example.test', serverIdentityId: 'srv_cockpit' });
+        const source = createCockpitPluginProjection();
+        const rail = Object.values(source.surfacePlacementsById)[0]!;
+        rail.hostOrigin.serverId = 'srv_cockpit';
+        rail.hostOrigin.executionOrigin.serverIdentityId = 'srv_cockpit';
+        const binding = normalizePluginUiDestinationBindingV1({ pluginId: REVIEW_PLUGIN_ID, destinationId: 'review-details',
+            rendererId: 'review-details', container: 'detailsTab', target: { kind: 'session', sessionIdPath: '/session/id' } });
+        if (!binding) throw new Error('Details fixture must be admitted');
+        const details = { ...rail, id: `surfacePlacement:${REVIEW_PLUGIN_ID}:review-details`, descriptorId: 'review-details', binding, target: binding.target };
+        cockpitPluginProjectionState.value = { pluginUiProjection: { ...source, surfacePlacementsById: {
+            ...source.surfacePlacementsById, [details.id]: details,
+        } }, machineId: 'machine-1', serverId: 'srv_cockpit', interactionEnabled: true, platform: 'web', phase: 'current' };
+        const Harness = await loadCockpitHarness();
+        const events: string[] = [];
+        const screen = await renderScreen(<Harness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" presentPanes />);
+        const host = screen.tree.findByType('PluginSurfacePlacementHost' as never);
+        await act(async () => {
+            await expect(host.props.binding.openSurface({ destination: binding.destination, input: { statementId: '42' } })).resolves.toEqual({ ok: true });
+        });
+        expect(events).toContain('surface:tabs');
+        expect(screen.tree.findAllByType('SessionDetailsPanel' as never)).toHaveLength(1);
         await screen.unmount();
         await connection.dispose();
     });

@@ -112,6 +112,8 @@ reports `workspace_resource_opened_external` when recovery opened the original
 URL, rather than claiming a workspace tab opened. Refused handoffs remain refused.
 Session and Project `detailsTab` views use the existing pushed detail host on
 phones; the Registry admits them on web, iOS and Android as well as desktop.
+The Session phone rail delegates to the same Details destination owner as the
+wide host; its navigator keeps private launch input scoped across the push and Back.
 Multi-pane-only destinations keep their form-factor restrictions. Conservative
 serialized platform masks remain authoritative until the producer republishes.
 The Action and nested resource remain closed. New readers accept old href/file
@@ -124,6 +126,9 @@ detail in place, a retained tab hides), `Popover` asks its owner to close it, an
 it does not return with the page. `PaneColumnsHost` sizes overlays: a phone
 overlay takes its region's width and draws no resize handle; a desktop details
 overlay keeps its handle, and dragging it back under its dock budget docks it.
+On fresh load, retained auxiliary Details and side panes dock at their minimum widths when
+all three columns fit. Stored preferred widths alone do not float Details; the
+current open's explicit resize preference still controls overlay placement.
 
 ## Keyboard entry (0.3 development)
 
