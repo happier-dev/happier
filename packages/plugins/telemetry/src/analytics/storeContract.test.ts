@@ -319,6 +319,20 @@ describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
 });
 
 describe('ClickHouse HTTP transport', () => {
+    it('sets merge-time retention on an existing table before querying it', async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response());
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', retentionDays: 30, fetch });
+        await expect(store.lastSampleAt('p')).resolves.toBeNull();
+        expect(fetch.mock.calls[1]?.[1]?.body).toContain('MODIFY TTL toDateTime(at) + INTERVAL 30 DAY');
+    });
+
+    it('refuses invalid retention before sending any DDL', async () => {
+        const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response());
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', retentionDays: Infinity, fetch });
+        await expect(store.lastSampleAt('p')).rejects.toThrow(RangeError);
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
     it('uses ReplacingMergeTree(version) + FINAL with stateless inserts (no NOT IN race) and JSONEachRow bindings', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())

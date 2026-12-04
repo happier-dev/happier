@@ -1,7 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createHash, randomUUID } from 'node:crypto';
-import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
-import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from '../analytics/uaAndPrivacy.js';
+import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/database';
+import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../analytics/ingest.js';
 import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
 import { createGunzip } from 'node:zlib';
 import { decodeOtlpRequest, encodeOtlpError, encodeOtlpResponse } from './codec.js';
@@ -69,7 +68,7 @@ function analyticsFailure(response: ServerResponse, status: number, code: string
 }
 
 function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number) {
-    const visitorHash = createDailyAnalyticsVisitorHash();
+    const normalizeEvents = createAnalyticsEventNormalizer();
     const budget = createAnalyticsIngressBudget(process.env);
     // Product events have their own store. A slow analytics body or write cannot hold up OTLP.
     const enqueue = createPayloadQueue();
@@ -111,21 +110,13 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                 let value: unknown;
                 try { value = JSON.parse(Buffer.from(body).toString('utf8')); }
                 catch { return analyticsFailure(response, 400, 'invalid_json', 'Invalid product event JSON'); }
-                const batch = AnalyticsIngestBatchV1Schema.safeParse(value);
-                if (!batch.success) return analyticsFailure(response, 400, 'invalid_batch', 'Invalid product event batch');
-                for (const event of batch.data.events) {
-                    if (Buffer.byteLength(JSON.stringify(event)) > limits.eventBytes) {
-                        return analyticsFailure(response, 413, 'event_too_large', 'Product event exceeds the ingress byte bound');
-                    }
-                    if (event.properties && Buffer.byteLength(JSON.stringify(event.properties)) > limits.propertyBytes) {
-                        return analyticsFailure(response, 413, 'properties_too_large', 'Product event properties exceed 4 KiB');
-                    }
-                }
+                const batch = parseAnalyticsIngestBatch(value);
+                if (!batch.ok) return analyticsFailure(response, batch.status, batch.code, batch.message);
                 const now = Date.now();
                 const { partition } = admitted.context;
                 if (!admitted.context.isAssigned()) return analyticsFailure(response, 403, 'assignment_unavailable', 'Product event assignment is unavailable');
                 const ip = request.socket.remoteAddress;
-                const refusal = budget.consume(partition, batch.data.events.length, body.byteLength, now, {
+                const refusal = budget.consume(partition, batch.events.length, body.byteLength, now, {
                     ...(admitted.context.publicKeyAuth && !admitted.context.browser ? { publicNoOriginIp: ip ?? 'unknown' } : {}),
                 });
                 if (refusal) {
@@ -133,22 +124,9 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                     return analyticsFailure(response, 429, refusal.code, refusal.message);
                 }
                 const key = request.headers['idempotency-key'];
-                const batchId = typeof key === 'string' && key.length > 0 ? key : undefined;
-                const ua = request.headers['user-agent'];
-                const browser = ua && admitted.context.browser ? parseAnalyticsUserAgent(ua) : undefined;
-                const pseudonym = ip && admitted.context.browser ? visitorHash(now, partition, ip, ua ?? '') : undefined;
-                const events = batch.data.events.map((event, index) => {
-                    const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);
-                    return {
-                        ...event, ...dimensions,
-                        id: event.id ?? (batchId === undefined ? randomUUID() : createHash('sha256')
-                            .update(JSON.stringify([batchId, index])).digest('hex')),
-                        at: Math.min(event.at ?? now, now),
-                        path: event.path?.split(/[?#]/u, 1)[0] ?? null,
-                        referrer: event.referrer?.split(/[?#]/u, 1)[0] ?? null,
-                        actorId: event.actorId ?? pseudonym ?? null,
-                        serviceVersion: event.serviceVersion ?? appVersion,
-                    };
+                const events = normalizeEvents(batch.events, {
+                    now, partition, ip, browser: admitted.context.browser, ua: request.headers['user-agent'],
+                    batchId: typeof key === 'string' ? key : undefined,
                 });
                 const result = await analytics.ingest(partition, events);
                 if (result.accepted === false) {

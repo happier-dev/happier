@@ -22,3 +22,31 @@ export const CLICKHOUSE_ANALYTICS_LOW_RAM_CONFIG = `
   <max_server_memory_usage_to_ram_ratio>0.5</max_server_memory_usage_to_ram_ratio>
 </clickhouse>
 `.trimStart();
+
+// Merge these elements inside <clickhouse> in low-ram.xml. Use an AWS S3 bucket URL
+// or https://<account-id>.r2.cloudflarestorage.com/<bucket>/analytics/ as the endpoint.
+// Mount the backup configuration only on the ClickHouse operator's instance.
+export const CLICKHOUSE_ANALYTICS_S3_BACKUP_CONFIG = `
+<storage_configuration>
+  <disks>
+    <analytics_backups>
+      <type>s3</type>
+      <endpoint>https://BUCKET.s3.REGION.amazonaws.com/analytics/</endpoint>
+      <access_key_id from_env="ANALYTICS_BACKUP_ACCESS_KEY_ID"/>
+      <secret_access_key from_env="ANALYTICS_BACKUP_SECRET_ACCESS_KEY"/>
+    </analytics_backups>
+  </disks>
+</storage_configuration>
+<backups>
+  <allowed_disk>analytics_backups</allowed_disk>
+</backups>
+`.trimStart();
+
+// Use a fresh object name for each backup. Run both statements in the analytics
+// database. Restore to a new table to verify it before any production cutover.
+export const CLICKHOUSE_ANALYTICS_S3_BACKUP_SQL = `
+BACKUP TABLE analytics_events TO Disk('analytics_backups', 'analytics-events-2026-12-04.zip');
+RESTORE TABLE analytics_events AS analytics_events_restored
+    FROM Disk('analytics_backups', 'analytics-events-2026-12-04.zip');
+SELECT count() FROM analytics_events_restored FINAL;
+`.trimStart();

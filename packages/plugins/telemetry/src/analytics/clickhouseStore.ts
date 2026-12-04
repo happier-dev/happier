@@ -163,10 +163,13 @@ export function createClickHouseAnalyticsStore(options: {
 
     let ready: Promise<unknown> | undefined;
     async function initialize() {
+        const days = options.retentionDays;
+        if (days !== undefined && (!Number.isSafeInteger(days) || days < 1)) {
+            throw new RangeError('Analytics retention requires positive whole days');
+        }
         await send(createTable);
-        if (options.retentionDays !== undefined) {
-            const days = options.retentionDays;
-            if (!Number.isSafeInteger(days) || days < 1) throw new RangeError('Analytics retention requires positive whole days');
+        if (days !== undefined) {
+            // Let background merges expire existing parts without an immediate full-table mutation.
             await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
                 SETTINGS materialize_ttl_after_modify = 0`);
         }
@@ -333,7 +336,8 @@ export function createClickHouseAnalyticsStore(options: {
                     )
                 )
                 ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed
-                GROUP BY step`, { ...params, duration: input.until - input.since });
+                GROUP BY step
+                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since });
             const byStep = new Map(rows.map(row => [row.step - 1, row]));
             const start = byStep.get(0)?.actors ?? 0;
             return { steps: input.steps.map(({ event }, index) => {

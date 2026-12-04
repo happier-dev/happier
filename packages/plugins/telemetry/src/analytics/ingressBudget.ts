@@ -3,8 +3,8 @@ function positiveSetting(value: string | undefined, fallback: number): number {
     return Number.isSafeInteger(number) && number > 0 ? number : fallback;
 }
 
-/** One budget per authenticated environment on this collector listener. */
-export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv) {
+/** Rate limits per authenticated Environment on this listener. Hosted usage is metered in SQL. */
+export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv, { enforceMonthlyQuota = true } = {}) {
     const perSecond = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND, 100);
     const burst = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST, 1000);
     const noOriginIpPerSecond = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND, 10);
@@ -43,7 +43,7 @@ export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv) {
             }
             const balance = partitions.get(partition) ?? { tokens: burst, updated: now, events: 0, bytes: 0 };
             const tokens = Math.min(burst, balance.tokens + Math.max(0, now - balance.updated) * perSecond / 1000);
-            if (balance.events + events > monthlyEvents || balance.bytes + bytes > monthlyBytes) {
+            if (enforceMonthlyQuota && (balance.events + events > monthlyEvents || balance.bytes + bytes > monthlyBytes)) {
                 return { code: 'monthly_quota_exceeded', message: 'Monthly product event quota exceeded',
                     retryAfter: Math.max(1, Math.ceil((nextMonth - now) / 1000)) };
             }
