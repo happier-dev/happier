@@ -53,6 +53,16 @@ describe('card captions on the Usage page (design clarity 1203 §3.4)', () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query));
     expect(joinUsageCaption(hook.getCurrent().metric, hook.getCurrent().period)).toBe(`${t('usage.tokens')} · ${usagePeriodPhrase(query)}`);
   });
+  it('says neither the session nor the period when the page\'s scope chip already reads "This session" (82 #9)', async () => {
+    const sessionQuery = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens', session: 'session-1' });
+    const hook = await renderHook(() => useUsageCardCaptionFacts(sessionQuery), { wrapper: function PageHost(props: React.PropsWithChildren) {
+      return <UsagePageCaptionHost period={sessionQuery.period} session="session-1" metric="tokens" basisSaid={false}>{props.children}</UsagePageCaptionHost>;
+    } });
+    expect(hook.getCurrent().period).toBeNull();
+    // A card reading another Session than the page's chip keeps naming it.
+    const other = await renderHook(() => useUsageCardCaptionFacts({ ...sessionQuery, session: 'session-2' }), { wrapper: onPage(query.period, 'tokens') });
+    expect(other.getCurrent().period).toBe(usagePeriodPhrase({ ...sessionQuery, session: 'session-2' }));
+  });
   it('keeps the period on a Session page, whose filter bar has no period chip', async () => {
     const hook = await renderHook(() => useUsageCardCaptionFacts(query), { wrapper: onPage(null, 'tokens') });
     expect(hook.getCurrent().period).toBe(usagePeriodPhrase(query));

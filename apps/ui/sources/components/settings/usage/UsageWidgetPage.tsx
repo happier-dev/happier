@@ -85,7 +85,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -578,7 +578,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
         <UsageDrillProvider value={drill}>
           {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
               period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
-          <UsagePageCaptionHost period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}>
+          <UsagePageCaptionHost period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null}
+            session={props.sessionId === undefined ? usageQuerySingleSession({ session: page.scope.session }) : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}>
           <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
           <UsagePageDependencyNoticeContext.Provider value={registerDependency}>
             <WidgetArea

@@ -167,7 +167,8 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
  * The facts the Usage page already says once: the filter bar's period chip and Tokens | Cost lens, and, when the view
  * holds a card that leads with money, that card's basis chip.
  */
-type UsagePageCaptionFacts = Readonly<{ periodKey: string | null; metric: UsageAccountingMetric | null; basisSaid: boolean }>;
+type UsagePageCaptionFacts = Readonly<{ periodKey: string | null; session: string | null; metric: UsageAccountingMetric | null;
+  basisSaid: boolean }>;
 
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
 export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usage_cost_facts', 'usage_period_summary']);
@@ -176,13 +177,17 @@ const UsagePageCaptionFactsContext = React.createContext<UsagePageCaptionFacts |
 /** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
 export function UsagePageCaptionHost(props: Readonly<{
   period: UsageQuery['period'] | null;
+  /** The one Session the page's scope chip reads ("This session"), so cards reading it don't name it again. */
+  session?: string | null;
   metric: UsageAccountingMetric | null;
   /** The shown view holds one of `USAGE_COST_BASIS_CHIP_WIDGETS`. */
   basisSaid: boolean;
   children: React.ReactNode;
 }>) {
   const periodKey = props.period ? JSON.stringify(props.period) : null;
-  const value = React.useMemo(() => ({ periodKey, metric: props.metric, basisSaid: props.basisSaid }), [periodKey, props.metric, props.basisSaid]);
+  const session = props.session ?? null;
+  const value = React.useMemo(() => ({ periodKey, session, metric: props.metric, basisSaid: props.basisSaid }),
+    [periodKey, session, props.metric, props.basisSaid]);
   return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
 }
 
@@ -194,7 +199,9 @@ export function UsagePageCaptionHost(props: Readonly<{
 export function useUsageCardCaptionFacts(query: Pick<UsageQuery, 'period' | 'timeZoneOffsetMinutes'> & Partial<Pick<UsageQuery, 'session' | 'metric'>>,
   options?: Readonly<{ viewerOwn?: boolean }>): Readonly<{ period: string | null; metric: string | null; basisSaid: boolean }> {
   const page = React.useContext(UsagePageCaptionFactsContext);
-  const samePeriod = page?.periodKey != null && usageQuerySingleSession(query) === null && JSON.stringify(query.period) === page.periodKey;
+  // A card reading the Session the page's scope chip names ("This session") says neither, as for the period chip (82 #9).
+  const samePeriod = page?.periodKey != null && usageQuerySingleSession(query) === page.session
+    && JSON.stringify(query.period) === page.periodKey;
   const metric = query.metric === undefined ? null : query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
   return {
     period: samePeriod ? null : usagePeriodPhrase(query, options),

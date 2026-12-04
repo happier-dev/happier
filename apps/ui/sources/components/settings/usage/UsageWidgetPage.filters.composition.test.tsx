@@ -707,11 +707,13 @@ describe('mounted Usage page scope commands', () => {
         const captions = () => screen.findAllByType(WidgetFrame).map(frame => frame.props.source).filter((source): source is string => typeof source === 'string');
         const today = t(getUsagePeriodDefinition('today').translationKey);
         const sessionCaption = `${t('usage.board.page.thisSession')} · ${today}`;
-        await waitForHomeGovernance(() => expect(captions()).toContain(sessionCaption));
-        expect(accountingReads.some(read => read.filters?.sessionIds?.[0] === linkedSession)).toBe(true);
+        await waitForHomeGovernance(() => expect(accountingReads.some(read => read.filters?.sessionIds?.[0] === linkedSession)).toBe(true));
         // The Session narrows the page like any scope: one tinted chip that clears in one press.
         await waitForHomeGovernance(() => expect(chip('session')?.onClear).toBeTypeOf('function'));
         expect(chip('session')?.active).toBe(true);
+        // The chip says "This session" once; cards reading it don't repeat it with the period (82 #9).
+        await waitForHomeGovernance(() => expect(captions().length).toBeGreaterThan(0));
+        expect(captions()).not.toContain(sessionCaption);
         const readsBefore = accountingReads.length;
         await act(async () => { chip('session')!.onClear(); });
         // The Session caption goes; the period stays, said once by the period chip (design clarity 1203 §3.4).
