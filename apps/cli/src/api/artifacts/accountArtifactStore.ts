@@ -426,6 +426,48 @@ function readStoredAccess(value: Record<string, unknown>): Pick<StoredArtifact, 
   return projection.data;
 }
 
+type RetainedNoticeScanResult = Readonly<{
+  artifactIdsByOccurrence: ReadonlyMap<string, string>;
+  sawUnreadable: boolean;
+}>;
+type InFlightRetainedNoticeScan = {
+  promise: Promise<RetainedNoticeScanResult>;
+  abort: AbortController;
+  waiters: number;
+};
+const inFlightRetainedNoticeScans = new Map<string, InFlightRetainedNoticeScan>();
+
+function retainedNoticeScanKey(input: Readonly<{
+  baseUrl: string;
+  accountId: string;
+  token: string;
+  encryption: StoredCredentials['encryption'];
+  indexed: boolean;
+}>): string {
+  const hash = createHash('sha256')
+    .update(input.baseUrl).update('\0')
+    .update(input.accountId).update('\0')
+    .update(input.indexed ? 'indexed' : 'full').update('\0')
+    .update(input.token).update('\0');
+  if (!input.encryption) hash.update('plain');
+  else if (input.encryption.type === 'legacy') hash.update('legacy\0').update(input.encryption.secret);
+  else hash.update('dataKey\0').update(input.encryption.publicKey).update('\0').update(input.encryption.machineKey);
+  return hash.digest('hex');
+}
+
+function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
 export function createAccountArtifactStore(params: Readonly<{
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
@@ -446,13 +488,17 @@ export function createAccountArtifactStore(params: Readonly<{
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
-  async function findRetainedNotice(accountId: string, occurrence: string, signal?: AbortSignal): Promise<AccountArtifact | null> {
-    const indexed = await supportsQueryHints();
+  // Concurrent retained-notice misses for the same Account/credential coalesce
+  // onto one in-flight scan and drop immediately on settlement (no TTL cache).
+  async function scanRetainedNotices(accountId: string, indexed: boolean, scanSignal?: AbortSignal): Promise<RetainedNoticeScanResult> {
+    const artifactIdsByOccurrence = new Map<string, string>();
     let cursor: string | undefined;
     let sawUnreadable = false;
     do {
-      const page = indexed ? await list({ limit: 500, kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, cursor, signal })
-        : await store.list({ limit: 500, cursor, signal });
+      const page = indexed
+        ? await listInternal({ limit: 500, kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, cursor, signal: scanSignal },
+          undefined, undefined, { includeProvenance: false })
+        : await listHeaderPage({ limit: 500, cursor, signal: scanSignal }, undefined, undefined, { includeProvenance: false });
       sawUnreadable ||= page.coverage !== 'complete';
       for (const item of page.items) {
         if (item.ownerAccountId !== accountId || item.access !== 'owner' || item.publicAudience === 'retained') continue;
@@ -460,19 +506,65 @@ export function createAccountArtifactStore(params: Readonly<{
         const legacy = notice ? null : readUsageNoticeArtifactHeaderV1(item.header);
         const identity = notice ? accountNoticeOccurrence(accountId, notice)
           : legacy ? usageNoticeOccurrence({ accountId, notice: legacy.notice }) : null;
-        if (identity !== occurrence) continue;
-        const current = await store.read(item.artifactId, { signal });
-        if (!current || current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared
-          || current.publicAudience !== 'none'
-          || !(readAccountNoticeArtifactV1(current) || readUsageNoticeArtifactV1(current))) {
-          throw Object.assign(new Error('notice_owner_mismatch'), { code: 'notice_owner_mismatch' });
-        }
-        return current;
+        if (identity && !artifactIdsByOccurrence.has(identity)) artifactIdsByOccurrence.set(identity, item.artifactId);
       }
       cursor = page.nextCursor;
     } while (cursor);
+    return { artifactIdsByOccurrence, sawUnreadable };
+  }
+  async function findRetainedNotice(accountId: string, occurrence: string, signal?: AbortSignal): Promise<AccountArtifact | null> {
+    signal?.throwIfAborted();
+    const indexed = await supportsQueryHints();
+    signal?.throwIfAborted();
+    let scan: RetainedNoticeScanResult;
+    if (!params.credentials) {
+      scan = await scanRetainedNotices(accountId, indexed, signal);
+    } else {
+      const key = retainedNoticeScanKey({
+        baseUrl: resolveServerHttpBaseUrl(),
+        accountId,
+        token: params.credentials.token,
+        encryption: contentCredentials.encryption,
+        indexed,
+      });
+      let entry = inFlightRetainedNoticeScans.get(key);
+      if (!entry) {
+        const abort = new AbortController();
+        const created: InFlightRetainedNoticeScan = {
+          abort,
+          waiters: 0,
+          promise: null as unknown as Promise<RetainedNoticeScanResult>,
+        };
+        created.promise = scanRetainedNotices(accountId, indexed, abort.signal).finally(() => {
+          if (inFlightRetainedNoticeScans.get(key) === created) inFlightRetainedNoticeScans.delete(key);
+        });
+        created.promise.catch(() => {});
+        inFlightRetainedNoticeScans.set(key, created);
+        entry = created;
+      }
+      entry.waiters += 1;
+      try {
+        scan = await raceRetainedNoticeWaiter(entry.promise, signal);
+      } finally {
+        entry.waiters -= 1;
+        if (entry.waiters === 0 && !entry.abort.signal.aborted && signal?.aborted) {
+          entry.abort.abort(signal.reason);
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    const matchedId = scan.artifactIdsByOccurrence.get(occurrence);
+    if (matchedId) {
+      const current = await store.read(matchedId, { signal });
+      if (!current || current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared
+        || current.publicAudience !== 'none'
+        || !(readAccountNoticeArtifactV1(current) || readUsageNoticeArtifactV1(current))) {
+        throw Object.assign(new Error('notice_owner_mismatch'), { code: 'notice_owner_mismatch' });
+      }
+      return current;
+    }
     // An unresolved private header on any page cannot prove this occurrence absent.
-    if (sawUnreadable) throw unavailableBinary();
+    if (scan.sawUnreadable) throw unavailableBinary();
     return null;
   }
   // Axios chooses the media type from actual request data. Bodyless GET/DELETE
@@ -953,15 +1045,16 @@ export function createAccountArtifactStore(params: Readonly<{
     return result.value;
   };
   // Header discovery and selected details share the same mode/envelope projection.
-  const projectHeaderRows = async (rows: readonly unknown[], options: Readonly<{ includeBody?: boolean; signal?: AbortSignal }>,
+  const projectHeaderRows = async (rows: readonly unknown[], options: Readonly<{ includeBody?: boolean; includeProvenance?: boolean; signal?: AbortSignal }>,
     timing: { accountModeMs: number; codecMs: number },
     readAccountMode?: () => Promise<ConnectedServiceAccountEncryptionMode>): Promise<AccountArtifactHeader[]> => {
     const items: AccountArtifactHeader[] = [];
-    for (const raw of rows) {
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+      const raw = rows[rowIndex];
       // MITIGATION: Inbox notice discovery still opens coarse-other headers.
       // N1-L3/Artifact query ownership must narrow that source before removing
       // fairness for publisher filesystem reads, lease HTTP and cancellation.
-      await yieldToEventLoop();
+      if ((rowIndex & 15) === 0) await yieldToEventLoop();
       options.signal?.throwIfAborted();
       if (!raw || typeof raw !== 'object') continue;
       const value = raw as Record<string, unknown>;
@@ -1003,7 +1096,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (!header || typeof header !== 'object' || Array.isArray(header)) continue;
       const knownBodyVersion = readNonnegativeSafeInteger(value.bodyVersion);
       let content: Pick<AccountArtifactHeader, 'body' | 'bodyVersion' | 'provenance'> = knownBodyVersion === null ? {} : { bodyVersion: knownBodyVersion };
-      if (knownBodyVersion !== null) {
+      if (options.includeProvenance !== false && knownBodyVersion !== null) {
         if ((value.provenance != null && typeof value.provenance !== 'string')
           || (value.provenanceDataEncryptionKey != null && typeof value.provenanceDataEncryptionKey !== 'string')) {
           throw new ArtifactEncryptionMaterialUnavailableError();
@@ -1575,19 +1668,7 @@ export function createAccountArtifactStore(params: Readonly<{
     list: async (options?: ArtifactListPageOptionsV1,
       readAccountMode?: () => Promise<ConnectedServiceAccountEncryptionMode>,
       authorizationHeaders?: ArtifactRequestAuthorizationHeaders): Promise<Readonly<{ items: readonly AccountArtifactHeader[]; nextCursor?: string; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1; coverage: 'complete' | 'partial' }>> => {
-      const startedAt = performance.now();
-      const { rows, nextCursor, hasUnclassified, kindCoverage } = await fetchHeaderPage(options, authorizationHeaders);
-      const httpMs = performance.now() - startedAt;
-      const timing = { accountModeMs: 0, codecMs: 0 };
-      const items = await projectHeaderRows(rows, options ?? {}, timing, readAccountMode);
-      logger.infoFile('[Artifacts] List page timing', { rows: rows.length, items: items.length,
-        includeBody: options?.includeBody === true, httpMs: Math.round(httpMs),
-        accountModeMs: Math.round(timing.accountModeMs), codecMs: Math.round(timing.codecMs),
-        decodeAndProjectionMs: Math.round(performance.now() - startedAt - httpMs - timing.accountModeMs - timing.codecMs),
-        durationMs: Math.round(performance.now() - startedAt) });
-      return { items, coverage: items.length === rows.length && !items.some(item => item.availability) ? 'complete' : 'partial', ...(nextCursor ? { nextCursor } : {}),
-        ...(kindCoverage ? { kindCoverage } : {}),
-        ...(hasUnclassified === undefined ? {} : { hasUnclassified }) };
+      return listHeaderPage(options, readAccountMode, authorizationHeaders);
     },
     create: async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean }> & ArtifactWriteContent) => {
       input.signal?.throwIfAborted();
@@ -1777,15 +1858,34 @@ export function createAccountArtifactStore(params: Readonly<{
     // Keep refused/unopenable identities visible without content so consumers can report incomplete coverage.
     return items.map(item => byId.get(item.artifactId) ?? item);
   };
-  async function list(options?: ArtifactListSelectionOptionsV1 & Pick<ArtifactListPageOptionsV1, 'includeStoredSize'>,
+  async function listHeaderPage(options?: ArtifactListPageOptionsV1,
+    readAccountMode?: () => Promise<ConnectedServiceAccountEncryptionMode>,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
+    internal?: Readonly<{ includeProvenance?: boolean }>): Promise<Readonly<{ items: readonly AccountArtifactHeader[]; nextCursor?: string; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1; coverage: 'complete' | 'partial' }>> {
+    const startedAt = performance.now();
+    const { rows, nextCursor, hasUnclassified, kindCoverage } = await fetchHeaderPage(options, authorizationHeaders);
+    const httpMs = performance.now() - startedAt;
+    const timing = { accountModeMs: 0, codecMs: 0 };
+    const items = await projectHeaderRows(rows, { ...(options ?? {}), ...(internal ?? {}) }, timing, readAccountMode);
+    logger.infoFile('[Artifacts] List page timing', { rows: rows.length, items: items.length,
+      includeBody: options?.includeBody === true, httpMs: Math.round(httpMs),
+      accountModeMs: Math.round(timing.accountModeMs), codecMs: Math.round(timing.codecMs),
+      decodeAndProjectionMs: Math.round(performance.now() - startedAt - httpMs - timing.accountModeMs - timing.codecMs),
+      durationMs: Math.round(performance.now() - startedAt) });
+    return { items, coverage: items.length === rows.length && !items.some(item => item.availability) ? 'complete' : 'partial', ...(nextCursor ? { nextCursor } : {}),
+      ...(kindCoverage ? { kindCoverage } : {}),
+      ...(hasUnclassified === undefined ? {} : { hasUnclassified }) };
+  }
+  async function listInternal(options?: ArtifactListSelectionOptionsV1 & Pick<ArtifactListPageOptionsV1, 'includeStoredSize'>,
     readAdmittedAccountMode?: () => Promise<ConnectedServiceAccountEncryptionMode>,
-    authorizationHeaders?: ArtifactRequestAuthorizationHeaders) {
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
+    internal?: Readonly<{ includeProvenance?: boolean }>) {
     let accountMode: Promise<ConnectedServiceAccountEncryptionMode> | undefined;
     const readListAccountMode = () => accountMode ??= readAdmittedAccountMode?.()
       ?? readAccountMode({ signal: options?.signal, authorizationHeaders });
     const result = await listArtifactHeadersV1({ options,
-      readPage: page => store.list({ ...page, includeStoredSize: page?.includeStoredSize ?? options?.includeStoredSize },
-        readListAccountMode, authorizationHeaders), encodeCursor: encodeAccountArtifactListCursor,
+      readPage: page => listHeaderPage({ ...page, includeStoredSize: page?.includeStoredSize ?? options?.includeStoredSize },
+        readListAccountMode, authorizationHeaders, internal), encodeCursor: encodeAccountArtifactListCursor,
       ...((options?.kind || options?.kinds || options?.headerFilter || options?.approvalStates || options?.approvalSessionIds) && options.includeBody
         ? { readBodies: (items: readonly AccountArtifactHeader[]) => readListBodies(items, options.signal, readListAccountMode, authorizationHeaders) } : {}) });
     options?.signal?.throwIfAborted();
@@ -1796,6 +1896,11 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     options?.signal?.throwIfAborted();
     return result;
+  }
+  async function list(options?: ArtifactListSelectionOptionsV1 & Pick<ArtifactListPageOptionsV1, 'includeStoredSize'>,
+    readAdmittedAccountMode?: () => Promise<ConnectedServiceAccountEncryptionMode>,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders) {
+    return listInternal(options, readAdmittedAccountMode, authorizationHeaders);
   }
   const backfillQueryHints = async (options: Readonly<{ signal: AbortSignal }>): Promise<ArtifactQueryHintBackfillResult> => {
     let phase: 'read_unavailable' | 'write_unavailable' = 'read_unavailable';
@@ -1812,7 +1917,7 @@ export function createAccountArtifactStore(params: Readonly<{
         if (options.signal.aborted) return { status: 'retired' };
         const page = await fetchHeaderPage({ limit: 500, unclassified: true, ownerAccountId, cursor, signal: options.signal });
         if (!page.kindCoverage) return { status: 'unavailable', reason: phase };
-        const items = await projectHeaderRows(page.rows, { signal: options.signal }, { accountModeMs: 0, codecMs: 0 }, readAccountMode);
+        const items = await projectHeaderRows(page.rows, { includeProvenance: false, signal: options.signal }, { accountModeMs: 0, codecMs: 0 }, readAccountMode);
         if (options.signal.aborted) return { status: 'retired' };
         for (const item of items) {
           if (item.access !== 'owner' || item.ownerAccountId !== ownerAccountId) continue;
