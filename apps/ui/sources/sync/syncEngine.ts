@@ -9884,14 +9884,21 @@ class Sync {
         return this.projectAndUpsertAutomationDefinition(updated, shouldContinue, { replaceEqualRevision: true });
     }
 
-    /** Direct private read for a route/editor; list refreshes intentionally never call this. */
-    public async refreshAutomationDefinitionDetail(automationId: string): Promise<AutomationDefinition | null> {
+    /**
+     * Direct private read for a route/editor; list refreshes intentionally never call this. After a trigger-only
+     * mutation (the same recipe revision, a new trigger revision) the read replaces the held detail.
+     */
+    public async refreshAutomationDefinitionDetail(
+        automationId: string,
+        options: Readonly<{ afterTriggerMutation?: boolean }> = {},
+    ): Promise<AutomationDefinition | null> {
         if (!this.credentials) {
             throw new Error('Not authenticated');
         }
         const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
         try {
-            return await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue);
+            return await this.readAndUpsertAutomationDefinition(automationId, requestContext, shouldContinue,
+                options.afterTriggerMutation ? { replaceEqualRevision: true } : {});
         } catch (error) {
             if (!isAutomationApiErrorCode(error, 'automation_stored_content_unavailable') || !shouldContinue()) {
                 throw error;
@@ -9982,13 +9989,14 @@ class Sync {
         automationId: string,
         requestContext: AutomationRequestContext,
         shouldContinue: () => boolean,
+        options: Readonly<{ replaceEqualRevision?: boolean }> = {},
     ): Promise<AutomationDefinition> {
         const credentials = this.credentials;
         if (!credentials) {
             throw new Error('Not authenticated');
         }
         const detail = await getAutomationDefinition(credentials, automationId, requestContext);
-        return this.projectAndUpsertAutomationDefinition(detail, shouldContinue);
+        return this.projectAndUpsertAutomationDefinition(detail, shouldContinue, options);
     }
 
     private async projectAndUpsertAutomationDefinition(

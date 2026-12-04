@@ -78,6 +78,7 @@ import {
 } from './serviceCheckPresentation';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckKeyFlowSection } from './ServiceCheckKeyFlowSection';
+import { ServiceCheckPlacement } from './ServiceCheckPlacement';
 import { useEnvironmentName } from './useEnvironmentName';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
@@ -696,14 +697,15 @@ export function ServiceCheckDetail(
           />
         ) : null}
         {editField === 'expect' ? checkEditor : null}
-        {settings ? (
+        {/* Check from: a Machine (this row) or Always-On on the Home, where the Home offers it. */}
+        <ServiceCheckPlacement row={row} machineDetail={settings ? (
           <Item
             testID="services.check.settings.from"
             title={t(`${k}.checkFrom`)}
             subtitle={from ?? undefined}
             {...settingInteraction('from')}
           />
-        ) : null}
+        ) : null} />
         {editField === 'from' ? checkEditor : null}
         {settings ? (
           <Item

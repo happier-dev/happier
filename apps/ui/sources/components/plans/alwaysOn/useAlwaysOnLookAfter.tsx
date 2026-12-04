@@ -36,6 +36,13 @@ export function readHomeName(serverId: string): string {
     return resolveHomeDisplayLabel(getServerProfileById(serverId), serverId);
 }
 
+/** This Home's offer when it is the active Home (the plan read is the active Home's); unavailable for any other. */
+export function useActiveHomeAlwaysOnOffer(serverId: string | null): AlwaysOnOffer {
+    const activeOffer = useAlwaysOnOffer(serverId ? readHomeName(serverId) : '');
+    return serverId !== null && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, serverId)
+        ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
+}
+
 export type AlwaysOnLookAfterMachine = Readonly<{ id: string; name: string; online: boolean }>;
 
 export type AlwaysOnLookAfter = Readonly<{
@@ -53,12 +60,24 @@ export type AlwaysOnLookAfter = Readonly<{
     apply: (scope: ServerAccountScope) => Promise<boolean>;
 }>;
 
-function outcomeLine(outcome: AlwaysOnLookAfterOutcome, home: string): string | null {
+/** The Home's own refusals for a check it cannot run (as opposed to no room or no plan). */
+const MONITOR_HOME_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
+    'observation_monitor_requires_machine', 'machine_monitor_requires_separate_source', 'monitor_interval_too_short',
+    'heartbeat_endpoint_unavailable', 'bundled_monitor_unavailable',
+]);
+
+/** What an Always-On change's typed outcome says in place; null when there is nothing to say. */
+export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: string): string | null {
     if (outcome.kind === 'done') return null;
     if (outcome.kind === 'checkout') return t('alwaysOnLookAfter.checkoutOpened', { home });
     if (outcome.kind === 'approvalPending') return t('alwaysOnLookAfter.approvalPending');
     if (outcome.kind === 'checkoutUnavailable') return t('planSurface.checkoutUnavailable');
     if (outcome.kind === 'capacityPending') return t('alwaysOnLookAfter.capacityUpdating', { home });
+    if (outcome.kind === 'needsMachine') return t('alwaysOnLookAfter.monitorNeedsMachine', { home });
+    if (outcome.kind === 'homeUnsupported' || (outcome.code !== null && MONITOR_HOME_UNSUPPORTED_CODES.has(outcome.code))) {
+        return t('alwaysOnLookAfter.monitorHomeUnsupported', { home });
+    }
+    if (outcome.code === 'server_monitor_limit') return t('alwaysOnLookAfter.monitorLimit', { home });
     if (outcome.code === 'managed_server_limit') return t('alwaysOnLookAfter.refusedLimit', { home });
     if (outcome.code === 'machine_unavailable') return t('alwaysOnLookAfter.refusedMachine', { home });
     if (outcome.code === 'plan_config_unavailable' || outcome.code === 'always_on_unavailable' || outcome.code === 'provider_unavailable') {
@@ -80,10 +99,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     testID: string;
 }>): AlwaysOnLookAfter {
     const { testID } = params;
-    const activeOffer = useAlwaysOnOffer(params.serverId ? readHomeName(params.serverId) : '');
     // The plan read is the active Home's; another Home's Machine has no offer here rather than this Home's.
-    const offer = params.serverId !== null
-        && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, params.serverId) ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
+    const offer = useActiveHomeAlwaysOnOffer(params.serverId);
     const machine = offer.kind === 'unavailable' ? null : params.machine;
     const machineId = machine?.id ?? null;
     const enrolled = machineId !== null && isMachineLookedAfterByHome(offer, machineId);
@@ -108,7 +125,7 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         if (machineId === null || !changed) return true;
         const result: AlwaysOnLookAfterOutcome = await setMachineLookedAfterByHome({ scope, offer, machineId, enabled: byHome })
             .catch(() => ({ kind: 'refused', code: null }));
-        const line = outcomeLine(result, home);
+        const line = alwaysOnOutcomeLine(result, home);
         setOutcome(line ? { machineId, line } : null);
         return result.kind === 'done';
     }, [machineId, changed, offer, byHome, home]);
