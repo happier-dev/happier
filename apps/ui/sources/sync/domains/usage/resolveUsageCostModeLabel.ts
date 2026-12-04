@@ -31,6 +31,24 @@ export function usageCostBasisLabel(kind: string, appCalls: boolean): string {
     return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
 
+/**
+ * The basis chip's one short word beside the money (82 #5): the page's basis selector already says the whole basis, so
+ * the chip names it shortly and its Details say the rest. Sentence case; never truncated.
+ */
+export function usageCostBasisChipLabel(kind: string, appCalls: boolean): string {
+    switch (kind) {
+        case 'api_equivalent':
+        case 'provider_reported_api_equivalent': return t('usage.board.page.basisApiEquivalent');
+        case 'invoice': return t('usage.board.page.basisInvoice');
+        case 'reported':
+        case 'provider_reported': return appCalls ? t('usage.board.page.factReportedByProvider') : t('usage.reported');
+        case 'estimated':
+        case 'pricing_estimate': return t('usage.estimated');
+        case 'unpriced': return t('usage.board.page.basisUnpriced');
+        default: return t('usage.board.page.basisMixed');
+    }
+}
+
 export function resolveUsageCostModeLabel(input: Readonly<{
     availableCostModes: readonly UsageCostMode[];
     mode: UsageCostMode;

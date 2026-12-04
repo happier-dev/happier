@@ -36,7 +36,7 @@ import { USAGE_SETTINGS } from '../usageSettings';
 import { usageDimensionLabel, useUsagePluginTheme } from './usageBodyKit';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ChartDatum, HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
-import { usageCostBasisLabel, usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
+import { usageCostBasisChipLabel, usageCostKindPhrase } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { usePlanText } from './plans/UsagePlanParts';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -124,10 +124,11 @@ export function UsageModelPricesLine(props: Readonly<{
   const open = useUsageModelPricesOpener(props.slice, props.serverId, props.testID);
   return (
     <View style={styles.provenance} testID={props.testID}>
-      {/* On a phone the actionable "8 unpriced" wraps under the source line instead of being cut off. */}
+      {/* On a phone "8 models without a price" wraps under the source line instead of being cut off. It stays ink: the
+          editor beside it is the next step, and the Unpriced card already says those tokens are never $0 (clarity #21). */}
       {props.basis ? <View style={styles.grow}>{props.basis}</View> : <Text style={[styles.quiet, text.detail, styles.grow]} numberOfLines={2}>
         {asOf}
-        {unpriced ? <Text style={styles.attention}>{` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}`}</Text> : null}
+        {unpriced ? ` · ${t('usage.board.page.pricesUnpriced', { count: unpriced })}` : null}
       </Text>}
       <RoundButton size="small" display="secondary" title={t('usage.board.page.pricesTitle')}
         testID={`${props.testID}.open`} onPress={open} />
@@ -162,20 +163,22 @@ export function UsageCostBasisChip(props: Readonly<{
     border: theme.colors.divider, focus: theme.colors.focus }), [theme]);
   const meaning = usageCostKindPhrase(props.kind, props.appCalls);
   const apiPriced = props.kind === 'api_equivalent' || props.kind === 'provider_reported_api_equivalent';
-  const label = usageCostBasisLabel(props.kind, props.appCalls);
+  // The chip's short word beside the money; the whole basis, in sentence case, titles its Details (82 #5, #15).
+  const label = usageCostBasisChipLabel(props.kind, props.appCalls);
+  const title = meaning.charAt(0).toUpperCase() + meaning.slice(1);
   const priced = apiPriced || props.pricesBehind === true;
   const subtitle = [[props.pricedTokens,
     priced ? t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) }) : null,
     priced && unpriced ? t('usage.board.page.pricesUnpriced', { count: unpriced }) : null].filter(Boolean).join(' · '),
     ...(props.notes ?? [])].filter(Boolean).join('\n');
-  const accessibilityLabel = [label, meaning, subtitle].filter(Boolean).join(', ');
+  const accessibilityLabel = [title, subtitle].filter(Boolean).join(', ');
   // The tooltip's trigger fills its parent: a box of the chip's own width keeps the chip, and the tooltip it anchors, on
   // the chip rather than across the row.
   return <View style={styles.basisChip}>
-    <ChartDatum testID={`${props.testID}.detail`} datum={{ label: meaning, value: props.figure, subtitle, accessibilityLabel }}
+    <ChartDatum testID={`${props.testID}.detail`} datum={{ label: title, value: props.figure, subtitle, accessibilityLabel }}
       renderTrigger={(interaction) => <HappierProvenanceChip label={label} accessibilityLabel={accessibilityLabel} colors={colors}
         // Core passes its own scaled caption, as the badge allows, so the chip needs no plugin-ui text environment.
-        labelContent={<Text style={[styles.basisChipText, { color: colors.foreground }]} numberOfLines={1}>{label}</Text>}
+        labelContent={<Text style={[styles.basisChipText, { color: colors.foreground }]}>{label}</Text>}
         testID={props.testID} onPress={interaction.onPress} />}>{null}</ChartDatum>
   </View>;
 }
@@ -585,10 +588,6 @@ const styles = StyleSheet.create((theme) => ({
   basisChipText: { ...Typography.variant('micro') },
   rows: { gap: 0 },
   quiet: { ...Typography.default(), color: theme.colors.text.secondary },
-  attention: {
-    ...Typography.default(),
-    color: theme.colors.state.warning.textForeground,
-  },
   rates: { fontVariant: ['tabular-nums'] },
   fields: { gap: theme.space.s10, paddingBottom: 14 },
   fieldRow: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12 },

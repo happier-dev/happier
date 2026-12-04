@@ -797,6 +797,8 @@ function SourceOptions(props: Readonly<{ testID: string; agent: string; accessib
     overflowTriggerTestID={`${props.testID}.options`} overflowTriggerAccessibilityLabel={label} />;
 }
 
+const MISSING_NAMED = 2;
+
 /** Agents whose folder was not found on this machine: one quiet line, with a folder choice per Agent on demand. */
 function MissingSources(props: Readonly<{
   sources: readonly UsageSourceV1[];
@@ -812,7 +814,10 @@ function MissingSources(props: Readonly<{
   const toggle = useUsageDisclosureCommand(t('usage.board.sources.chooseFolders'), open, () => setOpen(value => !value), props.visible);
   if (!props.visible) return null;
   const agents = [...new Set(props.sources.map(source => usageAgentTitle(usageSourceAgentKey(source))))];
-  const line = t('usage.board.sources.notFoundAgents', { agents: agents.join(', ') });
+  // One line however many are missing: the first two by name, the rest counted; each is named under Choose folders (82 #14).
+  const named = agents.length > MISSING_NAMED + 1 ? `${agents.slice(0, MISSING_NAMED).join(', ')} +${agents.length - MISSING_NAMED}`
+    : agents.join(', ');
+  const line = t('usage.board.sources.notFoundAgents', { agents: named });
   return (
     <View testID={props.testID} style={styles.missing}>
       <View style={styles.missingLine}>
