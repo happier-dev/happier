@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveMachineVitalsAttentionV1, composeMachineResourceAttentionV1 } from './machineVitalsAttentionV1.js';
 import type { MachineVitalsSampleV1 } from './machineVitalsSampleV1.js';
+import { MachineResourceReasonV1Schema } from '../resources/machineResourceSummaryV1.js';
 
 const sample = (sampledAt: number, patch: Partial<MachineVitalsSampleV1> = {}): MachineVitalsSampleV1 => ({
     v: 1, sampledAt, intervalMs: 60_000,
@@ -16,6 +17,21 @@ const derive = (recent: MachineVitalsSampleV1[], previous: ReturnType<typeof der
     deriveMachineVitalsAttentionV1({ recent, previous, nearlyFull });
 
 describe('canonical vitals attention', () => {
+    it('carries the current sample swap amounts through the published reason and omits unavailable swap facts', () => {
+        const entry = derive([sample(0, { memory: memory('critical', {
+            swap: { kind: 'swap', usedBytes: 2600, totalBytes: 4000, swapping: true },
+        }) })]);
+        expect(entry[0]).toMatchObject({ swapUsedBytes: 2600, swapTotalBytes: 4000, swapping: true });
+        expect(MachineResourceReasonV1Schema.parse(entry[0])).toEqual(entry[0]);
+        const updated = derive([sample(1000, { memory: memory('critical', {
+            swap: { kind: 'page_file', usedBytes: 0, totalBytes: 8000, swapping: false },
+        }) })], entry);
+        expect(updated[0]).toMatchObject({ swapUsedBytes: 0, swapTotalBytes: 8000, swapping: false, since: 0 });
+        const absent = derive([sample(2000, { memory: memory('critical') })], updated);
+        expect(absent[0]).not.toHaveProperty('swapUsedBytes');
+        expect(absent[0]).not.toHaveProperty('swapTotalBytes');
+        expect(MachineResourceReasonV1Schema.parse(absent[0])).toEqual(absent[0]);
+    });
     it('enters on critical pressure, preserves since while changing level, and requires a full observed calm minute to exit', () => {
         const entry = derive([sample(0, { memory: memory('critical') })]);
         expect(entry).toEqual([expect.objectContaining({ key: 'memory', pressure: 'critical', level: 'needs_you', since: 0 })]);

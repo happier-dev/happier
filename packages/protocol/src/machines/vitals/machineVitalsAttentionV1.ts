@@ -27,6 +27,7 @@ function reasonsForSample(sample: MachineVitalsSampleV1, nearlyFull: MachineVita
         if (pressure === 'elevated' || pressure === 'critical') reasons.push({
             key: 'memory', level: pressure === 'critical' ? 'needs_you' : 'look', since: sample.sampledAt,
             metric: 'memory', nextStep: 'review_processes', kind: 'memory_pressure', pressure, swapping: memory.swap?.swapping ?? false,
+            ...(memory.swap ? { swapUsedBytes: memory.swap.usedBytes, swapTotalBytes: memory.swap.totalBytes } : {}),
         });
     }
     if (sample.disk.reported) for (const volume of sample.disk.volumes) {

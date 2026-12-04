@@ -15,7 +15,8 @@ export const MachineResourceReasonV1Schema = lazyDefinition(() => {
     };
     return z.union([
         z.strictObject({ ...common, kind: z.literal('guard_out_of_steps') }),
-        z.strictObject({ ...common, kind: z.literal('memory_pressure'), pressure: z.enum(['elevated', 'critical']), swapping: z.boolean() }),
+        z.strictObject({ ...common, kind: z.literal('memory_pressure'), pressure: z.enum(['elevated', 'critical']), swapping: z.boolean(),
+            swapUsedBytes: z.optional(z.number().check(z.gte(0))), swapTotalBytes: z.optional(z.number().check(z.gte(0))) }),
         z.strictObject({ ...common, kind: z.enum(['disk_nearly_full', 'disk_full']), volumeId: z.string(), volumeLabel: z.string() }),
         z.strictObject({ ...common, kind: z.literal('limit_reached'), limit: z.enum(['files', 'ptys', 'processes', 'inotify']), used: z.number().check(z.gte(0)), max: z.number().check(z.gte(0)) }),
     ]);
