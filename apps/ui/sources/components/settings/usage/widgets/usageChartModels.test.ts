@@ -339,6 +339,21 @@ describe('Usage chart models', () => {
     expect(project('busy')).toMatchObject({ steeringCount: 1, busyMs: MINUTE });
   });
 
+  it('does not publish an in-progress personal record from an accounting-only calendar', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
+    const input = {
+      queries: [query], howYouWork: [{ query, detail: { status: 'partial' as const,
+        facts: [{ workId: 'a', evidenceId: 'a', agentId: 'claude', machineId: null,
+          kind: 'busy' as const, startMs: START, endMs: START + MINUTE }] } }],
+    };
+    const catalog = bundledUsageModelPriceCatalog;
+    const settled = resolveUsagePageAggregation(input, catalog).results[0]!;
+    expect(projectUsageRecordFacts(settled, 'busy', START + DAY)?.peakParallel).toMatchObject({ count: 1 });
+    const reading = { ...settled, sources: settled.sources.map(source => source.source === 'how_you_work'
+      ? { source: source.source, status: 'pending' as const } : source) };
+    expect(projectUsageRecordFacts(reading, 'busy', START + DAY)).toBeNull();
+  });
+
   it('orders Human loop and Run length members like the other Agent charts, Unknown last, and omits members with nothing to show', () => {
     const query = normalizeUsageQuery({
       period: { startMs: START, endMs: START + DAY },

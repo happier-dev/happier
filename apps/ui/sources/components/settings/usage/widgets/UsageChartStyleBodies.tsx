@@ -29,7 +29,7 @@ import {
   projectUsageAgentShares, projectUsageConstellationModel, projectUsageDayModel, projectUsageDaylight, projectUsageRiverModel, usageRiverHasShape,
   projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel, readUsageCalendarMetricCoverage,
   usageSteeringRecorded,
-  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, resolveUsageChartDay, resolveUsageChartMetric,
+  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, readUsagePersonalCalendar, resolveUsageChartDay, resolveUsageChartMetric,
 } from './usageChartModels';
 import { readUsageChartSources } from './usageSourceSelection';
 import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
@@ -390,7 +390,7 @@ export function UsageConstellationBody(props: UsageChartStyleBodyProps) {
 
 export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  const calendar = useCalendar(props);
+  const calendar = readUsagePersonalCalendar(props.slice);
   const model = React.useMemo(() => {
     return calendar ? projectUsagePortraitModel(calendar, Date.now(), props.slice.accounting) : null;
   }, [calendar, props.slice.accounting]);

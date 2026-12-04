@@ -521,6 +521,12 @@ export function projectUsageRunLengthModel(slice: UsageQueryResultSlice): (Usage
     p90Ms: row.p90Ms, durationsMs: row.durationsMs })), openCount: runs.openCount, croppedCount: runs.croppedCount };
 }
 
+export function readUsagePersonalCalendar(slice: UsageQueryResultSlice): UsageAgentCalendar | null {
+  const reading = slice.sources.some(source => source.source === 'how_you_work'
+    && (source.status === 'pending' || source.status === 'not_loaded'));
+  return reading ? null : slice.howYouWork?.agentCalendar ?? null;
+}
+
 export type UsageRecordFacts = Readonly<{
   longestStreak: Readonly<{ days: number; startDate: string; endDate: string; ongoing: boolean; bound: 'exact' | 'at_least' }> | null;
   busiestDay: Readonly<{ date: string; value: number }> | null;
@@ -531,7 +537,7 @@ export type UsageRecordFacts = Readonly<{
 
 /** In-period observed bests, each read from its owner; a record without an owner fact is omitted, never estimated. */
 export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: UsageChartMetric, referenceMs: number): UsageRecordFacts | null {
-  const calendar = slice.howYouWork?.agentCalendar ?? null;
+  const calendar = readUsagePersonalCalendar(slice);
   if (!calendar) return null;
   const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting);
   const streak = readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage);
