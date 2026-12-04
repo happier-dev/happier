@@ -5,12 +5,14 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { joinList } from '@/utils/text/joinList';
 
 import { usageAgentTitle } from '../usageLabels';
+import { qualifyUsageRecapTotal } from './buildUsageRecapCardModels';
 
 export type UsageRecapHeadlineFacts = Readonly<{
     /** The shown period in the page's own words ("Last 30 days", "1–30 Sep"). */
     period: string;
     /** The period's measured tokens; null when they were not measured. */
     tokens: number | null;
+    tokensQualifier?: string;
     /** Measured tokens per Agent in the same period. */
     agents: readonly Readonly<{ agentId: string; label?: string; tokens: number | null }>[];
     /** Merged PRs linked by exact evidence; null when the PR reads did not answer. */
@@ -27,7 +29,7 @@ export type UsageRecapHeadlineFacts = Readonly<{
 export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string | null {
     const clauses: string[] = [];
     if (facts.tokens !== null && facts.tokens > 0) {
-        clauses.push(t('usage.board.recap.tokensValue', { value: formatTokenCount(facts.tokens) }));
+        clauses.push(t('usage.board.recap.tokensValue', { value: qualifyUsageRecapTotal(formatTokenCount(facts.tokens), facts.tokensQualifier) }));
         // The leading Agent's share says something only when more than one Agent did measured work.
         const measured = facts.agents.flatMap(agent => agent.tokens !== null && agent.tokens > 0 ? [{ ...agent, tokens: agent.tokens }] : []);
         const lead = measured.reduce<(typeof measured)[number] | null>((best, agent) => best === null || agent.tokens > best.tokens ? agent : best, null);

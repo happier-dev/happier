@@ -1861,7 +1861,7 @@ describe('Work and Coach widget bodies', () => {
     const qualifier = t('usage.board.page.tokensFromParts');
     const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === usagePeriodPhrase(sessionQuery));
     expect(hero?.props.value).toBe(17);
-    expect(Boolean(hero?.props.caption.includes(qualifier))).toBe(fromParts.some(Boolean));
+    expect(hero?.props.caption).toBeUndefined();
     const table = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.autopsy.turns')!;
     const noTurn = t('usage.board.work.reason_missing_turn');
     const labels = [t('usage.board.work.turnNumber', { number: 1 }),

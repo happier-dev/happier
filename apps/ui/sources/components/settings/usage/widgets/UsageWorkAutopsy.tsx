@@ -14,6 +14,7 @@ import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { qualifyUsageRecapTotal, readUsageRecapTotals } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
@@ -80,6 +81,7 @@ export function UsageWorkAutopsy(
   const rowMetrics = usePageRowMetrics('list');
   const { summary, format, cell, datum, machineNames } = useUsageWork(props.slice, props.query, props.serverId);
   const accounting = useUsageAnalyticsView(props.slice, props.query);
+  const recapTotals = accounting ? readUsageRecapTotals(accounting) : null;
   const cost = accounting?.pageCost;
   const costCurrency = cost?.selection?.currency ?? accounting?.costPresentation.currency ?? 'USD';
   // Session totals use the same admitted accounting projection as Overview and Costs.
@@ -266,10 +268,10 @@ export function UsageWorkAutopsy(
               label={usagePeriodPhrase(props.query, { viewerOwn })}
               // Unknown is never the headline: a quiet dash, with the reason in the caption.
               value={amount ?? '—'}
-              valueFormatter={value => metric === 'cost' ? formatUsageCost(value, costCurrency) : format(value)}
-              // The caption qualifies the amount with its cost basis or token provenance.
-              caption={[metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources)
-                : accounting?.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ')}
+              valueFormatter={value => metric === 'cost'
+                ? qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)
+                : qualifyUsageRecapTotal(format(value), recapTotals?.tokensQualifier)}
+              caption={metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources) : undefined}
             />
             {metric !== 'cost' && cost ? (
               <HappierDataMetric
@@ -278,7 +280,7 @@ export function UsageWorkAutopsy(
                 showLabel
                 label={t('usage.cost')}
                 value={cost.amountUsd ?? '—'}
-                valueFormatter={value => formatUsageCost(value, costCurrency)}
+                valueFormatter={value => qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)}
                 caption={usagePageCostCaption(cost, props.query.sources)}
               />
             ) : null}

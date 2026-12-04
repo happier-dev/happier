@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCalendarDateStart, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type {
@@ -46,6 +47,7 @@ export type UsageRecapCardModel = Readonly<{
     label: string;
     value: string;
     subtitle: string;
+    numericValue?: number | null;
     valueTone: UsageRecapCardValueTone;
     accentTone: UsageRecapCardAccentTone;
     visual: UsageRecapCardVisualModel | null;
@@ -64,38 +66,24 @@ function isKnownUsageLabel(label: string | null | undefined): label is string {
     return normalized != null && normalized.length > 0 && normalized !== 'unknown';
 }
 
-function formatPeriodUsageValue(viewModel: UsageAnalyticsViewModel, filters: UsageFilterState): string {
-    if (filters.metric === 'cost') {
-        return formatUsageRecapCost(viewModel);
-    }
-
-    return formatTokenCount(viewModel.hero.totalTokens);
+export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
+    const coverage = view.pageCost?.accounting.coverage;
+    const tokens = view.hero.totalTokens;
+    const cost = view.pageCost ? view.pageCost.amountUsd
+        : view.costPresentation.source === 'none' ? null : view.costPresentation.effectiveUsd;
+    const currency = view.pageCost?.selection?.currency ?? view.costPresentation.currency;
+    const qualifier = (measure: 'tokens' | 'cost', amount: number | null) =>
+        amount !== null && readUsageCoverageTotalBound(coverage, measure) === 'at_least'
+            ? t('usage.board.page.atLeast') : undefined;
+    return {
+        tokens, cost, currency,
+        tokensQualifier: qualifier('tokens', tokens),
+        costQualifier: qualifier('cost', cost),
+    };
 }
 
-function formatUsageRecapCost(viewModel: UsageAnalyticsViewModel): string {
-    if (viewModel.pageCost) {
-        // The amount decides known or unknown; an amount with no basis is an empty population's measured zero.
-        return viewModel.pageCost.amountUsd === null
-            ? t('common.unavailable')
-            : formatUsageCost(viewModel.pageCost.amountUsd, viewModel.pageCost.selection?.currency ?? viewModel.costPresentation.currency);
-    }
-    // Legacy report views retain their witnessed presentation; 'none' is never a priced zero.
-    return viewModel.costPresentation.source === 'none' ? t('common.unavailable')
-        : formatUsageCost(viewModel.costPresentation.effectiveUsd, viewModel.costPresentation.currency);
-}
-
-function buildPeriodUsageSubtitle(viewModel: UsageAnalyticsViewModel, filters: UsageFilterState): string {
-    const tokensQualifier = viewModel.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : null;
-    if (filters.metric === 'cost') {
-        return [`${formatTokenCount(viewModel.hero.totalTokens)} ${t('usage.tokens')}`, tokensQualifier].filter(Boolean).join(' · ');
-    }
-
-    // Under a token total, missing money says what is missing ("Cost not priced"), never a bare "Unavailable".
-    if (viewModel.pageCost ? viewModel.pageCost.amountUsd === null : viewModel.costPresentation.source === 'none')
-        return [t('usage.board.recap.costNotPriced'), tokensQualifier].filter(Boolean).join(' · ');
-    const amount = formatUsageRecapCost(viewModel);
-    const kind = viewModel.pageCost ? viewModel.pageCost.selection?.kind : viewModel.costPresentation.source;
-    return [kind ? `${amount} · ${usageCostKindPhrase(kind)}` : amount, tokensQualifier].filter(Boolean).join(' · ');
+export function qualifyUsageRecapTotal(value: string, qualifier: string | undefined): string {
+    return qualifier ? `${qualifier} ${value}` : value;
 }
 
 function buildRecentActivity(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number): UsageSummaryActivityPoint[] {
@@ -196,6 +184,15 @@ export function buildUsageRecapCardModels(input: Readonly<{
             : Math.max(viewModel.activity.calendarDays.length, summary.activeDays))
         : 0;
     const rhythmRows = buildRhythmRows(viewModel);
+    const totals = readUsageRecapTotals(viewModel);
+    const tokensValue = qualifyUsageRecapTotal(formatTokenCount(totals.tokens), totals.tokensQualifier);
+    const costValue = totals.cost === null ? t('common.unavailable')
+        : qualifyUsageRecapTotal(formatUsageCost(totals.cost, totals.currency), totals.costQualifier);
+    const costKind = viewModel.pageCost ? viewModel.pageCost.selection?.kind : viewModel.costPresentation.source;
+    const usageSubtitle = input.shareFields?.dollars === false ? t('usage.tokens')
+        : filters.metric === 'cost' ? `${tokensValue} ${t('usage.tokens')}`
+        : totals.cost === null ? t('usage.board.recap.costNotPriced')
+        : costKind ? `${costValue} · ${usageCostKindPhrase(costKind)}` : costValue;
 
     return [
         {
@@ -221,10 +218,9 @@ export function buildUsageRecapCardModels(input: Readonly<{
             testID: 'usage-recap-usage-card',
             shareTestID: 'usage-recap-share-usage',
             label: selectedPeriod,
-            value: formatPeriodUsageValue(viewModel, filters),
-            subtitle: input.shareFields?.dollars === false
-                ? [t('usage.tokens'), viewModel.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ')
-                : buildPeriodUsageSubtitle(viewModel, filters),
+            value: filters.metric === 'cost' ? costValue : tokensValue,
+            numericValue: filters.metric === 'cost' ? totals.cost : totals.tokens,
+            subtitle: usageSubtitle,
             valueTone: 'numeric',
             accentTone: 'blue',
             visual: summary.activeDays === null ? null : {

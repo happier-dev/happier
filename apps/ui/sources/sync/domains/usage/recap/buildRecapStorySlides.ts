@@ -56,8 +56,7 @@ function appendComposedSlides(slides: RecapStorySlide[], recap: UsageRecapCompos
                 value: row.tokens,
             }));
         slides.push({ id: 'agentMix', label: t('usage.board.recap.field_agentMix'), value: rows[0]!.label,
-            subtitle: [t('usage.tokens'), agentMix.some(row => row.tokensFromParts) ? t('usage.board.page.tokensFromParts') : null]
-                .filter(Boolean).join(' · '),
+            subtitle: t('usage.tokens'),
             numericValue: null, visual: { kind: 'rankBars', rows } });
     }
     if (work && work.linkedOutcomes > 0) {
@@ -102,7 +101,7 @@ export function buildRecapStorySlides(input: Parameters<typeof buildUsageRecapCa
     const usage = byId.get('usage');
     if (usage) {
         const showsCost = input.filters.metric === 'cost' && input.shareFields?.dollars !== false;
-        const slide = toSlide(usage, showsCost ? input.viewModel.overview.totalCost : input.viewModel.hero.totalTokens);
+        const slide = toSlide(usage, usage.numericValue ?? null);
         slides.push(showsCost || slide.numericValue === null ? slide
             : { ...slide, value: `${slide.value} ${t('usage.board.recap.tokensUnit')}` });
     }

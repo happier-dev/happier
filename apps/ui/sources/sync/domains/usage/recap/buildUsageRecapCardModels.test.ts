@@ -90,22 +90,27 @@ const response = UsageAnalyticsQueryResponseSchema.parse({
 });
 
 describe('buildUsageRecapCardModels', () => {
-    it('carries measured parts into recap cards, cost captions, redacted shares and story animation', () => {
+    it('carries the same lower bounds into recap cards, redacted shares and story', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
-        const viewModel = buildUsageAnalyticsViewModel({ ...response, totals: { ...response.totals,
-            tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } } }, filters);
-        const qualifier = t('usage.board.page.tokensFromParts');
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
+                range: { complete: false }, ranked: [] },
+            totals: { ...response.totals,
+                tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } } }, filters);
+        const qualifier = t('usage.board.page.atLeast');
+        const tokens = `${qualifier} ${formatTokenCount(1713)}`;
         const card = buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage');
-        expect(card?.value).toBe(formatTokenCount(1713));
+        expect(card?.value).toBe(tokens);
         expect(card?.subtitle).toContain(qualifier);
+        expect(card?.subtitle).not.toContain(t('usage.board.page.tokensFromParts'));
         const cost = buildUsageRecapCardModels({ viewModel, filters: { ...filters, metric: 'cost' } }).find(card => card.id === 'usage');
-        expect(cost?.subtitle).toContain(formatTokenCount(1713));
-        expect(cost?.subtitle).toContain(qualifier);
+        expect(cost?.value).toContain(qualifier);
+        expect(cost?.subtitle).toContain(tokens);
         const share = buildUsageRecapCardModels({ viewModel, filters, shareFields: { names: false, dollars: false } }).find(card => card.id === 'usage');
-        expect(share?.value).toBe(formatTokenCount(1713));
-        expect(share?.subtitle).toContain(qualifier);
+        expect(share?.value).toBe(tokens);
+        expect(share?.subtitle).toBe(t('usage.tokens'));
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
-            .toMatchObject({ value: `${formatTokenCount(1713)} ${t('usage.board.recap.tokensUnit')}`, numericValue: 1713 });
+            .toMatchObject({ value: `${tokens} ${t('usage.board.recap.tokensUnit')}`, numericValue: 1713 });
     });
     it('uses observed All calendar days and keeps an empty All recap empty', () => {
         const filters = { period: 'all', metric: 'tokens', focus: null, costMode: 'auto' } as const;

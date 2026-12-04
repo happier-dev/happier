@@ -20,7 +20,7 @@ import { useWidgetFrameBodyActions } from '@/components/widgets/frame/widgetFram
 import { WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
-import { buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
+import { qualifyUsageRecapTotal, readUsageRecapTotals, buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getPreferredLanguage, t } from '@/text';
@@ -175,13 +175,14 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       .map((highlight): UsageRecapHighlight => {
         const base = { id: highlight.id, testID: highlight.testID, label: highlight.label,
           value: formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
-        const tokens = formatHappierDataValue(viewModel.hero.totalTokens, getPreferredLanguage());
-        const amount = viewModel.pageCost?.amountUsd;
         if (highlight.id === 'usage') {
-          const money = amount === null || amount === undefined ? null : formatHappierDataValue(amount, getPreferredLanguage());
-          const value = filters.metric === 'cost' && money !== null ? `${viewModel.pageCost!.selection?.currency ?? viewModel.costPresentation.currency} ${money}`
-            : `${tokens} ${t('usage.tokens')}`;
-          const subtitle = [`${tokens} ${t('usage.tokens')}`, viewModel.hero.totalTokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+          const totals = readUsageRecapTotals(viewModel);
+          const tokens = formatHappierDataValue(totals.tokens, getPreferredLanguage());
+          const money = totals.cost === null ? null : formatHappierDataValue(totals.cost, getPreferredLanguage());
+          const subtitle = `${qualifyUsageRecapTotal(tokens, totals.tokensQualifier)} ${t('usage.tokens')}`;
+          const value = filters.metric === 'cost' && money !== null
+            ? qualifyUsageRecapTotal(`${totals.currency} ${money}`, totals.costQualifier)
+            : subtitle;
           return (!`${highlight.value} ${highlight.subtitle}`.includes(tokens) || money !== null && !`${highlight.value} ${highlight.subtitle}`.includes(money))
             ? { ...base, datum: { label: highlight.label, value, subtitle } } : base;
         }
@@ -198,7 +199,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   // day (the Personal records owner's busiest day) and the fastest merge (the Outcomes owner's open-to-merged time).
   const headline = React.useMemo(() => viewModel === null ? null : buildUsageRecapHeadline({
     period: usagePeriodPhrase(shownQuery),
-    tokens: viewModel.hero.totalTokens,
+    ...readUsageRecapTotals(viewModel),
     agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
       tokens: resolveUsageMeasuredTokens(row.tokens).total })),
     mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
