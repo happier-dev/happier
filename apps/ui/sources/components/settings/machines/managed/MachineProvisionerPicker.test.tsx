@@ -507,6 +507,29 @@ describe('provisioner picker demand', () => {
     expect(footers.length).toBe(published);
   });
 
+  it('back from the one-off flow\'s step two, the kind chosen before stays chosen and Continue takes it again', async () => {
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { lima } = await installBundledMachinePlugins();
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    const home = await harness.addHome({ name: 'Flow back', serverUrl: 'https://picker-flow-back.example.test',
+      serverIdentityId: 'srv_picker_flow_back', accountId: 'owner', currentAccount: true });
+    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(home), accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    await publishMachineInventoryForTest({ serverId: home, accountId: 'owner' }, []);
+    const provisioner = buildQualifiedPluginContributionKey({ pluginId: lima.id, localId: lima.contributes.machineProvisioners[0]!.id });
+    const selected = vi.fn();
+    const footers: React.ReactNode[] = [];
+    const flow = { setFooter: (footer: React.ReactNode | null) => { if (footer) footers.push(footer); }, onLeave: vi.fn(), chosen: provisioner };
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={home} presetOnly onSelectProvisioner={selected} flow={flow} />);
+    const group = readMachineProvisionerSessionPlacementV1(lima.contributes.machineProvisioners[0]!, {})?.kind === 'controller-local' ? 'local' : 'cloud';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`managed-picker.provisioners.${group}.${provisioner}`)).not.toBeNull());
+    const footer = await renderScreen(<>{footers.at(-1)}</>);
+    await footer.pressByTestIdAsync('managed-picker.flow.continue');
+    expect(selected).toHaveBeenCalledExactlyOnceWith({ serverId: home, provisioner });
+  });
+
   it('offers contributed controller-local types regardless of billing and leaves remote types unchecked in Isolation', async () => {
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const serverId = await harness.addHome({ name: 'Isolation', serverUrl: 'https://isolation-picker.example.test',

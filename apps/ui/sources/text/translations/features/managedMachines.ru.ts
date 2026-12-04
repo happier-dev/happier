@@ -1014,5 +1014,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         isolationLink: "изоляцию",
         isolationAfter: ".",
         nothingCreated: "Ничего не создаётся, пока вы не начнёте",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Запустить ${provider}: ${kind.toLocaleLowerCase('ru')}`,
+        startSubtitleSend: "Сообщение отправится, как только всё будет готово.",
+        startSubtitle: "Запустится, когда вы отправите первое сообщение.",
     },
 };

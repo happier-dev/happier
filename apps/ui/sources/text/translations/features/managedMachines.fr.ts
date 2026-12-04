@@ -1013,5 +1013,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         isolationLink: "l’isolation",
         isolationAfter: ".",
         nothingCreated: "Rien n’est créé avant que vous ne lanciez",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Démarrer ${kind.toLocaleLowerCase('fr')} ${provider}`,
+        startSubtitleSend: "Ton message part dès que c’est prêt.",
+        startSubtitle: "Elle démarre quand tu envoies ton premier message.",
     },
 };

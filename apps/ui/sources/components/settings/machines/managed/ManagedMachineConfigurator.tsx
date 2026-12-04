@@ -72,6 +72,8 @@ export const ManagedMachineConfigurator = React.memo(
        * rename at its foot, and its Save and the way out published as the sheet's footer through this setter.
        */
       sheetFooter?: (footer: React.ReactNode | null) => void;
+      /** A flow sheet's step: the sheet's question head is the title, so the form draws no page header; its scope stays a row. */
+      flowStep?: boolean;
       testID: string;
     }>,
   ) {
@@ -106,7 +108,11 @@ export const ManagedMachineConfigurator = React.memo(
     if (sheetReceipt) {
       return (
         <ItemList testID={props.testID}>
-          <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
+          {props.flowStep ? (
+            props.actions ? <ManagedScopeRow testID={`${props.testID}.scope`} chip={props.actions} /> : null
+          ) : (
+            <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
+          )}
           {form}
           <ItemGroup surface="none">
             <MachineConfigurationReceipt model={sheetReceipt} testID={`${props.testID}.receipt`} />

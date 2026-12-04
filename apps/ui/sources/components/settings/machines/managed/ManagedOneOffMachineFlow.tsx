@@ -29,7 +29,7 @@ export function ManagedOneOffMachineFlowModal(
 /**
  * The one "New machine" flow body: its own modal for New Session, or presented in place by a host sheet (the handoff
  * sheet, which owns its own chrome). `onClose` leaves it (the modal closes, the host returns to its own body).
- * Step one chooses where it runs (the provider catalog as choice tiles); step two is that kind's configurator.
+ * Step one chooses where it runs (the provider catalog as choice tiles); step two starts that kind, in the same sheet.
  * A preset already says where, so it opens on step two alone.
  */
 export function ManagedOneOffMachineFlow(
@@ -72,51 +72,56 @@ export function ManagedOneOffMachineFlow(
           : null,
     );
   const [footer, setFooter] = React.useState<React.ReactNode | null>(null);
+  // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind.
+  const [heading, setHeading] = React.useState<string | null>(null);
   const { setChrome } = props;
   const step: (typeof ONE_OFF_STEPS)[number] = selected ? 'start' : 'where';
+  // A preset already says where: it is the flow's only step, so it has no dots and no Back.
+  const stepCount = props.preset ? 1 : ONE_OFF_STEPS.length;
   React.useLayoutEffect(() => {
     if (!setChrome) return;
-    if (step === 'where') {
-      setChrome({
-        kind: 'card',
-        header: 'question',
-        screenKey: step,
-        title: t('managedOneOff.whereTitle'),
-        subtitle: t('managedOneOff.whereSubtitle'),
-        dimensions: { size: 'md' },
-        phonePresentation: 'sheet',
-        scrollHost: 'bounded',
-        bodyScroll: 'auto',
-        closeButtonTestID: 'managed-selection.back',
-        headerTop: (
-          <WizardStepDots
-            kind="flow"
-            currentStepIndex={0}
-            stepCount={ONE_OFF_STEPS.length}
-          />
-        ),
-        footer,
-      });
-      return;
-    }
-    // The configurator draws its own page header and receipt until it takes the flow's step anatomy.
-    setChrome(null);
     setChrome({
       kind: 'card',
-      title: t('managedMachines.picker.newMachine'),
-      dimensions: { size: 'lg' },
+      header: 'question',
+      screenKey: step,
+      title:
+        step === 'where'
+          ? t('managedOneOff.whereTitle')
+          : (heading ?? t('managedMachines.picker.newMachine')),
+      subtitle:
+        step === 'where'
+          ? t('managedOneOff.whereSubtitle')
+          : props.startsSession
+            ? t('managedOneOff.startSubtitleSend')
+            : t('managedOneOff.startSubtitle'),
+      dimensions: { size: 'md' },
       phonePresentation: 'sheet',
+      scrollHost: 'bounded',
       bodyScroll: 'auto',
       closeButtonTestID: 'managed-selection.back',
+      headerTop:
+        stepCount > 1 ? (
+          <WizardStepDots
+            kind="flow"
+            currentStepIndex={ONE_OFF_STEPS.indexOf(step)}
+            stepCount={stepCount}
+          />
+        ) : undefined,
+      footer,
     });
-  }, [setChrome, step, footer]);
+  }, [setChrome, step, stepCount, heading, props.startsSession, footer]);
   const gutter = useFlowSheetGutterPx();
+  // Back from step two returns to step one with the same kind chosen.
+  const [chosen, setChosen] = React.useState<string | undefined>(undefined);
   const flow = React.useMemo(
     () =>
-      setChrome ? { setFooter, onLeave: () => closeRef.current() } : undefined,
-    [setChrome],
+      setChrome
+        ? { setFooter, onLeave: () => closeRef.current(), chosen }
+        : undefined,
+    [setChrome, chosen],
   );
   return selected ? (
+    // The configurator's list keeps its own page inset inside the sheet.
     <ManagedMachineConfigurationView
       serverId={selected.serverId}
       provisioner={selected.provisioner}
@@ -131,6 +136,20 @@ export function ManagedOneOffMachineFlow(
       onUse={use}
       startsSession={props.startsSession}
       allowPrewarm={props.allowPrewarm}
+      {...(flow
+        ? {
+            sheetFooter: setFooter,
+            flowHeading: setHeading,
+            ...(props.preset
+              ? {}
+              : {
+                  onCancel: () => {
+                    setChosen(selected.provisioner);
+                    setSelected(null);
+                  },
+                }),
+          }
+        : {})}
     />
   ) : (
     // In its own sheet the step stands on the flow sheet's gutter; a host sheet keeps its own.

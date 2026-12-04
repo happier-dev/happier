@@ -122,6 +122,11 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     presetFor?: 'isolation';
     /** Authored inside a sheet: the configurator draws one column and publishes Save as the sheet's footer. */
     sheetFooter?: (footer: React.ReactNode | null) => void;
+    /**
+     * A step of a flow sheet (the one-off machine flow, lab machine-pick-1204 o-2): the host's question head carries
+     * this heading instead of a page header, and `onCancel` is the step's Back.
+     */
+    flowHeading?: (heading: string) => void;
     /** Isolation asks the selected launch's canonical declaration for local hosting. */
     sessionPlacement?: 'controller-local';
     /** Exact caller-supplied native query; never inferred from the viewing device's filesystem. */
@@ -465,6 +470,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const { localized, mark } = presentation;
     const receiptMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.receipt);
     const title = presentation.title ?? '';
+    const { flowHeading } = props;
+    const flowTitle = !presentation.kindTitle ? title : t('managedOneOff.startTitle', { provider: title, kind: presentation.kindTitle });
+    React.useLayoutEffect(() => { if (flowHeading && title) flowHeading(flowTitle); }, [flowHeading, flowTitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
@@ -956,7 +964,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount }) : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
-    const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t('common.cancel'), onPress: cancelContinuation,
+    const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading && !continuation ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
     // A Preset with setup changes the new Machine: the receipt's Create opens one review of what it does, and that review's confirm is the Create.
     const reviewsSetup = !props.presetOnly && !!draft?.preset && describeMachineSetup(draft.setup).length > 0;
@@ -1355,7 +1363,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         blocker={needsApp ? { kind: 'needsApp', title: t('managedMachines.add.status.needsApp'),
             reason: t('managedMachines.add.handoff.body', { provider: title }),
             action: { label: t('managedMachines.add.action.getTheApp'), onPress: () => showManagedGetTheAppModal(title) } } : undefined}
-        compact={compact} testID="managed-config" receipt={receipt} sheetFooter={props.sheetFooter} summary={{ value: summaryValue,
+        compact={compact} testID="managed-config" receipt={receipt} sheetFooter={props.sheetFooter} flowStep={!!props.flowHeading} summary={{ value: summaryValue,
             unit: summaryCost?.unit ?? '',
             spec: (props.presetOnly ? saveUnavailableReason : creationUnavailableReason) ?? summarySpec }}>
         {approval.approvalId ? <ManagedConfigurationApprovalNotice approvalId={approval.approvalId} serverId={props.serverId} /> : null}

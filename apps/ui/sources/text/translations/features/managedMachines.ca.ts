@@ -1013,5 +1013,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         isolationLink: "l’aïllament",
         isolationAfter: "en lloc d’això.",
         nothingCreated: "No es crea res fins que comencis",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Inicia ${kind.toLocaleLowerCase('ca')} de ${provider}`,
+        startSubtitleSend: "El teu missatge s’envia tan bon punt estigui a punt.",
+        startSubtitle: "S’inicia quan envies el primer missatge.",
     },
 };

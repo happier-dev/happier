@@ -1013,5 +1013,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         isolationLink: "隔離",
         isolationAfter: "。",
         nothingCreated: "開始之前不會建立任何內容",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `啟動 ${provider} ${kind}`,
+        startSubtitleSend: "準備好後，你的訊息會立即送出。",
+        startSubtitle: "傳送第一則訊息時開始。",
     },
 };

@@ -1013,5 +1013,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         isolationLink: "Isolation",
         isolationAfter: "ein.",
         nothingCreated: "Nichts wird erstellt, bevor du startest",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `${provider} ${kind} starten`,
+        startSubtitleSend: "Deine Nachricht wird gesendet, sobald alles bereit ist.",
+        startSubtitle: "Er startet, wenn du deine erste Nachricht sendest.",
     },
 };

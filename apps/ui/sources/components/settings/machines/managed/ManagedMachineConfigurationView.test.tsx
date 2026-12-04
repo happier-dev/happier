@@ -365,6 +365,43 @@ async function publishPresetEditorDeclaration(serverId: string, manifest: Plugin
   });
 
 describe('mounted managed configurator', () => {
+  it('as the one-off flow\'s second step, names its kind in the sheet\'s question and offers Back in the sheet footer (lab machine-pick-1204 o-2)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-step.example',
+      serverIdentityId: 'srv_one_off_step', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+    const { t } = await import('@/text');
+    const headings: string[] = [];
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const onCancel = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={heading => headings.push(heading)} onCancel={onCancel} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.sizes:small')).not.toBeNull());
+      // The sheet's question head is the step's title: the form draws no page header of its own.
+      expect(headings.at(-1)).toMatch(/^Start an? .+ sandbox$/);
+      expect(screen.findAllByType(PageHeader)).toHaveLength(0);
+      const footer = sheetFooter.mock.calls.at(-1)?.[0];
+      const footerScreen = await renderScreen(<>{footer}</>);
+      try {
+        expect(footerScreen.getTextContent()).toContain(t('common.back'));
+        expect(footerScreen.findByTestId('managed-config.use')).not.toBeNull();
+        await footerScreen.pressByTestIdAsync('managed-config.continuation-cancel');
+        expect(onCancel).toHaveBeenCalledOnce();
+      } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
   it('projects the pool owner answer before Use without deciding availability again', async () => {
     const { isManagedPoolUnavailableAtReview } = await import('./ManagedMachineConfigurationView');
     expect(isManagedPoolUnavailableAtReview({ availability: { state: 'known', connectedCount: 0, enabledCount: 1 } }, true)).toBe(true);

@@ -68,6 +68,8 @@ export type MachineProvisionerPickerProps = Readonly<{
         setFooter: (footer: React.ReactNode | null) => void;
         /** The flow leaves for a page (the Machine's Isolation): the host closes first. */
         onLeave: () => void;
+        /** The kind chosen before the person came Back from step two: it stays chosen. */
+        chosen?: string;
     }>;
 }>;
 
@@ -360,7 +362,7 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
     const { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
         sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller } = useMachineProvisionerCatalog(props);
     const flow = props.flow;
-    const [chosenId, setChosenId] = React.useState<string | null>(null);
+    const [chosenId, setChosenId] = React.useState<string | null>(flow?.chosen ?? null);
     const chosen = chosenId === null ? undefined : cards.find(card => card.id === chosenId);
     // Cards are rebuilt each render: the footer depends on whether Continue can be pressed, and presses through one stable handler.
     const canContinue = chosen !== undefined && !chosen.action.disabled;

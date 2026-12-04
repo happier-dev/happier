@@ -1022,6 +1022,9 @@ export const managedMachinesEn = {
         isolationLink: "Isolation",
         isolationAfter: "instead.",
         nothingCreated: "Nothing is created until you start",
+        startTitle: ({ provider, kind }: { provider: string; kind: string }) => `Start ${/^[aeiou]/i.test(provider) ? 'an' : 'a'} ${provider} ${lowerKind(kind)}`,
+        startSubtitleSend: "Your message sends as soon as it’s ready.",
+        startSubtitle: "It starts when you send your first message.",
     },
 };
 
