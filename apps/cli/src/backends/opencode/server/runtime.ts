@@ -57,7 +57,7 @@ import {
   resolveOpenCodeDefaultProviderIdFromModelId,
 } from './openCodeModelParsing';
 import { parsePermissionRequest } from './openCodePermissionParsing';
-import { readOpenCodeUsageTelemetryFromMessageInfo } from './openCodeUsageTelemetry';
+import { readOpenCodeUsageModelId, readOpenCodeUsageTelemetryFromMessageInfo } from './openCodeUsageTelemetry';
 import { mapOpenCodeCompactionEventToAgentMessage, type OpenCodeCompactionAgentMessage } from './openCodeCompactionEvents';
 import {
   buildQuestionAnswersArray,
@@ -339,6 +339,8 @@ export function createOpenCodeServerRuntime(params: {
   let serverConnectedDeferred = createDeferred<void>();
   let serverConnectedGenerationKey: string | null = null;
   let currentContextWindowTokens: number | null = null;
+  let currentContextModelId: string | null = null;
+  const contextWindowTokensByModelId = new Map<string, number>();
   let currentStepModel: Record<string, unknown> | null = null;
   const observedCompactionLifecycleIds = new Set<string>();
   let manualCompactionSequence = 0;
@@ -920,6 +922,13 @@ export function createOpenCodeServerRuntime(params: {
         || availableModels[0]?.id
         || selectedModelId || defaultModelId || 'default';
       if (providers !== null) {
+        currentContextModelId = currentModelId;
+        contextWindowTokensByModelId.clear();
+        for (const model of availableModels) {
+          if (model.contextWindowTokens !== undefined) {
+            contextWindowTokensByModelId.set(model.id, model.contextWindowTokens);
+          }
+        }
         currentContextWindowTokens =
           availableModels.find((model) => model.id === currentModelId)?.contextWindowTokens ?? null;
       }
@@ -3519,9 +3528,12 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const publishUsageTelemetry = (info: unknown, remoteSessionId: string): void => {
+    const modelId = readOpenCodeUsageModelId(info);
     const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
       info,
-      fallbackContextWindowTokens: currentContextWindowTokens,
+      fallbackContextWindowTokens: !modelId || modelId === currentContextModelId
+        ? currentContextWindowTokens
+        : contextWindowTokensByModelId.get(modelId) ?? null,
     });
     if (!usageTelemetry) return;
 
@@ -4904,6 +4916,8 @@ export function createOpenCodeServerRuntime(params: {
         selectedModel = null;
         selectedModelWasQualifiedOverride = false;
         currentContextWindowTokens = null;
+        currentContextModelId = null;
+        contextWindowTokensByModelId.clear();
         currentStepModel = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;

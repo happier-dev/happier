@@ -2097,11 +2097,12 @@ describe('createOpenCodeServerRuntime', () => {
 
   it.each(['ended', 'failed'])('publishes native V2 step %s usage without counting other sessions', async (outcome) => {
     const client = createFakeClient();
-    client.globalConfigGet = vi.fn(async () => ({ model: 'custom/my-model' }));
+    client.globalConfigGet = vi.fn(async () => ({ model: 'custom/default-model' }));
     client.providersList = vi.fn(async () => ([{
       id: 'custom',
       env: [],
       models: {
+        'default-model': { id: 'default-model', name: 'Default model', limit: { context: 400000 } },
         'my-model': { id: 'my-model', name: 'My model', limit: { context: 123456 } },
       },
     }]));
@@ -2116,14 +2117,14 @@ describe('createOpenCodeServerRuntime', () => {
     }, { createClient: async () => client as unknown as OpenCodeServerRuntimeClient });
     try {
       await runtime.startOrLoad({});
-      await expect.poll(() => session.__getMetadata().sessionModelsV1?.currentModelId).toBe('custom/my-model');
+      await expect.poll(() => session.__getMetadata().sessionModelsV1?.currentModelId).toBe('custom/default-model');
       const emitNative = async (type: string, data: Record<string, unknown>) => {
         const normalized = normalizeOpenCodeV2Event(type, data);
         await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
       };
       await emitNative('session.step.started', {
-        sessionID: 'ses_1', assistantMessageID: 'assistant-usage',
-        model: { providerID: 'custom', id: 'my-model' },
+         sessionID: 'ses_1', assistantMessageID: 'assistant-usage',
+         model: { providerID: 'custom', id: 'my-model' },
       });
       const tokens = { input: 1000, output: 100, reasoning: 20, cache: { read: 2000, write: 300 } };
       await emitNative('session.step.started', {
@@ -2142,6 +2143,29 @@ describe('createOpenCodeServerRuntime', () => {
           used: 3420, size: 123456, cost: { total: 0 },
         }),
       ]);
+      await emitNative('session.step.started', {
+        sessionID: 'ses_1', assistantMessageID: 'assistant-default',
+        model: { providerID: 'custom', id: 'default-model' },
+      });
+      await emitNative(`session.step.${outcome}`, {
+        sessionID: 'ses_1', assistantMessageID: 'assistant-default', tokens,
+      });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
+        expect.objectContaining({ model: 'custom/my-model', size: 123456 }),
+        expect.objectContaining({ model: 'custom/default-model', size: 400000 }),
+      ]);
+      await client.__emit({ directory: '/tmp', payload: {
+        type: 'message.updated', properties: { info: {
+          id: 'legacy-override', sessionID: 'ses_1', role: 'assistant',
+          providerID: 'custom', modelID: 'my-model', tokens,
+        } },
+      } });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
+        expect.objectContaining({ model: 'custom/my-model', size: 123456 }),
+        expect.objectContaining({ model: 'custom/default-model', size: 400000 }),
+        expect.objectContaining({ model: 'custom/my-model', size: 123456 }),
+      ]);
+      expect(session.__getMetadata().sessionModelsV1?.currentModelId).toBe('custom/default-model');
     } finally {
       await runtime.reset();
     }
