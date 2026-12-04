@@ -223,6 +223,16 @@
           startedAtMs, durationMs: atMs - startedAtMs });
       } else if (name === 'ui.workflowRun.dispatch' && isIdentity(fields.runId)) {
         spans.push({ module: 'workflow-run', role: 'ui', phase: 'ui_dispatch', atMs, runId: fields.runId });
+      } else if (name === 'ui.accountSettings.mutation_applied') {
+        const { actionRequestId, startedAtMs, capturedAtMs, beforeVersion, settingsVersion } = fields;
+        if (!isIdentity(actionRequestId) || !Number.isFinite(startedAtMs) || !Number.isFinite(capturedAtMs)
+          || startedAtMs > capturedAtMs || capturedAtMs > atMs
+          || !Number.isSafeInteger(beforeVersion) || beforeVersion < 0
+          || !Number.isSafeInteger(settingsVersion) || settingsVersion <= beforeVersion) continue;
+        spans.push({ module: 'settings-save', role: 'ui', phase: 'mutation_prepared', atMs: capturedAtMs,
+          actionRequestId, startedAtMs, durationMs: capturedAtMs - startedAtMs, beforeVersion },
+        { module: 'settings-save', role: 'ui', phase: 'mutation_applied', atMs, actionRequestId,
+          startedAtMs: capturedAtMs, durationMs: atMs - capturedAtMs, settingsVersion });
       }
     }
     return spans;

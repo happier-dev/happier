@@ -78,7 +78,7 @@ type SettingsDeclarationOwner = Readonly<{
         change: (change: ApprovalProfileArtifactChangeV1, signal?: AbortSignal) => ReturnType<typeof executeApprovalProfileArtifactChangeV1>;
     }>;
     setClientEncryptionRequirement?: (enabled: boolean) => Promise<'updated' | 'needs_e2ee'>;
-    writeAccountSettings: (delta: SettingsWriteDelta) => Promise<void>;
+    writeAccountSettings: (delta: SettingsWriteDelta, actionRequestId?: string) => Promise<void>;
     mutateAccountSettings: (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>, options?: RawSettingsMutationOptions)
         => Promise<void | OneShotAccountSettingsMutationResult<void>>;
     readAccountSettingsSnapshot?: () => Promise<Readonly<{ raw: Record<string, unknown>; version: number }>>;
@@ -856,7 +856,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             const scalarValue = SettingsDeclarationValueV1Schema.parse(value.data);
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
-                await owner.writeAccountSettings({ [binding.key]: scalarValue } as SettingsWriteDelta);
+                await owner.writeAccountSettings({ [binding.key]: scalarValue } as SettingsWriteDelta, context?.actionRequestId);
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }

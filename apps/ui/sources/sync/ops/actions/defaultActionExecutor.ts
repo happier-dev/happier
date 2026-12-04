@@ -2355,9 +2355,9 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       ...(accountContext ? { setClientEncryptionRequirement: (enabled: boolean) =>
         setClientEncryptionRequirement(accountContext, enabled) } : {}),
-      writeAccountSettings: async (delta) => {
+      writeAccountSettings: async (delta, actionRequestId) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');
-        await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }));
+        await accountContext.mutateRawSettings((raw) => ({ ...raw, ...delta }), { actionRequestId });
       },
       mutateAccountSettings: async (mutate, options) => {
         if (!accountContext) throw new Error('Account settings context is unavailable');

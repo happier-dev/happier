@@ -259,7 +259,7 @@ function summarizeJourneyPhases(records) {
   }
   const journeys = new Map();
   for (const span of records) {
-    const { module, sessionId, operationId, localId, runId } = span;
+    const { module, sessionId, operationId, localId, runId, actionRequestId } = span;
     let kind, identity;
     if (module === 'session-turn' && sessionId && localId) {
       const input = JSON.stringify([sessionId, localId]);
@@ -278,6 +278,9 @@ function summarizeJourneyPhases(records) {
     } else if (module === 'workflow-run' && runId) {
       kind = 'workflow-run';
       identity = [runId];
+    } else if (module === 'settings-save' && actionRequestId) {
+      kind = 'settings-save';
+      identity = [actionRequestId];
     } else if (module === 'session-launch' || module === 'session-runtime') {
       const operation = operationId ?? operationBySession.get(sessionId);
       if (!operation) continue;

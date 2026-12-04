@@ -10,6 +10,7 @@ import { syncSettings, requireOneShotAccountSettingsMutationApplied, type Accoun
 import { storage } from '@/sync/domains/state/storageStore';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 
 
 export type RawSettingsMutationOptions = Readonly<{
@@ -18,6 +19,8 @@ export type RawSettingsMutationOptions = Readonly<{
     expectedSettingsVersion?: number;
     rebaseOnConflict?: boolean;
     observeOutcome?: boolean;
+    /** Existing Action invocation identity, used in local diagnostics. */
+    actionRequestId?: string;
     capture?: (transition: AccountSettingsMutationCapture) => unknown;
 }>;
 
@@ -35,6 +38,8 @@ export function createAccountSettingsMutation(params: Readonly<{
     return async (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>,
         options?: RawSettingsMutationOptions) => {
         const cancellation = mergeAbortSignals([params.signal, options?.signal, params.scopeSignal]);
+        const actionRequestId = options?.actionRequestId;
+        const startedAtMs = actionRequestId ? Date.now() : null;
         const mutateInOrder = async () => {
             const assertMutationCurrent = () => {
                 params.assertCurrent();
@@ -72,6 +77,7 @@ export function createAccountSettingsMutation(params: Readonly<{
                 }
                 : await readAccountSettingsBaseline({ request: mutationRequest, credentials: params.credentials, encryption, accountMode });
             assertMutationCurrent();
+            let preparation: { beforeVersion: number; capturedAtMs: number } | undefined;
             const result = await syncSettings({ credentials: params.credentials, encryption, signal: cancellation.signal, settingsScope: params.scope,
                 settingsSecretsKey: settingsSecretsKeys?.writeKey ?? null,
                 settingsSecretsReadKeys: settingsSecretsKeys?.readKeys ?? [],
@@ -80,7 +86,10 @@ export function createAccountSettingsMutation(params: Readonly<{
                 pendingSettings: {}, clearPendingSettings: () => {},
                 oneShotServerSettingsMutation: { expectedSettingsVersion: options?.expectedSettingsVersion ?? baseline.version,
                     rebaseOnConflict: options?.rebaseOnConflict ?? true,
-                    ...(options?.capture ? { capture: options.capture } : {}),
+                    ...(actionRequestId ? { capture: (transition: AccountSettingsMutationCapture) => {
+                        preparation = { beforeVersion: transition.beforeVersion, capturedAtMs: Date.now() };
+                        return options?.capture?.(transition);
+                    } } : options?.capture ? { capture: options.capture } : {}),
                     ...(options?.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: options.expectedProfileTransferRevision }),
                     mutate: async raw => {
                         assertMutationCurrent();
@@ -93,6 +102,12 @@ export function createAccountSettingsMutation(params: Readonly<{
             if (result?.status !== 'applied') params.assertCurrent();
             if (!result) throw new Error('Account Settings mutation did not run');
             if (result.status === 'invalid') return requireOneShotAccountSettingsMutationApplied(result);
+            if (actionRequestId && startedAtMs !== null && preparation && result.status === 'applied'
+                && result.settingsVersion > preparation.beforeVersion) {
+                syncReliabilityTelemetry.record('ui.accountSettings.mutation_applied', {
+                    actionRequestId, startedAtMs, ...preparation, settingsVersion: result.settingsVersion,
+                });
+            }
             if (!options?.observeOutcome) requireOneShotAccountSettingsMutationApplied(result);
             return result;
         };
