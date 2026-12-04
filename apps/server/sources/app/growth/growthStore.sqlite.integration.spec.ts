@@ -49,3 +49,41 @@ it('upserts observations only for the current Cloud placement and pages site his
     expect(await store.listSiteRows(siteId, 'gscDay', { take: 1 })).toEqual([corrected]);
     expect(await store.listSiteRows(siteId, 'gscDay', { take: 1, afterId: first.id })).toEqual([second]);
 });
+
+it('resumes a Cloud export with the same move revision after the Machine import reply is lost', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const cloud = { kind: 'cloud' } as const;
+    const machine = { kind: 'machine', machineId: 'target' } as const;
+    await store.createPlacement(siteId, cloud);
+    const history = { kind: 'finding', id: 'audit-1', value: { code: 'missing_title' } } as const;
+    await store.writeSiteRows(siteId, 1, [history]);
+
+    const imported = new Map<number, unknown>();
+    let attempts = 0;
+    const request: Parameters<typeof store.moveSitePlacement>[0] = {
+        siteId, revision: 1, destination: machine,
+        async transferHistory(move) {
+            expect(move).toMatchObject({ revision: 2, from: cloud, to: machine });
+            expect(await store.writeSiteRows(siteId, 1, [history])).toMatchObject({ ok: false });
+            const rows = await store.listSiteRows(siteId, 'finding', { take: 10 });
+            if (!imported.has(move.revision)) imported.set(move.revision, rows);
+            if (++attempts === 1) throw new Error('reply lost');
+            return { kind: 'machine' } as const;
+        },
+    };
+    await expect(store.moveSitePlacement(request)).rejects.toThrow('reply lost');
+    expect(await store.readPlacement(siteId)).toMatchObject({ revision: 2, placement: { kind: 'moving' } });
+    expect(await store.moveSitePlacement({ ...request, revision: 0 })).toMatchObject({ error: 'placement_conflict' });
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(await store.moveSitePlacement(request)).toMatchObject({ ok: true, revision: 3, placement: machine });
+    expect(attempts).toBe(2);
+    expect([...imported.values()]).toEqual([[history]]);
+
+    expect(await store.moveSitePlacement({
+        siteId, revision: 3, destination: cloud,
+        transferHistory: async () => ({ kind: 'cloud', rows: [history] }),
+    })).toMatchObject({ ok: true, revision: 5, placement: cloud });
+    expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual([history]);
+});
