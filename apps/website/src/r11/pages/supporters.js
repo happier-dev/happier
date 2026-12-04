@@ -4,6 +4,7 @@
 import { boot, $, q, ICON, stateBar, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
 import { TINY, chip, rand } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
+import { SUPPORTER_INTRO } from './html/supporters.ts';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters, supporterLineHtml, supporterRowHtml, supportersSummary } from '../engines/publicWalls.ts';
 
 const world = boot();
@@ -57,7 +58,6 @@ const linkedLine = !(linked in LINKED) ? null
   : viaDiscord && linked !== 'sponsor'
     ? (retry && linked === 'none' ? DISCORD_LINKED.retry : DISCORD_LINKED[linked]) + (retry && linked === 'supporter' ? ` ${DISCORD_LINKED.retry}` : '')
     : LINKED[linked];
-const intro = 'The Supporter Pack is a thank-you you can buy from any server, monthly or once, from $3. Every amount gets the same pack: a permanent supporter number, a pass and badge in the app, and, only if you choose, your name on this page, in the app’s credits and in the README. Nothing about Happier itself changes when you buy it; every feature is already free.';
 function heroCopy() {
   const banner = linkedLine ? `<p class="linked">${esc(linkedLine)}</p>` : '';
   if (entryN && entry) {
@@ -65,7 +65,7 @@ function heroCopy() {
       <div class="entry__text"><h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you.</h1><p class="entry__line">${supporterLineHtml(entry)}</p><p class="lede">This number is yours and it stays yours. Your dot on the planet is the one marked here.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See your ${entry.name ? 'name' : 'number'} on the wall</a></div></div></div>`;
   }
   if (entryN) return `${banner}<h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you for supporting Happier.</h1><p class="lede">New names can take a day to appear.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
-  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${intro}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('solid', 'Become a supporter', '/plans#any-server')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
+  return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('solid', 'Become a supporter', '/plans#any-server')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
 }
 function paintHero() {
   $('[data-hero-copy]').innerHTML = heroCopy();

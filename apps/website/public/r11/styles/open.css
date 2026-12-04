@@ -35,7 +35,12 @@
 .mit__facts { list-style: none; margin: 32px 0 0; padding: 22px 0 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 32px; font-size: 15px; letter-spacing: -.01em; }
 .mit__facts li { display: inline-flex; align-items: center; gap: 8px; }
 .mit__facts svg { flex: none; color: var(--fg-2); }
+/* Where Happier is made and where its cloud runs: one quiet line under the licence facts. */
+.mit__origin { margin: 14px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 0; font-size: 14px; letter-spacing: -.005em; color: var(--fg-2); }
+.mit__origin span { display: inline-flex; align-items: center; gap: 7px; }
+.mit__origin span + span::before { content: '·'; margin: 0 10px; }
 .mit__repo { margin-top: 18px; font-family: var(--mono); font-size: 13px; letter-spacing: 0; }
+@media (max-width: 460px) { .mit__origin { flex-direction: column; align-items: center; } .mit__origin span + span::before { display: none; } }
 @media (max-width: 620px) { .mit__parts { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 0; } .mit__parts li { flex: 0 0 33.333%; } .mit__facts { flex-direction: column; align-items: center; } }
 
 /* Promises: big numerals on the planet's ramp, one rail. */
@@ -94,10 +99,13 @@
 
 /* How Happier pays for itself: three ways, side by side under the heading; stacked on a phone. */
 .funding { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
-.funding li { display: flex; flex-direction: column; gap: 12px; padding: clamp(22px, 2.4vw, 32px); min-width: 0; }
+.funding > li { display: flex; flex-direction: column; gap: 12px; padding: clamp(22px, 2.4vw, 32px); min-width: 0; }
 .funding h3 { font-size: clamp(20px, 1.7vw, 24px); font-weight: 400; letter-spacing: -.022em; }
 .funding p { margin: 0; color: var(--fg-2); font-size: 16px; line-height: 1.58; text-wrap: pretty; max-width: 58ch; }
 .funding .actions { margin-top: auto; padding-top: 6px; }
+.funding__prices { list-style: none; margin: 4px 0 0; padding: 0; font-size: 14.5px; line-height: 1.4; }
+.funding__prices li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 9px 0; border-top: 1px solid var(--line); color: var(--fg-2); }
+.funding__prices b { flex: none; font-weight: 500; color: var(--fg); font-variant-numeric: tabular-nums; }
 .funding__note { margin: 20px 0 0; font-size: 14.5px; color: var(--fg-3); }
 @media (max-width: 900px) { .funding { grid-template-columns: minmax(0, 1fr); } }
 
