@@ -51,6 +51,13 @@ describe('ChartTooltip', () => {
         act(() => trigger.props.onHoverOut());
         expect(screen.findByType('Popover' as never).props.open).toBe(false);
     });
+    it('opens a mark\'s value above it and a control\'s detail below it (82 #15: the basis chip\'s Details covered the hero)', async () => {
+        const mark = await renderScreen(<ChartTooltip testID="mark" title="Monday" value="2" accentColor="red"><View /></ChartTooltip>);
+        expect(mark.findByType('Popover' as never).props.placement).toBe('top');
+        const chip = await renderScreen(<ChartTooltip testID="chip" title="Estimated where not reported" value="$9.90" accentColor="red"
+            renderTrigger={(interaction) => <View testID="chip-control" onTouchEnd={interaction.onPress} />}><View /></ChartTooltip>);
+        expect(chip.findByType('Popover' as never).props.placement).toBe('bottom');
+    });
     it('dismisses the open value on scroll and shows it again on a new hover', async () => {
         const platform = Platform.OS;
         Platform.OS = 'web';

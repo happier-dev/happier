@@ -49,6 +49,14 @@ export function usageCostBasisChipLabel(kind: string, appCalls: boolean): string
     }
 }
 
+/**
+ * The page's basis selector (`selectorKind`, null where none shows) already names this basis in the chip's own word,
+ * as for API-equivalent money: the chip would only repeat it, so the view leaves it out (82 #5).
+ */
+export function usageCostBasisChipRepeatsSelector(kind: string, appCalls: boolean, selectorKind: string | null): boolean {
+    return selectorKind !== null && usageCostBasisChipLabel(kind, appCalls) === usageCostBasisLabel(selectorKind, appCalls);
+}
+
 export function resolveUsageCostModeLabel(input: Readonly<{
     availableCostModes: readonly UsageCostMode[];
     mode: UsageCostMode;

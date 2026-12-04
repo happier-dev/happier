@@ -14,6 +14,7 @@ import {
   UsageBodyNoUsage,
   readUsageSourceNeedsNewerServer,
   joinUsageCaption, useUsageCardCaptionFacts,
+  useUsageCostBasisChipRepeatsPage,
 } from './usageBodyKit';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
 import { formatUsageDurationCompact } from './usageHowYouWorkPresentation';
@@ -42,6 +43,9 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const basis = view && !props.query.includeSessionEvidence
     && (view.insights.activeDays !== null || view.hero.longestStreakDays !== null) ? usageActiveDayBasis('usage') : null;
   useWidgetFrameBodyCaption(joinUsageCaption(period, basis));
+  const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
+  // The page's basis selector may already say this basis in the chip's word (API-equivalent): then neither repeats it.
+  const basisOnPage = useUsageCostBasisChipRepeatsPage(view?.pageCost.unavailableReason === null ? view.pageCost.selection?.kind ?? null : null, appCalls);
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary' }} onRetry={props.model.refresh} />;
   const cost = props.query.metric === 'cost';
@@ -55,12 +59,12 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const formatCost = (value: number) => formatUsageCost(value, currency);
   // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
-  const costBasisChip = selectedCost.unavailableReason === null && selectedCost.selection && selectedCost.amountUsd !== null
+  const costBasisChip = !basisOnPage && selectedCost.unavailableReason === null && selectedCost.selection && selectedCost.amountUsd !== null
     ? <UsageCostBasisChip slice={props.slice} kind={selectedCost.selection.kind}
-      appCalls={readUsageAppCallsEnvironmentIds(props.query.sources) !== null}
+      appCalls={appCalls}
       figure={[qualifier('cost'), formatCost(selectedCost.amountUsd)].filter(Boolean).join(' ')}
       testID={`${props.testID}.cost.basis`} /> : null;
-  const costFigureCaption = costBasisChip ? undefined : costCaption;
+  const costFigureCaption = costBasisChip || basisOnPage ? undefined : costCaption;
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
   // the sum of the parts agents reported. "At least" qualifies it; how it was added up is the header Details' (80B M2).
   const tokens = view.hero.totalTokens;

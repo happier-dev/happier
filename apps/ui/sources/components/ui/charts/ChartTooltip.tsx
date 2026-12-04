@@ -191,7 +191,10 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
                 open={open}
                 anchorRef={anchorRef}
                 dismissWhenAnchorHidden
-                placement="top"
+                // A mark's value opens above it, clear of the pointer or finger on the plot. A control that owns its
+                // trigger (the cost basis chip) sits in a line of text under the figure it qualifies, so its detail
+                // opens below it like a menu instead of over that figure (82 #15); both flip when their side is short.
+                placement={props.renderTrigger ? 'bottom' : 'top'}
                 gap={8}
                 portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'center' }}
                 maxWidthCap={260}

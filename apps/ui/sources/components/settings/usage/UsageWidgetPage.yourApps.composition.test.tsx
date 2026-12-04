@@ -396,7 +396,9 @@ describe('Usage Sources: Agents or Your apps', () => {
 
     const providerLabel = t('usage.board.page.factReportedByProvider');
     await waitForHomeGovernance(() => {
-      expect(screen.findAllByType(HappierProvenanceChip).map(chip => chip.props.label)).toContain(providerLabel);
+      // The page's basis selector names the provider once; the lead's basis chip would only repeat it (82 #5).
+      expect(screen.findByType(UsageFilterBar).props.resolvedCostBasisLabel).toBe(providerLabel);
+      expect(screen.findAllByType(HappierProvenanceChip).map(chip => chip.props.label)).not.toContain(providerLabel);
     });
     expect(perMillion()?.props.caption ?? '').not.toContain(providerLabel);
     expect(breakdowns()?.props.source ?? '').not.toContain(providerLabel);

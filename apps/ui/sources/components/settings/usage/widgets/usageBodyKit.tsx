@@ -1,5 +1,6 @@
 import { usageProjectDisplayKey } from './usageWorkPresentation';
 import * as React from 'react';
+import { usageCostBasisChipRepeatsSelector } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import type { PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -168,7 +169,7 @@ export function usagePeriodPhrase(query: Pick<UsageQuery, 'period' | 'timeZoneOf
  * holds a card that leads with money, that card's basis chip.
  */
 type UsagePageCaptionFacts = Readonly<{ periodKey: string | null; session: string | null; metric: UsageAccountingMetric | null;
-  basisSaid: boolean }>;
+  basisSaid: boolean; costBasisKind: string | null }>;
 
 /** The cards whose lead money carries the basis chip (`UsageCostBasisChip`): a view with one says the basis there once. */
 export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usage_cost_facts', 'usage_period_summary']);
@@ -182,13 +183,25 @@ export function UsagePageCaptionHost(props: Readonly<{
   metric: UsageAccountingMetric | null;
   /** The shown view holds one of `USAGE_COST_BASIS_CHIP_WIDGETS`. */
   basisSaid: boolean;
+  /** The cost basis the filter bar's basis selector names, when it shows one. */
+  costBasisKind?: string | null;
   children: React.ReactNode;
 }>) {
   const periodKey = props.period ? JSON.stringify(props.period) : null;
   const session = props.session ?? null;
-  const value = React.useMemo(() => ({ periodKey, session, metric: props.metric, basisSaid: props.basisSaid }),
-    [periodKey, session, props.metric, props.basisSaid]);
+  const costBasisKind = props.costBasisKind ?? null;
+  const value = React.useMemo(() => ({ periodKey, session, metric: props.metric, basisSaid: props.basisSaid, costBasisKind }),
+    [periodKey, session, props.metric, props.basisSaid, costBasisKind]);
   return <UsagePageCaptionFactsContext.Provider value={value}>{props.children}</UsagePageCaptionFactsContext.Provider>;
+}
+
+/**
+ * Whether the page's basis selector already says this money's basis in the chip's own word (82 #5): the lead money then
+ * carries no basis chip and no basis caption. Off the page (Home, boards, a share) there is no selector, so the chip stays.
+ */
+export function useUsageCostBasisChipRepeatsPage(kind: string | null, appCalls: boolean): boolean {
+  const page = React.useContext(UsagePageCaptionFactsContext);
+  return kind !== null && usageCostBasisChipRepeatsSelector(kind, appCalls, page?.costBasisKind ?? null);
 }
 
 /**

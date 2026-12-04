@@ -18,6 +18,7 @@ import {
   useUsageAnalyticsView,
   UsageBodyNote,
   joinUsageCaption, useUsageCardCaptionFacts,
+  useUsageCostBasisChipRepeatsPage,
 } from './usageBodyKit';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { UsageCostBasisChip, UsageModelPricesLine } from './UsageModelPrices';
@@ -100,6 +101,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
+  // The page's basis selector may already say the lead's basis in the chip's word (API-equivalent): no chip repeats it.
+  const basisOnPage = useUsageCostBasisChipRepeatsPage(total?.selection.kind ?? null, appCalls);
   const facts = KIND_ORDER.flatMap((kind) => (props.slice.costFactTotals ?? []).filter((fact) => fact.kind === kind &&
       (fact.kind === 'unpriced'
         ? fact.eventCount > 0 || (resolveUsageMeasuredTokens(fact.tokens).total ?? 0) > 0
@@ -124,7 +127,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
   // The basis chip under the lead says what the money is, which prices made it and what they left out: it leads the
   // prices line, in place of its words, beside the editor.
-  const basisChip = total ? (() => {
+  const basisChip = total && !basisOnPage ? (() => {
     const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens) : null;
     const pricedTokens = leadFact && leadTokens ? [costFactTokensCaption(leadFact, leadTokens.total === null ? null
       : formatHappierDataValue(leadTokens.total, getPreferredLanguage())),
