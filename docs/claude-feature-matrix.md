@@ -294,6 +294,11 @@ The development-source Agent SDK and legacy remote runners also require exact
 native input acknowledgment before reporting acceptance. Their shared settlement
 owner and failed-startup replay retention are described in
 [Pending delivery](pending-delivery.md#ui-settlement-convergence-development).
+Before either remote runner sends an app prompt, the launcher records the
+submitted Claude UUID through the existing transcript consumption marker. A
+switch to local mode uses that identity to skip the prompt's native JSONL echo,
+including while the marker write is pending. A terminal prompt with the same
+text has its own UUID and remains eligible for import.
 
 In development source, Unified Terminal publishes its exact-host stop capability
 as soon as the attachment is persisted, before metadata publication or provider

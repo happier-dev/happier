@@ -195,6 +195,7 @@ export async function claudeRemoteAgentSdk(opts: {
     onSessionReset?: () => void;
     setUserMessageSender?: (sender: ((message: SDKUserMessage) => void) | null) => void;
     onPromptAcceptedByProvider?: ClaudeRemoteProviderPromptAcceptedHandler | null;
+    onHostPromptSubmitted?: ((uuid: string) => void) | null;
     onPromptTransportFailure?: ClaudeRemoteProviderPromptTransportFailureHandler | null;
     /** Exact availability of the SDK streaming-input boundary for the active foreground turn. */
     onInFlightSteerAvailabilityChange?: ((available: boolean) => void) | null;
@@ -352,6 +353,7 @@ export async function claudeRemoteAgentSdk(opts: {
 
     const promptSettlements = createClaudeRemotePromptSettlementTracker({
         onAccepted: opts.onPromptAcceptedByProvider,
+        onHostPromptSubmitted: opts.onHostPromptSubmitted,
         onTransportFailure: opts.onPromptTransportFailure,
     });
     promptSettlements.track(initial);

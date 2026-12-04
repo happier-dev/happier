@@ -29,6 +29,7 @@ import {
     buildClaudeJsonlMessageKey,
     extractClaudeJsonlMessageKeyFromLocalId,
     extractClaudeJsonlMessageKeyFromSessionContent,
+    type ClaudeJsonlMessageIdentity,
     type CommittedClaudeJsonlMessageBaseline,
 } from '@/backends/claude/utils/claudeJsonlMessageKey';
 import { randomUUID } from 'node:crypto';
@@ -646,6 +647,7 @@ export class ApiSessionClient extends EventEmitter {
     //   fresh direct prompt id. The result, including a blocking result, is replayed exactly once.
     private readonly pendingMaterializedLocalIds = new Set<string>();
     private readonly committedLocalIdsAwaitingEcho = new Set<string>();
+    private readonly pendingClaudeJsonlConsumedKeysByLocalId = new Map<string, string>();
     private readonly pendingQueueMaterializedLocalIds = new Set<string>();
     private readonly canonicalPendingDeliveryByLocalId = new Map<string, Readonly<{
         state: PendingMaterializationDeliveryState;
@@ -2683,6 +2685,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private markCommittedLocalIdAwaitingEcho(localId: string): void {
         this.pendingMaterializedLocalIds.delete(localId);
+        this.pendingClaudeJsonlConsumedKeysByLocalId.delete(localId);
         this.committedLocalIdsAwaitingEcho.add(localId);
         const existingTimer = this.committedLocalIdCleanupTimers.get(localId) ?? null;
         if (existingTimer) {
@@ -4285,10 +4288,11 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
-    recordClaudeJsonlMessageConsumed(body: RawJSONLines, meta?: Record<string, unknown>): void {
-        const key = buildClaudeJsonlMessageKey(body);
+    recordClaudeJsonlMessageConsumed(identity: ClaudeJsonlMessageIdentity, meta?: Record<string, unknown>): void {
+        const key = buildClaudeJsonlMessageKey(identity);
         if (!key) return;
-        const sidechainId = readNonBlankOpaqueIdentifier((body as Record<string, unknown>).sidechainId);
+        const localId = buildClaudeJsonlLocalIdFromMessageKey(key);
+        const sidechainId = readNonBlankOpaqueIdentifier(identity.sidechainId);
         const content = {
             role: 'agent',
             content: {
@@ -4307,9 +4311,11 @@ export class ApiSessionClient extends EventEmitter {
             },
         };
 
+        // A mode switch can scan the native transcript before the relay receives this marker.
+        this.pendingClaudeJsonlConsumedKeysByLocalId.set(localId, key);
         this.commitSessionMessageBestEffort({
             message: this.buildOutboundSessionMessagePayload(content),
-            localId: buildClaudeJsonlLocalIdFromMessageKey(key),
+            localId,
             sidechainId,
             messageRole: 'event',
             logErrorMessage: '[SOCKET] Failed to commit Claude JSONL consumed marker (non-fatal)',
@@ -5055,7 +5061,7 @@ export class ApiSessionClient extends EventEmitter {
             ? Math.trunc(opts.take)
             : 5_000;
         const request = async (): Promise<CommittedClaudeJsonlMessageBaseline> => {
-            const keys = new Set<string>();
+            const keys = new Set(this.pendingClaudeJsonlConsumedKeysByLocalId.values());
             let remaining = take;
             let beforeSeq: number | undefined;
             let complete = true;
@@ -5085,8 +5091,9 @@ export class ApiSessionClient extends EventEmitter {
                     const keyFromLocalId = typeof row.localId === 'string'
                         ? extractClaudeJsonlMessageKeyFromLocalId(row.localId)
                         : null;
-                    if (keyFromLocalId) {
+                    if (typeof row.localId === 'string' && keyFromLocalId) {
                         keys.add(keyFromLocalId);
+                        this.pendingClaudeJsonlConsumedKeysByLocalId.delete(row.localId);
                         continue;
                     }
                     const parsedContent = SessionMessageContentSchema.safeParse(row.content);
@@ -6067,6 +6074,7 @@ export class ApiSessionClient extends EventEmitter {
         this.metadataWaitAbortController.abort();
         this.pendingMaterializedLocalIds.clear();
         this.committedLocalIdsAwaitingEcho.clear();
+        this.pendingClaudeJsonlConsumedKeysByLocalId.clear();
         this.pendingQueueMaterializedLocalIds.clear();
         this.canonicalPendingDeliveryByLocalId.clear();
         this.serverBlockedCanonicalPendingDeliveryLocalIds.clear();

@@ -32,6 +32,9 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutationTypes';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
+import { buildClaudeJsonlMessageKey } from './utils/claudeJsonlMessageKey';
+import { createSessionScanner } from './utils/sessionScanner';
+import { readClaudeUserMessageText } from './utils/readClaudeUserMessageText';
 
 const mockQuery = vi.hoisted(() => vi.fn());
 const mockClaudeRemote = vi.hoisted(() => vi.fn());
@@ -408,6 +411,78 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       }
     } finally {
       infoFile.mockRestore();
+      await rm(transcriptDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not reimport the app prompt after switching from the SDK to the local transcript scanner', async () => {
+    const { session, switchHandlerReady } = createHarness(undefined, { providerSessionId: null });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const transcriptDir = await mkdtemp(join(tmpdir(), 'claude-remote-local-replay-'));
+    const transcriptPath = join(transcriptDir, 'claude-current.jsonl');
+    const promptText = 'repeat this text';
+    const terminalRow = {
+      type: 'user', uuid: 'terminal-prompt', sessionId: 'claude-current', isSidechain: false,
+      timestamp: '2026-12-04T07:28:00Z', message: { role: 'user', content: promptText },
+    };
+    const recordedKeys = new Set<string>();
+    session.client.recordClaudeJsonlMessageConsumed = (identity) => {
+      const key = buildClaudeJsonlMessageKey(identity);
+      if (key) recordedKeys.add(key);
+    };
+    const finishQuery = createDeferred<void>();
+    let queryIdle = false;
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected stream-json input');
+        const first = await prompt[Symbol.asyncIterator]().next();
+        if (first.done || !first.value.uuid) throw new Error('Expected a submitted prompt with a UUID');
+        const echoed = { ...terminalRow, uuid: first.value.uuid, message: first.value.message };
+        await writeFile(transcriptPath, [terminalRow, echoed].map(row => JSON.stringify(row)).join('\n') + '\n');
+        yield { type: 'system', subtype: 'init', session_id: 'claude-current' };
+        yield { ...echoed, parent_tool_use_id: null, isReplay: true };
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', user_message_uuids: [first.value.uuid] };
+        queryIdle = true;
+        await finishQuery.promise;
+      },
+      close: () => finishQuery.resolve(undefined),
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+
+    try {
+      session.queue.push(promptText, {
+        permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false,
+      }, { userMessageLocalId: 'ios-prompt' });
+      const launcher = claudeRemoteLauncher(session);
+      const switchHandler = await switchHandlerReady;
+      try {
+        await vi.waitFor(() => expect(queryIdle).toBe(true));
+      } finally {
+        finishQuery.resolve(undefined);
+        await switchHandler({ to: 'local' });
+        await expect(launcher).resolves.toBe('switch');
+      }
+
+      const replayedUserRows: string[] = [];
+      const scanner = await createSessionScanner({
+        sessionId: 'claude-current', transcriptPath, workingDirectory: transcriptDir,
+        initialProcessedMessageKeys: recordedKeys, replayInitialMessages: true,
+        onMessage: row => {
+          if (readClaudeUserMessageText(row) === promptText && typeof row.uuid === 'string') replayedUserRows.push(row.uuid);
+        },
+      });
+      try {
+        expect(replayedUserRows).toEqual(['terminal-prompt']);
+      } finally {
+        await scanner.cleanup();
+      }
+    } finally {
       await rm(transcriptDir, { recursive: true, force: true });
     }
   });
