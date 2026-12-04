@@ -484,7 +484,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const { screen, sent } = await setup({ role: 'use' });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.common.recipient'));
     expect(screen.findAllByTestId('work.accepting')[0]?.props.disabled).toBe(true);
-    expect(screen.findAllByTestId('work.capacity')[0]?.props.disabled).toBe(true);
+    expect(screen.findAllByTestId('work.capacity.select')[0]?.props.disabled).toBe(true);
     expect(sent).toHaveLength(0);
   });
   it('shows an own queued run from its canonical phase facts, never as running on an acceptance clock', async () => {
@@ -575,7 +575,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       // Whether it takes new work cannot be true or false while it is offline: no Accept new work switch.
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
-      expect(screen.findAllByTestId('work.capacity.field')[0]?.props.editable).toBe(false);
+      expect(screen.findAllByTestId('work.capacity.select')[0]?.props.disabled).toBe(true);
       expect(sent).toHaveLength(0);
     } finally {
       clearMachineRequestReachabilityForTest();
@@ -1214,8 +1214,23 @@ describe('Machine › Work from your projects through the Machine policy Actions
     expect(screen.findAllByTestId('work.accepting').length).toBeGreaterThan(0);
   });
 
-  it('refuses a non-positive Run at most without writing, and No limit clears the ceiling', async () => {
+  it('sets Run at most from its select presets and No limit, like Read every', async () => {
     const { screen, sent } = await setup();
+    const select = () => screen.findAllByTestId('work.capacity.select')[0]!;
+    await vi.waitFor(() => expect(select().props.disabled).toBe(false));
+    await act(async () => { select().props.onSelect('2'); });
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ finitePolicyV1: { accepting: true, runAtMost: 2 } });
+    await vi.waitFor(() => expect(select().props.value).toBe('2'));
+    await act(async () => { select().props.onSelect('none'); });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ finitePolicyV1: { accepting: true, runAtMost: null } });
+  });
+
+  it('refuses a non-positive custom Run at most without writing, and No limit clears the ceiling', async () => {
+    const { screen, sent } = await setup();
+    await vi.waitFor(() => expect(screen.findAllByTestId('work.capacity.select')[0]?.props.disabled).toBe(false));
+    await act(async () => { screen.findAllByTestId('work.capacity.select')[0]!.props.onCustom(); });
     const capacity = () => screen.findAllByTestId('work.capacity')[0]!;
     await act(async () => {
       capacity().props.onCommit('0');

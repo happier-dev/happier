@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: '来自你的项目的工作',
     workSectionDetail: '标记为“任意工作机”的脚本可以从其检出的全新副本在此运行。每次运行都有自己的终端。',
     accepting: '接受新工作',
-    acceptingNow: '正在接受',
+    acceptingDetail: '你的项目可以把脚本发送到这里。',
     capacity: '最多运行',
     capacityDetail: '额外的运行会在此按顺序等待。',
     noLimit: '不限制',

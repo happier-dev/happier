@@ -73,7 +73,7 @@ it('renders recorded Software and watches in Installed and shares the Software p
     const embed = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
         <MachineInventoryBlock serverId={scope.serverId} machineId={machine.id} scope={scope} />
     </PluginSurfaceFocusEligibilityProvider>);
-    await vi.waitFor(() => expect(embed.findByTestId(`machine.inventory.section.software.row.${row.key}`)).not.toBeNull());
+    await vi.waitFor(() => expect(embed.findByTestId(`machine.inventory.section.installed.row.${row.key}`)).not.toBeNull());
     expect(rpc.state.requests.filter(request => request.method !== 'capabilities.detect')).toHaveLength(0);
 });
 
@@ -203,7 +203,8 @@ it.each([2, 1])('reviews removal of one explicit installed Software Machine (%i 
     const prefix = count === 1 ? 'machine.inventory' : 'store.installed';
     const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>{count === 1
         ? <MachineInventoryBlock serverId={scope.serverId} machineId="software-a" scope={scope} /> : <InstalledPage />}</PluginSurfaceFocusEligibilityProvider>);
-    const id = `${prefix}.section.software.row.${row.key}`;
+    // The Machine door groups Software under its Installed section (Agents & tools, lab b4).
+    const id = `${prefix}.section.${count === 1 ? 'installed' : 'software'}.row.${row.key}`;
     await vi.waitFor(() => expect(page.findByTestId(id)).not.toBeNull());
     // Removal sits behind the row's "…" menu (J50), not inline on the row.
     expect(page.findAllHostsByTestId(`${id}.remove`)).toHaveLength(0);

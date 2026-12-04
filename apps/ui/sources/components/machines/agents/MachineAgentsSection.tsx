@@ -23,6 +23,9 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     machineName: string;
     /** See `MachineAgentsSectionView.titled`. */
     titled?: boolean;
+    /** See `MachineAgentsSectionView.query`. */
+    query?: string;
+    onInstalledCountChange?: (count: number | null) => void;
     onStartSession?: (agent: MachineAgent) => void;
 }>) {
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
@@ -48,6 +51,8 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
             failure={inventory.failure}
             machineName={props.machineName}
             {...(props.titled === undefined ? {} : { titled: props.titled })}
+            {...(props.query === undefined ? {} : { query: props.query })}
+            {...(props.onInstalledCountChange ? { onInstalledCountChange: props.onInstalledCountChange } : {})}
             renderMark={(agent) => <MachineAgentMark agentId={agent.agentId} machineId={props.machineId} serverId={props.serverId} />}
             sessionFor={() => null}
             renderForm={(agent) => (

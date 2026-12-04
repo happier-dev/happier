@@ -7,6 +7,8 @@ type Template = (params: Params) => string;
 type Words = Readonly<{
   title: string;
   descMachine: string;
+  /** One sheet of a machine's stacked collection (Agents & tools), where its title already says what it lists. */
+  sheetMachine: string;
   descProject: string;
   descProjectTeam: string;
   skills: string;
@@ -49,6 +51,9 @@ export function copy(words: Words) {
   return {
     title: words.title,
     descMachine: fill(words.descMachine) as (
+      params: Readonly<{ machine: string }>,
+    ) => string,
+    sheetMachine: fill(words.sheetMachine) as (
       params: Readonly<{ machine: string }>,
     ) => string,
     descProject: fill(words.descProject) as (
@@ -114,6 +119,7 @@ export const scopeSectionTranslations = {
     title: 'Skills and MCP servers',
     descMachine:
       'What sessions on {machine} get. A switch here sets a rule for {machine} only; agent exceptions still hold.',
+    sheetMachine: 'A switch sets a rule for {machine} only.',
     descProject:
       'Your sessions in {project} get these on every machine. A switch here sets a rule for {project} only; agent exceptions still hold.',
     descProjectTeam:

@@ -110,7 +110,7 @@ export const projectWorkersEn = {
     workSectionDetail:
       'Scripts marked “Any worker” can run here from a fresh copy of their checkout. Each run gets its own terminal.',
     accepting: 'Accept new work',
-    acceptingNow: 'Accepting',
+    acceptingDetail: 'Your Projects can send their scripts here.',
     capacity: 'Run at most',
     capacityDetail: 'Extra runs wait here in order.',
     noLimit: 'No limit',

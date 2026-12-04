@@ -12,7 +12,8 @@ import type { ProjectWorkerActionOutputV1 } from '@happier-dev/protocol/actions/
 
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { useProjectCommandOutputOpener } from '@/components/inbox/actionOperations/projectCommandOutputHost';
-import { FieldValueInput, FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SettingCard, SettingCardRow } from '@/components/ui/lists/SettingCard';
 import { CheckoutReachabilityLine, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
@@ -390,6 +391,10 @@ type MachineWorkCardProps = Readonly<{
  * Accept new work in the machine's Settings (machine-surfaces-1204 b5): whether your Projects can send their scripts
  * here, what runs here now and at most how many at once, read and changed through `machines.worker.policy.*` (30s1).
  */
+const NO_LIMIT_ID = 'none';
+/** The counts Run at most offers before Custom…, which takes any whole number (the field's own range). */
+const CAPACITY_PRESETS = [1, 2, 3, 4] as const;
+
 export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
   const testID = props.testID ?? 'machine-project-work';
   const policy = useMachineWorkerPolicy(props.serverId, props.machineId);
@@ -438,6 +443,10 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
     return String(count);
   };
   const capacityValue = value?.runAtMost === null || value?.runAtMost === undefined ? '' : String(value.runAtMost);
+  const capacityChoices = React.useMemo(() => [
+    { id: NO_LIMIT_ID, title: t('projectWorkers.noLimit') },
+    ...CAPACITY_PRESETS.map((count) => ({ id: String(count), title: String(count) })),
+  ], []);
   const openCapacity = () => setCapacityOpen(true);
   useCurrentUiContextLocalCommands(
     compact && !disabled ? [{ key: 'capacity', title: t('projectWorkers.capacity'), invoke: openCapacity }] : [],
@@ -448,7 +457,8 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
   const acceptingState = !value
     ? t('common.loading')
     : value.accepting
-      ? t('projectWorkers.acceptingNow')
+      // The switch says Accepting; the line says what that means.
+      ? t('projectWorkers.acceptingDetail')
       : `${t('projectWorkers.notAccepting')} · ${t('projectWorkers.notAcceptingDetail')}`;
   const subtitle = recipient && value ? `${acceptingState} · ${t('machines.widgets.body.common.recipient')}` : acceptingState;
   return (
@@ -526,66 +536,61 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
                   testID={`${testID}.running:${operation.snapshot.operationId}`}
                 />
               ))}
-              {compact ? (
-                // Phone (lab MACHINEp): the row shows its value and opens the same field in a sheet.
-                <View ref={capacityAnchor} collapsable={false}>
-                  <SettingCardRow
-                    testID={`${testID}.capacity.row`}
-                    first={running.length === 0}
-                    label={t('projectWorkers.capacity')}
-                    // Only a read policy has a ceiling to show; loading never claims No limit.
-                    meta={!value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost)}
-                    onPress={disabled ? undefined : openCapacity}
-                  />
-                  <Popover
-                    open={capacityOpen}
-                    anchorRef={capacityAnchor}
-                    phonePresentation="sheet"
-                    accessibilityLabel={t('projectWorkers.capacity')}
-                    onRequestClose={() => setCapacityOpen(false)}
-                  >
-                    {({ maxHeight }) => (
-                      <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-                        <FieldValueItem
-                          testID={`${testID}.capacity`}
-                          fieldTestID={`${testID}.capacity.field`}
-                          title={t('projectWorkers.capacity')}
-                          subtitle={t('projectWorkers.capacityDetail')}
-                          kind="integer"
-                          allowEmpty
-                          error={capacityError}
-                          onDraftChange={() => setCapacityError(null)}
-                          placeholder={t('projectWorkers.noLimit')}
-                          disabled={disabled}
-                          value={capacityValue}
-                          onCommit={commitCapacity}
-                        />
-                      </FloatingOverlay>
-                    )}
-                  </Popover>
-                </View>
-              ) : (
+              {/* One row: a phone shows its value and opens the field in a sheet (lab MACHINEp); a wide card draws the same
+                  bordered select as Read every (lab b5), its presets plus Custom…, which opens that field. */}
+              <View ref={capacityAnchor} collapsable={false}>
                 <SettingCardRow
                   testID={`${testID}.capacity.row`}
                   first={running.length === 0}
                   label={t('projectWorkers.capacity')}
-                  control={
-                    <FieldValueInput
-                      testID={`${testID}.capacity`}
-                      fieldTestID={`${testID}.capacity.field`}
-                      accessibilityLabel={t('projectWorkers.capacity')}
-                      kind="integer"
-                      allowEmpty
-                      error={capacityError}
-                      onDraftChange={() => setCapacityError(null)}
-                      placeholder={t('projectWorkers.noLimit')}
-                      disabled={disabled}
-                      value={capacityValue}
-                      onCommit={commitCapacity}
-                    />
-                  }
+                  {...(compact ? {
+                    // Only a read policy has a ceiling to show; loading never claims No limit.
+                    meta: !value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost),
+                    onPress: disabled ? undefined : openCapacity,
+                  } : {
+                    control: (
+                      <PolicyValueSelect
+                        testID={`${testID}.capacity.select`}
+                        label={t('projectWorkers.capacity')}
+                        value={!value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost)}
+                        choices={capacityChoices}
+                        selectedId={!value ? null : value.runAtMost === null ? NO_LIMIT_ID
+                          : capacityChoices.some((choice) => choice.id === String(value.runAtMost)) ? String(value.runAtMost) : null}
+                        onSelect={(id) => { commitCapacity(id === NO_LIMIT_ID ? '' : id); }}
+                        onCustom={openCapacity}
+                        disabled={disabled}
+                        invalid={capacityError !== null}
+                      />
+                    ),
+                  })}
                 />
-              )}
+                <Popover
+                  open={capacityOpen}
+                  anchorRef={capacityAnchor}
+                  phonePresentation="sheet"
+                  accessibilityLabel={t('projectWorkers.capacity')}
+                  onRequestClose={() => setCapacityOpen(false)}
+                >
+                  {({ maxHeight }) => (
+                    <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
+                      <FieldValueItem
+                        testID={`${testID}.capacity`}
+                        fieldTestID={`${testID}.capacity.field`}
+                        title={t('projectWorkers.capacity')}
+                        subtitle={t('projectWorkers.capacityDetail')}
+                        kind="integer"
+                        allowEmpty
+                        error={capacityError}
+                        onDraftChange={() => setCapacityError(null)}
+                        placeholder={t('projectWorkers.noLimit')}
+                        disabled={disabled}
+                        value={capacityValue}
+                        onCommit={commitCapacity}
+                      />
+                    </FloatingOverlay>
+                  )}
+                </Popover>
+              </View>
             </>
           )}
         </>
@@ -681,12 +686,8 @@ export function MachineFreshCopiesCard(props: MachineWorkCardProps) {
               action={{ label: t('projectWorkers.checkAgain'), onPress: retryProjectRows }}
             />
           ) : copies.length === 0 && !freshCopies.incomplete ? (
-            <SurfaceStateCard
-              testID={`${testID}.copies.empty`}
-              size="line"
-              kind="empty"
-              title={t('projectWorkers.freshCopiesEmpty')}
-            />
+            // A nested line on the card's text column at row type, like its rows (lab b5).
+            <SettingCardRow testID={`${testID}.copies.empty`} first label={t('projectWorkers.freshCopiesEmpty')} />
           ) : (
             copies.map((copy, index) => (
               <FreshCopyRow

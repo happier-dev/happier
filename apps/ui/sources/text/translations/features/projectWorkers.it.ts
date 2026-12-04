@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: 'Lavoro dai tuoi progetti',
     workSectionDetail: 'Gli script contrassegnati come «Qualsiasi worker» possono essere eseguiti qui da una copia nuova del loro checkout. Ogni esecuzione ha il proprio terminale.',
     accepting: 'Accetta nuovo lavoro',
-    acceptingNow: 'Accetta',
+    acceptingDetail: 'I tuoi progetti possono inviare qui i loro script.',
     capacity: 'Esegui al massimo',
     capacityDetail: 'Le esecuzioni in più attendono qui in ordine.',
     noLimit: 'Nessun limite',

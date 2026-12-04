@@ -15,6 +15,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { CollectionSkeletonRows } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import {
   ItemGroupColumn,
   ItemGroupColumns,
@@ -179,6 +180,8 @@ export const ScopeSheet = React.memo(function ScopeSheet(
      * page already says the machine is not answering, the sheet inherits that and says nothing of its own.
      */
     offlineMachine: Readonly<{ name: string; announced: boolean }> | null;
+    /** The sheet draws its own title and count; a host that titles it as a section leaves them out. Default: headed. */
+    headed?: boolean;
   }>,
 ) {
   const { list, data, kind } = props;
@@ -186,10 +189,12 @@ export const ScopeSheet = React.memo(function ScopeSheet(
   const collectionRoute = skills ? SETTINGS_ROUTES.skills : SETTINGS_ROUTES.mcp;
   return (
     <ItemGroup testID={props.testID} header="none">
-      <View style={styles.heading}>
-        <Text variant="label" emphasis="semiBold" style={styles.title}>{props.title}</Text>
-        {list.total > 0 ? <Text variant="meta" style={styles.count}>{String(list.total)}</Text> : null}
-      </View>
+      {props.headed === false ? null : (
+        <View style={styles.heading}>
+          <Text variant="label" emphasis="semiBold" style={styles.title}>{props.title}</Text>
+          {list.total > 0 ? <Text variant="meta" style={styles.count}>{String(list.total)}</Text> : null}
+        </View>
+      )}
       {/* A read that failed while its machine is offline is not an error: the list comes when the machine runs. */}
       {list.state !== 'ready' && props.offlineMachine !== null ? (
         props.offlineMachine.announced ? (
@@ -313,9 +318,27 @@ export const CapabilityScopeSection = React.memo(
       description: string;
       /** The page already says the place is offline (a machine's own Overview), so the section does not say it again. */
       offlineStatedAbove?: boolean;
+      /**
+       * `paired` (default): one section, two sheets side by side where they fit. `stacked`: each list is its own titled
+       * section, full width, in a host collection (machine Agents & tools, lab b4).
+       */
+      presentation?: 'paired' | 'stacked';
+      /** Which lists a stacked host shows (its filter). Default: both. */
+      lists?: readonly ('skill' | 'mcp_server')[];
+      /** A host's search over both lists; a stacked list with no match is left out. */
+      query?: string;
+      /** Each list's total once read (its filter chip's count); null while it is not known. */
+      onTotalsChange?: (totals: Readonly<{ skill: number | null; mcp_server: number | null }>) => void;
     }>,
   ) {
-    const data = useCapabilityScope(props.place);
+    const query = props.query ?? '';
+    const data = useCapabilityScope(props.place, { query });
+    const skillTotal = data.skills.state === 'ready' ? data.skills.total : null;
+    const mcpTotal = data.mcp.state === 'ready' ? data.mcp.total : null;
+    const { onTotalsChange } = props;
+    React.useEffect(() => {
+      onTotalsChange?.({ skill: skillTotal, mcp_server: mcpTotal });
+    }, [onTotalsChange, skillTotal, mcpTotal]);
     // Larger text needs a wider sheet before two fit side by side; below that they stack, never squeezing a row.
     const uiFontScale = useLocalSetting('uiFontScale');
     const sheetMinWidthPx = Math.round(SHEET_MIN_WIDTH_PX * Math.max(1, uiFontScale));
@@ -334,6 +357,46 @@ export const CapabilityScopeSection = React.memo(
     const migratedNames = data.migrated.names;
     const offlineMachine = data.unreachableMachine;
     const offlineNote = describeOfflineMachines(data.offlineNames);
+    if (props.presentation === 'stacked') {
+      const lists = props.lists ?? STACKED_LISTS;
+      const searching = query.trim().length > 0;
+      const stacked = ([
+        { kind: 'skill', list: data.skills, title: t('capabilities.scopeSection.skills'), id: 'skills' },
+        { kind: 'mcp_server', list: data.mcp, title: t('capabilities.scopeSection.mcp'), id: 'mcp' },
+      ] as const).filter((entry) => lists.includes(entry.kind) && !(searching && entry.list.matched === 0));
+      return (
+        <View testID={props.testID}>
+          {offlineNote && props.offlineStatedAbove !== true ? (
+            <View style={styles.offline}>
+              <SurfaceFreshnessLine testID={`${props.testID}.offline`} reason={offlineNote} />
+            </View>
+          ) : null}
+          {stacked.map((entry) => (
+            <ItemGroup
+              key={entry.id}
+              testID={`${props.testID}.${entry.id}.section`}
+              title={entry.title}
+              titleAccessory={entry.list.state === 'ready' && entry.list.total > 0 ? <ManagedSectionCount count={entry.list.total} /> : undefined}
+              description={props.place.t === 'machine' ? t('capabilities.scopeSection.sheetMachine', { machine: props.placeLabel }) : props.description}
+              surface="none"
+            >
+              <ListPresentationProvider value="page" pageInsets="contained">
+                <ScopeSheet
+                  testID={`${props.testID}.${entry.id}`}
+                  kind={entry.kind}
+                  title={entry.title}
+                  list={entry.list}
+                  place={place}
+                  data={rowData}
+                  offlineMachine={offlineMachine}
+                  headed={false}
+                />
+              </ListPresentationProvider>
+            </ItemGroup>
+          ))}
+        </View>
+      );
+    }
     return (
       <ItemGroup
         testID={props.testID}
@@ -397,6 +460,8 @@ export const CapabilityScopeSection = React.memo(
     );
   },
 );
+
+const STACKED_LISTS = ['skill', 'mcp_server'] as const;
 
 const styles = StyleSheet.create((theme) => ({
   heading: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s4 },

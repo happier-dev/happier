@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: 'プロジェクトからの作業',
     workSectionDetail: '「任意のワーカー」と指定されたスクリプトは、チェックアウトの新しいコピーからここで実行できます。実行ごとに専用のターミナルが付きます。',
     accepting: '新しい作業を受け付ける',
-    acceptingNow: '受け付け中',
+    acceptingDetail: 'プロジェクトはここにスクリプトを送れます。',
     capacity: '同時実行の上限',
     capacityDetail: '超えた実行はここで順番に待機します。',
     noLimit: '上限なし',

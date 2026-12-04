@@ -242,7 +242,7 @@ export const computerUseTranslationsEnglish = { en: {
             agentDesktopDescription: "Acts on named controls. Slower, uses fewer tokens.",
             status: {
                 checking: "Checking…",
-                installsOnEnable: "Installs when you turn it on",
+                installsOnEnable: "Installs when on",
                 installing: "Installing…",
                 installed: "Installed",
                 missing: "Not installed",

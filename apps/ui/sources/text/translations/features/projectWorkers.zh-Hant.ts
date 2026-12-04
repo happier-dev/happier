@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: '來自你的專案的工作',
     workSectionDetail: '標記為「任意工作機」的指令碼可以從其檢出的全新副本在此執行。每次執行都有自己的終端機。',
     accepting: '接受新工作',
-    acceptingNow: '接受中',
+    acceptingDetail: '你的專案可以把指令碼傳送到這裡。',
     capacity: '最多執行',
     capacityDetail: '額外的執行會在此依序等候。',
     noLimit: '不限制',

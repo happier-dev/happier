@@ -70,9 +70,17 @@ export type ScopeRowData = Readonly<{
 export type ScopeListData = Readonly<{
   state: 'loading' | 'ready' | 'unavailable';
   total: number;
+  /** How many rows match the host's search (`total` without one). */
+  matched: number;
   rows: readonly ScopeRowData[];
   retry: () => void;
 }>;
+
+/** A host's search over the whole list, before the sheet keeps its first rows. */
+function matchScopeRows(rows: readonly ScopeRowData[], query: string): readonly ScopeRowData[] {
+  const needle = query.trim().toLocaleLowerCase();
+  return needle.length === 0 ? rows : rows.filter((row) => row.name.toLocaleLowerCase().includes(needle));
+}
 
 export type CapabilityScopeData = Readonly<{
   machines: readonly ScopeMachine[];
@@ -145,7 +153,8 @@ function useStableScopeOrder(
  * through their own owners, the machines the place covers, and each row's status from the status owners. It owns
  * no rule logic; the switch reads and writes through `capabilityScopeModel` and the rules owner per row.
  */
-export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
+export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query?: string }>): CapabilityScopeData {
+  const query = options?.query ?? '';
   const router = useRouter();
   const library = useSkillsLibrary();
   const { settings, snapshot, scope, reload } = useMcpServersSettings();
@@ -355,7 +364,10 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
             ? 'loading'
             : 'ready',
       total: skillRows.length,
-      rows: orderedSkills.slice(0, SCOPE_ROW_LIMIT),
+      ...(() => {
+        const matches = matchScopeRows(orderedSkills, query);
+        return { matched: matches.length, rows: matches.slice(0, SCOPE_ROW_LIMIT) };
+      })(),
       retry: library.retry,
     }),
     [
@@ -363,6 +375,7 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
       library.retry,
       library.status,
       orderedSkills,
+      query,
       skillRows.length,
     ],
   );
@@ -376,10 +389,13 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
             ? 'loading'
             : 'ready',
       total: mcpRows.length,
-      rows: orderedMcp.slice(0, SCOPE_ROW_LIMIT),
+      ...(() => {
+        const matches = matchScopeRows(orderedMcp, query);
+        return { matched: matches.length, rows: matches.slice(0, SCOPE_ROW_LIMIT) };
+      })(),
       retry: () => void reload(),
     }),
-    [mcpRows.length, orderedMcp, reload, snapshot.status],
+    [mcpRows.length, orderedMcp, query, reload, snapshot.status],
   );
 
   return React.useMemo(

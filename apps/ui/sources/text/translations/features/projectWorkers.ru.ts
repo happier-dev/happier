@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: 'Работа из ваших проектов',
     workSectionDetail: 'Скрипты с пометкой «Любой воркер» могут выполняться здесь из свежей копии своего checkout. У каждого запуска свой терминал.',
     accepting: 'Принимать новую работу',
-    acceptingNow: 'Принимает',
+    acceptingDetail: 'Ваши проекты могут отправлять сюда свои скрипты.',
     capacity: 'Не больше чем',
     capacityDetail: 'Дополнительные запуски ждут здесь по очереди.',
     noLimit: 'Без ограничения',

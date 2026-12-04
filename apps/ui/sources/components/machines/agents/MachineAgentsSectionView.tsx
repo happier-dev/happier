@@ -6,6 +6,8 @@ import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAg
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
@@ -33,8 +35,16 @@ export type MachineAgentsSectionViewProps = Readonly<{
     canManage?: boolean;
     /** A page whose own header already says "Agents" hosts the section without repeating its title. Default: titled. */
     titled?: boolean;
+    /** A host's "Find a tool": only agents whose name contains it are listed (case-insensitive). */
+    query?: string;
+    /** Tells a host how many agents are installed here once that is known (its filter chip's count). */
+    onInstalledCountChange?: (count: number | null) => void;
     testID: string;
 }>;
+
+function matchesQuery(agent: MachineAgent, query: string): boolean {
+    return query.length === 0 || agent.title.toLocaleLowerCase().includes(query);
+}
 
 
 /**
@@ -44,12 +54,16 @@ export type MachineAgentsSectionViewProps = Readonly<{
  * one Check again: an inventory that could not be read is recoverable from where it is said.
  */
 export const MachineAgentsSectionView = React.memo(function MachineAgentsSectionView(props: MachineAgentsSectionViewProps) {
-    const { installed, available: listed, anyInstalled } = splitMachineAgents(
+    const { installed: allInstalled, available: listed, anyInstalled } = splitMachineAgents(
         props.agents, (agent) => props.expandedAgentIds.has(buildMachineAgentInventoryKey(agent)));
+    const query = props.query?.trim().toLocaleLowerCase() ?? '';
+    const installed = allInstalled.filter((agent) => matchesQuery(agent, query));
     // Only a finished check makes an agent one "to add"; a row still checking (or unreadable) may turn out installed
     // and would jump groups when its answer lands.
-    const available = listed.filter((agent) => agent.state !== 'checking' && agent.state !== 'unknown');
+    const available = listed.filter((agent) => agent.state !== 'checking' && agent.state !== 'unknown' && matchesQuery(agent, query));
     const [showAll, setShowAll] = React.useState(false);
+    // "Add an agent" is the section's head action; what could be added opens beneath the agents (lab b4).
+    const [addOpen, setAddOpen] = React.useState(false);
     const shownAvailable = showAll ? available : available.slice(0, ADD_LIST_PREVIEW);
     const row = (agent: MachineAgent, index: number, list: readonly MachineAgent[]) => (
         <MachineAgentRow
@@ -80,12 +94,32 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     // An offline machine that never reported its agents has nothing retained: it says so with its Check again,
     // never a "this is what it last reported" line over an empty body.
     const offlineCold = props.status === 'offline' && unresolved;
+    const installedCount = unresolved || checking || unreadable || offlineCold ? null : allInstalled.length;
+    const { onInstalledCountChange } = props;
+    React.useEffect(() => { onInstalledCountChange?.(installedCount); }, [onInstalledCountChange, installedCount]);
+    const canAdd = listed.some((agent) => agent.state !== 'checking' && agent.state !== 'unknown') && props.status !== 'offline';
+    // The list of what could be added is open when asked for, while nothing is installed yet (the first agent), while one
+    // of its agents is being set up (its form keeps its place), or while a search finds only agents to add.
+    const addShown = canAdd && available.length > 0 && (addOpen || !anyInstalled
+        || available.some((agent) => props.expandedAgentIds.has(buildMachineAgentInventoryKey(agent)))
+        || (query.length > 0 && installed.length === 0));
+    if (query.length > 0 && installed.length === 0 && available.length === 0) return null;
     return (
         <View testID={props.testID}>
             <ItemGroup
                 title={props.titled === false ? undefined : t('machineAgents.sectionTitle')}
+                titleAccessory={props.titled === false || installedCount === null ? undefined : (
+                    <ManagedSectionCount testID={`${props.testID}.count`} count={installedCount} />
+                )}
                 description={t('machineAgents.sectionDescription')}
-                action={unreadable || checking || offlineCold ? undefined : (
+                action={canAdd && anyInstalled ? (
+                    <SectionActionButton
+                        testID={`${props.testID}.add`}
+                        icon={addOpen ? 'caret-up' : 'plus'}
+                        title={t('machineAgents.addTitle')}
+                        onPress={() => setAddOpen((open) => !open)}
+                    />
+                ) : unreadable || checking || offlineCold ? undefined : (
                     <RoundButton
                         testID={`${props.testID}.checkAgain`}
                         size="small"
@@ -125,7 +159,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                     <SurfaceStateCard testID={`${props.testID}.empty`} size="line" kind="empty" title={t('machineAgents.emptyInstalled')} />
                 ) : installed.map(row)}
             </ItemGroup>
-            {available.length > 0 && props.status !== 'offline' ? (
+            {addShown ? (
                 <ItemGroup
                     title={t('machineAgents.addTitle')}
                     description={t('machineAgents.addMore', { count: available.length })}

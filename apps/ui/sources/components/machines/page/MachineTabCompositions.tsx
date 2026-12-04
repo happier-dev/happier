@@ -1,17 +1,11 @@
 import * as React from 'react';
 
-import { MachineAgentsSection } from '@/components/machines/agents/MachineAgentsSection';
 import { MachineSandboxesTab } from '@/components/machines/sandboxes/MachineSandboxesTab';
 import { MachineScheduledTab } from '@/components/machines/scheduled/MachineScheduledTab';
 import { MachineSecurityTab } from '@/components/machines/security/MachineSecurityTab';
 import { MachineServicesTab } from '@/components/machines/services/MachineServicesTab';
-import { MachineSetupTab } from '@/components/machines/setup/MachineSetupTab';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
-import { MachineCapabilitiesSection } from './MachineCapabilitiesSection';
-import { MachineInventoryBlock } from './MachineInventoryBlock';
-import { useMachinePageState } from './machinePageContext';
 import {
   isMachinePageTabRoot,
   type MachinePageTabBodyProps,
@@ -28,7 +22,6 @@ function foldedBody(
 
 const SCHEDULED_ROOT: MachinePageTabParams = Object.freeze({ id: 'scheduled' });
 const SANDBOXES_ROOT: MachinePageTabParams = Object.freeze({ id: 'sandboxes' });
-const SETUP_ROOT: MachinePageTabParams = Object.freeze({ id: 'setup' });
 
 /**
  * Services (machine-surfaces-1204 b3): everything that runs here and whether it is up, in one tab. The services list
@@ -65,39 +58,6 @@ export function MachineSecurityHubTab(props: MachinePageTabBodyProps) {
       {isMachinePageTabRoot(props.params) ? (
         <MachineSandboxesTab {...foldedBody(props, SANDBOXES_ROOT)} />
       ) : null}
-    </>
-  );
-}
-
-/**
- * Agents & tools (machine-surfaces-1204 b4): the agents sessions here can run, the skills and MCP servers they get,
- * what Happier manages here (installed tools, apps, plugins), then what the machine is set up with.
- */
-export function MachineToolsTab(props: MachinePageTabBodyProps) {
-  const { target, onInventoryAttentionCountChange } = useMachinePageState();
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-  const scope = binding?.isCurrent() ? binding.scope : null;
-  return (
-    <>
-      <MachineAgentsSection
-        serverId={props.serverId}
-        machineId={props.machineId}
-        machineName={target.machineSentenceName}
-        titled
-      />
-      <MachineCapabilitiesSection
-        machineId={props.machineId}
-        machineName={props.machineName}
-        offline={props.online === false}
-      />
-      <MachineInventoryBlock
-        serverId={props.serverId}
-        machineId={props.machineId}
-        scope={scope}
-        offline={props.online === false}
-        onAttentionCountChange={onInventoryAttentionCountChange}
-      />
-      <MachineSetupTab {...foldedBody(props, SETUP_ROOT)} />
     </>
   );
 }

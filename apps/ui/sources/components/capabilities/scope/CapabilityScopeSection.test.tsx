@@ -38,7 +38,7 @@ function renderUnavailableSheet(offlineMachine: { name: string; announced: boole
       testID="scope.skills"
       kind="skill"
       title="Skills"
-      list={{ state, total: 0, rows: [], retry }}
+      list={{ state, total: 0, matched: 0, rows: [], retry }}
       place={{ place: { t: 'project', projectKey: 'invoice-client' }, label: 'invoice-client' }}
       data={{ machines: [], names: {} as never, open: () => {} }}
       offlineMachine={offlineMachine}
@@ -85,7 +85,7 @@ describe('capability scope sheet when its list could not be read', () => {
     const onFix = vi.fn();
     const onOpen = vi.fn();
     const screen = await renderScreen(<ScopeSheet testID="scope.skills" kind="skill" title="Skills"
-      list={{ state: 'ready', total: 1, rows: [{ id: 'review', kind: 'skill', name: 'Review', rules: [],
+      list={{ state: 'ready', total: 1, matched: 1, rows: [{ id: 'review', kind: 'skill', name: 'Review', rules: [],
         hasRuleHere: false, status: { kind: 'signin', fix: { kind: 'sign_in', onPress: onFix } }, masked: false }], retry: () => {} }}
       place={{ place: { t: 'machine', machineId: 'studio' }, label: 'studio' }}
       data={{ machines: [{ machineId: 'studio', platform: 'posix', agentIds: [] }], names: {} as never, open: onOpen }} offlineMachine={null} />);
@@ -112,7 +112,7 @@ describe('capability scope sheet when its list could not be read', () => {
       return catalog.handle(path, init);
     } });
     const screen = await renderScreen(<ScopeSheet testID="scope.skills" kind="skill" title="Skills"
-      list={{ state: 'ready', total: 1, rows: [{ id: 'review', kind: 'skill', name: 'Review', rules: [],
+      list={{ state: 'ready', total: 1, matched: 1, rows: [{ id: 'review', kind: 'skill', name: 'Review', rules: [],
         hasRuleHere: false, status: null, masked: false }], retry: () => {} }}
       place={{ place: { t: 'machine', machineId: 'studio' }, label: 'studio' }}
       data={{ machines: [{ machineId: 'studio', platform: 'posix', agentIds: [] }], names: {} as never, open: () => {} }} offlineMachine={null} />);

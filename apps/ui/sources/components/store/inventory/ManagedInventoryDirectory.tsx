@@ -24,6 +24,7 @@ import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
 import { StoreDiscoverRegistryIdentityScope } from '../catalog/StoreDiscoverRegistryIdentityScope';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
@@ -31,7 +32,6 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PageDirectoryRowsContext } from '@/components/ui/lists/listPresentation';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
-import { Text } from '@/components/ui/text/Text';
 import { PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useReachMachines, useReachProjects } from '@/sync/domains/capabilities/reach/useReachProjection';
@@ -78,6 +78,7 @@ type Section = Readonly<{
   rows: readonly InstalledRow[];
   /** Native family facts for a kind section; Machine/Project groups mix families and carry none. */
   family?: ManagedInventorySectionsState['families'][number];
+  action?: React.ReactNode;
 }>;
 
 export type ManagedInventoryDirectoryProps = Readonly<{
@@ -96,6 +97,23 @@ export type ManagedInventoryDirectoryProps = Readonly<{
    * Retry (TH D6); last-known rows stay.
    */
   offlineStatedAbove?: boolean;
+  /**
+   * A host collection's own sections over this inventory (machine Agents & tools: Installed, Apps and plugins): each
+   * one titled, holding the rows of its kinds, each row naming its kind. Each row then says its own state, so the
+   * inventory draws no Needs you group and no included group of its own. Only with `groupBy="kind"`.
+   */
+  kindSections?: readonly ManagedInventoryKindSection[];
+  /** A host's search: only rows whose title contains it are listed, and a section with none is left out. */
+  query?: string;
+}>;
+
+export type ManagedInventoryKindSection = Readonly<{
+  key: string;
+  title: string;
+  description?: string;
+  kinds: readonly InstalledRow['kind'][];
+  /** The section head's own action (Open in Installed ›), in place of All while every row is shown. */
+  action?: React.ReactNode;
 }>;
 
 /**
@@ -115,7 +133,21 @@ export function ManagedInventoryDirectory(
     () => partitionIncludedRows(state.rows, state.presentations),
     [state.rows, state.presentations],
   );
+  const kindSections = props.kindSections;
+  const needle = props.query?.trim().toLocaleLowerCase() ?? '';
   const sections = React.useMemo<readonly Section[]>(() => {
+    if (kindSections) {
+      const matches = (row: InstalledRow) => needle.length === 0
+        || (state.presentations.get(row.key)?.facts.title ?? row.key).toLocaleLowerCase().includes(needle);
+      return kindSections.flatMap((entry) => {
+        const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
+        const loading = needle.length === 0 && state.families.some((family) => entry.kinds.includes(family.kind) && family.result.coverage === 'loading');
+        if (rows.length === 0 && !loading) return [];
+        const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
+        return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
+          ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
+      });
+    }
     const shipped = new Set(included);
     const own = (rows: readonly InstalledRow[]) =>
       shipped.size === 0 ? rows : rows.filter((row) => !shipped.has(row));
@@ -177,9 +209,9 @@ export function ManagedInventoryDirectory(
               rows: group.rows,
             },
     );
-  }, [added, groupBy, included, names.byKey, projects, state.families, state.groups, state.rows]);
+  }, [added, groupBy, included, kindSections, names.byKey, needle, projects, state.families, state.groups, state.presentations, state.rows]);
   const lines = React.useMemo(() => groupManagedInventoryAttention(state.attention), [state.attention]);
-  const mixed = groupBy !== 'kind';
+  const mixed = groupBy !== 'kind' || kindSections !== undefined;
   const pluginFolded =
     groupBy === 'kind' &&
     included.length > 0 &&
@@ -192,7 +224,7 @@ export function ManagedInventoryDirectory(
   [state.rows]);
   return (
     <CorePluginUiPresentationScope><StoreDiscoverRegistryIdentityScope items={appListings} presented={appListings.length > 0}>
-      {state.attention.length > 0 ? (
+      {state.attention.length > 0 && !kindSections ? (
         <ItemGroup
           testID={`${props.testIDPrefix}.needs`}
           title={t('storeInstalled.needsYou')}
@@ -239,7 +271,7 @@ export function ManagedInventoryDirectory(
           testID={`${props.testIDPrefix}.section.${section.key}`}
         />
       ))}
-      {included.length > 0 ? (
+      {included.length > 0 && !kindSections ? (
         <InventorySection
           section={{
             key: 'included',
@@ -266,11 +298,7 @@ export function ManagedInventoryDirectory(
 }
 
 function Count(props: Readonly<{ value: number }>) {
-  return (
-    <Text variant="meta" style={styles.count}>
-      {String(props.value)}
-    </Text>
-  );
+  return <ManagedSectionCount count={props.value} />;
 }
 
 function useGo() {
@@ -472,7 +500,7 @@ function InventorySection(
       titleStyle={props.nested ? styles.nestedTitle : undefined}
       description={section.description}
       titleAccessory={known && !canContinue && section.rows.length > 0 ? <Count value={section.rows.length} /> : undefined}
-      action={all}
+      action={all ?? section.action}
       // All / Fewer is a short continuation: it stays beside the title (lab ip:all), even above a description.
       actionLayout="trailing"
       surface="none"
@@ -676,7 +704,6 @@ const styles = StyleSheet.create((theme) => ({
   nestedTitle: { color: theme.colors.text.secondary },
   // An empty section's line is a quiet note, not a row title.
   noneTitle: { color: theme.colors.text.secondary },
-  count: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
   // The native collection's own page controls (the Deployments rail's Previous / Next), centred under the rows.
   paging: { flexDirection: 'row', justifyContent: 'center', gap: theme.space.s8, paddingVertical: theme.space.s8 },
 }));

@@ -98,7 +98,7 @@ export const projectWorkers: ProjectWorkersTranslations = {
     workSection: 'Arbeit aus deinen Projekten',
     workSectionDetail: 'Als „Beliebiger Worker“ markierte Skripte können hier aus einer frischen Kopie ihres Checkouts laufen. Jeder Lauf bekommt ein eigenes Terminal.',
     accepting: 'Neue Arbeit annehmen',
-    acceptingNow: 'Nimmt an',
+    acceptingDetail: 'Deine Projekte können ihre Skripte hierher schicken.',
     capacity: 'Höchstens ausführen',
     capacityDetail: 'Weitere Läufe warten hier der Reihe nach.',
     noLimit: 'Keine Grenze',

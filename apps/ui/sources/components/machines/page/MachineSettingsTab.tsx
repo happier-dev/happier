@@ -11,7 +11,7 @@ import {
   useMachineAgentsRunAs,
 } from '@/components/machines/security/useMachineAgentsRunAs';
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
-import { describeMachineAlertsRow } from '@/components/machines/vitals/machineAlertsPresentation';
+import { describeMachineAlertsCard } from '@/components/machines/vitals/machineAlertsPresentation';
 import { MachineMonitoringCard } from '@/components/machines/vitals/MachineMonitoringCard';
 import {
   MachineAcceptWorkCard,
@@ -71,6 +71,7 @@ function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof u
       {onRename ? <Item testID="machine-settings-rename" title={t('machine.renameTitle')} showChevron onPress={onRename} /> : null}
       {replacement.menuActions.map((action) => (
         <Item key={action.id} testID={action.testID ?? `machine-settings-${action.id}`} title={action.title}
+          {...(action.id === 'replace' ? { subtitle: t('machineDetailPage.settingsTab.replaceDescription') } : {})}
           destructive={action.destructive} disabled={action.disabled} loading={action.loading} showChevron={false}
           onPress={() => { void action.onSelect(); }} />
       ))}
@@ -268,7 +269,7 @@ function MachineSettingsBody(
           testID="machine-settings-alerts"
           icon="bell"
           title={t('machineVitals.alerts.title')}
-          subtitle={describeMachineAlertsRow({
+          subtitle={describeMachineAlertsCard({
             machineName: props.machineName,
             alerts,
             readOnlyReason: resources.readOnlyReason,

@@ -806,13 +806,13 @@ function RecipeRow(
 }
 
 type AttachedSource = Exclude<MachineSetupSourceEntryV1, { kind: 'direct' }>;
-type AttachedSetupSource = Readonly<{
+export type AttachedSetupSource = Readonly<{
   sourceKey: string;
   reference: Exclude<MachineSetupSourceApplyV1[number], { kind: 'direct' }>;
   opened: MachineSetupOpenedSourceV1 | null;
 }>;
 const NO_SOURCES: readonly MachineSetupSourceApplyV1[number][] = Object.freeze([]);
-function readAttachedMachineSetupSources(
+export function readAttachedMachineSetupSources(
   sources: readonly MachineSetupSourceApplyV1[number][],
   opened: readonly MachineSetupOpenedSourceV1[],
 ): readonly AttachedSetupSource[] {

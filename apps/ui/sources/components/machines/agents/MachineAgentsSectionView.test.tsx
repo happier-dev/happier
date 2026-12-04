@@ -184,4 +184,20 @@ describe('machine agent inventory recovery', () => {
         // The row keeps the place its setup form opened in.
         expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([justInstalled, definitions[1]]);
     });
+    it('keeps what could be added behind the section head action once an agent is installed, and finds agents by name', async () => {
+        const installed = { ...definitions[0]!, installed: true, state: 'ready' as const, version: '1.0.0' };
+        const view = (query?: string) => <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[installed, definitions[1]!]} status="ready" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null} canManage
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}}
+            {...(query === undefined ? {} : { query })} /></ListPresentationProvider>;
+        const screen = await renderSettingsView(view());
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([installed]);
+        await screen.pressByTestIdAsync('machine-agents.add');
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([installed, definitions[1]]);
+        await screen.update(view('SEC'));
+        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([definitions[1]]);
+        await screen.update(view('nothing'));
+        expect(screen.findAllByType(MachineAgentRow)).toEqual([]);
+    });
 });

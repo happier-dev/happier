@@ -168,7 +168,7 @@ it.each([
     ['services', 'machine-services'],
     ['processes', 'machine-processes'],
     ['storage', 'machine-page-tab-body.storage'],
-    ['tools', 'machine-setup'],
+    ['tools', 'machine-tools'],
     ['security', 'machine-security-tab'],
 ] as const)('detail-navigation.Machine: the column Action selects the %s tab', async (tab, body) => {
     const screen = await mountMachinePage();

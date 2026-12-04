@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MachineVitalsAlertsPolicyV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAlertsV1';
 
 import {
+  describeMachineAlertsCard,
   describeMachineAlertsRow,
   formatAlertSustain,
   formatDiskThreshold,
@@ -63,6 +64,17 @@ describe('alert figures and the Alerts row', () => {
     expect(formatAlertSustain(2 * 86_400_000)).toContain('2');
     expect(formatDiskThreshold({ freeFraction: 0.1 })).toContain('10');
     expect(formatDiskThreshold({ freeBytes: 20e9 })).toBe('20 GB');
+  });
+
+  it('says the Alerts card line without repeating its On/Off state and without the machine name', () => {
+    const card = (alerts: typeof off) => describeMachineAlertsCard({ machineName: 'a-long-machine-name', alerts, readOnlyReason: null });
+    const allOff = card(off);
+    const diskOn = card({ ...off, disk: { ...off.disk, enabled: true } });
+    for (const line of [allOff, diskOn]) {
+      expect(line).not.toMatch(/^(Off|On)\b/);
+      expect(line).not.toContain('a-long-machine-name');
+    }
+    expect(diskOn).toContain('10');
   });
 
   it('describes one rule that is on in full, several by name, and a recipient’s row by who sets them', () => {
