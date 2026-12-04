@@ -2,6 +2,7 @@ import 'react-native-quick-base64';
 import '../theme.css';
 import * as React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
+import { hideAppSplash } from '@/boot/hideAppSplash';
 import * as Fonts from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
@@ -654,12 +655,12 @@ function EmbedAppBoot() {
             onReady: () => {
                 if (cancelled) return;
                 setReady(true);
-                void SplashScreen.hideAsync().catch(() => {});
+                void hideAppSplash().catch(() => {});
             },
         }).catch((cause: unknown) => {
             if (cancelled) return;
             setError(cause instanceof Error ? cause : new Error('Failed to initialize embed', { cause }));
-            void SplashScreen.hideAsync().catch(() => {});
+            void hideAppSplash().catch(() => {});
         });
         return () => { cancelled = true; };
     }, []);
@@ -844,7 +845,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         }).catch((error: unknown) => {
             if (cancelled) return;
             setBootError(error instanceof Error ? error : new Error('Failed to initialize app storage', { cause: error }));
-            void SplashScreen.hideAsync().catch(() => {});
+            void hideAppSplash().catch(() => {});
         });
         return () => {
             cancelled = true;
@@ -856,7 +857,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     React.useEffect(() => {
         if (initState) {
             setTimeout(() => {
-                SplashScreen.hideAsync();
+                hideAppSplash();
             }, 100);
         }
     }, [initState]);

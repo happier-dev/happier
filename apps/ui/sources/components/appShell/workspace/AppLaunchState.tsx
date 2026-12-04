@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Image, Platform, View } from 'react-native';
-import * as SplashScreen from 'expo-splash-screen';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
@@ -9,6 +8,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
+import { hideAppSplash } from '@/boot/hideAppSplash';
 import { finishLaunchCurtain, markLaunchPlanet, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 
 /** Above the app's own surfaces, below the step stage's frozen and painted layers. */
@@ -43,7 +43,7 @@ function LaunchMark() {
 
 /** The native splash's poster is this frame: once it is on screen the splash fades and the mark carries on. */
 function releaseNativeSplash() {
-  void SplashScreen.hideAsync().catch(() => {});
+  void hideAppSplash().catch(() => {});
 }
 
 /**

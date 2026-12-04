@@ -1,3 +1,6 @@
+type AppPerformancePhase = 'js-start' | 'splash-hidden' | 'rows-committed' | 'session-content-painted'
+    | 'socket-connected' | 'sync-live' | 'app-background' | 'app-active';
+
 export type SyncPerformanceTelemetryFields = Readonly<Record<string, unknown>>;
 
 export type SyncPerformanceTelemetryFieldStat = Readonly<{
@@ -193,6 +196,8 @@ export class SyncPerformanceTelemetry {
     private emitSummary: ((summary: SyncPerformanceTelemetrySummary) => void) | null;
     private readonly events = new Map<string, MutableTelemetryEvent>();
     private flushTimer: ReturnType<typeof setTimeout> | null = null;
+    private appJsStartMs: number | null = null;
+    private readonly observedStartupPhases = new Set<AppPerformancePhase>();
     private storageObserved = false;
     private readonly storeNotificationListeners = new Set<(event: SyncPerformanceStoreNotification) => void>();
     private scopedRpcSetupObserved = false;
@@ -218,7 +223,41 @@ export class SyncPerformanceTelemetry {
         this.lastFlushAtMs = this.now();
         if (!this.enabled) {
             this.reset();
+        } else if (this.appJsStartMs !== null) {
+            this.recordAppPhase('js-start', this.appJsStartMs);
         }
+    }
+
+    captureAppJsStart(): void {
+        this.appJsStartMs ??= this.now();
+        this.recordAppPhase('js-start', this.appJsStartMs);
+    }
+
+    recordAppPhase(phase: AppPerformancePhase, atMs?: number): void {
+        if (!this.enabled) return;
+        const sampleHeap = phase === 'splash-hidden' || phase === 'rows-committed' || phase === 'session-content-painted';
+        if (phase === 'js-start' || phase === 'splash-hidden' || phase === 'rows-committed') {
+            if (this.observedStartupPhases.has(phase)) return;
+            this.observedStartupPhases.add(phase);
+        }
+        const fields: Record<string, number> = { atMs: atMs ?? this.now() };
+        if (sampleHeap) {
+            const { HermesInternal } = globalThis as typeof globalThis & {
+                HermesInternal?: { getInstrumentedStats?: () => Record<string, unknown> };
+            };
+            try {
+                const stats = HermesInternal?.getInstrumentedStats?.();
+                for (const [field, value] of [
+                    ['hermesAllocatedBytes', stats?.js_allocatedBytes],
+                    ['hermesHeapSizeBytes', stats?.js_heapSize],
+                ] as const) {
+                    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) fields[field] = value;
+                }
+            } catch {
+                fields.hermesHeapSampleFailed = 1;
+            }
+        }
+        this.count(`ui.app.phase.${phase}`, fields);
     }
 
     isEnabled(): boolean {

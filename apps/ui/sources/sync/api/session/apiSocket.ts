@@ -1861,6 +1861,7 @@ class ApiSocket {
                 this.accountModeRevalidationOnConnect = false;
                 this.clearError();
                 this.updateStatus('connected');
+                if (accountScoped) syncPerformanceTelemetry.recordAppPhase('socket-connected');
                 if (machineRequestScope) clearMachineRequestReachabilityForScope(machineRequestScope);
                 if (accountScoped) notifyExecutionRunActivityReconnect(transportConfig.serverId ?? getActiveServerSnapshot().serverId);
                 // Reconnect-safe: re-join every inbound reverse-RPC room on each (re)connect so a

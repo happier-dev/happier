@@ -1,3 +1,4 @@
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readSessionRowLines } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import { projectSessionRowStatus, SessionRowLayoutBody } from './row/SessionRowLayoutBody';
@@ -812,9 +813,11 @@ const SessionItemContent = React.memo(
         }, [setContextMenuOpen]);
         const writeClipboard = useClipboardWrite(serverId ?? null, { enabled: contextMenuOpen || moreMenuOpen });
         const setAttentionMenuHeld = useSessionListAttentionActivity();
+        const isSessionRow = !embedded && !draft;
         React.useLayoutEffect(() => {
             setAttentionMenuHeld(tagMenuOpen || moreMenuOpen || contextMenuOpen || snoozeOpen);
-        }, [contextMenuOpen, moreMenuOpen, setAttentionMenuHeld, snoozeOpen, tagMenuOpen]);
+            if (isSessionRow) syncPerformanceTelemetry.recordAppPhase('rows-committed');
+        }, [contextMenuOpen, isSessionRow, moreMenuOpen, setAttentionMenuHeld, snoozeOpen, tagMenuOpen]);
         const suppressNextPressRef = React.useRef(false);
         const contextMenuWasOpenRef = React.useRef(false);
         const clearSuppressionTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);

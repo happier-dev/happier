@@ -1969,9 +1969,11 @@ class Sync {
               }
               if (nextAppState === 'active') {
                   this.clearNativeInactiveCheckpointTimer();
+                  syncPerformanceTelemetry.recordAppPhase('app-active');
                   log.log('📱 App became active');
                   this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
               } else {
+                  if (nextAppState === 'background') syncPerformanceTelemetry.recordAppPhase('app-background');
                   log.log(`📱 App state changed to: ${nextAppState}`);
                   this.pauseForRoutineTransition();
                   if (nextAppState === 'inactive') {
@@ -8961,6 +8963,7 @@ class Sync {
                       throw new HappyError('Account changes could not be synchronized', true, { kind: 'network' });
                   }
 
+                  syncPerformanceTelemetry.recordAppPhase('sync-live');
                   if (reason === 'changes-catch-up') {
                       return;
                   }
@@ -9189,6 +9192,7 @@ class Sync {
               await routeReady;
               if (!isCurrent()) return;
               await this.sessionsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
+              if (isCurrent()) syncPerformanceTelemetry.recordAppPhase('sync-live');
           })();
           fireAndForget(sessionsFirstAttempt, {
               tag: 'Sync.bootstrapSessions',

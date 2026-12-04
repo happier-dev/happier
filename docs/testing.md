@@ -2202,6 +2202,35 @@ separate deployment validation.
 For stable native profiling, disable Fast Refresh in the React Native Dev Menu.
 That pauses update application; explicit reloads remain separate.
 
+Set `EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON` to
+`{"syncPerformanceTelemetryEnabled":true}` before producing the bundle for a
+phase capture. Read `ui.app.phase.*` in the existing `[sync-perf]` summaries
+or the sync telemetry snapshot. Use a fresh JS launch for startup measurements.
+The markers use one monotonic app clock:
+
+- `js-start` is the app entry, `splash-hidden` is successful splash hide, and
+  `rows-committed` is the first non-draft Session row layout commit.
+- `session-content-painted` is the transcript owner's first paint.
+- `socket-connected` is the admitted account socket. `sync-live` records a
+  successful initial Session acquisition or durable feed catch-up.
+- `app-background` and `app-active` record native AppState transitions.
+
+Splash, row and content markers include Hermes allocated bytes and heap size
+when available. Sampling does not request garbage collection. Use identical
+instrumentation on both sides, and capture one transition per summary window
+when deriving an interval from its phase timestamps.
+
+For an iOS simulator measurement using bundled Release bytecode, run the
+existing native profiling recipe against the owned simulator:
+
+```sh
+hstack mobile --prebuild --run-ios --no-metro --profiling-runtime --device="$IOS_UDID"
+```
+
+The recipe builds Release, verifies the embedded Hermes bytecode header before
+installation, and launches the verified app by bundle ID. Capture the selected
+source revision and bytecode version with the profiling result.
+
 Install the matching builds without removing device data, then open the explicit
 development-client URL. `IOS_APP`, `IOS_BUNDLE_ID`, `ANDROID_APK` and
 `ANDROID_PACKAGE` identify those builds; `IOS_UDID` and `ANDROID_SERIAL` identify

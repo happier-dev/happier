@@ -145,6 +145,7 @@ export function recordSessionOpenPaintForSessionUiTelemetry(params: Readonly<{
     if (params.phase === 'firstPaint') {
         if (mark.firstPaintRecorded) return;
         mark.firstPaintRecorded = true;
+        syncPerformanceTelemetry.recordAppPhase('session-content-painted');
     } else {
         if (mark.stablePaintRecorded) return;
         mark.stablePaintRecorded = true;

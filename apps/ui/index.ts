@@ -6,6 +6,9 @@ import { installWorkspaceBrowserHistory } from './sources/components/appShell/wo
 import { prepareTauriMainStartupRoute } from './sources/desktop/deepLinks/installDesktopDeepLinks';
 import { installWebReactPerformanceMeasureCleanup } from './sources/dev/webReactPerformanceMeasures';
 import { captureConnectedAccountOAuthCallbackUrl } from './sources/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
+import { syncPerformanceTelemetry } from './sources/sync/runtime/syncPerformanceTelemetry';
+
+syncPerformanceTelemetry.captureAppJsStart();
 
 // Force installation before consumers despite Metro inlineRequires.
 installAbortSignalThrowIfAborted();

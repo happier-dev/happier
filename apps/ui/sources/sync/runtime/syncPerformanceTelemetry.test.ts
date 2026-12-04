@@ -9,6 +9,35 @@ import {
 } from './syncPerformanceTelemetry';
 
 describe('sync performance telemetry', () => {
+    it('replays the entry timestamp and reports enabled phase markers with an optional Hermes heap sample', () => {
+        let now = 5;
+        const telemetry = createSyncPerformanceTelemetry({ enabled: false, now: () => now });
+        const stats = vi.fn(() => ({ js_allocatedBytes: 120, js_heapSize: 400 }));
+        vi.stubGlobal('HermesInternal', { getInstrumentedStats: stats });
+        try {
+            telemetry.captureAppJsStart();
+            telemetry.recordAppPhase('session-content-painted');
+            expect(stats).not.toHaveBeenCalled();
+            now = 30;
+            telemetry.configure({ enabled: true });
+            telemetry.recordAppPhase('splash-hidden');
+            telemetry.recordAppPhase('splash-hidden');
+            telemetry.recordAppPhase('app-background');
+            now = 50;
+            telemetry.recordAppPhase('app-active');
+            expect(telemetry.snapshot().events).toEqual(expect.arrayContaining([
+                expect.objectContaining({ name: 'ui.app.phase.js-start', fields: { atMs: 5 } }),
+                expect.objectContaining({ name: 'ui.app.phase.splash-hidden', count: 1,
+                    fields: { atMs: 30, hermesAllocatedBytes: 120, hermesHeapSizeBytes: 400 } }),
+                expect.objectContaining({ name: 'ui.app.phase.app-background', fields: { atMs: 30 } }),
+                expect.objectContaining({ name: 'ui.app.phase.app-active', fields: { atMs: 50 } }),
+            ]));
+            expect(stats).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps scoped setup diagnostics inert without an observer and joins reused sockets while observed', () => {
         const target = globalThis as typeof globalThis & { __HAPPIER_PERF_DIAGNOSTICS__?: boolean };
         const previous = target.__HAPPIER_PERF_DIAGNOSTICS__;

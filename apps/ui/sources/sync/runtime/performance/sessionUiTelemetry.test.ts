@@ -120,7 +120,7 @@ describe('session UI telemetry markers', () => {
             web: 0,
         });
 
-        expect(syncPerformanceTelemetry.snapshot().events).toEqual([
+        expect(syncPerformanceTelemetry.snapshot().events.filter(event => event.name.startsWith('ui.sessions.'))).toEqual([
             expect.objectContaining({
                 name: 'ui.sessions.transcript.openToFirstPaint',
                 totalMs: 250,
@@ -187,8 +187,11 @@ describe('session UI telemetry markers', () => {
             web: 1,
         });
 
-        expect(syncPerformanceTelemetry.snapshot().events).toHaveLength(1);
-        expect(syncPerformanceTelemetry.snapshot().events[0]?.name).toBe('ui.sessions.transcript.openToFirstPaint');
+        const names = syncPerformanceTelemetry.snapshot().events.map(event => event.name);
+        expect(names).toEqual([
+            'ui.app.phase.session-content-painted',
+            'ui.sessions.transcript.openToFirstPaint',
+        ]);
     });
 
     it('uses a route-entry mark for direct session routes without overwriting navigate-hook marks', () => {
@@ -231,7 +234,7 @@ describe('session UI telemetry markers', () => {
             web: 1,
         });
 
-        expect(syncPerformanceTelemetry.snapshot().events).toEqual([
+        expect(syncPerformanceTelemetry.snapshot().events.filter(event => event.name.startsWith('ui.sessions.'))).toEqual([
             expect.objectContaining({
                 name: 'ui.sessions.transcript.openToFirstPaint',
                 count: 2,

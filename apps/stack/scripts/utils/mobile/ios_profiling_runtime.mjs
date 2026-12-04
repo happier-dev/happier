@@ -1,3 +1,4 @@
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { run as defaultRun, runCapture as defaultRunCapture } from '../proc/proc.mjs';
@@ -5,6 +6,23 @@ import { run as defaultRun, runCapture as defaultRunCapture } from '../proc/proc
 const DEFAULT_WORKSPACE = 'ios/Happierdev.xcworkspace';
 const DEFAULT_SCHEME = 'Happierdev';
 const DEFAULT_CONFIGURATION = 'Release';
+
+const HERMES_BYTECODE_MAGIC = 0x1f1903c103bc1fc6n;
+
+async function readHermesBytecodeVersion(appPath) {
+  const bundlePath = join(appPath, 'main.jsbundle');
+  const bundle = await open(bundlePath, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await bundle.read(header);
+    if (bytesRead !== header.length || header.readBigUInt64LE(0) !== HERMES_BYTECODE_MAGIC) {
+      throw new Error(`Expected Hermes bytecode in ${bundlePath}`);
+    }
+    return header.readUInt32LE(8);
+  } finally {
+    await bundle.close();
+  }
+}
 
 function parseXcodeBuildSettings(stdout) {
   const settings = {};
@@ -139,6 +157,7 @@ export async function runIosProfilingRuntime({
   const appPath = join(targetBuildDir, productName);
 
   await run('xcodebuild', [...baseArgs, 'build'], { cwd: projectDir, env });
+  const hermesBytecodeVersion = normalizedConfiguration === DEFAULT_CONFIGURATION ? await readHermesBytecodeVersion(appPath) : null;
   await run('xcrun', ['simctl', 'install', simulator.udid, appPath], { cwd: projectDir, env });
   await run('xcrun', ['simctl', 'launch', '--terminate-running-process', simulator.udid, bundleId], { cwd: projectDir, env });
 
@@ -147,6 +166,7 @@ export async function runIosProfilingRuntime({
     bundleId,
     configuration: normalizedConfiguration,
     debugDylib,
+    ...(hermesBytecodeVersion === null ? {} : { hermesBytecodeVersion }),
     device: simulator,
   };
 }
