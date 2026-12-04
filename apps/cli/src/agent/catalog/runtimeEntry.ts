@@ -1,5 +1,5 @@
 import { AGENTS } from './registry';
-import type { AgentCatalogEntry, CatalogAgentId } from './types';
+import type { AgentCatalogEntry, CatalogAgentId, CatalogAgentLookupId } from './types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { readCurrentContributionRegistry } from './snapshot';
@@ -81,7 +81,7 @@ export async function observeCurrentAgentSessionFactory(agentId: CatalogAgentId,
 
 async function acquireRegistryCatalogEntry(
   registry: ResolvedExecutablePluginRuntimeRegistry,
-  agentId: CatalogAgentId,
+  agentId: CatalogAgentLookupId,
 ): Promise<AgentCatalogEntry | null> {
   return registry.acquireAgentCatalogEntry
     ? await registry.acquireAgentCatalogEntry(agentId)
@@ -91,7 +91,7 @@ async function acquireRegistryCatalogEntry(
 /** The caller's existing lease owns this entry and its executable hooks. */
 export async function readRegistryCatalogHook<T>(
   registry: ResolvedExecutablePluginRuntimeRegistry,
-  agentId: CatalogAgentId,
+  agentId: CatalogAgentLookupId,
   read: (entry: AgentCatalogEntry) => T | Promise<T>,
 ): Promise<T | null> {
   const entry = await acquireRegistryCatalogEntry(registry, agentId);
@@ -99,7 +99,7 @@ export async function readRegistryCatalogHook<T>(
 }
 
 async function acquireCurrentCatalogEntry(
-  agentId: CatalogAgentId,
+  agentId: CatalogAgentLookupId,
 ): Promise<Readonly<{
   entry: AgentCatalogEntry | null;
   release(): Promise<void>;
@@ -129,7 +129,7 @@ async function acquireCurrentCatalogEntry(
 }
 
 export async function readCurrentCatalogHook<T>(
-  agentId: CatalogAgentId,
+  agentId: CatalogAgentLookupId,
   read: (entry: AgentCatalogEntry) => T | Promise<T>,
 ): Promise<T | null> {
   const acquired = await acquireCurrentCatalogEntry(agentId);

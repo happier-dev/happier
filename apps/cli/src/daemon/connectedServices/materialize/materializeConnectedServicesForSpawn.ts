@@ -1039,7 +1039,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       if (promoted) {
         try {
           if (await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) {
-            await settleStoppedConnectedServiceMaterializedHome({ materializationKey: params.materializationKey,
+            await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
               homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
               probe: params.probePurpose === 'probe',
               remove: createBestEffortCleanupDirectory(rootDir, undefined, { failureMode: 'reject' }) });
@@ -1193,7 +1193,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       if (!await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) return;
       // Native rollouts may be the only resume state. Credential/runtime
       // retirement still runs; the existing orphan sweep owns later reclamation.
-      await settleStoppedConnectedServiceMaterializedHome({ materializationKey: params.materializationKey,
+      await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
         homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
         probe: params.probePurpose === 'probe', remove: cleanupFinalRoot });
     })().catch((error: unknown) => {

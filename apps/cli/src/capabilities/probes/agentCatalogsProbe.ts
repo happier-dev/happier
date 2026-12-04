@@ -3,7 +3,7 @@ import { PreflightSessionCatalogsV1Schema, SessionSkillCatalogListResponseV1Sche
 import { z } from 'zod/mini';
 
 import { normalizeAvailableCommands } from '@/agent/acp/commands/publishSlashCommands';
-import { AGENTS } from '@/agent/catalog/registry';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -24,7 +24,12 @@ type AgentCatalogsProbeParams = PreflightSessionControlsProbeParams & Readonly<{
 }>;
 
 export async function probeAgentCatalogs(params: AgentCatalogsProbeParams): Promise<PreflightSessionCatalogsV1> {
-  const entry = params.catalogEntry === undefined ? AGENTS[params.agentId] : params.catalogEntry;
+  if (params.catalogEntry !== undefined) return await probeCatalogEntry(params, params.catalogEntry);
+  return await readCurrentCatalogHook(params.agentId, (entry) => probeCatalogEntry(params, entry))
+    ?? await probeCatalogEntry(params, null);
+}
+
+async function probeCatalogEntry(params: AgentCatalogsProbeParams, entry: AgentCatalogEntry | null): Promise<PreflightSessionCatalogsV1> {
   // Catalog transport/load failures must propagate; an absent declaration alone
   // means unsupported. The best-effort controls resolver intentionally swallows failures.
   const adapter = await entry?.getPreflightSessionControlsProbeAdapter?.();

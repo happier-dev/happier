@@ -1,5 +1,5 @@
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AGENTS } from '@/agent/catalog/registry';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readStoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -38,12 +38,16 @@ export async function resolveProbeBackendContext(
     ...(typeof params?.runtimeKindOverride === 'string' ? { runtimeKindOverride: params.runtimeKindOverride } : {}),
   };
   const hasSelectedProfile = typeof params?.profileId === 'string' && params.profileId.trim().length > 0;
-  const catalogEntry = options.catalogEntry === undefined
-    ? (agentId ? AGENTS[agentId] : undefined)
-    : options.catalogEntry;
   options.signal?.throwIfAborted();
-  const pluginSettings = await catalogEntry?.resolveProbePluginSettings?.({ signal: options.signal });
+  const readProbeSettings = async (entry: AgentCatalogEntry | null) => ({
+    pluginSettings: await entry?.resolveProbePluginSettings?.({ signal: options.signal }),
+    needsAccountSettings: entry?.needsAccountSettingsForProbes === true,
+  });
+  const probeSettings = options.catalogEntry === undefined && agentId
+    ? await readCurrentCatalogHook(agentId, readProbeSettings)
+    : await readProbeSettings(options.catalogEntry ?? null);
   options.signal?.throwIfAborted();
+  const pluginSettings = probeSettings?.pluginSettings;
   Object.assign(runtimeContext, pluginSettings == null ? {} : { pluginSettings });
   // Host-owned retained Runs already carry the requester Account snapshot.
   // Never replace it with the daemon's stored foreground credentials/settings.
@@ -53,7 +57,7 @@ export async function resolveProbeBackendContext(
     accountSettings: options.accountContext.accountSettings };
   const needsAccountSettingsForProbes =
     agentId && (
-      catalogEntry?.needsAccountSettingsForProbes === true
+      probeSettings?.needsAccountSettings === true
       || getAgentModelConfig(agentId as AgentId)?.dynamicProbeControl !== undefined
     );
   const shouldLoadAccountSettings = backendTarget?.kind === 'configuredAcpBackend'

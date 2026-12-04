@@ -15,6 +15,7 @@ type AcpSessionControlsProbeResult = Readonly<{
   models: unknown;
   modes: unknown;
   configOptions: unknown;
+  currentModelId?: string;
   modelConfigOptionId?: string;
   refreshError?: boolean;
   refreshErrorMessage?: string;
@@ -228,13 +229,16 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
         sessionId: session.sessionId as string, configId, value,
       }),
     });
-    const modelConfigOptionId = configOptions ? resolveSessionModelConfigOption(configOptions, params.modelConfigOptionId)?.id : undefined;
+    const modelSelector = configOptions ? resolveSessionModelConfigOption(configOptions, params.modelConfigOptionId) : null;
+    const modelConfigOptionId = modelSelector?.id;
+    const currentModelId = modelSelector?.currentValue ?? legacyModelState?.currentModelId;
     return {
       // Config snapshots replace derived models; independently reported legacy
       // models retain authority until a config selector actually owns the fact.
       models: applied ? models : asRecord(session.models)?.availableModels ?? null,
       modes: asRecord(session.modes)?.availableModes ?? null,
       configOptions,
+      ...(typeof currentModelId === 'string' ? { currentModelId } : {}),
       ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
       ...(refreshError ? { refreshError } : {}),
       ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),

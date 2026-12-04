@@ -1,5 +1,4 @@
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { projectCopilotPreflightModels } from './modelControls.js';
 import { prepareCopilotConnectedAccount } from '../runtime/connectedAccount.js';
@@ -16,8 +15,19 @@ export const COPILOT_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   },
   catalogs: Object.freeze({ kind: 'acp' as const, command: COPILOT_ACP_COMMAND }),
   jsonRpcCommands: [COPILOT_ACP_COMMAND],
-  probeModels: (context) => context.withDeclaredJsonRpcClient(COPILOT_ACP_COMMAND, async (client) => {
-    await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} });
-    return projectCopilotPreflightModels(await client.request('session/new', { cwd: context.cwd, mcpServers: [] }));
-  }),
+  async probeModels(context) {
+    const controls = await context.probeDeclaredAcpSessionControls?.(COPILOT_ACP_COMMAND);
+    if (!controls) return null;
+    const models = projectCopilotPreflightModels(controls);
+    if (!controls.refreshError) return models;
+    const { observedAt, refreshErrorMessage, failureCause } = controls;
+    return {
+      availableModels: models ?? [],
+      source: models === null ? 'unavailable' : 'dynamic',
+      refreshError: true,
+      ...(observedAt === undefined ? {} : { observedAt }),
+      ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
+      ...(failureCause === undefined ? {} : { failureCause }),
+    };
+  },
 } satisfies AgentPreflightSessionControlsContributionV1);

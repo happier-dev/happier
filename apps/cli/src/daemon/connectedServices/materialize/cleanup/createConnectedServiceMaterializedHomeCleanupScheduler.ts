@@ -3,7 +3,8 @@ import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/pro
 import type { TrackedSession } from '../../../types';
 import { isExecutionRunHomeRetained, readRetainedExecutionRunHomeKeys } from '../../../executionRunRegistry';
 import { hasLocalConnectedServiceResumeState } from '../../stateSharing/connectedServiceStateSharingManifest';
-import { listConnectedServiceRetainedMaterializedHomeSanitizers } from '../../catalogHooks';
+import { sanitizeConnectedServiceRetainedMaterializedHome } from '../../catalogHooks';
+import type { CatalogAgentId } from '@/agent/catalog/types';
 import { logger } from '@/utils/logger';
 import {
   readConnectedServiceMaterializationIdentityFromEnvironment,
@@ -37,16 +38,9 @@ export async function isConnectedServiceMaterializedHomeRetainedOnExit(input: Re
     || await hasLocalConnectedServiceResumeState(input.homeRoot);
 }
 
-/** Each Agent plugin's hygiene for a home that is kept but no longer running. */
-export async function sanitizeStoppedConnectedServiceMaterializedHome(identityRoot: string): Promise<void> {
-  for (const sanitize of listConnectedServiceRetainedMaterializedHomeSanitizers()) {
-    try { await sanitize(identityRoot); }
-    catch (error) { logger.debug('[CONNECTED SERVICES] Retained-home hygiene failed (non-fatal)', { identityRoot, error }); }
-  }
-}
-
 /** Runner exit: an unretained home is removed; a retained one is sanitized once, now that it stopped. */
 export async function settleStoppedConnectedServiceMaterializedHome(input: Readonly<{
+  agentId: CatalogAgentId;
   materializationKey: string;
   homeRoot: string;
   identityRoot: string;
@@ -60,7 +54,8 @@ export async function settleStoppedConnectedServiceMaterializedHome(input: Reado
     return;
   }
   if (!await isContainedMaterializedHomeDirectory(input.identityRoot, input.containmentRoot).catch(() => false)) return;
-  await sanitizeStoppedConnectedServiceMaterializedHome(input.identityRoot);
+  try { await sanitizeConnectedServiceRetainedMaterializedHome(input.agentId, input.identityRoot); }
+  catch (error) { logger.debug('[CONNECTED SERVICES] Retained-home hygiene failed (non-fatal)', { identityRoot: input.identityRoot, error }); }
 }
 
 export function createConnectedServiceMaterializedHomeCleanupScheduler(params: Readonly<{

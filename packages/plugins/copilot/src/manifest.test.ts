@@ -101,8 +101,9 @@ describe('Copilot plugin manifest', () => {
     const preflight: AgentPreflightSessionControlsContributionV1 | undefined = register.mock.calls[0]?.[2]?.preflightSessionControls;
     expect(preflight).toBeDefined();
     const payload = {
-      sessionId: 'probe-session',
-      models: { currentModelId: 'model-a', availableModels: [{ modelId: 'model-a', name: 'A' }, { modelId: 'model-b', name: 'B' }] },
+      currentModelId: 'model-a',
+      models: [{ id: 'model-a', name: 'A' }, { id: 'model-b', name: 'B' }],
+      modes: null,
       configOptions: [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }],
     };
     const context: AgentPreflightSessionControlsProbeContextV1 = {
@@ -110,23 +111,16 @@ describe('Copilot plugin manifest', () => {
       runDeclaredSystemToolCommand: async () => { throw new Error('Unexpected text command'); },
       resolveDeclaredSystemTool: async () => { throw new Error('Native managed service is not used by this fixture'); },
       withDeclaredManagedService: async () => { throw new Error('Native managed service is not used by this fixture'); },
-      withDeclaredJsonRpcClient: async (command, inspect) => {
+      withDeclaredJsonRpcClient: async () => { throw new Error('The host owns ACP Session setup'); },
+      probeDeclaredAcpSessionControls: async (command) => {
         expect(command).toEqual({ toolId: 'copilot-cli', args: ['--acp'] });
-        return await inspect({
-          request: async (method, params) => {
-            if (method === 'initialize') return { protocolVersion: 1 };
-            expect(method).toBe('session/new');
-            expect(params).toEqual({ cwd: context.cwd, mcpServers: [] });
-            return payload;
-          },
-          notify: async () => undefined,
-        }, context.signal);
+        return payload;
       },
     };
     const models = await preflight?.probeModels?.(context);
     expect(models).toEqual([
-      { modelId: 'model-a', name: 'A', modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] },
-      { modelId: 'model-b', name: 'B' },
+      { id: 'model-a', name: 'A', modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] },
+      { id: 'model-b', name: 'B' },
     ]);
   });
 

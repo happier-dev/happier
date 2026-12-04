@@ -663,6 +663,7 @@ export type AgentPreflightSessionControlsProbeContextV1 =
       models: readonly unknown[] | null;
       modes: readonly unknown[] | null;
       configOptions: unknown;
+      currentModelId?: string;
       modelConfigOptionId?: string;
       observedAt?: number;
       refreshError?: boolean;

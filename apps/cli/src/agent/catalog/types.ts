@@ -193,19 +193,6 @@ export type ConnectedServiceDaemonAuthBridgeRefresh = (input: Readonly<{
   refreshCoordinator: ConnectedServiceRefreshCoordinator;
 }>) => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> | ConnectedServiceDaemonAuthBridgeRefreshResult;
 
-export type CliDetectSpec = Readonly<{
-  /**
-   * Candidate argv lists to try for `--version` probing.
-   * The first matching semver is returned (best-effort).
-   */
-  versionArgsToTry?: ReadonlyArray<ReadonlyArray<string>>;
-  /**
-   * Optional argv for best-effort "am I logged in?" probing.
-   * When omitted/undefined, the snapshot returns null (unknown/unsupported).
-   */
-  loginStatusArgs?: ReadonlyArray<string> | null;
-}>;
-
 export type ProviderDeferredSessionStartupParams = AgentDeferredStartupEligibilityInputV1;
 
 export type AgentCatalogEntry = Readonly<{
@@ -248,7 +235,6 @@ export type AgentCatalogEntry = Readonly<{
   rootHelpDescription?: string;
   rootHelpDetail?: string;
   allowTmux?: boolean;
-  getCliDetect?: () => Promise<CliDetectSpec>;
   getCliAuthSpec?: () => Promise<CliAuthSpec>;
   /**
    * Host projection of the public Agent CLI Session-options composer for

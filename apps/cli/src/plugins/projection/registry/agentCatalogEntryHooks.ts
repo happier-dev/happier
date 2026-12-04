@@ -1357,6 +1357,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     modes: normalizeAcpModesSnapshot(controls.modes, controls.configOptions)
                         ?? (Array.isArray(controls.modes) && controls.modes.length === 0 ? [] : null),
                     configOptions: controls.configOptions,
+                    ...(controls.currentModelId === undefined ? {} : { currentModelId: controls.currentModelId }),
                     ...(controls.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: controls.modelConfigOptionId }),
                     ...(controls.refreshError ? { refreshError: true } : {}),
                     ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),

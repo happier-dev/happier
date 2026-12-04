@@ -22,6 +22,7 @@ import { OH_MY_PI_PLUGIN } from '@happier-dev/plugins-ohmypi';
 import { GEMINI_PLUGIN } from '@happier-dev/plugins-gemini';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
+import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { projectManifestAgentAcpCatalogPreflight } from '@/plugins/projection/registry/projectManifestAgentContribution';
@@ -66,7 +67,7 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError') {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError') {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
@@ -119,6 +120,13 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
               ...option, id: 'engine-choice', name: 'Engine', currentValue: ` ${option.currentValue} `,
               options: [{ group: 'native', name: 'Native', options: option.options.map((choice) => ({ ...choice, value: ` ${choice.value} `, name: ` ${choice.name} ` })) }],
             } : option))},
+          } : scenario === 'copilotModels' ? {
+            models: { currentModelId: 'selected-model', availableModels: [
+              { modelId: 'selected-model', name: 'Selected native model' },
+              { modelId: 'other-model', name: 'Other native model' },
+            ] },
+            configOptions: [{ id: 'reasoning_effort', name: 'Effort', category: 'thought_level',
+              type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] }],
           } : scenario === 'controlsWithoutCatalog' ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
@@ -424,6 +432,34 @@ async function commitNativePluginFixture(params: Readonly<{ happyHomeDir: string
 }
 
 describe('admitted declarative ACP catalog producer', () => {
+  it('closes the Copilot preflight Session and attaches effort only to the selected native model', async () => {
+    await withTempDir('copilot-acp-model-controls-', async (dir) => {
+      const fixture = writeFixture(dir, 'copilotModels');
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'copilot.cmd' : 'copilot',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${fixture.script}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture.script)} "$@"\n`,
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'copilot', preflightSessionControls: COPILOT_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: [{ id: 'copilot-cli', title: 'Copilot', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      const result = await adapter?.probeModelsRaw?.({ cwd: dir, timeoutMs: 10_000 });
+      expect(result).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'Selected native model', modelOptions: [
+          expect.objectContaining({ id: 'reasoning_effort', currentValue: 'high' }),
+        ] }),
+        expect.objectContaining({ name: 'Other native model' }),
+      ]));
+      expect(Array.isArray(result) && result.find((model) => model.name === 'Other native model')).not.toHaveProperty('modelOptions');
+      expect(readFileSync(fixture.evidencePath, 'utf8')).toContain('"method":"session/close"');
+    });
+  });
+
   it.each(['models', 'config'] as const)('retains the cause when a %s probe cannot open its native session', async (kind) => {
     await withTempDir('draft-acp-config-startup-refusal-', async (dir) => {
       const fixture = writeFixture(dir, 'authRequired');

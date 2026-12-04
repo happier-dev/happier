@@ -12,6 +12,7 @@ import type {
 import { AGENTS } from '@/agent/catalog/registry';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type {
   CatalogAgentId,
   AgentCatalogEntry,
@@ -75,13 +76,8 @@ export function shouldRestartConnectedServiceOnCredentialUpdate(
   return AGENTS[agentId]?.shouldRestartConnectedServiceOnCredentialUpdate?.(serviceId) === true;
 }
 
-export function listConnectedServiceRetainedMaterializedHomeSanitizers(): ReadonlyArray<(homeRootDir: string) => Promise<void> | void> {
-  const sanitizers: Array<(homeRootDir: string) => Promise<void> | void> = [];
-  for (const entry of Object.values(AGENTS)) {
-    const sanitize = entry?.sanitizeRetainedConnectedServiceMaterializedHome;
-    if (sanitize) sanitizers.push(sanitize);
-  }
-  return sanitizers;
+export async function sanitizeConnectedServiceRetainedMaterializedHome(agentId: CatalogAgentId, homeRoot: string): Promise<void> {
+  await readCurrentCatalogHook(agentId, (entry) => entry.sanitizeRetainedConnectedServiceMaterializedHome?.(homeRoot));
 }
 
 export async function getConnectedServiceRuntimeAuthAdapter(
@@ -117,12 +113,12 @@ export async function getConnectedServiceStateSharingDescriptor(
     entry.getConnectedServiceStateSharingDescriptor?.() ?? Promise.resolve(null));
 }
 
-export function resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevisionThroughCatalog(
+export async function resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevisionThroughCatalog(
   agentId: CatalogAgentId,
   input: LegacyConnectedServiceRuntimeAuthFailureSourceInput,
-): string | null {
-  return AGENTS[agentId]?.resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevision?.(input)
-    ?? null;
+): Promise<string | null> {
+  return await readCurrentCatalogHook(agentId, (entry) =>
+    entry.resolveLegacyConnectedServiceRuntimeAuthFailureSourceRevision?.(input) ?? null);
 }
 
 export type ConnectedServiceGenerationApplicationScopeResolution =
@@ -142,51 +138,41 @@ export async function resolveConnectedServiceGenerationApplicationScope(
   const declaresService = (candidate: AgentCatalogEntry | null | undefined) =>
     candidate?.connectedAccountServiceIds?.includes(serviceId) === true
     || (legacyServiceId !== null && candidate?.connectedServiceIds?.includes(legacyServiceId) === true);
-  let entry: AgentCatalogEntry | null;
-  let ownerId: string;
-  try {
-    if (agentId) {
-      entry = await readCurrentCatalogHook(agentId, (current) => current);
-      ownerId = String(agentId);
-    } else {
-      const matches = Object.values(AGENTS).filter(declaresService);
-      if (matches.length === 0) {
-        return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
-      }
-      if (matches.length !== 1) {
-        return { status: 'unavailable', errorCode: 'generation_application_scope_ambiguous' };
-      }
-      const owner = matches[0]!;
-      ownerId = String(owner.id);
-      entry = await readCurrentCatalogHook(
-        owner.id as CatalogAgentId,
-        (current) => current,
-      );
+  const unsupported = { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' } as const;
+  let ownerId = agentId;
+  if (!ownerId) {
+    const matches = Object.values(readAgentCatalogSnapshot().catalogEntriesById).filter(declaresService);
+    if (matches.length === 0) return unsupported;
+    if (matches.length !== 1) {
+      return { status: 'unavailable', errorCode: 'generation_application_scope_ambiguous' };
     }
+    ownerId = matches[0]!.id;
+  }
+  try {
+    return await readCurrentCatalogHook<ConnectedServiceGenerationApplicationScopeResolution>(ownerId, async (entry) => {
+      if (!declaresService(entry)) return unsupported;
+      if (entry.connectedAccountGenerationApplicationScope) {
+        return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
+      }
+      if (entry.connectedAccountRequestAuthUses?.length) {
+        return {
+          status: 'supported',
+          scope: 'request_time_auth',
+          ownerId,
+        };
+      }
+      if (await entry.getConnectedServiceRuntimeAuthAdapter?.()) {
+        return {
+          status: 'supported',
+          scope: 'per_session_runtime',
+          ownerId,
+        };
+      }
+      return unsupported;
+    }) ?? unsupported;
   } catch {
     return { status: 'unavailable', errorCode: 'generation_application_scope_unavailable' };
   }
-  if (!entry || !declaresService(entry)) {
-    return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
-  }
-  if (entry.connectedAccountGenerationApplicationScope) {
-    return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
-  }
-  if (entry.connectedAccountRequestAuthUses?.length) {
-    return {
-      status: 'supported',
-      scope: 'request_time_auth',
-      ownerId,
-    };
-  }
-  if (await entry.getConnectedServiceRuntimeAuthAdapter?.()) {
-    return {
-      status: 'supported',
-      scope: 'per_session_runtime',
-      ownerId,
-    };
-  }
-  return { status: 'unsupported', errorCode: 'generation_application_scope_unsupported' };
 }
 
 /** Projects the provider's predictive application capability through its current runtime. */

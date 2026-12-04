@@ -1179,19 +1179,17 @@ describe('resolveBuiltInContributions', () => {
     });
   });
 
-  it('projects every bundled Agent CLI detect and auth spec from its declared manifest CLI metadata', async () => {
+  it('projects every bundled Agent CLI auth spec from its declared manifest CLI metadata', async () => {
     const resolved = resolveBuiltInContributions();
-    const projected: Record<string, Readonly<{ loginStatusArgs: readonly string[] | null; binaryNames: readonly string[]; hasProbe: boolean }> | null> = {};
+    const projected: Record<string, Readonly<{ binaryNames: readonly string[]; hasProbe: boolean }> | null> = {};
     for (const agent of resolved.agents) {
       const entry = agent.catalogEntry;
-      if (!entry?.getCliDetect || !entry.getCliAuthSpec) {
+      if (!entry?.getCliAuthSpec) {
         projected[agent.id] = null;
         continue;
       }
-      const detect = await entry.getCliDetect();
       const authSpec = await entry.getCliAuthSpec();
       projected[agent.id] = {
-        loginStatusArgs: detect.loginStatusArgs ?? null,
         binaryNames: authSpec.binaryNames,
         hasProbe: typeof authSpec.detectAuthStatus === 'function',
       };
@@ -1201,38 +1199,36 @@ describe('resolveBuiltInContributions', () => {
     // status parsers remain activation-time contributions for bundled and
     // installed Agents alike.
     expect(projected).toEqual({
-      antigravity: { loginStatusArgs: null, binaryNames: ['agy'], hasProbe: false },
-      auggie: { loginStatusArgs: null, binaryNames: ['auggie'], hasProbe: false },
-      claude: { loginStatusArgs: null, binaryNames: ['claude'], hasProbe: true },
-      codebuddy: { loginStatusArgs: null, binaryNames: ['codebuddy'], hasProbe: true },
-      codex: { loginStatusArgs: null, binaryNames: ['codex'], hasProbe: true },
-      coderabbit: { loginStatusArgs: null, binaryNames: ['coderabbit'], hasProbe: true },
-      copilot: { loginStatusArgs: null, binaryNames: ['copilot'], hasProbe: true },
+      antigravity: { binaryNames: ['agy'], hasProbe: false },
+      auggie: { binaryNames: ['auggie'], hasProbe: false },
+      claude: { binaryNames: ['claude'], hasProbe: true },
+      codebuddy: { binaryNames: ['codebuddy'], hasProbe: true },
+      codex: { binaryNames: ['codex'], hasProbe: true },
+      coderabbit: { binaryNames: ['coderabbit'], hasProbe: true },
+      copilot: { binaryNames: ['copilot'], hasProbe: true },
       cursor: {
-        loginStatusArgs: null,
         binaryNames: ['cursor-agent', 'agent'],
         hasProbe: true,
       },
       'custom-acp': null,
-      deepsec: { loginStatusArgs: null, binaryNames: ['deepsec'], hasProbe: true },
-      devin: { loginStatusArgs: null, binaryNames: ['devin'], hasProbe: false },
+      deepsec: { binaryNames: ['deepsec'], hasProbe: true },
+      devin: { binaryNames: ['devin'], hasProbe: false },
       // Droid declares `FACTORY_API_KEY`, so the host-owned static credential
       // probe exists at cold discovery; FX declares no credential source.
-      droid: { loginStatusArgs: null, binaryNames: ['droid'], hasProbe: true },
-      fx: { loginStatusArgs: null, binaryNames: ['fx'], hasProbe: false },
-      gemini: { loginStatusArgs: null, binaryNames: ['gemini'], hasProbe: true },
-      grok: { loginStatusArgs: null, binaryNames: ['grok'], hasProbe: true },
-      kilo: { loginStatusArgs: null, binaryNames: ['kilo'], hasProbe: false },
-      kimi: { loginStatusArgs: null, binaryNames: ['kimi'], hasProbe: false },
+      droid: { binaryNames: ['droid'], hasProbe: true },
+      fx: { binaryNames: ['fx'], hasProbe: false },
+      gemini: { binaryNames: ['gemini'], hasProbe: true },
+      grok: { binaryNames: ['grok'], hasProbe: true },
+      kilo: { binaryNames: ['kilo'], hasProbe: false },
+      kimi: { binaryNames: ['kimi'], hasProbe: false },
       kiro: {
-        loginStatusArgs: null,
         binaryNames: ['kiro-cli'],
         hasProbe: false,
       },
-      ohMyPi: { loginStatusArgs: null, binaryNames: ['omp'], hasProbe: true },
-      opencode: { loginStatusArgs: null, binaryNames: ['opencode'], hasProbe: false },
-      pi: { loginStatusArgs: null, binaryNames: ['pi'], hasProbe: true },
-      qwen: { loginStatusArgs: null, binaryNames: ['qwen'], hasProbe: false },
+      ohMyPi: { binaryNames: ['omp'], hasProbe: true },
+      opencode: { binaryNames: ['opencode'], hasProbe: false },
+      pi: { binaryNames: ['pi'], hasProbe: true },
+      qwen: { binaryNames: ['qwen'], hasProbe: false },
     });
   });
 });

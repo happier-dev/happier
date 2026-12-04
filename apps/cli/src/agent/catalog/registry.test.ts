@@ -109,18 +109,13 @@ describe('agent catalog registry read API', () => {
     expect((thrown as Error).message).toContain("'__missing__'");
   });
 
-  it('projects plugin-owned providers without host built-in catalog entries', async () => {
+  it('projects plugin-owned providers without host built-in catalog entries', () => {
     const piEntry = requireCatalogEntry('pi');
 
     expect(piEntry.getCliCommandHandler).toBeTypeOf('function');
     expect(piEntry.getCliAuthSpec).toBeTypeOf('function');
-    expect(piEntry.getCliDetect).toBeTypeOf('function');
     expect(piEntry).not.toHaveProperty('checklists');
     expect(piEntry.vendorResumeSupport).toBe('supported');
-    await expect(piEntry.getCliDetect?.()).resolves.toMatchObject({
-      versionArgsToTry: [['--version'], ['version'], ['-v']],
-      loginStatusArgs: null,
-    });
   });
 
   it('keeps catalog metadata synchronized with shared agent facts', async () => {

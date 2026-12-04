@@ -207,10 +207,6 @@ export function createManifestAgentCatalogEntry(params: Readonly<{
         ...(cli
             ? {
                 ...(cli.commandPolicy ? { cliCommandPolicy: Object.freeze({ ...cli.commandPolicy }) } : {}),
-                getCliDetect: async () => ({
-                    versionArgsToTry: [['--version'], ['version'], ['-v']],
-                    loginStatusArgs: null,
-                }),
                 getCliAuthSpec: async () => createNativeAgentCliAuthSpec(cli),
             }
             : {}),

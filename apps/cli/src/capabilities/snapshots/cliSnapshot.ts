@@ -1,8 +1,6 @@
-import { AGENTS } from '@/agent/catalog/registry';
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { observeCurrentAgentSessionFactory, readCurrentCatalogHook, type AgentSessionFactorySource } from '@/agent/catalog/runtimeEntry';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
-import type { CliDetectSpec } from '@/agent/catalog/types';
 import type { CliAuthStatus } from '@/capabilities/cliAuth/types';
 import { CapabilityError } from '@/capabilities/errors';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -210,30 +208,6 @@ function defaultVersionArgsToTry(): Array<string[]> {
     return [['--version'], ['version'], ['-v']];
 }
 
-const cliDetectCache = new Map<DetectCliName, CliDetectSpec | null>();
-
-async function resolveCliDetectSpec(name: DetectCliName): Promise<CliDetectSpec | null> {
-    if (cliDetectCache.has(name)) {
-        return cliDetectCache.get(name) ?? null;
-    }
-
-    const entry = AGENTS[name];
-    if (!entry?.getCliDetect) {
-        cliDetectCache.set(name, null);
-        return null;
-    }
-
-    const spec = await entry.getCliDetect();
-    cliDetectCache.set(name, spec);
-    return spec;
-}
-
-async function resolveCliVersionArgsToTry(name: DetectCliName): Promise<Array<string[]>> {
-    const spec = (await resolveCliDetectSpec(name))?.versionArgsToTry;
-    if (!spec || spec.length === 0) return defaultVersionArgsToTry();
-    return spec.map((v) => [...v]);
-}
-
 export type RunResolvedAgentCliVersionCommand = (input: Readonly<{
     agentId: string;
     launch: AgentCliLaunchSpec;
@@ -265,13 +239,7 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
             return '';
         };
 
-        const argsToTry: Array<string[]> = await (async () => {
-            try {
-                return await resolveCliVersionArgsToTry(params.name);
-            } catch {
-                return defaultVersionArgsToTry();
-            }
-        })();
+        const argsToTry = defaultVersionArgsToTry();
 
         const isTransientExecFileError = (error: unknown): boolean => {
             if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
@@ -622,11 +590,14 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
     const includeLoginStatus = Boolean(data?.includeLoginStatus);
     const verifyVersion = data?.verifyVersion === true;
     const includeVersion = data?.includeVersion !== false || verifyVersion;
+    const registry = factorySource && 'registry' in factorySource ? factorySource.registry : undefined;
+    const catalogEntries = (registry?.contributes ?? readAgentCatalogSnapshot()).catalogEntriesById;
+    const installedAgentIds = Object.keys(catalogEntries);
     const requestedCliNames = Array.isArray(data?.requestedCliNames)
-        ? data.requestedCliNames.filter((name): name is DetectCliName => typeof name === 'string' && Object.prototype.hasOwnProperty.call(AGENTS, name))
+        ? data.requestedCliNames.filter((name): name is DetectCliName => typeof name === 'string' && Object.hasOwn(catalogEntries, name))
         : [];
     const probeTimeoutMs = resolveCliSnapshotProbeTimeoutMs(includeLoginStatus || verifyVersion, environment);
-    const names = requestedCliNames.length > 0 ? requestedCliNames : Object.keys(AGENTS) as DetectCliName[];
+    const names = requestedCliNames.length > 0 ? requestedCliNames : installedAgentIds;
     const nativeFactoryObservations = await Promise.allSettled(names.map(name => observeCurrentAgentSessionFactory(name, factorySource)));
     const nativeFactories = new Map(names.map((name, index) => [name, nativeFactoryObservations[index]!] as const));
     const resolutionEnvironment = data.resolution?.sourcePolicy === 'member'
@@ -790,15 +761,14 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
     return {
         path: pathEnv,
         clis: Object.fromEntries(
-            (Object.keys(AGENTS) as DetectCliName[]).map((name) => [name, pairEntries[name] ?? { available: false }]),
+            installedAgentIds.map((name) => [name, pairEntries[name] ?? { available: false }]),
         ) as Record<DetectCliName, DetectCliEntry>,
         tmux,
         windowsTerminal,
     };
     } catch {
         // Best-effort: never throw from a snapshot helper.
-        const names = Object.keys(AGENTS) as DetectCliName[];
-        const clis = Object.fromEntries(names.map((name) => [name, {
+        const clis = Object.fromEntries(installedAgentIds.map((name) => [name, {
             available: false,
             detectionError: { code: 'cli-detection-failed', message: 'Agent CLI detection failed' },
         } satisfies DetectCliEntry])) as Record<DetectCliName, DetectCliEntry>;
