@@ -180,16 +180,18 @@ const DOC_HTML = `<div class="bdd" data-bdd>
         <a class="bdd-tool is-share" href="#sharing">${I.team}<span>Share</span></a>
       </header>
       <div class="bdd-page" data-bdd-page>
-        <h3 class="bdd-title">Checkout rounding spec</h3>
-        <p class="bdd-facts" data-bdd-facts>${factsText(ST0)}</p>
+        <div class="bdd-pass">
         <aside class="bdd-note bdd-histnote" data-bdd-note="hist" aria-label="Versions" hidden>
           <p class="bda-hist__h"><b>Versions</b><small>Restoring adds it as a new version. Nothing is lost.</small></p>
           <ol class="bda-hist" data-bdd-hist>${histHTML(ST0)}</ol>
           <div class="bda-cmp" data-bdd-cmp hidden></div>
         </aside>
+        <h3 class="bdd-title">Checkout rounding spec</h3>
+        <p class="bdd-facts" data-bdd-facts>${factsText(ST0)}</p>
+        </div>
         <p class="bdd-lead">How checkout turns line items into the amount a customer pays, on the web, in the apps and through the payments API.</p>
         <h4>Money rounding</h4>
-        <p data-bdd-p="1" data-bdd-anchor="sam">${P1}</p>
+        <div class="bdd-pass">
         <aside class="bdd-note" data-bdd-note="sam" aria-label="Conversation on “never round or re-add line items”">
           <p class="bdd-q">${I.quote}<span>never round or re-add line items</span><em data-bdd-changed hidden>Changed</em></p>
           ${msg('sam', 'Sam', '2h', 'What about refunds? They re-add the lines today.')}
@@ -197,8 +199,12 @@ const DOC_HTML = `<div class="bdd" data-bdd>
           <div class="bdd-replies" data-bdd-replies></div>
           <form class="bdd-reply" data-bdd-reply><input type="text" placeholder="Reply…" aria-label="Reply to Sam" maxlength="240" autocomplete="off"><button type="submit" class="bdd-send" aria-label="Send reply" disabled>${I.send}</button></form>
         </aside>
-        <p data-bdd-p="2" data-bdd-anchor="claude">${p2HTML(ST0)}</p>
+        <p data-bdd-p="1" data-bdd-anchor="sam">${P1}</p>
+        </div>
+        <div class="bdd-pass">
         <aside class="bdd-note is-sugg" data-bdd-note="claude" aria-label="Claude’s suggested edit" data-state="open">${noteHTML(ST0)}</aside>
+        <p data-bdd-p="2" data-bdd-anchor="claude">${p2HTML(ST0)}</p>
+        </div>
         <div data-bdd-refunds>
           <h4>Refunds</h4>
           <p>${REFUNDS}</p>
@@ -214,7 +220,6 @@ function mountDoc(sec) {
   const root = sec.querySelector('[data-bdd]');
   if (!root) return;
   const q = (s) => root.querySelector(s);
-  const qa = (s) => [...root.querySelectorAll(s)];
   const page = q('[data-bdd-page]');
   const say = q('[data-bdd-say]');
   const note = q('[data-bdd-note="claude"]');
@@ -250,35 +255,8 @@ function mountDoc(sec) {
     if (from) box.innerHTML = `<p class="bda-cmp__h">Version ${from.n} → current</p>${diffHTML(from.snap, st.snap)}`;
   };
 
-  // Wide: margin entries sit beside their passage, pushed down when the one above runs long. Narrow: they stay in
-  // the flow, under the passage they belong to (the markup order), so nothing moves before this runs.
-  const wide = typeof matchMedia === 'function' ? matchMedia('(min-width: 1000px)') : null;
-  let lastH = '';
-  const place = () => {
-    const notes = qa('[data-bdd-note]');
-    if (!wide?.matches) {
-      notes.forEach((n) => (n.style.top = ''));
-      page.style.minHeight = '';
-      lastH = '';
-      return;
-    }
-    let floor = 0;
-    for (const n of notes) {
-      if (n.hidden) continue;
-      const anchor = n.dataset.bddNote === 'hist' ? q('.bdd-title') : q(`[data-bdd-anchor="${n.dataset.bddNote}"]`);
-      if (!anchor || anchor.hidden) {
-        n.style.top = `${floor}px`;
-      } else {
-        n.style.top = `${Math.max(anchor.offsetTop - 2, floor)}px`;
-      }
-      floor = n.offsetTop + n.offsetHeight + 28;
-    }
-    const h = `${floor + 24}px`;
-    if (h !== lastH) {
-      lastH = h;
-      page.style.minHeight = h;
-    }
-  };
+  // Margin entries are laid out by the stylesheet (artifacts.css "margin entries"): beside their passage on wide screens,
+  // under it on narrow ones, so the server HTML already has the final layout and nothing here measures or places them.
 
   const render = () => {
     renderDoc();
@@ -289,7 +267,6 @@ function mountDoc(sec) {
     q('[data-bdd-note="sam"]').hidden = st.history;
     note.hidden = st.history;
     page.classList.toggle('is-history', st.history);
-    place();
   };
 
   const focusNote = (id, on) => {
@@ -344,7 +321,6 @@ function mountDoc(sec) {
       const n = Number(cmp.dataset.bddCompare);
       st.compare = st.compare === n ? 0 : n;
       renderHist();
-      place();
       return;
     }
     const rs = t.closest('[data-bdd-restore]');
@@ -367,14 +343,10 @@ function mountDoc(sec) {
     q('[data-bdd-replies]').insertAdjacentHTML('beforeend', msg('you', 'You', 'now', esc(text)));
     input.value = '';
     send.disabled = true;
-    place();
     say.textContent = 'Replied. Sam and Claude see it in the thread, and Claude can answer or suggest an edit.';
   });
 
   render();
-  wide?.addEventListener?.('change', place);
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => place()).observe(page);
-  document.fonts?.ready?.then(place).catch(() => {});
 }
 
 /* ── Your library: the Artifacts browser ───────────────────────────────────────────────────────

@@ -28,6 +28,8 @@
 .cc__row dd { margin: 0; flex: none; font-size: 15px; color: var(--fg); font-variant-numeric: tabular-nums; text-align: right; }
 .cc__cta { align-self: end; }
 .cc__cta .btn { width: 100%; }
+/* The 0.2 line (alpha-shim ZERO_TWO) asks above the Free column's button. */
+.cc__ask { margin: 0 0 10px; font-size: 14px; text-align: center; color: var(--fg-3); }
 
 /* Plus keeps the most: a warm morning on its column, and nothing louder. */
 .cc--plus { background: radial-gradient(120% 46% at 50% 0%, color-mix(in oklab, var(--sun) 8%, transparent), transparent 72%); }

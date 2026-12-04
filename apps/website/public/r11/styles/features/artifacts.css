@@ -495,7 +495,11 @@ html.light .ed--artifacts {
   padding: 52px 56px 60px;
   font-family: var(--sans);
 }
-.ed--artifacts .bdd-page > :not(.bdd-note) { max-width: 62ch; }
+.ed--artifacts .bdd-page > :not(.bdd-note, .bdd-pass), .ed--artifacts .bdd-pass > :not(.bdd-note) { max-width: 62ch; }
+/* Margin entries: each sits in a .bdd-pass with the passage it is about, written first so a wide page can float it into
+   the margin beside the passage's top. Narrow pages keep it in the flow, under its passage. */
+.ed--artifacts .bdd-pass { display: flex; flex-direction: column; }
+.ed--artifacts .bdd-pass > .bdd-note { order: 1; }
 .ed--artifacts .bdd-page [hidden] { display: none; }
 .ed--artifacts .bdd-title {
   margin: 0;
@@ -682,13 +686,21 @@ html.light .ed--artifacts {
     border-left: 1px solid var(--aui-hair);
     background: var(--aui-pane);
   }
-  .ed--artifacts .bdd-page > .bdd-note {
-    position: absolute;
-    right: 26px;
+  /* Each entry floats into the margin beside its passage's top and clears the one above, so a long thread pushes the next
+     entry down, never the text; the page (a flow root) grows to hold the last one. Its margin box has no width on the
+     text side, so the lines beside it keep their measure. */
+  .ed--artifacts .bdd-page { display: flow-root; }
+  .ed--artifacts .bdd-pass { display: block; }
+  .ed--artifacts .bdd-pass > .bdd-note {
+    position: relative; /* paints over the margin column (the page's ::before) */
+    float: right;
+    clear: right;
     width: calc(var(--bdd-m) - 52px);
-    margin-top: 0;
+    margin: -2px calc(-30px - var(--bdd-m)) 30px 0;
   }
-  .ed--artifacts .bdd-page > .bdd-histnote { right: 20px; width: calc(var(--bdd-m) - 40px); }
+  .ed--artifacts .bdd-pass > .bdd-histnote { width: calc(var(--bdd-m) - 40px); margin-right: calc(-36px - var(--bdd-m)); }
+  /* An entry starts 2px above its passage, or 28px under the one above; the last one ends 24px above the page's padding. */
+  .ed--artifacts .bdd-pass > :is(.is-sugg, .bdd-histnote) { margin-bottom: -8px; }
 }
 @media (max-width: 720px) {
   .ed--artifacts .bdd-stage { padding: 10px 8px; }

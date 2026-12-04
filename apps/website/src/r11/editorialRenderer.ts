@@ -10,6 +10,7 @@ import { screenOf, deviceHTML, deviceAr, cropStyle, SCREEN_PX } from './engines/
 import { featureHrefFor } from './navigation';
 import { stepRailHTML, stepTabIds } from './engines/step-rail.js';
 import { reserveHTML } from './engines/reserve.js';
+import { boardStyle } from './engines/diagram/crop.js';
 import { ZERO_TWO } from './engines/alpha-shim.js';
 
 const REAL = '/r11/real/';
@@ -433,6 +434,8 @@ function diagramHTML(s: AnyRec, F: AnyRec) {
     // A step's proof. On phones (diagram.css) it shows its `mcrop`: the part of the screen the step is about, at reading size.
     // `narrow` is a different capture for phones, as fitted() takes it; a phone capture's `mcrop` shows that part of its
     // screen flat, because the whole device is too small to read at that width. `only` places a picture on one width.
+    // Each picture shown on phones records its shape (narrowAr), so the proof frame below is sized in the server HTML.
+    const narrowAr: number[] = [];
     const dgPic = (p: AnyRec | null | undefined, only = ''): string => {
         if (!p) return '';
         const on = only ? ` ${only}` : '';
@@ -441,10 +444,14 @@ function diagramHTML(s: AnyRec, F: AnyRec) {
             const flat = dgPic({ real: screenOf(p.phone).file, size: SCREEN_PX, crop: [0, 0, ...SCREEN_PX], mcrop: p.mcrop, alt: p.alt }, 'only-narrow');
             return only === 'only-narrow' ? flat : dgPic({ ...p, mcrop: undefined }, 'only-wide') + flat;
         }
-        if (p.phone) return `<div class="dg-pic dg-pic--phone${on}">${phone(p)}</div>`;
+        if (p.phone) {
+            if (only !== 'only-wide') narrowAr.push(0); // a phone frame fills the proof frame
+            return `<div class="dg-pic dg-pic--phone${on}">${phone(p)}</div>`;
+        }
         const crop = p.crop === 'win' ? 'win' : Array.isArray(p.crop) ? p.crop : p.crop?.split(',').map(Number);
         const mcrop = Array.isArray(p.mcrop) ? p.mcrop : undefined;
         const sh = shot(p.lab || p.r11 ? { lab: p.lab, r11: p.r11, size: p.size, crop, mcrop, alt: p.alt } : { real: p.real || p.cap, size: p.size, density: p.density, crop, mcrop, alt: p.alt });
+        if (only !== 'only-wide') narrowAr.push(mcrop ? mcrop[2] / mcrop[3] : sh.ar); // editorial.css: a phone shows the mcrop
         return `<div class="dg-pic dg-pic--desk${on}" style="--ar:${sh.ar.toFixed(4)}">${sh.html}</div>`;
     };
     M.steps.forEach((st: AnyRec) => {
@@ -464,6 +471,9 @@ function diagramHTML(s: AnyRec, F: AnyRec) {
                 .map((m: AnyRec) => `<div class="dg__shot" data-shot="${i}" data-variant="${esc(m.id)}">${dgPic(st[m.id].shot)}</div>`),
         ])
         .join('');
+    // Phones (diagram.css): the proof frame takes the tallest of the walkthrough's pictures, at most a 1.25 frame, so every
+    // step's picture starts right under the board and nothing below moves between steps or when the page's script arrives.
+    const sha = narrowAr.length ? Math.min(...narrowAr.map((r) => Math.max(1.25, r))) : 1.25;
     const modes = M.modes
         ? `<div class="dg__modes"><span class="dg__ml" id="dg-ml">${M.modeLabel}</span><div class="seg" role="radiogroup" aria-labelledby="dg-ml">${M.modes
               .map((m: AnyRec, i: number) => `<button type="button" role="radio" data-dg-mode="${esc(m.id)}" aria-checked="${i === 0}">${m.label}</button>`)
@@ -475,12 +485,12 @@ function diagramHTML(s: AnyRec, F: AnyRec) {
         <div class="dg__head"><div class="dg__ctls">${modes}<button type="button" class="dg__play" data-dg-play data-state="paused" aria-label="Play the walkthrough">${PLAY_SVG}<span>Play</span></button></div></div>
         ${rail}
         <div class="dg__body">
-          <div class="dg__map" aria-hidden="true"></div>
+          <div class="dg__map" aria-hidden="true" style="${boardStyle(M)}"></div>
           <aside class="dg__panel" aria-live="off" id="${dgId}-panel" role="tabpanel">
             <p class="dg__count" data-dg-count>1 of ${M.steps.length}</p>
             <h3 class="ed-reserve"><span data-dg-title>${M.steps[0].title}</span>${reserveHTML(dgAll('title'))}</h3>
             <p class="dg__say ed-reserve"><span data-dg-say>${M.steps[0].say}</span>${reserveHTML(dgAll('say'))}</p>
-            <div class="dg__shots">${shots}</div>
+            <div class="dg__shots" style="--sha:${sha.toFixed(4)}">${shots}</div>
             <p class="dg__cap ed-reserve"><span data-dg-cap>${M.steps[0].capHTML}</span>${reserveHTML(dgAll('capHTML'))}</p>
           </aside>
         </div>

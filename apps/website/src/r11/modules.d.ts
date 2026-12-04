@@ -44,6 +44,10 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function createDiagram(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function boardStyle(model: Record<string, any>, variant?: string): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function cropAt(model: Record<string, any>, w: number, variant?: string): { top: number; h: number; bh: number };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function mountPlanetStage(...args: any[]): any;
     // engines/compute-topology.js: the compute map's markup and its client mount.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

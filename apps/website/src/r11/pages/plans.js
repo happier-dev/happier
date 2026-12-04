@@ -5,7 +5,7 @@
 import { boot, $, $$, ICON, mountPlanetStage } from '../engines/support-shim.js';
 import { paintBadge, paintPlanMark, prep, rand } from '../engines/badge-art.js';
 import { isDark } from '../engines/lab-shim.js';
-import { ALPHA_MODE, DOWNLOAD_02_URL, mountAlphaBar, wireR11Chrome, armAlphaControls } from '../engines/alpha-shim.js';
+import { ALPHA_MODE, ZERO_TWO, mountAlphaBar, wireR11Chrome, armAlphaControls } from '../engines/alpha-shim.js';
 
 const world = boot({ current: 'plans' });
 wireR11Chrome();
@@ -19,7 +19,7 @@ const FACTS = ['Sessions kept after last activity', 'Pins', 'Subagent transcript
 const CLOUD = [
   { plan: 'free', name: 'Free', price: '$0', per: 'every feature', blurb: 'Every feature on Happier Cloud, at no cost.',
     values: ['60 days', 'Up to 50', '7 days, pinned or not', '500 MB', '3 people free', 'From $3'],
-    cta: ALPHA_MODE ? ['Use 0.2 today', DOWNLOAD_02_URL, 'solid'] : ['Install Happier', '/download', 'solid'] },
+    cta: ALPHA_MODE ? [ZERO_TWO.go, ZERO_TWO.href, 'solid', ZERO_TWO.ask] : ['Install Happier', '/download', 'solid'] },
   { plan: 'lite', name: 'Lite', price: '$2.99', per: 'a month', blurb: 'More history, and the Supporter Pack with it.',
     values: ['90 days', '100', '14 days', '1 GB', '3 people free', 'Included'],
     cta: ['Get Lite', WEB_PLAN_URL, 'ghost'] },
@@ -32,7 +32,7 @@ $('[data-cloud]').innerHTML = CLOUD.map((c) => `<article class="cc cc--${c.plan}
   <p class="cc__price">${c.price}<small>${c.per}</small></p>
   <p class="cc__blurb">${c.blurb}</p>
   <dl class="cc__facts">${FACTS.map((f, i) => `<div class="cc__row"><dt>${f}</dt><dd>${c.values[i]}</dd></div>`).join('')}</dl>
-  <div class="cc__cta"><a class="btn btn--${c.cta[2]}" href="${c.cta[1]}"${ext(c.cta[1])}>${c.cta[0]}</a></div>
+  <div class="cc__cta">${c.cta[3] ? `<p class="cc__ask">${c.cta[3]}</p>` : ''}<a class="btn btn--${c.cta[2]}" href="${c.cta[1]}"${ext(c.cta[1])}>${c.cta[0]}</a></div>
 </article>`).join('');
 
 /* ── The two companions: they work with any server, so they sit outside the Cloud sheet ── */

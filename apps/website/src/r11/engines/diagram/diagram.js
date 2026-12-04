@@ -18,6 +18,7 @@
 import { reduced, onTheme, isDark } from '../runtime.ts';
 import { armStepRail } from '../step-rail.js';
 import { paintFig } from './figs.js';
+import { BAND, cropAt } from './crop.js';
 
 const W = 1000, H = 600;
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -44,8 +45,7 @@ const durOf = (s) => s.dur || Math.max(3.6, ...(s.flows || []).map((f) => f.at +
 export const stepsFor = (model, mode) => model.steps.map((s) => { const o = s[mode] && typeof s[mode] === 'object' ? { ...s, ...s[mode] } : s; return { ...o, dur: durOf(o) }; });
 
 // Board space: x maps to the board's width; y maps to its height minus a band at the bottom kept for the names and chips under
-// the lowest actors (BAND, in px per variant), so nothing placed inside 1000 x 600 is clipped whatever the board's shape.
-const BAND = { stage: [64, 46], mini: [22, 22], once: [34, 30] };
+// the lowest actors (crop.js BAND, in px per variant), so nothing placed inside 1000 x 600 is clipped whatever the board's shape.
 
 export function createDiagram(root, model, { cast, variant = 'stage', mode = (model.modes || [{ id: 'auto' }])[0].id, scale = 1 } = {}) {
   const map = root.querySelector('.dg__map');
@@ -58,8 +58,8 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const nw = model.narrow || { w: 360, h: 480 };
 
   /* ── Board ───────────────────────────────────────────────────────────────────────────────────────────────────── */
-  map.style.setProperty('--nar', `${nw.w} / ${nw.h}`);
-  const band = BAND[variant] || BAND.stage; map.style.setProperty('--pb', band[0] + 'px'); map.style.setProperty('--pbn', band[1] + 'px');
+  // The board's shapes, bands and phone crop come with the server HTML (crop.js boardStyle on .dg__map).
+  const band = BAND[variant] || BAND.stage;
   const canvas = document.createElement('canvas'); canvas.className = 'dg__ink'; canvas.setAttribute('aria-hidden', 'true'); map.appendChild(canvas);
   const ctx = canvas.getContext('2d');
   const actors = {};
@@ -79,30 +79,13 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const labels = document.createElement('div'); labels.className = 'dg__labels'; map.appendChild(labels);
 
   // On phones the stage's board is laid out at its full narrow height (bh) but shown cropped to the box of every actor any
-  // step brings in (crop()), so the board starts at its highest figure and ends at its painted set instead of a tall
-  // half-empty map. The box is the walkthrough's final state, reserved before it plays: steps only fade actors in inside
-  // it, and nothing below moves. top is the band cut off above the highest figure (board px).
+  // step brings in (crop.js), so the board starts at its highest figure and ends at its painted set instead of a tall
+  // half-empty map. The box is the walkthrough's final state, reserved in the server HTML: steps only fade actors in inside
+  // it, and nothing below moves. top is the band cut off above the highest figure (board px), the same number the CSS uses.
   let narrow = narrowQ.matches, box = { w: 1, h: 1 }, bh = 1, top = 0, dpr = 1, colours = {}, lit = null;
   const cropping = () => narrow && isStage;
   const figSize = (a) => (narrow ? (a.sizeN || Math.round(a.size * 0.78)) : Math.round(a.size * scale));
   const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1]) - top] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
-  /** Phones: the map starts just above the highest figure and ends just under the lowest actor of the whole walkthrough
-   *  (its figure, name and, if any step gives it one, its chip). Measured once per width, never per step. */
-  const chipped = new Set((model.modes || [{ id: mode }]).flatMap((md) => stepsFor(model, md.id)).flatMap((st) => st.states || [])
-    .filter((x) => 'chip' in x.set || 'chipN' in x.set).map((x) => x.actor));
-  for (const [id, a] of Object.entries(model.actors)) if (a.state?.chip) chipped.add(id);
-  function crop() {
-    top = 0;
-    if (!cropping()) { map.style.removeProperty('--dgh'); map.style.removeProperty('--dgt'); return; }
-    let low = 0, high = bh;
-    for (const a of Object.values(actors)) {
-      let chip = 0;
-      if (a.chip.hidden && chipped.has(a.id)) { const cs = getComputedStyle(a.chip); chip = (parseFloat(cs.height) || 0) + (parseFloat(cs.marginTop) || 0); }
-      const y = pos(a)[1] - figSize(a) / 2; high = Math.min(high, y); low = Math.max(low, y + a.el.offsetHeight + chip);
-    }
-    top = Math.max(0, Math.floor(high - 14));
-    map.style.setProperty('--dgt', `${top}px`); map.style.setProperty('--dgh', `${Math.ceil(Math.min(bh, low + 14) - top)}px`);
-  }
   function measure() {
     for (const a of Object.values(actors)) {
       a.tw = a.tag.offsetWidth; a.th = a.tag.offsetHeight;
@@ -138,9 +121,8 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   }
   function size() {
     narrow = narrowQ.matches; const r = map.getBoundingClientRect(); box = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1);
-    bh = cropping() ? box.w * nw.h / nw.w : box.h; crop();
-    if (cropping()) { map.style.setProperty('--bh', `${bh}px`); canvas.style.height = `${bh - top}px`; } else { map.style.removeProperty('--bh'); canvas.style.height = ''; }
-    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round((bh - top) * dpr); measure(); geometry(); placeLabels(); fitShots(); draw();
+    if (cropping()) { ({ bh, top } = cropAt(model, box.w, variant)); canvas.style.height = `${bh - top}px`; } else { bh = box.h; top = 0; canvas.style.height = ''; }
+    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round((bh - top) * dpr); measure(); geometry(); placeLabels(); draw();
   }
 
   /* ── Figures (painted by the shared cast owner; a Bot repaints when its mood changes) ──────────────────────────── */
@@ -249,18 +231,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   // The shared step rail (engines/step-rail.js): picking a stop plays that step; the walk keeps the dot on the current one.
   const railApi = rail ? armStepRail(rail, { onPick: (n) => { cur.started = true; go(n, { user: true }); } }) : null;
   const q = (s) => panel?.querySelector(s);
-  const count = q('[data-dg-count]'), title = q('[data-dg-title]'), say = q('[data-dg-say]'), cap = q('[data-dg-cap]'), shotsEl = q('.dg__shots');
-  /** Phones: the proof frame takes the tallest of the walkthrough's pictures (at most its 1.25 frame), each picture pinned
-   *  to its top, so every step's picture starts at the same place right under the board and nothing below moves. */
-  function fitShots() {
-    if (!shotsEl) return;
-    const pics = [...shotsEl.querySelectorAll('.dg__shot .dg-pic')].filter((p) => getComputedStyle(p).display !== 'none');
-    if (!cropping() || !pics.length) { shotsEl.style.removeProperty('--shh'); return; }
-    // From each screenshot's own aspect ratio (a phone frame or a placeholder fills the frame), not its momentary box.
-    const w = shotsEl.clientWidth, max = w / 1.25;
-    const h = Math.max(...pics.map((p) => { const [x, y] = (getComputedStyle(p.querySelector('.cap') || p).aspectRatio.match(/[\d.]+/g) || []).map(Number); return x && y && !p.classList.contains('dg-pic--phone') ? Math.min(max, w * y / x) : max; }));
-    shotsEl.style.setProperty('--shh', `${Math.ceil(h)}px`);
-  }
+  const count = q('[data-dg-count]'), title = q('[data-dg-title]'), say = q('[data-dg-say]'), cap = q('[data-dg-cap]');
   function showStep(i, user) {
     if (!panel) return; const s = steps[i];
     count.textContent = `${i + 1} of ${steps.length}`; title.textContent = s.title; say.textContent = s.say; cap.textContent = s.cap || ''; // the model's plain caption (the server renders the same words, escaped)
