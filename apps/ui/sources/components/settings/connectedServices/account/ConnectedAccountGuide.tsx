@@ -104,7 +104,7 @@ export function ConnectedAccountGuide(props: Readonly<{ guide: ConnectedAccountG
 
 const stylesheet = StyleSheet.create((theme) => ({
     // One guide owns the steps-to-copy rhythm and its spacing before the next field.
-    guide: { gap: theme.space.s24, paddingBottom: theme.space.s8 },
+    guide: { gap: theme.space.s24, paddingBottom: theme.space.s6 },
     steps: { gap: theme.space.s4 },
     step: { flexDirection: 'row', gap: theme.space.s8 },
     // Steps read at the sheet's body size, like the rows under them (owner 2026-11-11).
