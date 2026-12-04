@@ -441,7 +441,15 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // on a phone, when asked), so a glance keeps one identity line.
   const below = item || row || props.sourcePlacement === 'below';
   const fit = !below && props.sourcePlacement === 'fit';
-  const sourceBelowHeader = below && !item && !row;
+  // Fitting, a source laid out beneath the title (it would share a narrow column with the controls) moves under the
+  // whole header, on its full width (cut 81 P3); a wider frame tries the title's line again.
+  const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
+  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
+  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
+  const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
+    if (event.nativeEvent.layout.y > 0 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
+  };
+  const sourceBelowHeader = (below && !item && !row) || fitBelow;
   // Stacked under the title, the source never competes for the title's width.
   let source: ReactNode;
   if (isHappierWidgetFrameSourceDescriptor(props.source)) {
@@ -662,6 +670,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               </View>
               {source && !sourceBelowHeader ? (
                 <View pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
+                  {...(fit ? { testID: `${testID}.sourceSlot`, onLayout: onFitSourceLayout } : {})}
                   style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
               ) : null}
             </View>

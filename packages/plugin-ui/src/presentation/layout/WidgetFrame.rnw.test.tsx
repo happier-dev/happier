@@ -265,6 +265,19 @@ describe('HappierWidgetFrame', () => {
     expect(row.textContent).toContain('Days with usage');
   });
 
+  it('moves a fitting source that would wrap beside the controls under the whole header, on its full width (cut 81 P3)', () => {
+    // Recap at 390: "private · Days with usage" wrapped into a narrow column beside Play recap and Share card.
+    const fit = mount({ sourcePlacement: 'fit', source: 'private · Days with usage' });
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    act(() => (byId(fit.container, 'frame') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 200 } } }));
+    expect(byId(fit.container, 'frame.titleBlock')!.textContent).toContain('Days with usage');
+    // Laid out beneath the title, beside the controls: it does not fit their line.
+    act(() => (byId(fit.container, 'frame.sourceSlot') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 21, width: 85, height: 36 } } }));
+    expect(byId(fit.container, 'frame.titleBlock')!.textContent).not.toContain('Days with usage');
+    expect(byId(fit.container, 'frame.header')!.style.flexWrap).toBe('wrap');
+    expect(byId(fit.container, 'frame.source')!.textContent).toBe('private · Days with usage');
+  });
+
   it('holds the line under the title for a source its body names later, so the header keeps its height when it arrives', () => {
     // Usage at 390: "Last 7 days" arrives with the body; the declared caption keeps its line from the first paint.
     const held = mount({ sourcePlacement: 'below', source: undefined, sourceHeld: true });
