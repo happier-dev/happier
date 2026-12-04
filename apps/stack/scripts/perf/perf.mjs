@@ -123,15 +123,16 @@ async function journey(id, options, runtime = {}) {
   const marks = [];
   const browser = args => command('agent-browser', ['--session', session, '--cdp', options.cdp, ...args],
     { env: { ...process.env, AGENT_BROWSER_RESTORE_SAVE: 'never' } });
-  const host = () => logObserver.sample();
+  const host = bracket => logObserver.sample(bracket);
   const finalizeHost = async bracket => {
     if (!logObserver || observerCleanup) return;
     if (backendStarted && !backendProfiles) backendProfiles = await writeBackendProfileArtifacts(output, await logObserver.finishBackendProfiles());
-    [hostAfter, lanesAfter] = await Promise.all([host(), laneLoad()]);
+    [hostAfter, lanesAfter] = await Promise.all([host(bracket), laneLoad()]);
     observerCleanup = await logObserver.stop();
-    hostAfter.logs = { ...hostAfter.logs, records: logObserver.records.filter(record => record.atMs >= bracket.startMs && record.atMs <= bracket.endMs),
+    const continuous = logObserver.records.filter(record => record.atMs >= bracket.startMs && record.atMs <= bracket.endMs);
+    hostAfter.logs = { ...hostAfter.logs, records: [...continuous, ...hostAfter.logs.records].sort((a, b) => a.atMs - b.atMs),
       observation: { status: observerCleanup.status, startMs: logObserver.readiness.initial.atMs, endMs: observerCleanup.terminal?.atMs,
-        source: 'Continuous source-side tail -F + existing safe parser; not a late rotating-file snapshot' } };
+        source: 'Continuous server and daemon tail plus windowed CLI phase records from surviving log files' } };
     await writeJson(join(output, 'host-observer.json'), observerCleanup);
   };
   const requireIdentity = snapshot => {

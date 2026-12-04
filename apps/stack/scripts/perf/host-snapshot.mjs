@@ -9,13 +9,16 @@ import { isPidOwnedByStack } from '../utils/proc/ownership.mjs';
 import { startBackendCapture } from './backend-capture.mjs';
 import { readPerfStackRuntime } from './stack-runtime.mjs';
 
+const cliPhaseModules = new Set(['session-launch', 'session-runtime', 'session-turn', 'workflow-run', 'event-loop-freeze']);
+const sessionLogFileName = /^\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d-pid-\d+\.log$/;
+
 async function projectLines(lines, { path, startMs, endMs = Infinity, onRecord }) {
   let date = basename(path).match(/^(\d{4}-\d\d-\d\d)/)?.[1] ?? new Date(startMs).toISOString().slice(0, 10);
   let previousClock = '', block = '';
   const flush = () => {
     for (const record of parseLogRecords(block, { date, timezoneOffsetMinutes: new Date().getTimezoneOffset() })) {
       if (record.atMs >= startMs && record.atMs <= endMs) onRecord({ ...record, file: path,
-        role: basename(path).endsWith('-daemon.log') ? 'daemon' : 'server' });
+        role: sessionLogFileName.test(basename(path)) ? 'cli' : basename(path).endsWith('-daemon.log') ? 'daemon' : 'server' });
     }
     block = '';
   };
@@ -45,7 +48,7 @@ export function processSnapshot(pid) {
   } catch { return null; }
 }
 
-export async function snapshotHost({ stackBaseDir, stack, startMs, endMs }) {
+export async function snapshotHost({ stackBaseDir, stack, startMs, endMs, sessionLogsOnly = false }) {
   const root = resolve(stackBaseDir);
   const state = readPerfStackRuntime({ stackBaseDir, stack });
   const sampledAtMs = Date.now();
@@ -58,7 +61,9 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs }) {
   for (const directory of [join(root, 'logs'), join(root, 'cli', 'logs')]) {
     if (!existsSync(directory)) continue;
     for (const name of readdirSync(directory)) {
-      if (!/^(?:server\.log(?:\.\d+)?|.*-daemon\.log)$/.test(name)) continue;
+      const sessionLog = endMs !== undefined && directory === join(root, 'cli', 'logs') && sessionLogFileName.test(name);
+      const serverOrDaemonLog = /^(?:server\.log(?:\.\d+)?|.*-daemon\.log)$/.test(name);
+      if (!sessionLog && (sessionLogsOnly || !serverOrDaemonLog)) continue;
       const path = join(directory, name);
       const stat = statSync(path);
       if (stat.mtimeMs >= startMs) files.push(path);
@@ -69,7 +74,9 @@ export async function snapshotHost({ stackBaseDir, stack, startMs, endMs }) {
     // Stream lines and retain only diagnostics; raw request/SQL/auth bodies
     // never leave this process or get copied to an evidence directory.
     const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-    await projectLines(lines, { path, startMs, endMs, onRecord: record => records.push(record) });
+    await projectLines(lines, { path, startMs, endMs, onRecord: record => {
+      if (record.role !== 'cli' || cliPhaseModules.has(record.module)) records.push(record);
+    } });
   }
   return { atMs: sampledAtMs, host: os.hostname(), platform: process.platform, arch: process.arch,
     cpus: os.cpus().length, load: os.loadavg(), freeMemoryBytes: os.freemem(), totalMemoryBytes: os.totalmem(),
@@ -126,7 +133,12 @@ async function observeHost(options) {
     for await (const line of input) {
       let message; try { message = JSON.parse(line); } catch { continue; }
       if (message.op === 'stop') break;
-      if (message.op === 'sample') emit('SAMPLE', { id: message.id, snapshot: await snapshotHost({ ...options, startMs: Date.now() }) });
+      if (message.op === 'sample') {
+        const { startMs, endMs } = message.bracket ?? {};
+        emit('SAMPLE', { id: message.id, snapshot: await snapshotHost({
+          ...options, startMs: startMs ?? Date.now(), endMs, sessionLogsOnly: endMs !== undefined,
+        }) });
+      }
       if (message.op === 'profiles.start') {
         if (backendCapture) throw new Error('Backend profiles already started');
         backendCapture = await startBackendCapture({ ...options, roles: message.roles, signal: lifetime.signal,
@@ -200,11 +212,11 @@ export async function startHostObserver() {
   try { await ready; }
   catch (error) { signalBus.emit('SIGINT'); await completion.catch(() => {}); throw error; }
   return { records, readiness,
-    sample() {
+    sample(bracket) {
       if (executionEnded) return Promise.reject(new Error('Host observer ended before sample'));
       const id = ++nextId;
       const result = new Promise((accept, reject) => pending.set(id, { accept, reject }));
-      worker.stdin.write(JSON.stringify({ op: 'sample', id }) + '\n');
+      worker.stdin.write(JSON.stringify({ op: 'sample', id, bracket }) + '\n');
       return result;
     },
     startBackendProfiles(roles) {

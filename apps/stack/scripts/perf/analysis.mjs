@@ -216,6 +216,59 @@ const projectLogField = (key, value) => {
   return value;
 };
 
+function readJourneyModule(prefix) {
+  if (prefix.includes('[Session launch] Phase timing')) return 'session-launch';
+  if (prefix.includes('] Startup phase ')) return 'session-runtime';
+  if (prefix.includes('[NativeAgentSession] Turn phase')) return 'session-turn';
+  if (prefix.includes('[WORKFLOW] Run phase')) return 'workflow-run';
+}
+
+function projectJourneyPhase(module, atMs, event) {
+  if (typeof event.phase !== 'string' || !/^[a-z][a-z0-9_.-]*$/.test(event.phase)) return;
+  const phase = { module, atMs, phase: event.phase };
+  for (const key of ['sessionId', 'operationId', 'localId', 'turnId', 'runId']) {
+    const value = event[key];
+    if (typeof value === 'string' && /^[a-zA-Z0-9:_-]+$/.test(value)) phase[key] = value;
+  }
+  for (const key of ['startedAtMs', 'durationMs', 'elapsedMs']) {
+    if (Number.isFinite(event[key]) && event[key] >= 0) phase[key] = event[key];
+  }
+  if (event.status === 'completed' || event.status === 'failed') phase.status = event.status;
+  return phase;
+}
+
+function summarizeJourneyPhases(records) {
+  const operationBySession = new Map();
+  for (const { module, sessionId, operationId } of records) {
+    if (module !== 'session-launch' || !sessionId || !operationId) continue;
+    if (!operationBySession.has(sessionId)) operationBySession.set(sessionId, operationId);
+    else if (operationBySession.get(sessionId) !== operationId) operationBySession.set(sessionId, null);
+  }
+  const journeys = new Map();
+  for (const span of records) {
+    const { module, sessionId, operationId, localId, runId } = span;
+    let kind, identity;
+    if (module === 'session-turn' && sessionId && localId) {
+      kind = 'session-turn';
+      identity = [sessionId, localId];
+    } else if (module === 'workflow-run' && runId) {
+      kind = 'workflow-run';
+      identity = [runId];
+    } else if (module === 'session-launch' || module === 'session-runtime') {
+      const operation = operationId ?? operationBySession.get(sessionId);
+      if (!operation) continue;
+      kind = 'session-creation';
+      identity = [operation];
+    } else continue;
+    const key = JSON.stringify([kind, ...identity]);
+    if (!journeys.has(key)) journeys.set(key, { kind, identity, spans: [] });
+    journeys.get(key).spans.push(span);
+  }
+  const start = span => span.startedAtMs ?? span.atMs;
+  for (const journey of journeys.values()) journey.spans.sort((left, right) => start(left) - start(right));
+  return [...journeys.values()].sort((left, right) => start(left.spans[0]) - start(right.spans[0]));
+}
+
 export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) {
   const records = [];
   let pretty;
@@ -231,10 +284,12 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
     const brace = line.indexOf('{');
     if (brace >= 0) {
       try {
-        const isFreeze = line.includes('[Event loop] Freeze detected');
+        const prefix = line.slice(0, brace);
+        const isFreeze = prefix.includes('[Event loop] Freeze detected');
+        const journeyModule = readJourneyModule(prefix);
         const json = line.slice(brace);
         // File logging may append the hosted Session tag after structured fields.
-        const event = JSON.parse(isFreeze ? json.replace(/\s+\[session [^\]\r\n]+\]$/, '') : json);
+        const event = JSON.parse(isFreeze || journeyModule ? json.replace(/\s+\[session [^\]\r\n]+\]$/, '') : json);
         const time = event.time ?? event.timestamp ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
         const atMs = typeof time === 'number' ? time : Date.parse(time) + (event.time === undefined && !event.timestamp && !iso && clock ? timezoneOffsetMinutes * 60000 : 0);
         if (Number.isFinite(atMs)) {
@@ -246,6 +301,11 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
               && Number.isFinite(event.maxDelayMs)) {
             records.push({ atMs, module: 'event-loop-freeze', processRole: event.processRole,
               operation: event.operation, maxDelayMs: event.maxDelayMs });
+            continue;
+          }
+          if (journeyModule) {
+            const span = projectJourneyPhase(journeyModule, atMs, event);
+            if (span) records.push(span);
             continue;
           }
           if (line.includes('[web-latency]')) record.module = 'web-latency';
@@ -293,7 +353,7 @@ export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   }
   const http = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('http.'))
     .map(record => ({ ...record, ...(byRequest.get(record.requestId) ?? { dbAttempts: 0, transactionPhases: 0 }) }));
-  return { records, http, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
+  return { records, http, journeyPhases: summarizeJourneyPhases(records), db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
     attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length },
     daemon: records.filter(record => ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
 }

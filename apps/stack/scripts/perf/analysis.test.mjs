@@ -56,6 +56,28 @@ test('freeze diagnostics retain only the reporting process, operation and worst 
   }]);
 });
 
+test('journey captures preserve creation, send and run identity across CLI log boundaries', () => {
+  const result = summarizeLogs([
+    '[00:00:01.000] [Session launch] Phase timing {"phase":"spawn_requester_account_currentness_preflight","operationId":"op-1","startedAtMs":950,"durationMs":50}',
+    '[00:00:01.200] [Session launch] Phase timing {"phase":"spawn_requester_session_settlement","operationId":"op-1","sessionId":"session-1","startedAtMs":1200,"durationMs":0}',
+    '[00:00:01.300] [HOST] Startup phase {"phase":"startup_presentation","sessionId":"session-1","durationMs":40,"elapsedMs":75} [session session-1]',
+    '[00:00:01.400] [NativeAgentSession] Turn phase {"phase":"send_entered","sessionId":"session-1","localId":"send-1","turnId":"turn-1","durationMs":20} [session session-1]',
+    '[00:00:01.410] [NativeAgentSession] Turn phase {"phase":"send_entered","sessionId":"session-1","localId":"send-2","turnId":"turn-2"} [session session-1]',
+    '[00:00:01.450] [NativeAgentSession] Turn phase {"phase":"first_assistant_text","sessionId":"session-1","localId":"send-1","turnId":"turn-1","durationMs":50,"text":"private body"} [session session-1]',
+    '[00:00:01.460] [WORKFLOW] Run phase {"phase":"coordinator_dispatch","runId":"run-1"}',
+    '[00:00:01.470] [WORKFLOW] Run phase {"phase":"session_spawn_start","runId":"run-2"}',
+  ].join('\n'), { startMs: 900, endMs: 1500, date: '1970-01-01' });
+  assert.deepEqual(result.journeyPhases.map(({ kind, identity, spans }) => [kind, identity, spans.map(span => span.phase)]), [
+    ['session-creation', ['op-1'], ['spawn_requester_account_currentness_preflight', 'spawn_requester_session_settlement', 'startup_presentation']],
+    ['session-turn', ['session-1', 'send-1'], ['send_entered', 'first_assistant_text']],
+    ['session-turn', ['session-1', 'send-2'], ['send_entered']],
+    ['workflow-run', ['run-1'], ['coordinator_dispatch']],
+    ['workflow-run', ['run-2'], ['session_spawn_start']],
+  ]);
+  assert.equal(result.journeyPhases[0].spans[0].startedAtMs, 950);
+  assert.ok(!JSON.stringify(result).includes('private body'));
+});
+
 test('out-of-order CPU samples normalize before window clipping without altering raw evidence', () => {
   const profile = { startTime: 1000, endTime: 11000, nodes: [
     { id: 1, callFrame: { scriptId: '1', url: '/work.js', functionName: 'work', lineNumber: 0, columnNumber: 0 } },
