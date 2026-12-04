@@ -104,6 +104,25 @@ const shape = (rows: readonly { kind: string; id: string }[]) =>
   );
 
 describe('transcript markers', () => {
+  it('keeps machine readiness above its committed first turn after the pending row disappears', () => {
+    const first = { ...user(3), localId: 'creation-first-turn' };
+    const { rows, getMessageById } = rowsFor([user(1), agent(2), first, agent(4)]);
+    const ready = { operationId: 'spawn', firstTurnLocalId: 'creation-first-turn', machineName: 'Devbox', durationMs: 41000 };
+    const projected = insertTranscriptMarkers({ items: rows, getMessageById, sessionId: 's1',
+      turnEnds: [], viewerScope: viewer, newDividerAfterSeq: null, creationReady: ready });
+    const index = projected.findIndex(row => row.kind === 'transcript-marker');
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(projected[index]).toMatchObject({ kind: 'transcript-marker', marker: { type: 'machine-ready', ...ready } });
+    expect(projected[index + 1]).toMatchObject({ kind: 'message', messageId: first.id });
+    expect(projected.filter(row => row.kind !== 'transcript-marker')).toEqual(rows);
+    expect(projected.filter(row => row.kind !== 'transcript-marker').every((row, rowIndex) => row === rows[rowIndex])).toBe(true);
+    expect(insertTranscriptMarkers({ items: rows, getMessageById, sessionId: 's1',
+      turnEnds: [], viewerScope: viewer, newDividerAfterSeq: null, creationReady: { ...ready, firstTurnLocalId: 'absent' } })).toBe(rows);
+    const withUnread = insertTranscriptMarkers({ items: rows, getMessageById, sessionId: 's1',
+      turnEnds: [], viewerScope: viewer, newDividerAfterSeq: 2, creationReady: ready });
+    const readyIndex = withUnread.findIndex(row => row.kind === 'transcript-marker' && row.marker.type === 'machine-ready');
+    expect(withUnread[readyIndex + 1]).toMatchObject({ kind: 'message', messageId: first.id });
+  });
   it('groups a promoted side question with the active plan step and preserves the Worked for anchor', () => {
     const messages = [user(1), agent(2), tool(3, 'Bash'), agent(5)];
     const promotion = tool(4, 'SubAgentRun', { runId: 'question-run', intent: 'side_question', promoted: true });

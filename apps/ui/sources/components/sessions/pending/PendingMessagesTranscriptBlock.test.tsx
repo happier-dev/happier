@@ -14,6 +14,7 @@ import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightP
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { TRANSCRIPT_MARKDOWN_TEXT_STYLES } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { SessionManagedRunContext, type SessionManagedRunPresentation } from './ManagedRunTranscriptSurface';
 
 /** The transcript body line height here: the test host's primary pointer is precise (no touch), as on desktop web. */
 const LINE_PX = TRANSCRIPT_MARKDOWN_TEXT_STYLES.precise.lineHeight;
@@ -837,6 +838,63 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         expect(screen.findByTestId('pendingMessages.headerLabel')).toBeNull();
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children).toBe('Queued');
+    });
+
+    describe('the Session machine run (machine-pick-1204 group G)', () => {
+        const queued = (id: string) => ({ id, text: 'Fix the flaky checkout test', displayText: undefined, createdAt: 0, updatedAt: 0, localId: id, rawRecord: {} });
+        const steps = [
+            { id: 'create', label: 'Create machine', state: 'succeeded' as const, durationMs: 6_000 },
+            { id: 'install', label: 'Install Happier', state: 'running' as const, durationMs: 9_000 },
+            { id: 'setup', label: 'Set up', state: 'pending' as const },
+            { id: 'ready', label: 'Ready', state: 'pending' as const },
+        ];
+        async function renderWithRun(run: SessionManagedRunPresentation, rows: readonly string[]) {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            return renderScreen(React.createElement(SessionManagedRunContext.Provider, { value: run },
+                React.createElement(PendingMessagesTranscriptBlock, {
+                    sessionId: 's1', pendingMessages: rows.map(queued), discardedMessages: [],
+                })));
+        }
+
+        it('stands the run directly above the queued message it waits for, and nowhere else', async () => {
+            const run: SessionManagedRunPresentation = { kind: 'run', rowId: 'p1', title: 'Starting vercel-node22-7f3a', mark: null,
+                steps, activeStepStartedAtMs: null, failure: null, busy: false, onCancel: vi.fn() };
+            const owning = await renderWithRun(run, ['p1']);
+            expect(owning.findByTestId('pendingMessages.managedRun.title')?.props.children).toBe('Starting vercel-node22-7f3a');
+            await owning.unmount();
+            // Another recipient's block (a run's own queue) never draws the Session's machine run.
+            const other = await renderWithRun(run, ['p2']);
+            expect(other.findByTestId('pendingMessages.managedRun')).toBeNull();
+            await other.unmount();
+        });
+
+        it('offers Cancel while it runs, and the cause with Retry once it failed', async () => {
+            const onCancel = vi.fn();
+            const running = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Starting vercel-node22-7f3a', mark: null,
+                steps, activeStepStartedAtMs: null, failure: null, busy: false, onCancel }, ['p1']);
+            await act(async () => { invokeTestInstanceHandler(running.findByTestId('pendingMessages.managedRun.cancel')!, 'onPress'); });
+            expect(onCancel).toHaveBeenCalledTimes(1);
+            await running.unmount();
+            const onRetry = vi.fn();
+            const failed = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Couldn’t start vercel-node22-7f3a', mark: null,
+                steps: [{ id: 'create', label: 'Create machine', state: 'failed', durationMs: 4_000 }], activeStepStartedAtMs: null,
+                failure: { cause: 'Vercel refused (Error managed_start_refused)' }, busy: false, onCancel, onRetry }, ['p1']);
+            expect(failed.findByTestId('pendingMessages.managedRun.cause')).not.toBeNull();
+            expect(failed.findByTestId('pendingMessages.managedRun.cancel')).toBeNull();
+            await act(async () => { invokeTestInstanceHandler(failed.findByTestId('pendingMessages.managedRun.retry')!, 'onPress'); });
+            expect(onRetry).toHaveBeenCalledTimes(1);
+            await failed.unmount();
+        });
+
+        it('says one-stage work (a wake) as one status line whose Cancel withdraws the message', async () => {
+            const onCancel = vi.fn();
+            const screen = await renderWithRun({ kind: 'line', rowId: 'p1', label: 'Starting gpu-box', startedAtMs: null, busy: false, onCancel }, ['p1']);
+            expect(screen.findByTestId('pendingMessages.managedRun.line')).not.toBeNull();
+            expect(screen.findByTestId('pendingMessages.managedRun')).toBeNull();
+            await act(async () => { invokeTestInstanceHandler(screen.findByTestId('pendingMessages.managedRun.cancel')!, 'onPress'); });
+            expect(onCancel).toHaveBeenCalledTimes(1);
+            await screen.unmount();
+        });
     });
 
     it('passes the main Session queue to the shared semantic reorder binding', async () => {

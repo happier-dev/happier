@@ -37,6 +37,7 @@ import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript
 import { PendingMessagesDragReorderList } from './PendingMessagesDragReorderList';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
+import { ManagedRunTranscriptSurface, SessionManagedRunContext } from './ManagedRunTranscriptSurface';
 import {
     getPendingMessageVisualState,
     getSessionInputFailureLabelKey,
@@ -57,6 +58,7 @@ import {
     clampsPendingMessageLines,
     PENDING_QUEUE_TOP_INSET_PX,
     PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
+    PENDING_QUEUE_MESSAGE_GAP_PX,
     estimatePendingFollowNoticeBodyHeightPx,
     estimatePendingFollowNoticeHeightPx,
     resolvePendingFollowNoticePullUpPx,
@@ -356,6 +358,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
     const transcriptTextStyle = useTranscriptMarkdownTextStyle();
     const phone = useDeviceType() === 'phone';
+    // The Session's machine run stands above the queued message it waits for, in the block that holds that message.
+    const sessionManagedRun = React.useContext(SessionManagedRunContext);
     const menuHangsFromBubble = touchPrimaryPointer || phone;
     const [hoveredMessageId, setHoveredMessageId] = React.useState<string | null>(null);
     const [materializingLocalIdMap, setMaterializingLocalIdMap] = React.useState<Record<string, true>>({});
@@ -1394,6 +1398,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             </View>
                         ) : null}
 
+                        {sessionManagedRun && visiblePendingMessageIds.has(sessionManagedRun.rowId) ? (
+                            <View style={styles.managedRunSlot}>
+                                <ManagedRunTranscriptSurface presentation={sessionManagedRun} phone={phone} />
+                            </View>
+                        ) : null}
+
                         <View style={{ position: 'relative' }}>
                             <PendingMessagesDragReorderList
                                 scope={accountActorViewerScope}
@@ -1629,6 +1639,12 @@ const styles = StyleSheet.create((theme) => ({
     queueTopInset: {
         height: PENDING_QUEUE_TOP_INSET_PX,
         justifyContent: 'center',
+    },
+    // The run takes the scroll box's top padding above it and leaves the row gap to the message it waits for
+    // (machine-pick-1204 group G: previous reply → run 22, run → message 8).
+    managedRunSlot: {
+        marginTop: PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
+        marginBottom: PENDING_QUEUE_MESSAGE_GAP_PX - PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
     },
     pendingAffordanceRow: {
         flexDirection: 'row',

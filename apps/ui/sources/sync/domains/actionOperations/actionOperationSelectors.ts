@@ -609,7 +609,9 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         if (!normalizedServerId || address.accountId === null || address.accountId === '') return EMPTY_OPERATIONS;
         const cacheKey = actionOperationSessionAddressKey({ ...address, serverId: normalizedServerId });
         return sessionCache.read(state, cacheKey, () => selectAll(state).filter((operation) => (
-            operation.serverId === normalizedServerId && operation.snapshot.scope.sessionId === address.sessionId
+            operation.serverId === normalizedServerId && (operation.snapshot.scope.sessionId === address.sessionId
+                || operation.snapshot.domainRef?.kind === 'spawnAttempt'
+                    && operation.snapshot.domainRef.destinationSessionId === address.sessionId)
             && (address.accountId === undefined || operation.snapshot.scope.accountId === address.accountId)
         )));
     };

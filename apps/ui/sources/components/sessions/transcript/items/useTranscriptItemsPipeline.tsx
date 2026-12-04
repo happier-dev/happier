@@ -164,7 +164,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         planSteps,
         resolvePlanStepDisclosure,
     } = deps;
-    const { newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq } = transcriptMarkers;
+    const { newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, creationReady } = transcriptMarkers;
 
     const getTurnMessageById = React.useCallback((messageId: string): Message | null => {
         if (getMessageByIdOverride) return getMessageByIdOverride(messageId);
@@ -253,6 +253,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             newDividerAfterSeq,
             viewerScope,
             turnEnds,
+            creationReady,
             latestNonRenderableSeq,
             isSeqRangeLoaded,
         });
@@ -273,6 +274,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         newDividerAfterSeq,
         viewerScope,
         turnEnds,
+        creationReady,
         planStepUnits,
     ]);
 

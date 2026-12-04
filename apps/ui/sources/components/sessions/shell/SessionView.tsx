@@ -1,4 +1,5 @@
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
+import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { Typography } from "@/constants/Typography";
 import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from "@/sync/domains/plugins/ui/i18n";
@@ -2147,7 +2148,9 @@ function SessionViewLoadedContent(props: Omit<React.ComponentProps<typeof Sessio
     const { composer, view } = useSessionComposerController({ ...props, presence });
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
-            <SessionViewLoadedFrame {...props} {...view} />
+            <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>
+                <SessionViewLoadedFrame {...props} {...view} />
+            </SessionManagedRunContext.Provider>
         </PermissionComposerPlacementContext.Provider>
     </SessionComposerModelContext.Provider>;
 }

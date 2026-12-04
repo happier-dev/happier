@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { t } from '@/text';
-import { describeManagedCreationProgress } from './managedCreationProgressPresentation';
+import { describeManagedCreationProgress, presentManagedCreationRun, presentSessionManagedCreation } from './managedCreationProgressPresentation';
 
 const operation: ActionOperationSnapshotV1 = {
   version: 1, operationId: 'spawn', revision: 1, actionId: 'session.spawn_new', state: 'running',
@@ -11,6 +11,58 @@ const operation: ActionOperationSnapshotV1 = {
 const operationAddress = { serverId: 'home', machineId: 'controller', operationId: operation.operationId };
 
 describe('Session sandbox creation progress', () => {
+  it('projects one retained spawn record into the live run and its settled first-turn marker', () => {
+    const snapshot: ActionOperationSnapshotV1 = { ...operation, startedAt: 1000,
+      domainRef: { kind: 'spawnAttempt', id: 'attempt', destinationSessionId: 'session' },
+      progress: { kind: 'phase', phase: 'setup', label: 'Setup', steps: [
+        { id: 'machines.managed.acquire', label: 'Create', state: 'succeeded', startedAt: 1000, settledAt: 5000 },
+        { id: 'setup', label: 'Setup', state: 'running', startedAt: 5000 },
+      ] } };
+    const live = presentSessionManagedCreation('Devbox', { serverId: 'home', snapshot });
+    expect(live?.presentation.steps[0]).toMatchObject({ state: 'succeeded', durationMs: 4000 });
+    expect(live?.ready).toBeNull();
+    const settled = { ...snapshot, state: 'succeeded' as const, settledAt: 42000,
+      domainRef: { ...snapshot.domainRef, kind: 'spawnAttempt' as const, id: 'attempt', firstTurnLocalId: 'first-turn' } };
+    expect(presentSessionManagedCreation('Devbox', { serverId: 'home', snapshot: settled })?.ready).toEqual({
+      operationId: 'spawn', firstTurnLocalId: 'first-turn', machineName: 'Devbox', durationMs: 41000,
+    });
+    expect(presentSessionManagedCreation('Devbox', { serverId: 'home', snapshot: { ...settled, state: 'failed' } })?.ready).toBeNull();
+    // A normal Session's setup and successful spawn are not managed-machine creation.
+    expect(presentSessionManagedCreation('Devbox', { serverId: 'home', snapshot: { ...settled,
+      progress: { kind: 'phase', phase: 'setup', label: 'Setup' } } })).toBeNull();
+  });
+  it('projects recorded completed stages and their times without inferring unobserved work', () => {
+    const progress = { kind: 'session_starting' as const, operationAddress,
+      operation: { ...operation, progress: { kind: 'phase' as const, phase: 'setup', label: 'Setup', steps: [
+        { id: 'machines.managed.acquire', label: 'Create', state: 'succeeded' as const, startedAt: 1000, settledAt: 5000 },
+        { id: 'ssh.installCli', label: 'Install', state: 'succeeded' as const, startedAt: 5000, settledAt: 9000 },
+        { id: 'setup', label: 'Setup', state: 'running' as const, startedAt: 9000 },
+      ] } } };
+    expect(describeManagedCreationProgress('Guest', progress).steps).toEqual([
+      { id: 'create', state: 'done', startedAt: 1000, settledAt: 5000 },
+      { id: 'install', state: 'done', startedAt: 5000, settledAt: 9000 },
+      { id: 'setup', state: 'running', startedAt: 9000 },
+      { id: 'ready', state: 'upcoming' },
+    ]);
+    const run = presentManagedCreationRun('Guest', progress);
+    expect(run?.steps.map(step => step.durationMs)).toEqual([4000, 4000, undefined, undefined]);
+    expect(run?.activeStepStartedAtMs).toBe(9000);
+  });
+
+  it('retains a recorded copy stage after it ends and combines installation subphases', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'session_starting', operationAddress,
+      operation: { ...operation, state: 'failed', progress: { kind: 'phase', phase: 'setup', label: 'Setup', steps: [
+        { id: 'ssh.installCli.upload', label: 'Upload', state: 'succeeded', startedAt: 1000, settledAt: 2000 },
+        { id: 'ssh.installCli.verify', label: 'Verify', state: 'succeeded', startedAt: 2000, settledAt: 5000 },
+        { id: 'project_files_copy', label: 'Copy', state: 'succeeded', startedAt: 5000, settledAt: 8000 },
+        { id: 'setup', label: 'Setup', state: 'failed', startedAt: 8000, settledAt: 10000 },
+      ] } } });
+    expect(run?.steps.map(step => [step.id, step.state, step.durationMs])).toEqual([
+      ['create', 'pending', undefined], ['install', 'succeeded', 4000], ['copy', 'succeeded', 3000],
+      ['setup', 'failed', 2000], ['ready', 'pending', undefined],
+    ]);
+    expect(run?.activeStepStartedAtMs).toBeNull();
+  });
   it('has no creation steps before Send admits an operation', () => {
     expect(describeManagedCreationProgress('Guest', { kind: 'idle' }).steps).toEqual([]);
   });
@@ -86,5 +138,40 @@ describe('Session sandbox creation progress', () => {
     expect(presentation.steps.map(step => step.state)).toEqual(['upcoming', 'upcoming', 'failed', 'upcoming']);
     expect(presentation.operationStage).toEqual({ id: 'setup', label: 'Setup', state: 'failed' });
     expect(presentation.failed).toBe(true);
+  });
+});
+
+describe('A creation as its transcript run and composer line (machine-pick-1204 group G)', () => {
+  it('names each observed stage in the run and counts the current one on the composer line', () => {
+    const run = presentManagedCreationRun('vercel-node22-7f3a', { kind: 'session_starting', operationAddress,
+      operation: { ...operation, progress: { kind: 'phase', phase: 'ssh.installCli', label: 'Installing' } } });
+    expect(run?.title).toBe(t('managedMachines.creation.starting', { name: 'vercel-node22-7f3a' }));
+    expect(run?.steps.map(step => [step.label, step.state])).toEqual([
+      [t('managedMachines.creation.create'), 'pending'],
+      [t('managedMachines.creation.install'), 'running'],
+      [t('managedMachines.creation.setup'), 'pending'],
+      [t('managedMachines.add.status.ready'), 'pending'],
+    ]);
+    expect(run?.line).toBe(t('managedMachines.creation.startingStep', { name: 'vercel-node22-7f3a', current: 2, total: 4 }));
+    expect(run?.failure).toBeNull();
+  });
+
+  it('names the copy stage by its own title', () => {
+    const run = presentManagedCreationRun('Guest', { kind: 'session_starting', operationAddress,
+      operation: { ...operation, progress: { kind: 'phase', phase: 'project_files_copy', label: 'copy' } } }, { projectFiles: true });
+    expect(run?.steps[2]?.label).toBe(t('managedMachines.creation.copy'));
+  });
+
+  it('keeps the typed cause with its code when the start failed', () => {
+    const run = presentManagedCreationRun('vercel-node22-7f3a', { kind: 'session_starting', operationAddress,
+      operation: { ...operation, state: 'failed', progress: { kind: 'phase', phase: 'machines.managed.acquire', label: 'Creating' },
+        error: { errorCode: 'managed_start_refused', error: 'refused' } } });
+    expect(run?.title).toBe(t('managedMachines.creation.startFailed', { name: 'vercel-node22-7f3a' }));
+    expect(run?.steps[0]?.state).toBe('failed');
+    expect(run?.failure?.cause).toContain('(Error managed_start_refused)');
+  });
+
+  it('has no run before Send admits an operation', () => {
+    expect(presentManagedCreationRun('Guest', { kind: 'idle' })).toBeNull();
   });
 });

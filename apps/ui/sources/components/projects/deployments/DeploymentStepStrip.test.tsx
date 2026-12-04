@@ -134,3 +134,41 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
     ]);
   });
 });
+
+describe('DeploymentStepStrip dots (a run surface on a phone, machine-pick-1204 t-running-390)', () => {
+  const texts = (node: { findAll: (predicate: (n: { props?: { children?: unknown } }) => boolean) => Array<{ props: { children: unknown } }> }) =>
+    node.findAll((n) => typeof n.props?.children === 'string').map((n) => n.props.children as string);
+
+  it('draws one dot per step and names only the step being waited on, with its time', async () => {
+    const steps: readonly DeploymentStepV1[] = [
+      { id: 'create', label: 'Create machine', state: 'succeeded', durationMs: 6_000 },
+      { id: 'install', label: 'Install Happier', state: 'running', durationMs: 9_000 },
+      { id: 'setup', label: 'Set up', state: 'pending' },
+      { id: 'ready', label: 'Ready', state: 'pending' },
+    ];
+    const screen = await renderScreen(<DeploymentStepStrip variant="dots" steps={steps} testID="strip" />);
+    try {
+      for (const step of steps) expect(screen.findByTestId(`strip.${step.id}.dot`)).not.toBeNull();
+      const caption = texts(screen.findByTestId('strip.caption')!).join('');
+      expect(caption).toBe('Install Happier · 0:09');
+      // The other steps are dots only: no other name is drawn.
+      expect(texts(screen.findByTestId('strip')!).filter((text) => steps.some((step) => step.label === text))).toEqual([]);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('names a failed step with its time, so the failure reads on the strip and not only in the cause', async () => {
+    const steps: readonly DeploymentStepV1[] = [
+      { id: 'create', label: 'Create machine', state: 'failed', durationMs: 4_000 },
+      { id: 'install', label: 'Install Happier', state: 'pending' },
+    ];
+    const screen = await renderScreen(<DeploymentStepStrip variant="dots" steps={steps} testID="strip" />);
+    try {
+      expect(texts(screen.findByTestId('strip.caption')!).join('')).toBe('Create machine · 0:04');
+      expect(screen.findByTestId('strip.create.dot')?.props.accessibilityLabel).toContain('Create machine');
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

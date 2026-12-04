@@ -25,8 +25,10 @@ export type TranscriptTurnEndFact = Readonly<{
   endedAtMs: number;
 }>;
 
-/** What the transcript needs to place its markers; both facts come from their owners, resolved by the root. */
+/** What the transcript needs to place its markers; facts come from their owners, resolved by the root. */
 export type TranscriptMarkerInputs = Readonly<{
+  /** The creation operation's settled result, anchored to its exact first prompt. */
+  creationReady?: Omit<Extract<TranscriptMarker, { type: 'machine-ready' }>, 'type'> | null;
   /** The Session's read cursor as captured when this surface was opened; null draws no divider. */
   newDividerAfterSeq: number | null;
   /** The Session's last row when this surface was opened, so "unread at the open" is the rows in between. */
@@ -170,11 +172,12 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   getMessageById: (messageId: string) => Message | null;
   isSeqRangeLoaded?: (fromInclusive: number, toInclusive: number) => boolean;
 }>): readonly TranscriptRowShellItem[] {
-  const { items, sessionId, getMessageById, newDividerAfterSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded } = params;
-  if (items.length === 0 || (newDividerAfterSeq === null && !turnEnds.some(hasClosingLine))) return items;
+  const { items, sessionId, getMessageById, newDividerAfterSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded, creationReady } = params;
+  if (items.length === 0 || (newDividerAfterSeq === null && !turnEnds.some(hasClosingLine) && !creationReady)) return items;
 
   const blocks: SeqBlock[] = [];
   const changesRowByTurnId = new Map<string, { index: number; seq: number }>();
+  let creationRow: { index: number; seq: number | null } | null = null;
   let openGroup: { groupId: string; first: number; minSeq: number; maxSeq: number; memberSeqs: number[] } | null = null;
   const isForeign = (item: { originSessionId?: string; isReadOnlyContext?: boolean }) =>
     item.isReadOnlyContext === true || (item.originSessionId !== undefined && item.originSessionId !== sessionId);
@@ -182,8 +185,12 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
     if (item.kind === 'message') {
-      if (isForeign(item) || item.seq === null) continue;
+      if (isForeign(item)) continue;
       const message = getMessageById(item.messageId);
+      if (creationReady && creationRow === null && message?.kind === 'user-text' && message.localId === creationReady.firstTurnLocalId) {
+        creationRow = { index, seq: item.seq };
+      }
+      if (item.seq === null) continue;
       if (turnEnds.length > 0 && message?.kind === 'tool-call' && message.tool?.name === 'Diff') {
         const changes = readTurnChangeToolMetadataFromToolCall(message.tool);
         if (changes) changesRowByTurnId.set(changes.turnId, { index, seq: item.seq });
@@ -221,7 +228,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       openGroup = null;
     }
   }
-  if (blocks.length === 0) return items;
+  if (blocks.length === 0 && creationRow === null) return items;
 
   const before = new Map<number, TranscriptRowShellItem[]>();
   const after = new Map<number, TranscriptRowShellItem[]>();
@@ -231,7 +238,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     else target.set(index, [item]);
   };
 
-  if (newDividerAfterSeq !== null && blocks[0]!.maxSeq <= newDividerAfterSeq) {
+  if (newDividerAfterSeq !== null && blocks.length > 0 && blocks[0]!.maxSeq <= newDividerAfterSeq) {
     const firstUnread = blocks.findIndex((block) => block.maxSeq > newDividerAfterSeq && !block.viewerPrompt);
     if (firstUnread > 0) place(before, blocks[firstUnread]!.first, markerItem('transcript-marker:new', { type: 'new' }));
   }
@@ -279,6 +286,11 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     place(after, blocks[blockIndex]!.last, markerItem(id, {
       type: 'turn-end', outcome: fact.outcome, durationMs: fact.durationMs, joinsChanges: false,
     }, closingSeq));
+  }
+  if (creationReady && creationRow !== null) {
+    place(before, creationRow.index, markerItem(`transcript-marker:machine-ready:${creationReady.operationId}`, {
+      type: 'machine-ready', ...creationReady,
+    }, creationRow.seq ?? undefined));
   }
   if (before.size === 0 && after.size === 0) return items;
 

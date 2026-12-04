@@ -223,6 +223,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
   },
 });
 const { storage } = await import('@/sync/domains/state/storage');
+const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
 const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
 const sessionUtils = await import('@/utils/sessions/sessionUtils');
 const shellRenders = vi.spyOn(sessionUtils, 'useSessionStatus');
@@ -299,6 +300,7 @@ function publishSessionOwnerMetadata(
 
 describe('SessionView composer typing', () => {
   beforeEach(async () => {
+    actionOperationStore.reset();
     commitPreferredLanguage('en');
     platformState.os = 'ios';
     submittedMessages.length = 0;
@@ -330,6 +332,38 @@ describe('SessionView composer typing', () => {
     expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
       serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
     })).kind).toBe('available');
+  });
+
+  it('keeps the admitted creation run and composer line on the destination Session as progress is pushed', async () => {
+    storage.getState().applyPendingMessages('s1', [{ id: 'launch', localId: 'first-turn',
+      text: 'Build this', createdAt: 1, updatedAt: 1, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
+    let composer: SessionComposerModel | null = null;
+    const renderComposer: SessionComposerRenderer = model => { composer = model; return model.content; };
+    const screen = await renderCanonicalScreen(surfaceElement(renderComposer), { wrapper: runtime.Wrapper });
+    const snapshot = { version: 1 as const, operationId: 'managed-spawn', revision: 1, actionId: 'session.spawn_new',
+      state: 'running' as const, title: 'Start Session', createdAt: 1, startedAt: 1000, cancellation: 'supported' as const,
+      scope: { accountId: runtime.accountScope!.accountId, machineId: 'controller' },
+      domainRef: { kind: 'spawnAttempt' as const, id: 'attempt', destinationSessionId: 's1' },
+      progress: { kind: 'phase' as const, phase: 'ssh.installCli', label: 'Install', steps: [
+        { id: 'machines.managed.acquire', label: 'Create', state: 'succeeded' as const, startedAt: 1000, settledAt: 5000 },
+        { id: 'ssh.installCli', label: 'Install', state: 'running' as const, startedAt: 5000 },
+      ] } };
+    try {
+      await renderer.act(async () => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [snapshot] }));
+      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run', rowId: 'launch',
+        steps: [{ id: 'create', state: 'succeeded', durationMs: 4000 }, { id: 'install', state: 'running' },
+          { id: 'setup', state: 'pending' }, { id: 'ready', state: 'pending' }] }));
+      expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ testID: 'session.managedCreation.badge', label: 'managedMachines.creation.startingStep' }),
+      ]));
+      await renderer.act(async () => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [{ ...snapshot,
+        revision: 2, state: 'succeeded', settledAt: 42000,
+        domainRef: { ...snapshot.domainRef, firstTurnLocalId: 'first-turn' } }] }));
+      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'launch' }));
+    } finally {
+      await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
   });
 
   it('keeps the mounted composer usable when managed wake returns an opaque preset row without a launch', async () => {

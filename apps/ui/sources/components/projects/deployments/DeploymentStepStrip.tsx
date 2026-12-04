@@ -14,6 +14,12 @@ import { t } from '@/text';
 import { deploymentStepWorkStatus } from './deploymentPresentation';
 
 const SHORT_STEP_MS = 10_000;
+/**
+ * A content-sized track's minimum width, derived from the longest four-stage label: "Install Happier" in semibold meta
+ * (about 84 px) plus its share of the rails between circles, so four tracks make the 482 px run surface of
+ * machine-pick-1204 round 8. A longer name widens only its own track. UI SYSTEM ORCH ruling 2026-12-04 14:45Z.
+ */
+const CONTENT_TRACK_MIN_WIDTH_PX = 112;
 
 /** Active or terminal step elapsed time in tabular m:ss ("0:41", "0:45", "0:58", "1:02"). */
 export function formatActiveStepElapsed(ms: number): string {
@@ -88,7 +94,18 @@ export function deploymentStepCaption(
 export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
   props: Readonly<{
     steps: readonly DeploymentStepV1[];
-    variant: 'compact' | 'full';
+    /**
+     * `dots`: a run surface on a phone (machine-pick-1204 t-running-390): a dot per step joined by short rails, then the
+     * step being waited on named with its time. Done dots are quiet ink, the current one full ink, a failed one danger.
+     */
+    variant: 'compact' | 'full' | 'dots';
+    /**
+     * A full strip's width. `fill` (default) shares its container in equal tracks with centred names (the deploy
+     * card). `content` sizes each track to its name at the strip's minimum track width and anchors the first and last
+     * step to the strip's edges, so a content-sized run surface keeps one left and one right edge (machine-pick-1204
+     * t-running: title, strip and caption on one inset).
+     */
+    fit?: 'fill' | 'content';
     testID: string;
     /** A compact strip that stands alone (a phone's serving receipt) carries its own caption. */
     captioned?: boolean;
@@ -107,9 +124,13 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
         testID={props.testID}
         narrow={props.narrow === true}
         dimmed={props.dimmed === true}
+        content={props.fit === 'content'}
         activeStepStartedAtMs={props.activeStepStartedAtMs ?? null}
       />
     );
+  }
+  if (props.variant === 'dots') {
+    return <DeploymentStepDots steps={props.steps} testID={props.testID} activeStepStartedAtMs={props.activeStepStartedAtMs ?? null} />;
   }
   const caption = props.captioned ? deploymentStepCaption(props.steps) : null;
   return (
@@ -172,13 +193,13 @@ function ActiveStepElapsed(props: Readonly<{ startedAtMs: number; testID?: strin
 }
 
 function DeploymentStepTracks(
-  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean; activeStepStartedAtMs: number | null }>,
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean; content: boolean; activeStepStartedAtMs: number | null }>,
 ) {
   const { theme } = useUnistyles();
   // Numbered circles with a hairline through their centres, label + tabular duration centred beneath
   // (deploy-flow-final-1203 r3.css `.ns.under`, ds.css `.ns.under .col.todo.stop .lb`).
   return (
-    <View style={[styles.tracksBlock, props.dimmed ? styles.tracksDimmed : null]}>
+    <View style={[props.content ? null : styles.tracksBlock, props.dimmed ? styles.tracksDimmed : null]}>
       <View
         testID={props.testID}
         accessibilityRole="list"
@@ -190,12 +211,15 @@ function DeploymentStepTracks(
           const tone = trackTone(step);
           const prevDone = index > 0 && trackTone(props.steps[index - 1]!) === 'done';
           const joined = tone === 'done';
+          // A content-sized strip anchors its first and last step to its edges; the rails between them stay joined.
+          const edge = !props.content ? null : index === 0 ? 'start' : index === props.steps.length - 1 ? 'end' : null;
           return (
             <View
               key={step.id}
               testID={`${props.testID}.${step.id}`}
               accessibilityLabel={`${step.label}: ${status.word}`}
-              style={styles.track}
+              style={[styles.track, props.content ? styles.trackContent : null,
+                edge === 'start' ? styles.trackStart : edge === 'end' ? styles.trackEnd : null]}
             >
               <View style={styles.railRow}>
                 <View
@@ -203,6 +227,7 @@ function DeploymentStepTracks(
                     styles.railHalf,
                     styles.railHalfLeft,
                     index === 0 ? styles.railHidden : prevDone ? styles.railDone : styles.railPending,
+                    edge === 'start' ? styles.railCollapsed : null,
                   ]}
                 />
                 <View
@@ -236,6 +261,7 @@ function DeploymentStepTracks(
                     styles.railHalf,
                     styles.railHalfRight,
                     index === props.steps.length - 1 ? styles.railHidden : joined ? styles.railDone : styles.railPending,
+                    edge === 'end' ? styles.railCollapsed : null,
                   ]}
                 />
               </View>
@@ -243,6 +269,7 @@ function DeploymentStepTracks(
                 numberOfLines={1}
                 style={[
                   styles.label,
+                  edge === 'start' ? styles.labelStart : edge === 'end' ? styles.labelEnd : null,
                   tone === 'done' ? styles.labelDone
                     : tone === 'now' ? styles.labelNow
                       : tone === 'failed' ? styles.labelFail
@@ -286,6 +313,44 @@ function DeploymentStepTracks(
   );
 }
 
+/** The live time of the step being waited on, in its own leaf so ticking never re-renders the strip. */
+function ActiveStepElapsedWords(props: Readonly<{ label: string; startedAtMs: number }>) {
+  const seconds = useElapsedTime(props.startedAtMs);
+  return <>{`${props.label} · ${formatActiveStepElapsed(seconds * 1000)}`}</>;
+}
+
+function DeploymentStepDots(
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; activeStepStartedAtMs: number | null }>,
+) {
+  const current = currentStep(props.steps);
+  const failed = current !== null && trackTone(current) === 'failed';
+  return (
+    <View testID={props.testID} accessibilityRole="list" accessibilityLabel={t('projects.deployments.steps')} style={styles.dots}>
+      {props.steps.map((step, index) => {
+        const tone = trackTone(step);
+        return (
+          <React.Fragment key={step.id}>
+            {index > 0 ? <View style={[styles.dotRail,
+              trackTone(props.steps[index - 1]!) === 'done' ? styles.railDone : styles.railPending]} /> : null}
+            <View testID={`${props.testID}.${step.id}.dot`} accessibilityLabel={`${step.label}: ${deploymentStepWorkStatus(step).word}`}
+              style={[styles.dot, tone === 'done' ? styles.dotDone : tone === 'now' ? styles.dotNow
+                : tone === 'failed' ? styles.dotFailed : styles.dotTodo]} />
+          </React.Fragment>
+        );
+      })}
+      {current ? (
+        <Text testID={`${props.testID}.caption`} numberOfLines={1} style={[styles.dotsCaption, failed ? styles.labelFail : null]}>
+          {current.durationMs !== undefined
+            ? `${current.label} · ${formatActiveStepElapsed(current.durationMs)}`
+            : current.state === 'running' && props.activeStepStartedAtMs !== null
+              ? <ActiveStepElapsedWords label={current.label} startedAtMs={props.activeStepStartedAtMs} />
+              : current.label}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   compact: {
     flexDirection: 'row',
@@ -313,6 +378,62 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     alignItems: 'center',
     gap: theme.space.s6,
+  },
+  // A content-sized track is as wide as its name, never under the strip's track minimum (machine-pick-1204 t-running).
+  trackContent: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: 'auto',
+    minWidth: CONTENT_TRACK_MIN_WIDTH_PX,
+  },
+  trackStart: {
+    alignItems: 'flex-start',
+  },
+  trackEnd: {
+    alignItems: 'flex-end',
+  },
+  labelStart: {
+    textAlign: 'left',
+  },
+  labelEnd: {
+    textAlign: 'right',
+  },
+  railCollapsed: {
+    flex: 0,
+    marginLeft: 0,
+    marginRight: 0,
+  },
+  dots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minWidth: 0,
+  },
+  dotRail: {
+    width: theme.space.s16,
+    height: 1,
+  },
+  dot: {
+    width: theme.space.s6,
+    height: theme.space.s6,
+    borderRadius: theme.space.s6 / 2,
+  },
+  dotDone: {
+    backgroundColor: theme.colors.text.secondary,
+  },
+  dotNow: {
+    backgroundColor: theme.colors.text.primary,
+  },
+  dotFailed: {
+    backgroundColor: theme.colors.state.danger.textForeground,
+  },
+  dotTodo: {
+    backgroundColor: theme.colors.border.strong,
+  },
+  dotsCaption: {
+    ...Typography.variant('meta', 'semiBold'),
+    color: theme.colors.text.primary,
+    marginLeft: theme.space.s12,
+    flexShrink: 1,
   },
   railRow: {
     flexDirection: 'row',

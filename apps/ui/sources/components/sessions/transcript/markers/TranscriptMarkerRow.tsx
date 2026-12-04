@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
+import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
+import { ManagedRunReadyLine } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { formatTranscriptNavigationDuration } from '@/components/sessions/transcript/navigation/transcriptNavigationTimeFormat';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
@@ -32,6 +34,16 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
           padding="none"
           containerStyle={styles.newDivider}
         />
+      </View>
+    );
+  }
+  if (marker.type === 'machine-ready') {
+    return (
+      <View style={[styles.column, columnStyle]}>
+        <ManagedRunReadyLine text={t('managedMachines.creation.readyIn', {
+          name: marker.machineName,
+          time: formatActiveStepElapsed(marker.durationMs),
+        })} />
       </View>
     );
   }

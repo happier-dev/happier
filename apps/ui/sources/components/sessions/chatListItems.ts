@@ -23,6 +23,7 @@ export function resolveChatListMessageRowType(message: Message | null): ChatList
 
 export type TranscriptMarker =
     | Readonly<{ type: 'new' }>
+    | Readonly<{ type: 'machine-ready'; operationId: string; firstTurnLocalId: string; machineName: string; durationMs: number }>
     /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
     | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped'; durationMs: number; joinsChanges: boolean }>;
 
@@ -58,7 +59,7 @@ export type ChatListItem =
     | {
         /**
          * Quiet transcript furniture between rows, placed by `insertTranscriptMarkers`: the "New" divider at
-         * the read cursor captured when the Session was opened, or a settled turn's duration line. It has no
+         * the read cursor captured when the Session was opened, a machine's ready line, or a settled turn's duration line. It has no
          * seq of its own and is never a navigation or jump target.
          */
         kind: 'transcript-marker';

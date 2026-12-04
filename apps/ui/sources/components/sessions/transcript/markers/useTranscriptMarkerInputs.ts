@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useSessionManagedCreation } from '@/components/settings/machines/managed/useSessionManagedCreation';
 import {
   type SessionSurfacePresence,
   useOptionalSessionSurfacePresenceSignal,
@@ -188,6 +189,11 @@ export function useTranscriptMarkerInputs(
   projectedTurnEnds: readonly TranscriptTurnEndFact[],
 ): TranscriptMarkerInputs {
   const showTurnDuration = useSetting('transcriptShowTurnDuration') !== false;
+  const creationReady = useSessionManagedCreation({
+    serverId: viewerScope?.serverId ?? '',
+    accountId: viewerScope?.accountId ?? null,
+    sessionId: session.id,
+  }, session, 'settled')?.ready ?? null;
   const appTranscript = useSessionTranscriptSource().kind === 'app';
   const settledTurnEnds = session.sessionTurns != null ? projectedTurnEnds : null;
   const opened = useOpenedFacts(session, settledTurnEnds, hasTranscriptRows, appTranscript);
@@ -205,7 +211,7 @@ export function useTranscriptMarkerInputs(
   const newDividerAfterSeq = opened?.seq ?? null;
   const newDividerThroughSeq = opened?.throughSeq ?? null;
   return React.useMemo(
-    () => ({ newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq }),
-    [newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq],
+    () => ({ newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, creationReady }),
+    [newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, creationReady],
   );
 }

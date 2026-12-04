@@ -1,3 +1,4 @@
+import type { SessionManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import type * as React from 'react';
 
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -16,6 +17,8 @@ export type SessionComposerModel = Readonly<{
     sending: boolean;
     focus: () => void;
     permissionComposer?: PermissionComposerPlacement;
+    /** The Session's machine run for its queued message; the transcript's pending block draws it above that message. */
+    managedRun?: SessionManagedRunPresentation | null;
 }>;
 
 export type SessionComposerRenderer = (composer: SessionComposerModel) => React.ReactNode;

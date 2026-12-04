@@ -6,7 +6,7 @@ import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from './actionOperationStore';
-import { readAllActionOperations, useActionOperation, useActionOperationUnavailable, useActionOperationsHaveAttention, useManagedMachineActionOperation, useTerminalActionOperationState, useDeploymentTargetLinkOperations, useLatestProjectScriptActionOperation } from './useActionOperations';
+import { readAllActionOperations, useActionOperation, useActionOperationUnavailable, useActionOperationsHaveAttention, useManagedMachineActionOperation, useTerminalActionOperationState, useDeploymentTargetLinkOperations, useLatestProjectScriptActionOperation, useSessionCreationActionOperation } from './useActionOperations';
 // Collect the real lazy reader graph before tests hold a finite owner answer pending.
 import './observeActionOperationByRequestId';
 
@@ -17,6 +17,30 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 describe('useActionOperations', () => {
     let tree: renderer.ReactTestRenderer | null = null;
     beforeEach(() => operationRpc.mockReset());
+
+    it('pushes destination Session progress without rendering it for unrelated operations', async () => {
+        const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'spawn', revision: 1,
+            actionId: 'session.spawn_new', state: 'running', scope: { accountId: 'requester', machineId: 'controller' },
+            domainRef: { kind: 'spawnAttempt', id: 'attempt', destinationSessionId: 'destination' },
+            title: 'Start Session', createdAt: 1, cancellation: 'supported' };
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return useSessionCreationActionOperation({ serverId: 'home', accountId: 'requester', sessionId: 'destination' });
+        });
+        tree = hook.tree;
+        expect(hook.getCurrent()).toBeNull();
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [snapshot] }));
+        expect(hook.getCurrent()?.snapshot).toEqual(snapshot);
+        const rendersAfterTarget = renders;
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ ...snapshot,
+            operationId: 'other', domainRef: { kind: 'spawnAttempt', id: 'elsewhere', destinationSessionId: 'other-session' } }] }));
+        expect(renders).toBe(rendersAfterTarget);
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: 'home', snapshots: [{ ...snapshot,
+            revision: 2, state: 'succeeded', settledAt: 42 }] }));
+        expect(hook.getCurrent()?.snapshot.state).toBe('succeeded');
+        expect(operationRpc).not.toHaveBeenCalled();
+    });
 
     afterEach(() => {
         if (tree) act(() => tree?.unmount());

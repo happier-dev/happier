@@ -294,6 +294,10 @@ import { resolveSessionGoalActionCapabilityProfile, supportsEditableSessionGoals
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
 import type { PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useManagedWakeRecovery } from "@/components/sessions/pending/useManagedWakeRecovery";
+import type { SessionManagedRunPresentation } from "@/components/sessions/pending/ManagedRunTranscriptSurface";
+import { useSessionManagedCreation } from '@/components/settings/machines/managed/useSessionManagedCreation';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
+import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
 import { submitPendingActivationRequest } from "@/components/sessions/pending/pendingActivationRequest";
 import { useSessionPendingActivationPresentation } from "@/components/sessions/pending/useSessionPendingActivationPresentation";
 import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
@@ -642,6 +646,9 @@ export function useSessionComposerController({
         ? accountBinding
         : null;
     const sessionAccountScope = sessionAccountLifetime?.scope ?? null;
+    const sessionManagedCreation = useSessionManagedCreation({ serverId: sessionAccountScope?.serverId ?? routeServerId ?? null,
+        accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
+    const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
     const acceptedSessionAccountLifetime = sessionAccountLifetime ? readServerAccountScopeOwnerLifetime(sessionAccountLifetime) : null;
     const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
@@ -6212,7 +6219,7 @@ export function useSessionComposerController({
         const sessionCapabilitiesApplyBadge = sessionCapabilities.applyBadge;
         const managedWakeStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             // While its Start waits for the person, the line says so with Review; the wake stage would only repeat it.
-            if (!pendingActivationPresentation?.managedWakeProjection || sessionStartApprovalId) return null;
+            if (sessionManagedCreation || !pendingActivationPresentation?.managedWakeProjection || sessionStartApprovalId) return null;
             return {
                 key: 'session-managedWake',
                 testID: `session.managedWake.${pendingActivationPresentation.managedWakeProjection.kind}.badge`,
@@ -6242,9 +6249,57 @@ export function useSessionComposerController({
                         ? { onWithdraw: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {})}
                 />,
             };
-        }, [pendingActivationPresentation, managedWakeNames, pendingActivationActionBusy, pendingRecoveryApproval.approvalPending,
+        }, [sessionManagedCreation, pendingActivationPresentation, managedWakeNames, pendingActivationActionBusy, pendingRecoveryApproval.approvalPending,
             managedWakeController, sessionAccountScope, managedWakeAuthorization, managedPendingMachine,
             router, handleManagedWakeRecovery, sessionStartApprovalId, t]);
+        // One-stage work for the queued message (waking an asleep machine) also stands above that message in the
+        // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
+        const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
+        const managedWakeRow = pendingActivationPresentation?.row ?? null;
+        const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
+            if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
+            const presentation = sessionManagedCreation.presentation;
+            return { key: 'session-managedCreation', testID: 'session.managedCreation.badge',
+                label: presentation.line, accessibilityLabel: presentation.line, labelNumberOfLines: 0,
+                tone: presentation.failure ? 'warning' : 'neutral',
+                icon: tint => <Icon name="desktop" size={14} color={tint} /> };
+        }, [sessionManagedCreation]);
+        const managedRun = React.useMemo<SessionManagedRunPresentation | null>(() => {
+            if (sessionManagedCreation) {
+                const { operation, presentation, ready } = sessionManagedCreation;
+                const firstTurnLocalId = operation.snapshot.domainRef?.kind === 'spawnAttempt'
+                    ? operation.snapshot.domainRef.firstTurnLocalId : undefined;
+                const row = pendingMessages.find(message => firstTurnLocalId
+                    ? message.localId === firstTurnLocalId : isLaunchOwnedPendingMessage(message));
+                if (!row) return null;
+                if (ready) return { kind: 'ready', rowId: row.id,
+                    text: t('managedMachines.creation.readyIn', { name: ready.machineName,
+                        time: formatActiveStepElapsed(ready.durationMs) }) };
+                const live = operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running';
+                return { kind: 'run', rowId: row.id, ...presentation,
+                    mark: <Icon name="desktop" size={16} color={theme.colors.text.secondary} />,
+                    busy: managedCreationStop.pending || managedCreationStop.stopRequested,
+                    ...(live && operation.snapshot.cancellation === 'supported'
+                        ? { onCancel: managedCreationStop.requestStop } : {}) };
+            }
+            if (!managedWakeProjection || !managedWakeRow || sessionStartApprovalId) return null;
+            if (!['waiting', 'starting', 'connecting', 'resuming'].includes(managedWakeProjection.kind)) return null;
+            return {
+                kind: 'line',
+                rowId: managedWakeRow.id,
+                // The line carries its own time, so a start reads "Starting gpu-box · 0:04", without the badge's ellipsis.
+                label: managedWakeProjection.kind === 'starting'
+                    ? t('managedMachines.creation.starting', { name: managedWakeNames.machineName })
+                    : describeManagedWakeLabel(managedWakeProjection, managedWakeNames),
+                startedAtMs: managedWakeAuthorization?.requestedAt ?? null,
+                busy: pendingActivationActionBusy || pendingRecoveryApproval.approvalPending,
+                ...(managedWakeProjection.canWithdraw && managedWakeRow.pendingDecryption?.kind !== 'loading'
+                    ? { onCancel: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {}),
+            };
+        }, [sessionManagedCreation, pendingMessages, managedCreationStop.pending, managedCreationStop.stopRequested,
+            managedCreationStop.requestStop, theme.colors.text.secondary,
+            managedWakeProjection, managedWakeRow, sessionStartApprovalId, managedWakeNames, managedWakeAuthorization?.requestedAt,
+            pendingActivationActionBusy, pendingRecoveryApproval.approvalPending, handleManagedWakeRecovery]);
         const hasConnectedServicesAuthChip = Boolean(sessionConnectedServicesAuthSwitch.connectedServicesAuthChip);
         const agentInputStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
             const agentTransitionOutcomeBadge = armedContinuationNotice
@@ -6308,6 +6363,7 @@ export function useSessionComposerController({
                 } satisfies AgentInputStatusBadge]
                 : []),
             ...(managedWakeStatusBadge ? [managedWakeStatusBadge] : []),
+            ...(managedCreationStatusBadge ? [managedCreationStatusBadge] : []),
             ...(agentTransitionOutcomeBadge ? [agentTransitionOutcomeBadge] : []),
             ...(externalTranscriptSnapshotBadge ? [externalTranscriptSnapshotBadge] : []),
             ...(sideQuestionBadge ? [sideQuestionBadge] : []),
@@ -6338,6 +6394,7 @@ export function useSessionComposerController({
             externalTranscriptSnapshotBanner.toggle,
             pendingMessageEdit,
             managedWakeStatusBadge,
+            managedCreationStatusBadge,
             openSessionModelPicker,
             providerBindingPresentation,
             providerBindingLaunchLabel,
@@ -8762,6 +8819,7 @@ export function useSessionComposerController({
         sending: isComposerSending,
         focus: focusComposer,
         permissionComposer,
+        managedRun,
     };
     return { composer, view: {
         companionAddress,

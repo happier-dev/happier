@@ -189,6 +189,15 @@ export function useSessionActionOperations(address: ActionOperationSessionAddres
     ));
 }
 
+/** One creation record, observed over the same store channel as Session work. */
+export function useSessionCreationActionOperation(address: ActionOperationSessionAddress, phase: 'all' | 'settled' = 'all') {
+    return useActionOperationSelector(() => actionOperationSelectors.selectForSession(actionOperationStore.getSnapshot(), address)
+        .find(operation => operation.snapshot.actionId === 'session.spawn_new'
+            && operation.snapshot.domainRef?.kind === 'spawnAttempt'
+            && operation.snapshot.domainRef.destinationSessionId === address.sessionId
+            && (phase === 'all' || isActionOperationTerminal(operation.snapshot.state))) ?? null);
+}
+
 export function useProjectScriptActionOperation(query: ActionOperationProjectScriptQuery) {
     return useActionOperationSelector(() => actionOperationSelectors.selectForProjectScript(actionOperationStore.getSnapshot(), query));
 }

@@ -492,6 +492,24 @@ describe('action operation store', () => {
         expect(selectors.selectForSession(store.getSnapshot(), address)).toBe(selected);
         expect(selectors.selectForSession(store.getSnapshot(), { ...address, accountId: null })).toEqual([]);
     });
+
+    it('projects a spawn into its destination Session without changing its requester scope', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const spawn = operation({ actionId: 'session.spawn_new',
+            domainRef: { kind: 'spawnAttempt', id: 'attempt', destinationSessionId: 'destination' } });
+        merge(store, [spawn]);
+        const address = { ...sessionAddress('destination'), accountId: 'account-a' };
+        const rows = selectors.selectForSession(store.getSnapshot(), address);
+        expect(rows.map(row => row.snapshot.operationId)).toEqual([spawn.operationId]);
+        expect(rows[0]?.snapshot.scope.sessionId).toBe('session-a');
+        expect(selectors.selectForSession(store.getSnapshot(), { ...address, accountId: 'account-b' })).toEqual([]);
+        merge(store, [operation({ operationId: 'unrelated', scope: { accountId: 'account-a', machineId: 'other' } })]);
+        expect(selectors.selectForSession(store.getSnapshot(), address)).toBe(rows);
+        merge(store, [{ ...spawn, revision: 2, state: 'running', startedAt: 110,
+            progress: { kind: 'phase', phase: 'setup', label: 'Setup' } }]);
+        expect(selectors.selectForSession(store.getSnapshot(), address)[0]?.snapshot.progress?.label).toBe('Setup');
+    });
     it('keeps identical operation, machine, session, and request IDs isolated by exact Home', () => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();
