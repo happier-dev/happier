@@ -5,7 +5,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createSessionReadBatchHttpBoundary, createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createCompactSessionListRowFixture, createSessionReadBatchHttpBoundary, createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -25,6 +25,7 @@ import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transi
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch } from './usageQueryResource';
 import type { UsageQueryReprojection } from './usageQueryProjection';
+import { buildRenderableFromRowAndCache } from '@/sync/engine/sessions/sessionSnapshot';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { storage } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange, publishHomeAccountChangeWake, subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -9246,17 +9247,11 @@ describe('usage query captured Resource adapter', () => {
       return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
         if (index >= selected.length) {
           if (phase === 'summary' && !demand!.sessionIds) {
-            // The app shell's ordinary Session hydration overlaps the evidence window read.
-            storage.getState().applySessions(ids.slice(0, 1_911).map(id => {
-              const record = records.get(id)!;
-              return createSessionFixture({ id, serverId: captured.accountLifetime.scope.serverId,
-                seq: record.seq, createdAt: record.createdAt, updatedAt: record.updatedAt, active: record.active,
-                metadataVersion: record.metadataVersion, agentStateVersion: record.agentStateVersion,
-                metadataLayoutVersion: record.metadataLayoutVersion, encryptionMode: record.encryptionMode,
-                access: normalizeSessionAccessProjection(record) ?? undefined,
-                sessionTurns: { v: 1, sessionId: id, updatedAt: 900, turns },
-              });
-            }));
+            // Cold shell delivery supplies observed document versions before any list display has been opened.
+            const serverId = captured.accountLifetime.scope.serverId;
+            storage.getState().applyServerScopedSessionListRows(serverId, ids.slice(0, 1_911).map(id =>
+              buildRenderableFromRowAndCache(createCompactSessionListRowFixture(records.get(id)!), captured.credentials,
+                undefined, undefined)), { source: 'rowOnly', mode: 'append' });
           }
           controller.close();
           return;
@@ -13034,12 +13029,14 @@ describe('usage query Work composition', () => {
     const agentPath = '/agent/archived-checkout';
     const cwd = mapped ? '/home/test/archived-checkout' : agentPath;
     const readable = homeActive && !legacy && !concealed;
+    const record = createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadataVersion: 5,
+      metadata: { ...(!legacy ? { machineId } : {}), path: agentPath, host: 'test', homeDir: '/home/test',
+        ...(mapped ? { sessionWorkspaceLocationV1: { v: 1, machineId, agentPath, machinePath: cwd } } : {}) },
+    });
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json({ ...value, contributions: [workContribution] });
-      if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({
-        id: sessionId, active: false, metadata: { ...(!legacy ? { machineId } : {}), path: agentPath, host: 'test', homeDir: '/home/test',
-          ...(mapped ? { sessionWorkspaceLocationV1: { v: 1, machineId, agentPath, machinePath: cwd } } : {}) },
-      }) });
+      if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session: record });
       if (concealed && request.path === '/v1/machines/read-batch') {
         return createMachineReadBatchResponseFixture(request.body, () => null);
       }
@@ -13087,6 +13084,13 @@ describe('usage query Work composition', () => {
         ? { source: 'work', status: 'error', unreadSessions: { not_entitled: 1 } }
         : { source: 'work', status: 'unknown', ...(!legacy ? { errorCode: 'machine_offline' } : {}),
           unreadSessions: { machine_unavailable: 1 } }));
+    }
+
+    if (mapped) {
+      // A late compact shell row observes the same Home revision without opening it.
+      const row = buildRenderableFromRowAndCache(createCompactSessionListRowFixture(record), captured.credentials,
+        undefined, undefined);
+      storage.getState().applyServerScopedSessionListRows(scope.serverId, [row], { source: 'rowOnly', mode: 'append' });
     }
 
     const account = await captureLazyActionAccountContext(scope.serverId);

@@ -49,6 +49,7 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import { machineScmWorkEvidenceRead } from '@/sync/ops/scm/machineScm';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { SESSION_LIST_DOCUMENT_ADMISSION } from '@/sync/domains/session/sessionDocumentAdmission';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { projectUsageQueryWorkEvidence, selectUsageQueryWorkEvidenceSessionIds, projectUsageSessionInput, readUsageSessionInputAvailability } from '@/sync/domains/usage/usageWorkEvidence';
@@ -1430,7 +1431,9 @@ function readObservedWorkMetadataVersion(scope: UsageQueryAccountContext['accoun
     if (!state || !areServerAccountScopesEqual(state.profileScope, scope)) return undefined;
     const session = state.sessions[sessionId];
     if (session && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId)) return session.metadataVersion;
-    return readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId)?.metadataVersion;
+    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, scope.serverId, sessionId);
+    // A compact row observes the Home revision without opening the display document.
+    return row?.[SESSION_LIST_DOCUMENT_ADMISSION]?.observedMetadataVersion ?? row?.metadataVersion;
 }
 
 function readWorkTargetMachineIds(targets: UsageWorkSessionTargets) {

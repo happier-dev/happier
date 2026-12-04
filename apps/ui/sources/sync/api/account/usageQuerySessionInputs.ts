@@ -7,6 +7,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
+import { SESSION_LIST_DOCUMENT_ADMISSION, type SessionListDocumentAdmission } from '@/sync/domains/session/sessionDocumentAdmission';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -255,24 +256,36 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             ? readSessionListRowForServerId(state.sessionListRowsByServerId, input.lifetime.scope.serverId, id) : null;
     };
     const version = (session: Pick<Session, 'seq' | 'updatedAt' | 'metadataVersion' | 'agentStateVersion'
-        | 'metadataLayoutVersion' | 'encryptionMode' | 'encryptedContentAvailability' | 'access' | 'active'> | null | undefined) => [
-        session?.seq ?? null, session?.updatedAt ?? null, session?.metadataVersion ?? null, session?.agentStateVersion ?? null,
-        session?.metadataLayoutVersion ?? null, session?.encryptionMode ?? null, session?.encryptedContentAvailability ?? null,
+        | 'metadataLayoutVersion' | 'encryptionMode' | 'encryptedContentAvailability' | 'access' | 'active'> | null | undefined,
+        listAdmission?: SessionListDocumentAdmission, openedAvailability?: Session['encryptedContentAvailability']) => [
+        session?.seq ?? null, session?.updatedAt ?? null,
+        listAdmission?.observedMetadataVersion ?? session?.metadataVersion ?? null,
+        listAdmission?.observedAgentStateVersion ?? session?.agentStateVersion ?? null,
+        listAdmission?.observedMetadataLayoutVersion ?? listAdmission?.metadataLayoutVersion ?? session?.metadataLayoutVersion ?? null,
+        session?.encryptionMode ?? null,
+        session?.encryptedContentAvailability ?? (listAdmission ? openedAvailability : null) ?? null,
         session?.access ?? null, session?.active ?? null,
     ] as const;
     const readBasis = (id: string, state = readRegisteredStorageState()) => {
         const session = readSessionState(id, state);
+        const row = readSessionRow(id, state);
+        const listAdmission = row?.[SESSION_LIST_DOCUMENT_ADMISSION];
         // List markers survive detail eviction. Transport withdrawal is not a
         // content version; the canonical finite witness fences identity changes.
-        return [version(session), session?.sessionTurns?.updatedAt ?? null, version(readSessionRow(id, state))] as const;
+        return [version(session), session?.sessionTurns?.updatedAt ?? null, version(row, listAdmission),
+            listAdmission?.dataEncryptionKey] as const;
     };
     const matchesOpenedInput = (id: string, value: SessionInputEvidence, state = readRegisteredStorageState()) => {
         const session = readSessionState(id, state);
         const row = readSessionRow(id, state);
         if (!session && !row) return false;
+        const listAdmission = row?.[SESSION_LIST_DOCUMENT_ADMISSION];
         const openedVersion = version(value.session);
+        // Compact list delivery observes revisions without opening the documents.
+        // Its absent availability adds no information about already-opened evidence.
         return (!session || areSnapshotProjectionsEquivalent(version(session), openedVersion))
-            && (!row || areSnapshotProjectionsEquivalent(version(row), openedVersion))
+            && (!row || ((!listAdmission || listAdmission.dataEncryptionKey === value.callerDataKeyEnvelope)
+                && areSnapshotProjectionsEquivalent(version(row, listAdmission, value.session.encryptedContentAvailability), openedVersion)))
             && (!session?.sessionTurns || session.sessionTurns.updatedAt === value.session.sessionTurns?.updatedAt);
     };
     const read: SessionInputReader = (sessionId, readTranscript, load, onProgress, admitted, demandKey, sourceReferenceKey, signal) => {
