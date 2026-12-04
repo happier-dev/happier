@@ -67,13 +67,20 @@ function redactSecretsInText(text: string): string {
 
 function redactText(text: string, preserveStructure: boolean): string {
     const templated = redactPublicShareCapabilityUrl(text);
-    return preserveStructure ? templated : redactSecretsInText(redactPaths(redactUrls(templated)));
+    return preserveStructure
+        ? redactSecretsInText(templated)
+        : redactSecretsInText(redactPaths(redactUrls(templated)));
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     if (!value || typeof value !== 'object') return false;
     const prototype = Object.getPrototypeOf(value);
     return prototype === Object.prototype || prototype === null;
+}
+
+function isSecretField(key: string, value: unknown): boolean {
+    if (typeof value !== 'string' && typeof value !== 'number') return false;
+    return SECRET_FIELD_PATTERN.test(key);
 }
 
 function isSensitiveField(key: string, value: unknown): boolean {
@@ -101,11 +108,14 @@ function redactTelemetryValue(value: unknown, seen: WeakMap<object, unknown>, pr
     const redacted: Record<string, unknown> = {};
     seen.set(value, redacted);
     for (const [key, item] of Object.entries(value)) {
-        if (!preserveStructure && isSensitiveField(key, item)) {
+        if (isSecretField(key, item) || (!preserveStructure && isSensitiveField(key, item))) {
             redacted[key] = REDACTED;
             continue;
         }
-        redacted[key] = redactTelemetryValue(item, seen, preserveStructure || STRUCTURE_PRESERVING_KEYS.has(key));
+        const nextPreserveStructure = key === 'vars'
+            ? false
+            : preserveStructure || STRUCTURE_PRESERVING_KEYS.has(key);
+        redacted[key] = redactTelemetryValue(item, seen, nextPreserveStructure);
     }
     return redacted;
 }

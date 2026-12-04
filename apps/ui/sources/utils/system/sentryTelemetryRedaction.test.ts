@@ -146,10 +146,22 @@ describe('sentry telemetry redaction', () => {
         expect(redacted.request.headers['content-type']).toBe('application/json');
     });
 
-    it('keeps stack traces and error types intact', () => {
+    it('keeps stack trace symbolication metadata intact while scrubbing secrets and frame vars', () => {
         const stacktrace = {
             frames: [
-                { filename: 'app:///index.android.bundle', function: 'createSession', lineno: 10, colno: 4, in_app: true },
+                {
+                    filename: 'app:///index.android.bundle',
+                    function: 'createSession',
+                    lineno: 10,
+                    colno: 4,
+                    in_app: true,
+                    vars: {
+                        authorization: 'Bearer frame-secret-token-1234',
+                        email: 'alice@example.com',
+                        cwd: '/Users/alice/private-repo',
+                        retryCount: 2,
+                    },
+                },
                 { filename: '/Users/builder/happier/apps/ui/sources/sync/sync.ts', abs_path: 'https://app.happier.dev/_expo/static/js/web/entry.js', function: 'Sync.init', lineno: 2 },
             ],
         };
@@ -157,12 +169,41 @@ describe('sentry telemetry redaction', () => {
             exception: {
                 values: [{ type: 'TypeError', value: "Cannot read properties of undefined (reading 'id')", stacktrace }],
             },
+            debug_meta: {
+                images: [{ debug_id: 'abc-123', code_file: '/Users/builder/app.js' }],
+                token: 'debug-meta-secret-token',
+            },
         });
 
         expect(redacted.exception.values[0]).toEqual({
             type: 'TypeError',
             value: "Cannot read properties of undefined (reading 'id')",
-            stacktrace,
+            stacktrace: {
+                frames: [
+                    {
+                        filename: 'app:///index.android.bundle',
+                        function: 'createSession',
+                        lineno: 10,
+                        colno: 4,
+                        in_app: true,
+                        vars: {
+                            authorization: '[redacted]',
+                            email: '[redacted]',
+                            cwd: '[redacted]',
+                            retryCount: 2,
+                        },
+                    },
+                    { filename: '/Users/builder/happier/apps/ui/sources/sync/sync.ts', abs_path: 'https://app.happier.dev/_expo/static/js/web/entry.js', function: 'Sync.init', lineno: 2 },
+                ],
+            },
         });
+        expect(redacted.debug_meta).toEqual({
+            images: [{ debug_id: 'abc-123', code_file: '/Users/builder/app.js' }],
+            token: '[redacted]',
+        });
+        const serialized = JSON.stringify(redacted);
+        for (const leaked of ['frame-secret-token-1234', 'alice@example.com', 'private-repo', 'debug-meta-secret-token']) {
+            expect(serialized).not.toContain(leaked);
+        }
     });
 });
