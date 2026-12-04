@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { accountSettingsScopeKeySuffix, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -5,7 +6,24 @@ import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncr
 import type { ServerFetch } from '@/sync/http/client';
 
 type RetainedRawSettings = Readonly<{ version: number; raw: Readonly<Record<string, unknown>> }>;
-type RetainedEntry = RetainedRawSettings & Readonly<{ headVerified: boolean }>;
+type RetainedRawTransition = Readonly<{ fromVersion: number; toVersion: number; changedKeys: readonly string[] }>;
+type RetainedEntry = RetainedRawSettings & Readonly<{ headVerified: boolean; lastTransition?: RetainedRawTransition }>;
+
+function diffTopLevelRawKeys(
+    previous: Readonly<Record<string, unknown>>,
+    next: Readonly<Record<string, unknown>>,
+): readonly string[] {
+    const keys = new Set<string>([...Object.keys(previous), ...Object.keys(next)]);
+    const changed: string[] = [];
+    for (const key of keys) {
+        const hadPrev = Object.prototype.hasOwnProperty.call(previous, key);
+        const hasNext = Object.prototype.hasOwnProperty.call(next, key);
+        if (hadPrev !== hasNext || !sameStrictJsonValue(previous[key], next[key])) {
+            changed.push(key);
+        }
+    }
+    return Object.freeze(changed.sort());
+}
 
 /**
  * The last raw Account Settings document Sync admitted per Account (HTTP or socket). Parsed
@@ -21,7 +39,21 @@ export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, ve
     const previous = retained.get(key);
     if (previous && previous.version > version) return;
     // `null` is an opened empty document (a new Account has none yet), which every consumer reads as `{}`.
-    retained.set(key, { version, raw: raw ?? {}, headVerified: true });
+    const nextRaw = raw ?? {};
+    const lastTransition: RetainedRawTransition | undefined = previous
+        ? previous.version === version
+            ? previous.lastTransition
+            : previous.version === version - 1
+                ? Object.freeze({ fromVersion: previous.version, toVersion: version, changedKeys: diffTopLevelRawKeys(previous.raw, nextRaw) })
+                : undefined
+        : undefined;
+    retained.set(key, { version, raw: nextRaw, headVerified: true, ...(lastTransition ? { lastTransition } : {}) });
+}
+
+/** Exact top-level raw keys changed on an observed consecutive N-1 -> N transition; undefined across gaps. */
+export function readAccountSettingsChangedKeysForVersion(scope: AccountSettingsScope, version: number): readonly string[] | undefined {
+    const entry = retained.get(accountSettingsScopeKeySuffix(scope));
+    return entry?.lastTransition?.toVersion === version ? entry.lastTransition.changedKeys : undefined;
 }
 
 export function readRetainedAccountSettingsRawSnapshot(scope: AccountSettingsScope): RetainedRawSettings | undefined {

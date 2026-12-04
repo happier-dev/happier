@@ -1,4 +1,4 @@
-import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedMetadataCatalogProjection } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
@@ -40,7 +40,10 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope }, reason) => beginConnectedMetadataCatalogLoad(scope, reason !== 'reload'),
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
-        : accountCatalogSettingsSourceChanged(event)
+        : accountCatalogSettingsSourceChanged(event, [
+            ...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+            ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
+        ])
             || event.entityIds.some(id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
             || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1),
     // This client's own write echoes back; its acknowledged receipt already holds that revision.

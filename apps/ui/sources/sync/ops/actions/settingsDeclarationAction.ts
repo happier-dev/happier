@@ -21,7 +21,6 @@ import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/a
 import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { buildSettingHref, findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
-import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
 import { createSettingsCatalogSearch, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
 import type { SettingsPageGate } from '@/components/settings/catalog/types';
 import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
@@ -575,7 +574,10 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (!access.operation || !ref.operation) return refuse(`setting_${access.unavailableReason ?? 'operation_unavailable'}`);
             if (!isCurrent()) return refuse('setting_not_bound');
             if (ref.operation.kind === 'interaction') {
-                const route = declared?.page.subpage?.route ?? flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).find((candidate) => candidate.id === pageId)?.route;
+                const route = declared?.page.subpage?.route ?? (await import('@/components/settings/catalog/pageCatalog').then(
+                    ({ flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG }) =>
+                        flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).find((candidate) => candidate.id === pageId)?.route,
+                ));
                 const href = route ? buildSettingHref(route, ref) : null;
                 if (!href || !owner.openHumanInteraction) return { anchor: ref.anchor, status: 'unavailable' as const, reason: 'human_interaction_unavailable' };
                 throwIfAborted(context?.signal);

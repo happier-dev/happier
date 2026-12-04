@@ -158,6 +158,8 @@ export type HomeAccountChangeEvent = Readonly<{
     savedSecretCatalogAffects?: boolean;
     /** A known Settings document change, optionally alongside other addressed changes. */
     settingsDocumentChange?: 'only' | 'mixed';
+    /** Exact top-level Account Settings keys changed on an observed consecutive version transition. */
+    changedAccountSettingsKeys?: readonly string[];
     /** Machine-only focused pages are covered by the Usage store's material-input subscription. */
     usageQueryAffects?: boolean;
     /** Exact material record scope from a consumed page; absence retains full quota recovery. */
@@ -221,6 +223,8 @@ type HomeAccountChangeDetails = Readonly<{
     savedSecretCatalogAffects?: boolean;
     /** A known Settings document change, optionally alongside other addressed changes. */
     settingsDocumentChange?: 'only' | 'mixed';
+    /** Exact top-level Account Settings keys changed on an observed consecutive version transition. */
+    changedAccountSettingsKeys?: readonly string[];
     usageQueryAffects?: boolean;
     providerAccountUsageRecordIds?: readonly string[];
     providerAccountUsageBindingServiceKeys?: readonly string[];
@@ -506,6 +510,7 @@ export function publishHomeAccountChangeWake(
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
     routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'teamSharedResourcesAffect'>>,
+    options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
         // The focused Home reads durable changes. A named secondary wake already has the address.
@@ -531,22 +536,24 @@ export function publishHomeAccountChangeWake(
     // planner only. It advances no cursor and is never checkpoint evidence.
     const planned = planSyncActionsFromChanges([{ kind: 'account', entityId: 'self', cursor: 0, changedAt: 0,
         hint: { settingsVersion: wake.settingsVersion } }]);
+    const changedAccountSettingsKeys = options?.changedAccountSettingsKeys;
     return publishHomeAccountChangeForRouting(serverId, [], {
         source, changeKinds: ['account'], sessionSystemRecords: [],
         sessionReadinessChanges: plannedSessionReadinessChanges(planned),
         sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
         accountSettingsAffects: planned.invalidate.settings,
         settingsDocumentChange: 'only',
+        ...(changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : {}),
         machineResourcesAffect: plannedChangesAffectMachineResources(planned),
         teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
         managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
-        profileCatalogAffects: plannedChangesAffectProfileCatalog(planned),
+        profileCatalogAffects: plannedChangesAffectProfileCatalog(planned, undefined, changedAccountSettingsKeys),
         publicProfileAffects: planned.invalidate.publicProfile,
         usageQueryAffects: plannedChangesAffectUsageQuery(planned),
         usageAccountingAffects: plannedChangesAffectUsageAccounting(planned),
-        workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned),
+        workflowTriggersAffect: plannedChangesAffectWorkflowTriggers(planned, undefined, changedAccountSettingsKeys),
         workflowDefinitionsAffect: plannedChangesAffectWorkflowDefinitions(planned),
-        workflowPluginSourcesAffect: plannedChangesAffectWorkflowPluginSources(planned),
+        workflowPluginSourcesAffect: plannedChangesAffectWorkflowPluginSources(planned, undefined, changedAccountSettingsKeys),
     });
 }
 
@@ -737,6 +744,8 @@ export function publishHomeAccountChangeForRouting(
             : workflowRunOnly ? { discussionAffects: false } : {}),
         ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),
         ...(!coarse && details?.settingsDocumentChange ? { settingsDocumentChange: details.settingsDocumentChange } : {}),
+        ...(!coarse && details?.changedAccountSettingsKeys !== undefined
+            ? { changedAccountSettingsKeys: Object.freeze([...details.changedAccountSettingsKeys]) } : {}),
         ...(!coarse && usageQueryAffects !== undefined ? { usageQueryAffects } : {}),
         ...(!coarse && details?.providerAccountUsageRecordIds !== undefined
             ? { providerAccountUsageRecordIds: Object.freeze([...details.providerAccountUsageRecordIds]) } : {}),

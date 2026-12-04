@@ -1,4 +1,5 @@
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
+import { PROFILE_TRANSFERRED_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/profiles/read';
 import { readReviewCommentChangesHintV1, type ReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID, readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
@@ -1113,6 +1114,34 @@ function plannedAccountSettingsDocumentChanged(planned: PlannedChangeActions): b
         change.kind === 'account' && !isPrivateAccountRowEntityId(change.entityId));
 }
 
+const PROFILE_CATALOG_LEGACY_SETTINGS_KEYS: readonly string[] = [
+    ...PROFILE_TRANSFERRED_SOURCE_ROOTS_V1,
+    'profileEnabledById',
+    'favoriteProfiles',
+    'secrets',
+];
+
+const WORKFLOW_SETTINGS_KEYS: readonly string[] = [
+    'featureToggles',
+    'experiments',
+    'secrets',
+    'actionsSettingsV1',
+];
+
+function plannedAccountSettingsDocumentChangedForKeys(
+    planned: PlannedChangeActions,
+    relevantKeys: readonly string[],
+    changedAccountSettingsKeys?: readonly string[],
+): boolean {
+    if (!plannedAccountSettingsDocumentChanged(planned)) return false;
+    if (changedAccountSettingsKeys === undefined) return true;
+    const accountDocumentChanges = planned.changes.filter(
+        change => change.kind === 'account' && !isPrivateAccountRowEntityId(change.entityId),
+    );
+    if (accountDocumentChanges.some(change => readAccountSettingsVersionChangeV1(change) === null)) return true;
+    return changedAccountSettingsKeys.some(key => relevantKeys.includes(key));
+}
+
 /**
  * Profiles are Profile rows, the legacy Settings source, their saved secrets and launch-profile
  * Artifacts. An Artifact row of another known kind (Runs, Discussions, documents) cannot change
@@ -1121,9 +1150,11 @@ function plannedAccountSettingsDocumentChanged(planned: PlannedChangeActions): b
 export function plannedChangesAffectProfileCatalog(
     planned: PlannedChangeActions,
     resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+    changedAccountSettingsKeys?: readonly string[],
 ): boolean {
     // The catalog reads the Settings document (its legacy source), not other private Account rows.
-    if (plannedAccountSettingsDocumentChanged(planned) || planned.invalidate.savedSecretResources
+    if (plannedAccountSettingsDocumentChangedForKeys(planned, PROFILE_CATALOG_LEGACY_SETTINGS_KEYS, changedAccountSettingsKeys)
+        || planned.invalidate.savedSecretResources
         || planned.changes.some(change => change.kind === 'account' && isProfileCatalogAccountChangeEntityIdV1(change.entityId))) return true;
     return plannedArtifactChangesMayBeKind(planned, launchProfileArtifactSharingAdapterV1.kind, resolveKnownArtifactStoredKind);
 }
@@ -1207,8 +1238,11 @@ export function plannedChangesAffectAutomationRuns(planned: PlannedChangeActions
 export function plannedChangesAffectWorkflowTriggers(
     planned: PlannedChangeActions,
     resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+    changedAccountSettingsKeys?: readonly string[],
 ): boolean {
-    if (planned.changes.some(isAutomationDefinitionChangeV1) || plannedAccountSettingsDocumentChanged(planned) || planned.invalidate.profile
+    if (planned.changes.some(isAutomationDefinitionChangeV1)
+        || plannedAccountSettingsDocumentChangedForKeys(planned, WORKFLOW_SETTINGS_KEYS, changedAccountSettingsKeys)
+        || planned.invalidate.profile
         || plannedArtifactChangesMayBeKind(planned, WORKFLOW_DEFINITION_ARTIFACT_KIND, resolveKnownArtifactStoredKind)
         || planned.invalidate.savedSecretResources || planned.unsupportedChanges.length > 0) return true;
     return planned.changes.some(change => {
@@ -1269,9 +1303,11 @@ export function plannedWorkflowDefinitionAutomationIds(
 export function plannedChangesAffectWorkflowPluginSources(
     planned: PlannedChangeActions,
     resolveKnownArtifactStoredKind?: (artifactId: string) => string | null | undefined,
+    changedAccountSettingsKeys?: readonly string[],
 ): boolean {
     return plannedChangesAffectWorkflowDefinitions(planned, resolveKnownArtifactStoredKind) || planned.invalidate.machines
-        || planned.invalidate.settings || planned.invalidate.profile;
+        || plannedAccountSettingsDocumentChangedForKeys(planned, WORKFLOW_SETTINGS_KEYS, changedAccountSettingsKeys)
+        || planned.invalidate.profile;
 }
 
 export function accountChangeKindsAffectWorkflowPluginSources(changeKinds: readonly string[] | undefined): boolean {
@@ -1296,11 +1332,17 @@ export function homeAccountChangeAffectsPublicProfile(
 
 /** Material belongs to resources, legacy Settings and their existing access/currentness owner. */
 export function homeAccountChangeAffectsSavedSecretCatalog(
-    event: Pick<HomeAccountChangeEvent, 'changeKinds' | 'entityIds' | 'accountSettingsAffects' | 'sessionSystemRecords' | 'savedSecretCatalogAffects'>,
+    event: Pick<HomeAccountChangeEvent, 'changeKinds' | 'entityIds' | 'accountSettingsAffects' | 'sessionSystemRecords' | 'savedSecretCatalogAffects' | 'settingsDocumentChange' | 'changedAccountSettingsKeys'>,
 ): boolean {
     if (event.savedSecretCatalogAffects !== undefined) return event.savedSecretCatalogAffects;
-    if (event.changeKinds === undefined || event.changeKinds.length === 0 || event.accountSettingsAffects === true) return true;
+    if (event.changeKinds === undefined || event.changeKinds.length === 0) return true;
     if (event.changeKinds.includes('savedSecretResource')) return true;
+    if (event.accountSettingsAffects === true) {
+        if (event.settingsDocumentChange === 'only' && event.changedAccountSettingsKeys !== undefined) {
+            return event.changedAccountSettingsKeys.includes('secrets');
+        }
+        return true;
+    }
     if (!event.changeKinds.includes('account')) return false;
     if (event.entityIds === undefined) return event.sessionSystemRecords === undefined;
     return event.entityIds.some(entityId => changeRequiresSavedSecretCatalogRefresh({ kind: 'account', entityId }));

@@ -37,7 +37,8 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => getAcpCatalogSnapshot(scope)?.stale !== false,
     invalidateServer: invalidateAcpCatalogsForServer,
     invalidateTarget: ({ scope }) => beginAcpCatalogLoad(scope),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.includes(ACP_CATALOG_ACCOUNT_ROW_KEY_V1) || accountCatalogSettingsSourceChanged(event),
+    matchesWake: event => event.entityIds === undefined || event.entityIds.includes(ACP_CATALOG_ACCOUNT_ROW_KEY_V1)
+        || accountCatalogSettingsSourceChanged(event, ['acpCatalogSettingsV1']),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
         getAcpCatalogSnapshot(scope)?.revision),
     onCredentialMutation: (_event, { scope }) => {

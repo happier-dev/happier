@@ -252,44 +252,56 @@ export async function handleUpdateAccountSocketUpdate(params: {
     const firstName = accountUpdate.firstName !== undefined ? accountUpdate.firstName : currentProfile.firstName;
     const lastName = accountUpdate.lastName !== undefined ? accountUpdate.lastName : currentProfile.lastName;
     const hasLegacyNameUpdate = accountUpdate.firstName !== undefined || accountUpdate.lastName !== undefined;
+    const hasProfileFieldUpdate =
+        accountUpdate.name !== undefined
+        || hasLegacyNameUpdate
+        || accountUpdate.username !== undefined
+        || accountUpdate.avatar !== undefined
+        || accountUpdate.linkedProviders !== undefined
+        || accountUpdate.connectedServices !== undefined
+        || accountUpdate.connectedServicesV2 !== undefined
+        || accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
+        || qualifiedConnectedAccountsProjection !== null;
 
-    // Legacy events omit name; decode merged parts without inheriting the stale canonical name.
-    const updatedProfile: Profile = {
-        ...currentProfile,
-        name: accountUpdate.name !== undefined
-            ? accountUpdate.name
-            : hasLegacyNameUpdate
-                ? readAccountNameFromLegacyProfileV1({ firstName, lastName })
-                : currentProfile.name,
-        firstName,
-        lastName,
-        username: accountUpdate.username !== undefined ? accountUpdate.username : currentProfile.username,
-        avatar: accountUpdate.avatar !== undefined ? accountUpdate.avatar : currentProfile.avatar,
-        linkedProviders:
-            accountUpdate.linkedProviders !== undefined ? accountUpdate.linkedProviders : currentProfile.linkedProviders,
-        connectedServices:
-            accountUpdate.connectedServices !== undefined
-                ? accountUpdate.connectedServices
-                : currentProfile.connectedServices,
-        connectedServicesV2:
-            accountUpdate.connectedServicesV2 !== undefined
-                ? accountUpdate.connectedServicesV2
-                : currentProfile.connectedServicesV2,
-        connectedServiceCredentialRevisionsV1:
-            accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
-                ? accountUpdate.connectedServiceCredentialRevisionsV1
-                : currentProfile.connectedServiceCredentialRevisionsV1,
-        connectedAccountsV4:
-            qualifiedConnectedAccountsProjection?.connectedAccountsV4
-                ?? currentProfile.connectedAccountsV4,
-        connectedAccountGroupsV4:
-            qualifiedConnectedAccountsProjection?.connectedAccountGroupsV4
-                ?? currentProfile.connectedAccountGroupsV4,
-        timestamp: updateCreatedAt, // Update timestamp to latest
-    };
+    if (hasProfileFieldUpdate) {
+        // Legacy events omit name; decode merged parts without inheriting the stale canonical name.
+        const updatedProfile: Profile = {
+            ...currentProfile,
+            name: accountUpdate.name !== undefined
+                ? accountUpdate.name
+                : hasLegacyNameUpdate
+                    ? readAccountNameFromLegacyProfileV1({ firstName, lastName })
+                    : currentProfile.name,
+            firstName,
+            lastName,
+            username: accountUpdate.username !== undefined ? accountUpdate.username : currentProfile.username,
+            avatar: accountUpdate.avatar !== undefined ? accountUpdate.avatar : currentProfile.avatar,
+            linkedProviders:
+                accountUpdate.linkedProviders !== undefined ? accountUpdate.linkedProviders : currentProfile.linkedProviders,
+            connectedServices:
+                accountUpdate.connectedServices !== undefined
+                    ? accountUpdate.connectedServices
+                    : currentProfile.connectedServices,
+            connectedServicesV2:
+                accountUpdate.connectedServicesV2 !== undefined
+                    ? accountUpdate.connectedServicesV2
+                    : currentProfile.connectedServicesV2,
+            connectedServiceCredentialRevisionsV1:
+                accountUpdate.connectedServiceCredentialRevisionsV1 !== undefined
+                    ? accountUpdate.connectedServiceCredentialRevisionsV1
+                    : currentProfile.connectedServiceCredentialRevisionsV1,
+            connectedAccountsV4:
+                qualifiedConnectedAccountsProjection?.connectedAccountsV4
+                    ?? currentProfile.connectedAccountsV4,
+            connectedAccountGroupsV4:
+                qualifiedConnectedAccountsProjection?.connectedAccountGroupsV4
+                    ?? currentProfile.connectedAccountGroupsV4,
+            timestamp: updateCreatedAt, // Update timestamp to latest
+        };
 
-    // Apply the updated profile to storage
-    applyProfile(updatedProfile);
+        // Apply the updated profile to storage
+        applyProfile(updatedProfile);
+    }
 
     const applyStoredAccountSettings = (paramsForSettings: Readonly<{
         content: unknown;

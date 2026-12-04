@@ -4,8 +4,11 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import type { ServerFetch } from '@/sync/http/client';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readObservedAccountSettingsHeadVersion, readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { runAccountSettingsMutation } from '@/sync/engine/settings/accountSettingsMutationOrder';
 import { syncSettings, requireOneShotAccountSettingsMutationApplied, type AccountSettingsMutationCapture } from '@/sync/engine/settings/syncSettings';
+import { storage } from '@/sync/domains/state/storageStore';
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
 
@@ -37,19 +40,37 @@ export function createAccountSettingsMutation(params: Readonly<{
                 params.assertCurrent();
                 throwIfAborted(cancellation.signal);
             };
-            const mutationRequest: ServerFetch = async (path, init, requestOptions) => {
+            const mutationRequest: ServerFetch = lendAccountEncryptionObservation(async (path, init, requestOptions) => {
                 const requestCancellation = mergeAbortSignals([cancellation.signal, init?.signal ?? undefined]);
                 try {
                     assertMutationCurrent();
                     return await params.request(path, { ...init, signal: requestCancellation.signal }, requestOptions);
                 } finally { requestCancellation.dispose(); }
-            };
+            }, params.request);
             assertMutationCurrent();
             const { accountMode, encryption } = await params.resolveAccountEncryption(cancellation.signal);
             assertMutationCurrent();
             const settingsSecretsKeys = await resolveSettingsSecretsKeySet({ credentials: params.credentials, scope: params.scope });
             assertMutationCurrent();
-            const baseline = await readAccountSettingsBaseline({ request: mutationRequest, credentials: params.credentials, encryption, accountMode });
+            // Reuse the Sync-admitted raw snapshot when this Account's socket observation is live
+            // and gap-free; the CAS write still binds `expectedVersion` and rebases on conflict.
+            const observedHead = readObservedAccountSettingsHeadVersion(params.scope, {
+                credentials: params.credentials,
+                request: params.request,
+            });
+            const retainedSnapshot = observedHead !== null ? readRetainedAccountSettingsRawSnapshot(params.scope) : undefined;
+            const baseline = retainedSnapshot
+                && retainedSnapshot.version === observedHead
+                && (options?.expectedSettingsVersion === undefined || options.expectedSettingsVersion === retainedSnapshot.version)
+                ? {
+                    api: 'v2' as const,
+                    content: null,
+                    version: retainedSnapshot.version,
+                    raw: { ...retainedSnapshot.raw },
+                    format: accountMode === 'plain' ? 'plain' as const : 'account_scoped_v1' as const,
+                    remoteAlertPolicyStatus: storage.getState().settingsRemoteAlertPolicyStatus ?? undefined,
+                }
+                : await readAccountSettingsBaseline({ request: mutationRequest, credentials: params.credentials, encryption, accountMode });
             assertMutationCurrent();
             const result = await syncSettings({ credentials: params.credentials, encryption, signal: cancellation.signal, settingsScope: params.scope,
                 settingsSecretsKey: settingsSecretsKeys?.writeKey ?? null,

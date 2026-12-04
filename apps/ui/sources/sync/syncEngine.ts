@@ -658,7 +658,11 @@ import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAcco
 import type { WorkspaceRefAccountMutation } from '@/sync/domains/workspaces/workspaceRefs';
 import { createApiAuthoringMemoryTransport } from '@/sync/api/account/apiAuthoringMemory';
 import { createAuthoringMemorySync, type AuthoringMemoryDelta } from '@/sync/engine/authoringMemory/authoringMemorySync';
-import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import {
+    markAccountSettingsHeadUnverified,
+    readAccountSettingsChangedKeysForVersion,
+    readRetainedAccountSettingsRawSnapshot,
+} from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { loadAuthoringMemoryProjection, saveAuthoringMemoryProjection } from '@/sync/domains/state/authoringMemoryPersistence';
 import {
     configureSessionDraftRepository,
@@ -14434,13 +14438,22 @@ class Sync {
                             // The Settings document uses a legacy Account address on the wire.
                             // Publish its source separately from the other Account row identities.
                             let settingsDocumentChanges = 0;
+                            const settingsDocumentVersions: number[] = [];
                             const changedEntityIds = changes.flatMap(change => {
-                                if (readAccountSettingsVersionChangeV1(change) !== null) {
+                                const settingsVersion = readAccountSettingsVersionChangeV1(change);
+                                if (settingsVersion !== null) {
                                     settingsDocumentChanges++;
+                                    settingsDocumentVersions.push(settingsVersion);
                                     return [];
                                 }
                                 return change.kind !== 'kv' || publishedPlan.kv.type === 'refresh-feature' ? [change.entityId] : [];
                             });
+                            const activeSettingsScope = this.pendingSettingsScope ?? storage.getState().settingsScope;
+                            const changedAccountSettingsKeys = settingsDocumentChanges === 1
+                                && settingsDocumentVersions.length === 1
+                                && activeSettingsScope
+                                ? readAccountSettingsChangedKeysForVersion(activeSettingsScope, settingsDocumentVersions[0]!)
+                                : undefined;
                             if (publishedPlan.kv.type === 'bulk-keys')
                               changedEntityIds.push(...publishedPlan.kv.keys);
                             if (plannedServerId && (changedEntityIds.length > 0 || settingsDocumentChanges > 0)) {
@@ -14478,11 +14491,11 @@ class Sync {
                                     ...(materialization?.savedSecretResourcesRefreshStarted ? { savedSecretResourcesRefreshStarted: true as const } : {}),
                                     sessionListQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectSessionListQuery(publishedPlan),
                                     sessionListRowFacets: plannedSessionListRowMembershipFacets(publishedPlan),
-                                    profileCatalogAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectProfileCatalog(publishedPlan, resolveKnownArtifactStoredKind),
+                                    profileCatalogAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectProfileCatalog(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),
                                     publicProfileAffects: publishedPlan.invalidate.publicProfile,
-                                    workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan, resolveKnownArtifactStoredKind),
+                                    workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),
                                     workflowDefinitionsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowDefinitions(publishedPlan, resolveKnownArtifactStoredKind),
-                                    workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan, resolveKnownArtifactStoredKind),
+                                    workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan, resolveKnownArtifactStoredKind, changedAccountSettingsKeys),
                                     automationRunsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectAutomationRuns(publishedPlan),
                                     ...(materialization?.workflowRunsMaterialized ? {} : { workflowDefinitionAutomationIds: plannedWorkflowDefinitionAutomationIds(publishedPlan, resolveKnownArtifactStoredKind) }),
                                     machineResourcesAffect: plannedChangesAffectMachineResources(publishedPlan),
@@ -14493,6 +14506,7 @@ class Sync {
                                     ...(settingsDocumentChanges > 0 ? {
                                         settingsDocumentChange: settingsDocumentChanges === changes.length ? 'only' : 'mixed',
                                     } : {}),
+                                    ...(changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : {}),
                                     usageQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageQuery(publishedPlan),
                                     usageAccountingAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageAccounting(publishedPlan),
                                     providerAccountUsageRecordIds: usageQuotaScope?.recordIds,
@@ -14535,7 +14549,27 @@ class Sync {
                             return true;
                         },
                         invalidate: {
-                            settings: () => invalidateForResume(this.settingsSync),
+                            settings: () => {
+                                const settingsVersions = planned.changes.flatMap(change => {
+                                    const version = readAccountSettingsVersionChangeV1(change);
+                                    return version !== null ? [version] : [];
+                                });
+                                const activeScope = this.pendingSettingsScope ?? storage.getState().settingsScope;
+                                if (
+                                    settingsVersions.length > 0
+                                    && settingsVersions.length === planned.changes.length
+                                    && activeScope
+                                    && Object.keys(this.pendingSettings).length === 0
+                                ) {
+                                    const latestVersion = Math.max(...settingsVersions);
+                                    const state = storage.getState();
+                                    const retained = readRetainedAccountSettingsRawSnapshot(activeScope);
+                                    if (state.settingsVersion === latestVersion && retained?.version === latestVersion) {
+                                        return Promise.resolve();
+                                    }
+                                }
+                                return invalidateForResume(this.settingsSync);
+                            },
                             profile: () => invalidateForResume(this.profileSync),
                             machines: async machineIds => {
                                 this.selectMachineRefresh(machineIds);
@@ -14881,7 +14915,18 @@ class Sync {
                   // Catalogs that need current rows independently of the history
                   // cursor opt into this wake at the existing snapshot lifecycle.
                   if (shouldContinue() && sourceServerId) {
-                      publishHomeAccountChangeWake(sourceServerId, wake, 'catch-up-pending', undefined, parsedUpdate ?? undefined);
+                      const activeSettingsScope = this.pendingSettingsScope ?? storage.getState().settingsScope;
+                      const changedAccountSettingsKeys = wake.t === 'account-settings-changed' && activeSettingsScope
+                          ? readAccountSettingsChangedKeysForVersion(activeSettingsScope, wake.settingsVersion)
+                          : undefined;
+                      publishHomeAccountChangeWake(
+                          sourceServerId,
+                          wake,
+                          'catch-up-pending',
+                          undefined,
+                          parsedUpdate ?? undefined,
+                          changedAccountSettingsKeys !== undefined ? { changedAccountSettingsKeys } : undefined,
+                      );
                   }
                   // The Account wake's envelope seq is its committed feed cursor.
                   // Advisory ids and Machine payloads cannot advance that checkpoint.
