@@ -1273,9 +1273,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
                 <View style={[styles.titleRow, compact ? styles.titleRowCompact : null, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
-                  {option.mark || glyph ? <View style={[styles.iconSlot, compact || below ? styles.iconSlotCompact : null]}>
+                  {option.mark || glyph ? <View style={[styles.iconSlot, compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
                     {option.mark ? (
-                      <HappierSelectionTileMarkSizeContext.Provider value={compact || below ? CARD_ICON_BOX_PX.compact : CARD_MARK_GLYPH_PX}>
+                      <HappierSelectionTileMarkSizeContext.Provider value={compact ? CARD_ICON_BOX_PX.compact : below ? CARD_ICON_BOX_PX.below : CARD_MARK_GLYPH_PX}>
                         {option.mark}
                       </HappierSelectionTileMarkSizeContext.Provider>
                     ) : glyph ? props.renderGlyph({ glyph, size: glyphSize, color: glyphColor }) : null}
@@ -1420,10 +1420,11 @@ function renderMiddleTruncatedTileText(
   );
 }
 
-/** Card icon slot: the list row's icon box, so a tile glyph lines up with a row glyph. */
+/** Compact cards use o-1's title-sized mark; regular described cards retain their row-sized slot. */
 const CARD_ICON_BOX_PX = {
   comfortable: 32,
-  compact: Platform.OS === 'ios' ? 18 : 20,
+  compact: HAPPIER_SPACE_STEPS.s16,
+  below: Platform.OS === 'ios' ? 18 : 20,
 } as const;
 /** A comfortable card's glyph or identity mark inside its 32 box (lab deploy-target-step-1129 dt12, the mark column). */
 const CARD_MARK_GLYPH_PX = 28;
@@ -1654,7 +1655,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     footerCompact: {
       marginTop: -2,
-      paddingLeft: 10 + CARD_ICON_BOX_PX.compact + 10,
+      paddingLeft: 10 + CARD_ICON_BOX_PX.compact + HAPPIER_SPACE_STEPS.s8,
       paddingRight: 10,
       paddingBottom: 8,
       gap: 6,
@@ -1750,6 +1751,11 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     iconSlotCompact: {
       width: CARD_ICON_BOX_PX.compact,
       height: CARD_ICON_BOX_PX.compact,
+      marginTop: 0,
+    },
+    iconSlotBelow: {
+      width: CARD_ICON_BOX_PX.below,
+      height: CARD_ICON_BOX_PX.below,
       marginTop: 0,
     },
     textContainer: {
