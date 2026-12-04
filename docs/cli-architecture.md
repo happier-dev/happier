@@ -1438,6 +1438,10 @@ development-source contracts do not establish successful provider token rotation
 
 In 0.3 development, the Codex plugin's shared Unix app-server waits for native
 socket readiness until Session cancellation or native process termination.
+The plugin prepares a missing default Codex home before launching the shared
+server for the current OS user. Codex 0.162.1 needs that directory for its native
+control lock. The launcher reports a typed local failure if the path is occupied
+by a file or directory creation is denied.
 The initialize RPC budget does not bound this phase: a new connected home can
 backfill its linked history before publishing the socket. Stopping that work at
 the RPC deadline can leave Codex's native backfill lease running and make a

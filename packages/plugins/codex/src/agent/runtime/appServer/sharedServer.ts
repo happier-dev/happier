@@ -1,9 +1,10 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { lstat } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { constants } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isPluginError, redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/plugin-sdk/sessions';
 
 import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -11,6 +12,7 @@ import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agen
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
+import { CODEX_NATIVE_HOME } from '../../nativeHome.js';
 import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import {
   bindCodexNativeRuntimeStore,
@@ -66,6 +68,24 @@ export type CodexSharedAppServerStartupFailure =
 function readOwnValue(value: object, key: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+}
+
+async function prepareDefaultCodexHome(path: string): Promise<void> {
+  try {
+    await mkdir(path, { mode: 0o700, recursive: true });
+  } catch (error) {
+    const errno = error instanceof Error ? readOwnValue(error, 'code') : undefined;
+    const invalidHome = errno === 'EEXIST' || errno === 'ENOTDIR';
+    const denied = errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS';
+    const code = invalidHome ? 'agent_startup_invalid_state' : 'agent_startup_transport_failed';
+    const message = 'Codex could not prepare its default home directory.';
+    throw new PluginError({ code, message, details: { failureCause: {
+      code: invalidHome || denied ? errno : code,
+      phase: 'client_start',
+      failureReason: invalidHome ? 'session_configuration_invalid' : denied ? 'permission_denied' : 'unknown',
+      providerErrorMessage: message,
+    } } });
+  }
 }
 
 function readUnixSocketStartupContext(
@@ -436,7 +456,14 @@ export async function createCodexSharedAppServer(params: Readonly<{
         params.logger?.debug('Codex startup phase', { phase: 'native_startup_admission', elapsedMs: Date.now() - lockStartedAt });
         try {
           const spawnStartedAt = Date.now();
-          serverProcess = await params.exec.withSpawnAdmission(admit, async exec => {
+          serverProcess = await params.exec.withSpawnAdmission(async signal => {
+            await admit(signal);
+            // Unix Codex opens its control lock before it creates a fresh home.
+            // A separated native identity's home is prepared by its launch shim.
+            if (!nativeDirectory?.nativeProxy && !request.processEnv.CODEX_HOME) {
+              await prepareDefaultCodexHome(resolveConfiguredNativeHomePath(CODEX_NATIVE_HOME, request.processEnv));
+            }
+          }, async exec => {
             const materializationStartedAt = performance.now();
             const spawnRequest = buildCodexSharedAppServerSpawnRequest({
               executable,

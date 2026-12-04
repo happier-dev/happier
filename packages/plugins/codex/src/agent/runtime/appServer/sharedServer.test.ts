@@ -56,6 +56,52 @@ describe('createCodexSharedAppServer', () => {
 
   beforeEach(async () => { osBoundary.home = await mkdtemp(join(tmpdir(), 'codex-startup-home-')); });
   afterEach(async () => { await rm(osBoundary.home, { recursive: true, force: true }); });
+  it.skipIf(process.platform === 'win32').each(['absent', 'file'] as const)('settles Unix app-server startup when the default Codex home is %s', async initialHome => {
+    const processEnv = { HOME: osBoundary.home };
+    const codexHome = join(processEnv.HOME, '.codex');
+    let peer: Awaited<ReturnType<typeof createCodexControlSocketFixture>> | undefined;
+    const exec = {
+      withSpawnAdmission: admitTestExecSpawn,
+      prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
+      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
+      run: async (request: Parameters<ExecService['run']>[0]) => versionResult(request.args.includes('--version') ? 'codex-cli 0.162.1' : ''),
+      clients: { connectJsonRpc: connectFixtureClient },
+      spawn: async (request: Parameters<ExecService['spawn']>[0]) => {
+        // Codex 0.162.1 creates this directory non-recursively before it publishes its socket.
+        await mkdir(join(codexHome, 'app-server-control'), { mode: 0o700 });
+        const listenUrl = request.args[request.args.indexOf('--listen') + 1]!;
+        peer = await createCodexControlSocketFixture(listenUrl.slice('unix://'.length), message =>
+          message.id === undefined ? undefined : message.method === 'initialize' ? { userAgent: 'codex/0.162.1' } : {});
+        const result = Promise.withResolvers<PluginProcessResult>();
+        return {
+          wait: () => result.promise,
+          waitForExit: async () => (await result.promise).termination,
+          dispose: async () => { await peer?.close(); result.resolve(versionResult('')); },
+        };
+      },
+    } as unknown as ExecService;
+    if (initialHome === 'file') await writeFile(codexHome, '');
+    else await expect(access(codexHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    const server = await createCodexSharedAppServer({ exec, processEnv, platform: 'linux' });
+    if (!server) throw new Error('Expected shared server');
+    try {
+      const opening = server.createClient({ cwd: osBoundary.home, processEnv, configOverrides: [],
+        disableUserMcpServers: false });
+      if (initialHome === 'file') {
+        const error: unknown = await opening.catch(error => error);
+        const failure = createCodexAppServerTurnFailure({ phase: 'client_start', value: error });
+        expect(failure).toMatchObject({ code: 'agent_startup_invalid_state', details: { failureCause: {
+          phase: 'client_start', failureReason: 'session_configuration_invalid',
+        } } });
+        expect(JSON.stringify(failure)).not.toContain(codexHome);
+        return;
+      }
+      const client = await opening;
+      try {
+        expect(await client.request('thread/list', {})).toEqual({});
+      } finally { await client.dispose(); }
+    } finally { await server.dispose(); }
+  });
   it('refuses an exclusive tool list before spawning an unqualified shared runtime', async () => {
     // Exec is the native process boundary. An unsupported binary must never
     // receive the confinement configuration before eligibility is decided.
@@ -753,7 +799,7 @@ describe('createCodexSharedAppServer', () => {
         run: async () => versionResult('codex-cli 0.131.0'),
         spawn,
       } as never,
-      processEnv: { HOME: '/home/test' },
+      processEnv: { HOME: osBoundary.home },
       platform: 'linux',
       dependencies: {
         createRuntimeDirectory: async () => '/tmp/happier-codex-private',
@@ -768,7 +814,7 @@ describe('createCodexSharedAppServer', () => {
     await server?.createClient({
       cwd: '/repo',
       processEnv: {
-        HOME: '/home/test',
+        HOME: osBoundary.home,
         HAPPIER_CODEX_APP_SERVER_STARTUP_RPC_TIMEOUT_MS: '90000',
       },
       configOverrides: ['model="gpt-5"'],
