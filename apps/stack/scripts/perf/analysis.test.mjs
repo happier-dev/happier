@@ -46,6 +46,16 @@ test('server and daemon logs are windowed, query attempts correlate by request i
   assert.ok(!JSON.stringify(result).includes('secret'));
 });
 
+test('freeze diagnostics retain only the reporting process, operation and worst delay', () => {
+  const result = summarizeLogs(
+    '[00:00:01.002] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":355,"body":"omit"}',
+    { startMs: 1000, endMs: 1003, date: '1970-01-01' },
+  );
+  assert.deepEqual(result.daemon, [{
+    atMs: 1002, module: 'event-loop-freeze', processRole: 'session-host', operation: 'agent_runtime_open', maxDelayMs: 355,
+  }]);
+});
+
 test('out-of-order CPU samples normalize before window clipping without altering raw evidence', () => {
   const profile = { startTime: 1000, endTime: 11000, nodes: [
     { id: 1, callFrame: { scriptId: '1', url: '/work.js', functionName: 'work', lineNumber: 0, columnNumber: 0 } },

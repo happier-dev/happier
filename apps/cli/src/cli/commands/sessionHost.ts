@@ -1,3 +1,5 @@
+import { startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
+
 import type { CommandHandler } from '../commandRegistry';
 
 /**
@@ -13,17 +15,22 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
     { readPublishedDaemonProcessBirth },
     { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup },
     { createSessionHostCredentialHold },
+    { logger },
   ] = await Promise.all([
     import('@/agent/runtime/lifecycle/sessionHost'),
     import('@/api/connection/runWithRunnerHomeTransport'),
     import('@/persistence'),
     import('@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration'),
     import('@/agent/runtime/lifecycle/sessionHostCredentialHold'),
+    import('@/ui/logger'),
   ]);
   // Account credentials read once per (Home, Account) for this host, checked against each add.
   const credentialHold = createSessionHostCredentialHold();
   // The host leaves the daemon service cgroup once, as a runner does.
   await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
+  const stopFreezeWatch = startEventLoopFreezeWatch('session-host', (fields) => {
+    logger.warnLocalFile('[Event loop] Freeze detected', fields);
+  });
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
       runSessionCommand: async (argv, launch) => {
@@ -63,5 +70,5 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);
     await host.whenEnded;
-  }, context.signal);
+  }, context.signal).finally(stopFreezeWatch);
 };

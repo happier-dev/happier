@@ -36,6 +36,7 @@ import { TrackedSession } from './types';
 import { MachineMetadata } from '@/api/types';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
+import { startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
 import { DAEMON_STDERR_LOG_PATH_ENV } from '@/utils/logs/logRetention';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
@@ -539,6 +540,9 @@ export async function startDaemon(
       ...(options?.retainProjectServices ? { retainProjectServices: true } : {}),
     });
   };
+  const stopFreezeWatch = startEventLoopFreezeWatch('daemon', (fields) => {
+    logger.warnLocalFile('[Event loop] Freeze detected', fields);
+  });
   try {
     const ownershipGate = await ensureDaemonStartupOwnership({
       takeoverRequested,
@@ -5257,5 +5261,7 @@ export async function startDaemon(
     logger.error('[DAEMON RUN][FATAL] Failed somewhere unexpectedly - exiting with code 1', serializeAxiosErrorForLog(error));
     logger.flushSync();
     process.exit(1);
+  } finally {
+    stopFreezeWatch();
   }
 }

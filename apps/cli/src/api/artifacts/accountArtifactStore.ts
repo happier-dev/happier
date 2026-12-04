@@ -72,6 +72,7 @@ import {
 } from '@/api/encryption';
 import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
+import { observeEventLoopOperation } from '@/utils/diagnostics/eventLoopFreezeWatch';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -491,26 +492,28 @@ export function createAccountArtifactStore(params: Readonly<{
   // Concurrent retained-notice misses for the same Account/credential coalesce
   // onto one in-flight scan and drop immediately on settlement (no TTL cache).
   async function scanRetainedNotices(accountId: string, indexed: boolean, scanSignal?: AbortSignal): Promise<RetainedNoticeScanResult> {
-    const artifactIdsByOccurrence = new Map<string, string>();
-    let cursor: string | undefined;
-    let sawUnreadable = false;
-    do {
-      const page = indexed
-        ? await listInternal({ limit: 500, kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, cursor, signal: scanSignal },
-          undefined, undefined, { includeProvenance: false })
-        : await listHeaderPage({ limit: 500, cursor, signal: scanSignal }, undefined, undefined, { includeProvenance: false });
-      sawUnreadable ||= page.coverage !== 'complete';
-      for (const item of page.items) {
-        if (item.ownerAccountId !== accountId || item.access !== 'owner' || item.publicAudience === 'retained') continue;
-        const notice = readAccountNoticeArtifactHeaderV1(item.header);
-        const legacy = notice ? null : readUsageNoticeArtifactHeaderV1(item.header);
-        const identity = notice ? accountNoticeOccurrence(accountId, notice)
-          : legacy ? usageNoticeOccurrence({ accountId, notice: legacy.notice }) : null;
-        if (identity && !artifactIdsByOccurrence.has(identity)) artifactIdsByOccurrence.set(identity, item.artifactId);
-      }
-      cursor = page.nextCursor;
-    } while (cursor);
-    return { artifactIdsByOccurrence, sawUnreadable };
+    return observeEventLoopOperation('retained_notice_scan', async () => {
+      const artifactIdsByOccurrence = new Map<string, string>();
+      let cursor: string | undefined;
+      let sawUnreadable = false;
+      do {
+        const page = indexed
+          ? await listInternal({ limit: 500, kinds: ['account_notice.v1', 'usage_notice.v1'], ownerAccountId: accountId, cursor, signal: scanSignal },
+            undefined, undefined, { includeProvenance: false })
+          : await listHeaderPage({ limit: 500, cursor, signal: scanSignal }, undefined, undefined, { includeProvenance: false });
+        sawUnreadable ||= page.coverage !== 'complete';
+        for (const item of page.items) {
+          if (item.ownerAccountId !== accountId || item.access !== 'owner' || item.publicAudience === 'retained') continue;
+          const notice = readAccountNoticeArtifactHeaderV1(item.header);
+          const legacy = notice ? null : readUsageNoticeArtifactHeaderV1(item.header);
+          const identity = notice ? accountNoticeOccurrence(accountId, notice)
+            : legacy ? usageNoticeOccurrence({ accountId, notice: legacy.notice }) : null;
+          if (identity && !artifactIdsByOccurrence.has(identity)) artifactIdsByOccurrence.set(identity, item.artifactId);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      return { artifactIdsByOccurrence, sawUnreadable };
+    });
   }
   async function findRetainedNotice(accountId: string, occurrence: string, signal?: AbortSignal): Promise<AccountArtifact | null> {
     signal?.throwIfAborted();

@@ -237,6 +237,14 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
         if (Number.isFinite(atMs)) {
           flush();
           const record = project({ ...event, atMs });
+          if (line.includes('[Event loop] Freeze detected')
+              && ['daemon', 'session-host'].includes(event.processRole)
+              && typeof event.operation === 'string' && /^[a-z_-]+$/.test(event.operation)
+              && Number.isFinite(event.maxDelayMs)) {
+            records.push({ atMs, module: 'event-loop-freeze', processRole: event.processRole,
+              operation: event.operation, maxDelayMs: event.maxDelayMs });
+            continue;
+          }
           if (line.includes('[web-latency]')) record.module = 'web-latency';
           if (line.includes('[CONTROL SERVER]')) record.module = 'daemon-control';
           if (line.includes('[external-action-stage]')) record.module = 'external-action-stage';
@@ -284,7 +292,7 @@ export function summarizeLogs(input, { startMs, endMs, date } = {}) {
     .map(record => ({ ...record, ...(byRequest.get(record.requestId) ?? { dbAttempts: 0, transactionPhases: 0 }) }));
   return { records, http, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
     attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length },
-    daemon: records.filter(record => ['daemon-control', 'external-action-stage'].includes(record.module)) };
+    daemon: records.filter(record => ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
 }
 
 export function percentile(values, fraction) {

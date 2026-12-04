@@ -1,4 +1,5 @@
 import { logger } from '@/ui/logger';
+import { observeEventLoopOperation } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
 type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; operationId?: string }>;
 
@@ -20,7 +21,7 @@ export async function measureSessionLaunchPhase<T>(
 ): Promise<T> {
     const finish = startSessionLaunchPhase(phase, correlation);
     try {
-        const result = await run();
+        const result = await observeEventLoopOperation(phase, run);
         finish('completed');
         return result;
     } catch (error) {
