@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentTargetOptionsResource } from './resources.js';
+import type { PluginDynamicResourceInvocationOptionsV1 } from './services/resources.js';
+
+type ReadResourceAction = PluginDynamicResourceInvocationOptionsV1['readAction'];
 
 describe('createDeploymentTargetOptionsResource credentialPrincipal projection (QA-CUT74-1202 Cut 82)', () => {
     const action = { pluginId: 'happier.deploy.railway', localId: 'target-options-read' };
@@ -8,7 +11,7 @@ describe('createDeploymentTargetOptionsResource credentialPrincipal projection (
     }));
 
     it('projects same-plugin team credentialPrincipal consumer.localId to the declared optionsAction', async () => {
-        const readAction = vi.fn(async () => ({ ok: true as const, result: { options: [] } }));
+        const readAction = vi.fn<ReadResourceAction>(async () => ({ ok: true, result: { options: [] } }));
         await resource.read({
             query: {
                 fieldPath: 'providerAccountId',
@@ -42,7 +45,7 @@ describe('createDeploymentTargetOptionsResource credentialPrincipal projection (
     });
 
     it('rejects cross-plugin or malformed team credentialPrincipal before calling readAction', async () => {
-        const readAction = vi.fn(async () => ({ ok: true as const, result: { options: [] } }));
+        const readAction = vi.fn<ReadResourceAction>(async () => ({ ok: true, result: { options: [] } }));
         for (const badPrincipal of [
             {
                 kind: 'team',
@@ -64,7 +67,7 @@ describe('createDeploymentTargetOptionsResource credentialPrincipal projection (
     });
 
     it('passes non-team account credentialPrincipal through unchanged', async () => {
-        const readAction = vi.fn(async () => ({ ok: true as const, result: { options: [] } }));
+        const readAction = vi.fn<ReadResourceAction>(async () => ({ ok: true, result: { options: [] } }));
         const accountPrincipal = { kind: 'account', accountId: 'owner' };
         await resource.read({
             query: {
