@@ -1093,6 +1093,12 @@ importers:
       '@happier-dev/plugins-kiro':
         specifier: 0.0.0
         version: link:../../packages/plugins/kiro
+      '@happier-dev/plugins-machine-e2b':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-e2b
+      '@happier-dev/plugins-machine-vercel':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-vercel
       '@happier-dev/plugins-review-coderabbit':
         specifier: 0.0.0
         version: link:../../packages/plugins/review-coderabbit

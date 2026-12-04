@@ -115,6 +115,8 @@
     "@happier-dev/plugins-deploy-railway": "0.0.0",
     "@happier-dev/plugins-deploy-vercel": "0.0.0",
     "@happier-dev/plugins-kiro": "0.0.0",
+    "@happier-dev/plugins-machine-e2b": "0.0.0",
+    "@happier-dev/plugins-machine-vercel": "0.0.0",
     "@happier-dev/plugins-review-coderabbit": "0.0.0",
     "@happier-dev/plugins-review-deepsec": "0.0.0",
     "@happier-dev/protocol": "0.0.0",
