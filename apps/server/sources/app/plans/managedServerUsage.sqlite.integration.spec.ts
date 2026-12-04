@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AccountPlanResponseV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -6,6 +7,7 @@ import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerAccountPlanRoute } from './registerAccountPlanRoute';
 
 import { countAccountManagedServersInTx, setManagedServerEnrollmentInTx } from './accountPlanEntitlement';
 
@@ -23,7 +25,23 @@ it('toggles enrollment through its Machine Action with the configured slot limit
     const machines = Array.from({ length: 4 }, () => randomUUID());
     const first = machines[0]!;
     const fourth = machines[3]!;
+    const homeId = `srv_${'e'.repeat(32)}`;
+    vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
     await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
+    const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
+        installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 1),
+        dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+    } });
+    await db.managedMachine.create({ data: {
+        homeId, custodianAccountId: owner.id, controllerMachineId: controller.id,
+        controllerInstallationId: controller.installationId!, enrolledMachineId: first,
+        admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active', desired: 'stop',
+        launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Server', choices: {} },
+        resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+        wakeOnAcceptedMessage: false, retention: { kind: 'until-delete' }, observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+    } });
     const plan = 'enrollment-pro';
     const pricePreview = { amountMinor: 400, currency: 'usd', interval: 'month', unitsPerPack: 1 };
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
@@ -35,7 +53,24 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
     }));
     try {
-        await withAuthenticatedTestApp(machinesRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            machinesRoutes(app);
+            registerAccountPlanRoute(app);
+        }, async app => {
+            const readPlan = async (accountId = owner.id) => {
+                const response = await app.inject({ url: '/v1/account/plan', headers: { 'x-test-user-id': accountId } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AccountPlanResponseV1Schema.parse(response.json());
+            };
+            const expectEnrollments = async (expected: readonly { machineId: string; canControlPower: boolean }[]) => {
+                const plan = await readPlan();
+                expect(plan.offers?.alwaysOn?.managedServers).toMatchObject({
+                    active: expected.length, enrolledMachines: expect.arrayContaining(expected),
+                });
+                expect(plan.usage.managedServers).toBe(expected.length);
+                expect(plan.offers?.alwaysOn?.managedServers.enrolledMachines).toHaveLength(expected.length);
+            };
+            await expectEnrollments([]);
             const set = (machineId: string, enabled: boolean, accountId = owner.id) => app.inject({
                 method: 'POST', url: '/v1/machines/always-on/enrollment/set',
                 headers: { 'x-test-user-id': accountId }, payload: { machineId, enabled },
@@ -48,17 +83,21 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             for (const machineId of machines.slice(0, 3)) {
                 const enabled = await set(machineId, true);
                 expect(enabled.statusCode, enabled.body).toBe(200);
-                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
+                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: machineId === first });
             }
+            await expectEnrollments(machines.slice(0, 3).map(machineId => ({ machineId, canControlPower: machineId === first })));
+            expect((await readPlan(outsider.id)).offers?.alwaysOn?.managedServers.enrolledMachines).toEqual([]);
             const full = await set(fourth, true);
             expect(full.statusCode, full.body).toBe(409);
             expect(full.json()).toMatchObject({ error: 'managed_server_limit', included: 3, current: 3, pricePreview });
             expect((await set(first, false)).json()).toMatchObject({ ok: true, enabled: false });
             expect((await set(fourth, true)).json()).toMatchObject({ ok: true, enabled: true });
             expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(3);
+            await expectEnrollments(machines.slice(1).map(machineId => ({ machineId, canControlPower: false })));
             for (const machineId of machines.slice(1)) expect((await set(machineId, false)).statusCode).toBe(200);
             expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(0);
-            expect(await db.machine.count({ where: { accountId: owner.id, active: true } })).toBe(4);
+            await expectEnrollments([]);
+            expect(await db.machine.count({ where: { accountId: owner.id, active: true } })).toBe(5);
         });
     } finally { vi.unstubAllEnvs(); }
 });

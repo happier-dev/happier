@@ -4,6 +4,9 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from './automationTri
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 
 import * as Api from './automationApiV3.js';
+import { createHealthCheckSourceInstanceIdV1 } from '../deployments/healthCheckSubjectV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import type { HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { AutomationRunReplyHandoffStateV1Schema } from './automationEventV1.js';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from './automationStoredContentEnvelopeV1.js';
 
@@ -90,6 +93,48 @@ const eventInput = {
   filter: null,
   maximumObservationAgeMs: 60_000,
 };
+
+describe('buildHealthCheckMonitorPlacementInputV1', () => {
+  const identity = { automationId: 'deploy-checks', triggerId: 'http-check', expectedRevision: 7 };
+  const check = {
+    checkId: 'health', kind: { pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, localId: 'http' },
+    binding: { kind: 'healthCheck' }, config: { endpoint: 'https://service.example/ready', expectStatus: 204 },
+    periodMs: 120_000, consecutiveFailuresBeforeAlerting: 3,
+  } satisfies HealthCheckDefinitionV1;
+
+  it('projects a status-only saved check to the Home wire arm', () => {
+    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', check, timeoutMs: 4_000 });
+    expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({
+      ...identity, placement: 'server', definition: {
+        kind: 'http', target: check.config, intervalSeconds: 120, timeoutMs: 4_000, consecutiveFailuresBeforeAlerting: 3,
+      },
+    });
+  });
+
+  it('refuses a saved HTTP keyword check instead of dropping its body assertion', () => {
+    expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', timeoutMs: 4_000,
+      check: { ...check, config: { ...check.config, keyword: 'ready' } },
+    })).toBeNull();
+  });
+
+  it('restores the original Machine trigger with the current placement revision', () => {
+    const { enabled: _enabled, ...original } = eventInput;
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
+    const trigger = {
+      ...original,
+      eventRef,
+      sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
+      sourceConfig: { v: 1, subject, checks: [check] },
+      observationTransport: {
+        ...original.observationTransport,
+        watcherMaterializationRef: { ...original.observationTransport.watcherMaterializationRef, pluginId: eventRef.pluginId },
+      },
+    };
+    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'machine', trigger });
+    expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({ ...identity, placement: 'machine', trigger });
+  });
+});
 
 it('admits observation-only Event enrollment without executable context and rejects mixed definition arms', () => {
   const input = { automationId: 'deployment-monitor', name: 'Deployment monitoring', enabled: true,

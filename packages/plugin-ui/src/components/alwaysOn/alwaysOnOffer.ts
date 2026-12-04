@@ -1,5 +1,6 @@
 import type {
   AccountPlanResponseV1,
+  AlwaysOnOfferV1,
   PlanDefinitionV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 
@@ -9,6 +10,8 @@ export type AlwaysOnPrice = Readonly<{
   amountMinor: number;
   currency: string;
 }>;
+
+type ManagedServerEnrollments = Pick<AlwaysOnOfferV1['managedServers'], 'enrolledMachines'>;
 
 /**
  * The one Always-On offer every surface reads (Channels, Monitoring, the managed-server billing block, the wake
@@ -45,8 +48,8 @@ export type AlwaysOnOffer =
       voiceMinutesPerMonth: number | null;
       machines: number | null;
       agentsAtOnce: number | null;
-    }>
-  | Readonly<{ kind: 'selfHosted'; homeName: string }>;
+    }> & ManagedServerEnrollments
+  | Readonly<{ kind: 'selfHosted'; homeName: string }> & ManagedServerEnrollments;
 
 export const ALWAYS_ON_OFFER_UNAVAILABLE: AlwaysOnOffer = Object.freeze({
   kind: 'unavailable',
@@ -122,7 +125,9 @@ export function resolveAlwaysOnOffer(
   if (plan === null) return ALWAYS_ON_OFFER_UNAVAILABLE;
   const homeOffer = plan.offers?.alwaysOn;
   const homeName = homeOffer?.homeName ?? input.homeName;
-  if (homeOffer?.homeKind === 'self_hosted') return { kind: 'selfHosted', homeName };
+  const enrolledMachines = homeOffer?.managedServers.enrolledMachines;
+  const enrollment = enrolledMachines === undefined ? {} : { enrolledMachines };
+  if (homeOffer?.homeKind === 'self_hosted') return { kind: 'selfHosted', homeName, ...enrollment };
   const plans = plan.offers?.plans ?? [];
   if (!homeOffer && plans.length === 0) return { kind: 'selfHosted', homeName };
   // Older Homes publish the plan catalog without the typed offer.
@@ -143,6 +148,7 @@ export function resolveAlwaysOnOffer(
   return {
     kind: 'hosted',
     homeName,
+    ...enrollment,
     status: active ? 'active' : 'available',
     price,
     includedManagedServers,

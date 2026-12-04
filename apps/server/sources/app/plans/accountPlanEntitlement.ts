@@ -3,6 +3,7 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLim
 import type { Prisma } from '@prisma/client';
 
 import { afterTx, type Tx } from '@/storage/inTx';
+import { readManagedWakeTargetBindingsInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
@@ -161,26 +162,45 @@ export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: strin
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
 
-/** Count distinct Machines with active enrollment, independent of their DeploymentEnvironments. */
-export function countAccountManagedServersInTx(tx: Tx, accountId: string): Promise<number>;
-export function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds: readonly string[]):
-    Promise<{ current: number; projected: number }>;
-export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
+function managedServerEnrollmentRows(accountId: string) {
     const { sql, identifier: id, mysql } = storageSql();
     const prefix = managedServerEnrollmentPrefix(accountId);
     const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
         : sql.sql`${prefix} || machine.${id('id')}`;
     const enrolled = sql.sql`enrollment.${id('key')} IS NOT NULL`;
-    const projected = enrollingMachineIds?.length
-        ? sql.sql`${enrolled} OR machine.${id('id')} IN (${sql.join(enrollingMachineIds)})` : enrolled;
-    const rows = await tx.$queryRaw<{ current: bigint | number; projected: bigint | number }[]>(sql.sql`
-        SELECT COUNT(DISTINCT CASE WHEN ${enrolled} THEN machine.${id('id')} END) AS ${id('current')}
-            ${enrollingMachineIds ? sql.sql`, COUNT(DISTINCT CASE WHEN ${projected} THEN machine.${id('id')} END) AS ${id('projected')}` : sql.sql``}
+    const scope = sql.sql`
         FROM ${id('Machine')} machine
         LEFT JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
         WHERE machine.${id('accountId')} = ${accountId}
           AND machine.${id('kind')} = 'persistent'
           AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
+    `;
+    return { sql, id, scope, enrolled };
+}
+
+export async function readAccountManagedServerEnrollmentsInTx(tx: Tx, accountId: string) {
+    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const rows = await tx.$queryRaw<{ machineId: string }[]>(sql.sql`
+        SELECT machine.${id('id')} AS ${id('machineId')} ${scope} AND ${enrolled} ORDER BY machine.${id('id')}
+    `);
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, rows.map(({ machineId }) => ({
+        actorAccountId: accountId, machineId,
+    })));
+    return rows.map(({ machineId }, index) => ({ machineId, canControlPower: bindings[index]?.controllerRole === 'manage' }));
+}
+
+/** Count distinct Machines with active enrollment, independent of their DeploymentEnvironments. */
+export function countAccountManagedServersInTx(tx: Tx, accountId: string): Promise<number>;
+export function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds: readonly string[]):
+    Promise<{ current: number; projected: number }>;
+export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
+    const { sql, id, scope, enrolled } = managedServerEnrollmentRows(accountId);
+    const projected = enrollingMachineIds?.length
+        ? sql.sql`${enrolled} OR machine.${id('id')} IN (${sql.join(enrollingMachineIds)})` : enrolled;
+    const rows = await tx.$queryRaw<{ current: bigint | number; projected: bigint | number }[]>(sql.sql`
+        SELECT COUNT(DISTINCT CASE WHEN ${enrolled} THEN machine.${id('id')} END) AS ${id('current')}
+            ${enrollingMachineIds ? sql.sql`, COUNT(DISTINCT CASE WHEN ${projected} THEN machine.${id('id')} END) AS ${id('projected')}` : sql.sql``}
+        ${scope}
     `);
     const count = Number(rows[0]?.current ?? 0);
     return enrollingMachineIds ? { current: count, projected: Number(rows[0]?.projected ?? 0) } : count;

@@ -185,7 +185,15 @@ export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
       monthlyPriceCents: z.nullable(count),
       currency: z.nullable(z.string().check(z.minLength(1))),
     }),
-    managedServers: z.object({ ...allowance, unitPriceCents: z.nullable(count) }),
+    managedServers: z.object({
+      ...allowance,
+      unitPriceCents: z.nullable(count),
+      /** Absent on older Homes. An empty list means no Machines are enrolled. */
+      enrolledMachines: z.optional(z.readonly(z.array(z.strictObject({
+        machineId: alwaysOnMachineId(),
+        canControlPower: z.boolean(),
+      })))),
+    }),
     serverMonitors: z.object({ ...allowance, addOnPackSize: z.literal(SERVER_MONITOR_ADD_ON_PACK_SIZE), packPriceCents: z.nullable(count) }),
   });
 });

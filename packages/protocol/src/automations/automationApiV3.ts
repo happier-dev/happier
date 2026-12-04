@@ -1,6 +1,6 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { HomeMonitorDefinitionV1Schema } from '../deployments/healthCheckSourceV1.js';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import { HomeMonitorDefinitionV1Schema, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
@@ -1252,6 +1252,46 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
   }),
 ]));
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
+export type HealthCheckMonitorPlacementInputV1 = Readonly<{
+  automationId: string;
+  triggerId: string;
+  expectedRevision: number;
+}> & (
+  | Readonly<{ placement: 'home'; check: HealthCheckDefinitionV1; timeoutMs: number }>
+  | Readonly<{ placement: 'machine'; trigger: Extract<HomeMonitorPlacementSetInputV1, { placement: 'machine' }>['trigger'] }>
+);
+
+/**
+ * Builds the placement Action input for an existing trigger. Machine placement needs the complete
+ * Machine trigger, including any encrypted configuration. Checks the Home cannot represent return null.
+ */
+export function buildHealthCheckMonitorPlacementInputV1(
+  input: HealthCheckMonitorPlacementInputV1,
+): HomeMonitorPlacementSetInputV1 | null {
+  const { automationId, triggerId, expectedRevision } = input;
+  const target = { automationId, triggerId, expectedRevision };
+  if (input.placement === 'machine') {
+    const result = HomeMonitorPlacementSetInputV1Schema.safeParse({ ...target, placement: 'machine', trigger: input.trigger });
+    return result.success ? result.data : null;
+  }
+
+  const { check, timeoutMs } = input;
+  if (check.binding.kind !== 'healthCheck' || check.kind.pluginId !== HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
+      || !HEALTH_CHECK_KINDS_V1.some(kind => kind === check.kind.localId)) return null;
+  const result = HomeMonitorPlacementSetInputV1Schema.safeParse({
+    ...target,
+    placement: 'server',
+    definition: {
+      kind: check.kind.localId,
+      target: check.config,
+      intervalSeconds: check.periodMs / 1_000,
+      timeoutMs,
+      consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
+    },
+  });
+  return result.success ? result.data : null;
+}
+
 export const HomeMonitorPlacementSetResultV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), placement: z.enum(['server', 'machine', 'disabled']), revision: z.int().check(z.nonnegative()),
 }));

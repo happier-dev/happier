@@ -230,6 +230,10 @@ export type PlansActionResultById = {
                     active: number;
                     included: null | number;
                     addOnUnits: number;
+                    enrolledMachines?: readonly {
+                        machineId: string;
+                        canControlPower: boolean;
+                    }[] | undefined;
                 };
                 serverMonitors: {
                     addOnPackSize: 25;

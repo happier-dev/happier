@@ -2,7 +2,7 @@ import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happ
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
-import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, withAlwaysOnLimits } from "./accountPlanEntitlement";
+import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
@@ -55,8 +55,10 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         ? await readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null;
     const showAlwaysOnOffer = alwaysOnCapacity && (alwaysOnCapacity.selfHosted || params.bits.plans);
     // Both usage and the offer read the same active Machine enrollments.
-    const managedServers = showAlwaysOnOffer || (params.bits.plans && table.ok && table.plans.size > 0)
-        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined;
+    const enrolledMachines = showAlwaysOnOffer
+        ? await readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined;
+    const managedServers = enrolledMachines?.length ?? (params.bits.plans && table.ok && table.plans.size > 0
+        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined);
     const serverMonitors = showAlwaysOnOffer ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
@@ -106,7 +108,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             supporter: supporter && (revenueCat ? supporter : withoutStoreSupporter(supporter)),
             portalUrl: config?.portalUrl ?? null,
             billingReference,
-            ...(showAlwaysOnOffer && managedServers !== undefined && serverMonitors !== undefined && { alwaysOn: {
+            ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
                 homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
                 homeName: resolveJoinScreenHomeDisplayName(params.env),
                 alwaysOn: {
@@ -115,7 +117,8 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                     currency: alwaysOnCapacity.monthlyOffer?.price.currency ?? null,
                 },
                 managedServers: {
-                    active: managedServers,
+                    active: enrolledMachines.length,
+                    enrolledMachines,
                     included: alwaysOnCapacity.managedServers.included,
                     addOnUnits: alwaysOnCapacity.managedServers.addOnUnits,
                     unitPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.managedServers.amountMinor ?? null,
