@@ -958,6 +958,8 @@ const virtualizedListBoxStyle: HappierPortableStyle = {
 
 
 const NO_ELIGIBLE_SELECTION_KEYS: readonly string[] = Object.freeze([]);
+const NO_ROW_FLAGS: readonly boolean[] = Object.freeze([]);
+const NO_ROVING_ENTRIES: readonly HappierRovingEntry[] = Object.freeze([]);
 
 function VirtualizedList<Item>(
   props: ListBaseProps & VirtualizedListProps<Item>,
@@ -1307,12 +1309,15 @@ function VirtualizedList<Item>(
   const isItemDisabled = props.selection?.isItemDisabled;
   const isSingleItemSelectable = singleChoice?.isItemSelectable;
   const isItemActivatable = props.selection?.isItemActivatable;
-  const activatableRows = useMemo(
-    () => rows.map((row) => isItemActivatable?.(row.item, row.index) !== false),
-    [isItemActivatable, rows],
+  // Composite focus has a consumer only with a selection, authored roving or a Collection's focus control. A plain
+  // List's rows keep their own controls, so it builds no traversal inventory and offers no tab stop to pin.
+  const compositeFocus = rovingEnabled || collectionControl?.focus !== undefined;
+  const activatableRows = useMemo<readonly boolean[]>(
+    () => compositeFocus ? rows.map((row) => isItemActivatable?.(row.item, row.index) !== false) : NO_ROW_FLAGS,
+    [compositeFocus, isItemActivatable, rows],
   );
   const rovingEntries = useMemo<readonly HappierRovingEntry[]>(
-    () =>
+    () => !compositeFocus ? NO_ROVING_ENTRIES :
       rows.map((row, rowIndex) => ({
         disabled:
           isItemDisabled?.(row.item, row.index) === true ||
@@ -1320,7 +1325,7 @@ function VirtualizedList<Item>(
           activatableRows[rowIndex] === false ||
           isItemFocusable?.(row.item, row.index) === false,
       })),
-    [activatableRows, isItemDisabled, isItemFocusable, isSingleItemSelectable, rows],
+    [activatableRows, compositeFocus, isItemDisabled, isItemFocusable, isSingleItemSelectable, rows],
   );
   // A range extension also respects bulk eligibility. Its traversal otherwise
   // shares the primary-action cursor, which already excludes action-only rows;
@@ -1343,8 +1348,8 @@ function VirtualizedList<Item>(
   // The single tab stop follows logical focus. Before the reader has moved it —
   // and after a query filters the focused row away — the selected row is the
   // collection's current choice, so Tab still returns to something meaningful.
-  const tabStopIndex =
-    collectionControl?.focus === undefined
+  const tabStopIndex = !compositeFocus ? null
+    : collectionControl?.focus === undefined
       ? resolveHappierRovingTabStop({
           entries: rovingEntries,
           selectedIndex:

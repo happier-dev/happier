@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
@@ -85,8 +85,8 @@ describe('host-injected Collection virtualizer', () => {
       await act(async () => { revealLast(); });
       expect(offsets.at(-1)).toBe((rowHeight + rowGapPx) * 199);
       const visible = [...view.container.querySelectorAll<HTMLButtonElement>('[data-testid="custom-row"]')];
-      // List retains its current roving stop while the distant physical window is revealed.
-      expect(visible.map(node => node.textContent)).toEqual(['0', '198', '199']);
+      // A plain List has no roving stop, so only the revealed window is drawn (no first row pinned above it).
+      expect(visible.map(node => node.textContent)).toEqual(['198', '199']);
       act(() => visible.at(-1)!.click());
       expect(activated).toEqual(['199']);
     } finally { view.unmount(); }
@@ -125,7 +125,7 @@ describe('host-injected Collection virtualizer', () => {
       expect(virtualizerKeyReads, 'row keys the page virtualizer reads again on one focus move').toBe(0);
     } finally { view.unmount(); }
   });
-  it('re-places the cells below a measured row height without rebuilding row identities or the key index (ui-refinements r13 P2 #2)', async () => {
+  it('re-places the cells below a measured row height without rebuilding row identities, the key index or the height Map (ui-refinements r13 P2 #2, r14 P2 #2)', async () => {
     // RNW lays Views out through one shared ResizeObserver; this stand-in delivers one cell's measured height.
     const observer = { deliver: null as null | ((entries: Array<{ target: Element }>) => void) };
     const saved = (window as { ResizeObserver?: unknown }).ResizeObserver;
@@ -135,16 +135,23 @@ describe('host-injected Collection virtualizer', () => {
       unobserve() {}
       disconnect() {}
     };
-    const conversations = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, title: `Conversation ${index}` }));
-    const sections = [{ key: 'pinned', title: 'Pinned', data: conversations.slice(0, 100) },
-      { key: 'recent', title: 'Recent', data: conversations.slice(100) }];
+    const conversations = Array.from({ length: 1000 }, (_, index) => ({ id: `c${index}`, title: `Conversation ${index}` }));
+    const sections = [{ key: 'pinned', title: 'Pinned', data: conversations.slice(0, 500) },
+      { key: 'recent', title: 'Recent', data: conversations.slice(500) }];
+    // Entries the virtualizer writes into its measured-height Map; a clone per update re-adds every retained one.
+    const originalSet = Map.prototype.set;
+    let heightWrites = 0;
+    const setSpy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+      if ((new Error().stack ?? '').includes('pageCollectionVirtualizer')) heightWrites += 1;
+      return originalSet.call(this, key, value);
+    });
     let virtualizerKeyReads = 0;
     const keyForItem = (item: { id: string }) => {
       if (new Error().stack?.includes('appendRows') === true) virtualizerKeyReads += 1;
       return item.id;
     };
     const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
-    const run = async (measuredExtra: number | null) => {
+    const run = async (measuredExtras: readonly number[]) => {
       const offsets: number[] = [];
       const pageWindow = { top: 0, bottom: 600 };
       const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
@@ -157,22 +164,26 @@ describe('host-injected Collection virtualizer', () => {
       </PluginUiScrollActivityProvider>);
       try {
         await act(async () => {});
-        const first = view.container.querySelector<HTMLElement>('[role="option"]')!;
-        if (measuredExtra !== null) {
-          // The page cell holding the first row: the View whose layout handler records cell measurements.
-          let cell: HTMLElement | null = first;
-          while (cell !== null && !String((cell as unknown as { __reactLayoutHandler?: unknown }).__reactLayoutHandler).includes('setMeasurements')) {
+        const options = [...view.container.querySelectorAll<HTMLElement>('[role="option"]')];
+        const first = options[0]!;
+        for (const [row, extra] of measuredExtras.entries()) {
+          // The page cell holding this row: the View whose layout handler records cell measurements.
+          let cell: HTMLElement | null = options[row]!;
+          while (cell !== null && !String((cell as unknown as { __reactLayoutHandler?: unknown }).__reactLayoutHandler).includes('setMeasurementRevision')) {
             cell = cell.parentElement;
           }
           expect(cell).not.toBeNull();
-          Object.defineProperty(cell!, 'offsetHeight', { configurable: true, value: rowHeight + measuredExtra });
+          Object.defineProperty(cell!, 'offsetHeight', { configurable: true, value: rowHeight + extra });
           Object.defineProperty(cell!, 'offsetWidth', { configurable: true, value: 400 });
           virtualizerKeyReads = 0;
+          heightWrites = 0;
           await act(async () => {
             observer.deliver?.([{ target: cell! }]);
             await new Promise(resolve => setTimeout(resolve, 0));
           });
           expect(virtualizerKeyReads, 'row keys the page virtualizer reads again for one measured height').toBe(0);
+          // One changed height writes one entry, however many measurements the Map already holds.
+          expect(heightWrites, `height entries written for measurement ${row + 1}`).toBe(1);
         }
         await act(async () => {
           first.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
@@ -181,11 +192,47 @@ describe('host-injected Collection virtualizer', () => {
       } finally { view.unmount(); }
     };
     try {
-      const declared = await run(null);
-      // The last row sits lower by exactly the first row's measured growth.
-      expect(await run(30)).toBe(declared! + 30);
+      const declared = await run([]);
+      // The last row sits lower by exactly the measured growth of the rows above it.
+      expect(await run([30, 20])).toBe(declared! + 50);
     } finally {
+      setSpy.mockRestore();
       (window as { ResizeObserver?: unknown }).ResizeObserver = saved;
+    }
+  });
+  it('gives a plain page List no tab stop: no roving inventories and no pinned first row (ui-refinements r14 P3 #3)', async () => {
+    // A plain List (the Channels inspector) has no composite focus: its rows keep their own controls, so a tab stop
+    // would only pin the first row into the page window and walk the rows twice for entries nobody reads.
+    const rows = Array.from({ length: 200 }, (_, index) => ({ id: String(index) }));
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
+    const pageWindow = { top: rowHeight * 100, bottom: rowHeight * 104 };
+    const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe: () => () => {}, getWindow: () => pageWindow, measureSpan: async () => ({ top: 0 }),
+      invalidateLayout() {}, getLayoutRevision: () => 0 };
+    const original = Array.prototype.map;
+    let rowProjections = 0;
+    const spy = vi.spyOn(Array.prototype, 'map').mockImplementation(function (this: unknown[], ...args: Parameters<typeof original>) {
+      const result = original.apply(this, args);
+      const head = this[0] as { key?: unknown; item?: unknown } | undefined;
+      // A projection over List's rows into per-row flags or roving entries (not its keys).
+      if (this.length === rows.length && typeof head === 'object' && head !== null && 'item' in head && 'key' in head
+        && result.every((value: unknown) => typeof value !== 'string')
+        && (new Error().stack ?? '').includes('components/List.tsx')) rowProjections += 1;
+      return result;
+    });
+    const view = mount(<PluginUiScrollActivityProvider tracker={tracker}>
+      <List items={rows} keyForItem={item => item.id} pageLayout={{ estimatedRowHeight: rowHeight }}
+        renderItem={item => <button data-testid="plain-row">{item.id}</button>} />
+    </PluginUiScrollActivityProvider>);
+    try {
+      await act(async () => {});
+      const mounted = [...view.container.querySelectorAll('[data-testid="plain-row"]')].map(node => node.textContent);
+      expect(mounted).not.toContain('0');
+      expect(mounted).toContain('101');
+      expect(rowProjections).toBe(0);
+    } finally {
+      spy.mockRestore();
+      view.unmount();
     }
   });
   it('chooses an unmounted radio row through the existing reveal and focus lifecycle', () => {
