@@ -8,7 +8,9 @@ import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 
 /** Vercel REST probes and team discovery shared by the token and sign-in modes. */
 export const origin = 'https://api.vercel.com';
-export type Context = Pick<ConnectedAccountAuthenticationContext, 'signal' | 'configuration' | 'services'>;
+export type Context = Pick<ConnectedAccountAuthenticationContext, 'signal' | 'configuration'> & Readonly<{
+  services: Pick<ConnectedAccountAuthenticationContext['services'], 'http'>;
+}>;
 export type Scope = Readonly<{ teamId: string; projectId?: string }>;
 export type ProbeResult = Extract<ConnectedAccountAuthCompletionResult, { status: 'connected' | 'rejected' | 'unavailable' }>;
 export type Failure = Exclude<ProbeResult, { status: 'connected' }>;
