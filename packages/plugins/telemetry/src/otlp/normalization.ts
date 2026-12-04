@@ -1,8 +1,9 @@
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
-import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 import { DATABASE_EXECUTION_ID_ATTRIBUTE, readDatabaseExecutionId } from '../analysis/executionIdentity.js';
+import { classifyHttpUserAgent } from '../analytics/uaAndPrivacy.js';
 import type { MetricDimensions, MetricTemporality, NormalizeDatabaseStatement, NormalizedException, NormalizedLog, NormalizedMetricPoint, NormalizedResourceIdentity, NormalizedSpan, NormalizedTelemetryBatch, ObservedDatabaseEndpoint, OtlpSignal, TelemetryValue } from './types.js';
 
 export class OtlpDecodeError extends Error {}
@@ -229,6 +230,9 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
     const method = attributeText(values, 'http.request.method', 'http.method')?.trim();
     const rawHttpStatus = values['http.response.status_code'] ?? values['http.status_code'];
     const httpStatusCode = typeof rawHttpStatus === 'string' && /^\d+$/.test(rawHttpStatus) ? Number(rawHttpStatus) : rawHttpStatus;
+    const legacyUserAgent = attributeText(values, 'http.user_agent');
+    const userAgent = method || route || httpStatusCode !== undefined || legacyUserAgent
+        ? attributeText(values, 'user_agent.original') || legacyUserAgent : undefined;
     const parameters = Object.fromEntries(Object.entries(values).filter(([key]) => key.startsWith('db.query.parameter.')));
     const normalized = statement === undefined ? undefined : normalizeStatement(statement, parameters);
     const executionIdentity = isDatabase ? readDatabaseExecutionId(values[DATABASE_EXECUTION_ID_ATTRIBUTE]) : undefined;
@@ -244,6 +248,7 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
         status: statusCode === 2 ? 'error' : statusCode === 1 ? 'ok' : 'unset',
         ...(kind === 2 && route && method ? { endpoint: { method: redactBugReportSensitiveText(method), route: redactBugReportSensitiveText(route) } } : {}),
         ...(typeof httpStatusCode === 'number' && Number.isSafeInteger(httpStatusCode) ? { httpStatusCode } : {}),
+        ...(userAgent ? classifyHttpUserAgent(userAgent) : {}),
         ...(isDatabase ? { database: {
             ...(normalized ?? { shape: null, fingerprint: null, statementKind: 'unknown' as const, maskedSql: null }),
             ...(dbEndpoint ? { endpoint: dbEndpoint } : {}),

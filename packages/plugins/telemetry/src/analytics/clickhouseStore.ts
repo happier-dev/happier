@@ -2,8 +2,9 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
+import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 
-const pageview = '$pageview';
 const minute = 60_000;
 const liveMinutes = 30;
 const millisecond = 'toUnixTimestamp64Milli(at)';
@@ -288,6 +289,38 @@ export function createClickHouseAnalyticsStore(options: {
             return { accepted };
         },
         queryTrend: trend,
+        async queryWebVitals(input) {
+            const { where, params } = selection({ ...input, event: webVitalEvent });
+            const limit = input.limit ?? webVitalPageSize;
+            const rows = await query<WebVitalsRow>(`
+                SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
+                    quantileExactInclusive(0.75)(value) AS p75
+                FROM (
+                    SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket, path,
+                        JSONExtract(properties['metric'], 'String') AS metric,
+                        nullIf(JSONExtract(properties['deploymentId'], 'String'), '') AS deploymentId,
+                        toFloat64OrNull(properties['value']) AS value
+                    FROM analytics_events FINAL WHERE ${where}
+                )
+                WHERE isFinite(value) AND value >= 0 AND metric IN (${webVitalMetricSql})
+                    AND ({metric:String} = '' OR metric = {metric:String})
+                GROUP BY bucket, metric, path, deploymentId
+                ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+            { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 });
+            return projectWebVitalsPage(rows, limit);
+        },
+        async queryReferralChannels(input) {
+            const { where, params } = selection({ ...input, event: pageview });
+            const rows = await query<ReferralChannelRow>(`
+                SELECT channel, count() AS entries FROM (
+                    SELECT ${referralChannelSql} AS channel FROM (
+                        SELECT utm_medium, lower(trim(TRAILING '.' FROM domain(if(position(referrer, '://') > 0,
+                            referrer, concat('https://', referrer))))) AS host
+                        FROM analytics_events FINAL WHERE ${where}
+                    )
+                ) WHERE channel != '' GROUP BY channel`, params);
+            return projectReferralChannels(rows);
+        },
         queryBreakdown: breakdown,
         async queryRetention(input) {
             const { where, params } = selection(input);

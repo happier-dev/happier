@@ -5,6 +5,8 @@ import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protoc
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
+import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
+import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -26,7 +28,6 @@ export const analyticsDatabaseDefinition = {
     retention: [{ table: 'analyticsEvents', timeColumn: 'at', changeKeyColumn: 'partition' }],
 } as const;
 
-const pageview = '$pageview';
 const minute = 60_000;
 const liveMinutes = 30;
 const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName', 'serviceVersion',
@@ -144,6 +145,53 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 readTrendBuckets(input, selected),
             ]);
             return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
+        },
+        async queryWebVitals(input) {
+            const { where, params } = selection({ ...input, event: webVitalEvent });
+            const limit = input.limit ?? webVitalPageSize;
+            const rows = await database.query<WebVitalsRow>(`
+                WITH samples AS (
+                    SELECT at / ? * ? AS bucket, path,
+                        json_extract(properties, '$.metric') AS metric,
+                        CASE WHEN json_type(properties, '$.deploymentId') = 'text'
+                            THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END AS deploymentId,
+                        json_extract(properties, '$.value') AS value
+                    FROM analyticsEvents WHERE ${where}
+                        AND json_type(properties, '$.value') IN ('integer', 'real')
+                ), ranked AS (
+                    SELECT *, ROW_NUMBER() OVER (vitals ORDER BY value) - 1 AS position,
+                        COUNT(*) OVER vitals AS samples
+                    FROM samples WHERE value >= 0 AND metric IN (${webVitalMetricSql})
+                        AND (? IS NULL OR metric = ?)
+                    WINDOW vitals AS (PARTITION BY bucket, metric, path, deploymentId)
+                ), bounds AS (
+                    SELECT bucket, metric, path, deploymentId, samples, (samples - 1) * 0.75 AS percentileRank,
+                        MAX(CASE WHEN position = (samples - 1) * 3 / 4 THEN value END) AS lowerValue,
+                        MAX(CASE WHEN position = ((samples - 1) * 3 + 3) / 4 THEN value END) AS upperValue
+                    FROM ranked GROUP BY bucket, metric, path, deploymentId, samples
+                )
+                SELECT bucket AS at, metric, path, deploymentId, samples,
+                    lowerValue + (upperValue - lowerValue) * (percentileRank - CAST(percentileRank AS INTEGER)) AS p75
+                FROM bounds ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT ? OFFSET ?`,
+            [input.bucketMs, input.bucketMs, ...params, input.metric ?? null, input.metric ?? null, limit + 1, input.offset ?? 0]);
+            return projectWebVitalsPage(rows, limit);
+        },
+        async queryReferralChannels(input) {
+            const { where, params } = selection({ ...input, event: pageview });
+            const rows = await database.query<ReferralChannelRow>(`
+                WITH entries AS (
+                    SELECT utm_medium, CASE WHEN instr(referrer, '://') > 0
+                        THEN substr(referrer, instr(referrer, '://') + 3) ELSE referrer END AS authority
+                    FROM analyticsEvents WHERE ${where}
+                ), hosts AS (
+                    SELECT utm_medium, substr(authority, 1, instr(authority || '/', '/') - 1) AS address FROM entries
+                ), classified AS (
+                    SELECT ${referralChannelSql} AS channel FROM (
+                        SELECT utm_medium, lower(rtrim(substr(address, 1, instr(address || ':', ':') - 1), '.')) AS host FROM hosts
+                    )
+                )
+                SELECT channel, COUNT(*) AS entries FROM classified WHERE channel != '' GROUP BY channel`, params);
+            return projectReferralChannels(rows);
         },
         queryBreakdown: breakdown,
         async queryRetention(input) {

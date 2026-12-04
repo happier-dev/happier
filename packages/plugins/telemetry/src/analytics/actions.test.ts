@@ -6,6 +6,39 @@ import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
 import { localCaptureBackground } from '../background.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 
+it('serves web vitals and referral channels through the authorized analytics Actions', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+    const deploymentDatabases = { async admitTelemetryRead({ environmentId }) {
+        if (environmentId === 'other') throw new PluginError({ code: 'source_access_denied' });
+        return { collectorMachineId: 'collector', capabilities: { events: environmentId === 'shop' } };
+    } } as PluginServices['deploymentDatabases'];
+    const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+        services: { deploymentDatabases, storage } });
+    try {
+        for (const migration of localCaptureBackground.analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+        const store = localCaptureBackground.analyticsStore({ signal: new AbortController().signal, services: { storage } });
+        await store.ingest('environment:shop', [
+            { id: 'a', name: '$web_vital', at: 100, path: '/', properties: { metric: 'INP', value: 100, deploymentId: 'blue' } },
+            { id: 'b', name: '$pageview', at: 100, referrer: 'perplexity.ai' },
+        ]);
+        const input = { serverId: 'home', environmentId: 'shop', since: 0, until: 1000 };
+        const requester = { requesterAccount: { accountId: 'team-member' }, surface: 'agent' as const,
+            agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent',
+            chosenMachine: { machineId: 'collector', installationId: 'installation' } };
+        expect(await host.invokeAction('events/web-vitals', { ...input, bucketMs: 100 }, requester)).toEqual({
+            rows: [{ at: 100, metric: 'INP', path: '/', deploymentId: 'blue', p75: 100, samples: 1 }], hasMore: false,
+        });
+        expect(await host.invokeAction('events/referral-channels', input, requester)).toEqual({
+            rows: [{ channel: 'ai_referrals', entries: 1 }],
+        });
+        await expect(host.invokeAction('events/web-vitals', { ...input, bucketMs: 100, environmentId: 'other' }, requester))
+            .rejects.toMatchObject({ code: 'source_access_denied' });
+        await expect(host.invokeAction('events/referral-channels', { ...input, environmentId: 'disabled' }, requester))
+            .rejects.toMatchObject({ code: 'events_disabled' });
+    } finally { fixture.close(); }
+});
+
 it('serves the same admitted analytics partition to a viewer, Team member and agent', async () => {
     const fixture = createCaptureSqliteFixture();
     const seen: string[] = [];

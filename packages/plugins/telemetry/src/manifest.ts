@@ -4,7 +4,7 @@ import { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, projectNativeJsonValueForTr
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
  isTelemetryCollectorDestructiveActionV1, DATABASE_CAPTURE_RESOURCE_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
-import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema } from '@happier-dev/database-protocol';
 import { TELEMETRY_REQUESTS_FIELD_ID_V1, TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1 } from '@happier-dev/database-protocol';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { createAnalyticsActions } from './analytics/actions.js';
@@ -14,7 +14,7 @@ import { productionFindingEventParts } from './telemetry/productionFindingEvent.
 import { telemetryExceptionManifestParts, telemetryExceptionSourceContribution } from './exceptions/contribution.js';
 import { TELEMETRY_ACCOUNT_DEFINITION } from './exceptions/serviceFacts.js';
 import { TELEMETRY_OPEN_ISSUES_FIELD } from './exceptions/serviceFactIds.js';
-import { createCaptureActionProducers, createCaptureActions, createCapturePublicActionProducers, type CaptureSourceInput } from './actions.js';
+import { createCaptureActionProducers, createCaptureActions, createCapturePublicActionProducers, type CaptureSourceAdmission, type CaptureSourceInput } from './actions.js';
 import { createCaptureResourceRuntime, TELEMETRY_SERVICE_SUMMARY_FIELDS } from './resources.js';
 import { captureSourcePartition } from './partition.js';
 import { telemetryHealthActions } from './health.js';
@@ -37,7 +37,8 @@ function localCaptureOwner(machineId: string, context: CapturePlacement): string
 }
 
 async function admitCaptureSource({ source, databaseTarget, evidence, kind }: CaptureSourceInput,
- context: CapturePlacement, deployments: PluginInvocationContext['services']['deploymentDatabases'], actionId: DatabaseActionIdV1,
+ context: CapturePlacement, deployments: PluginInvocationContext['services']['deploymentDatabases'],
+ actionId: Parameters<CaptureSourceAdmission>[2],
  readWorkbenchAccess: (input: JsonValue) => Promise<unknown>) {
  if (source.kind === 'worktree') {
   const accountId = localCaptureOwner(source.machineId, context);
@@ -75,7 +76,7 @@ async function admitCaptureSource({ source, databaseTarget, evidence, kind }: Ca
  return { source, partition, collectorMachineId, capabilities, readProductAnalytics, ...(assignmentStamped === undefined ? {} : { assignmentStamped }) };
 }
 
-const admitActionCaptureSource: import('./actions.js').CaptureSourceAdmission = (input, context, actionId) =>
+const admitActionCaptureSource: CaptureSourceAdmission = (input, context, actionId) =>
  admitCaptureSource(input, context, context.services.deploymentDatabases, actionId,
   value => context.services.actions.execute(workbenchAccessAction, value, { signal: context.signal }));
 

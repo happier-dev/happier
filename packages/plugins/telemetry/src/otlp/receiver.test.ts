@@ -218,6 +218,38 @@ describe('OTLP HTTP ingress', () => {
         expect(JSON.stringify(batches)).not.toContain('/users/493');
     });
 
+    it('projects only closed client classifications from standard and legacy HTTP span user agents', async () => {
+        const batches: NormalizedTelemetryBatch[] = [];
+        const url = await listen(receiver(batch => batches.push(batch)));
+        const span = traceRequest.resourceSpans[0]!.scopeSpans[0]!.spans[0]!;
+        const agents = [
+            ['http.user_agent', 'Mozilla/5.0 Chrome/130 Googlebot/2.1'],
+            ['user_agent.original', 'Mozilla/5.0 Chrome/130 OAI-SearchBot/1.0'],
+            ['http.user_agent', 'ChatGPT-User/1.0'],
+            ['http.user_agent', 'GPTBot/1.0'],
+            ['http.user_agent', 'UnknownCrawler/1.3'],
+            ['http.user_agent', 'Mozilla/5.0 Chrome/130'],
+            ['http.user_agent', 'curl/8.1'],
+        ];
+        const spans = agents.map(([key, userAgent]) => ({ ...span,
+            attributes: [...span.attributes, { key, value: { stringValue: `${userAgent} private-UA` } }],
+        }));
+        const response = await fetch(`${url}/v1/traces`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans }] }] }),
+        });
+        expect(response.status).toBe(200);
+        expect(batches[0]?.spans).toMatchObject([
+            { clientType: 'bot', botFamily: 'googlebot', botPurpose: 'traditional_search' },
+            { clientType: 'bot', botFamily: 'oai-searchbot', botPurpose: 'ai_search' },
+            { clientType: 'bot', botFamily: 'chatgpt-user', botPurpose: 'user_retrieval' },
+            { clientType: 'bot', botFamily: 'gptbot', botPurpose: 'training' },
+            { clientType: 'bot', botFamily: 'unknown', botPurpose: 'unknown' },
+            { clientType: 'browser' }, { clientType: 'app' },
+        ]);
+        expect(JSON.stringify(batches)).not.toMatch(/private-UA|http\.user_agent|user_agent\.original/u);
+    });
+
     it('redacts secrets and excludes unallowlisted attributes before handing OTLP records to storage', async () => {
         const batches: NormalizedTelemetryBatch[] = [];
         const url = await listen(receiver(batch => batches.push(batch)));

@@ -34,6 +34,8 @@ export type AnalyticsClientOptions = Readonly<{
   timeoutMs?: number;
   /** Flush queued events via `navigator.sendBeacon` on browser `pagehide` (default true). */
   flushOnPageHide?: boolean;
+  /** Capture final browser Web Vitals automatically (default true). */
+  captureWebVitals?: boolean;
   /** Honor browser Do Not Track and Global Privacy Control (default true). */
   respectDoNotTrack?: boolean;
   /** Optional custom `fetch` implementation. */
@@ -75,6 +77,116 @@ function buildBeaconUrl(url: string, key: string): string {
   return `${url}${separator}key=${encodeURIComponent(key)}`;
 }
 
+const campaignKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
+
+function pageviewPath(path: string | undefined, currentLocation: Location | undefined): string | undefined {
+  const source = path ?? currentLocation?.pathname;
+  if (source === undefined) return undefined;
+  const beforeFragment = source.split('#', 1)[0]!;
+  const queryStart = beforeFragment.indexOf('?');
+  const pathname = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const search = queryStart >= 0 ? beforeFragment.slice(queryStart + 1)
+    : pathname === currentLocation?.pathname ? currentLocation.search : undefined;
+  if (!search) return pathname;
+
+  const query = new URLSearchParams(search);
+  const campaign = new URLSearchParams();
+  for (const key of campaignKeys) {
+    const value = query.get(key);
+    if (value !== null) campaign.set(key, value);
+  }
+  const retained = campaign.toString();
+  return retained ? `${pathname}?${retained}` : pathname;
+}
+
+const webVitalThresholds = {
+  LCP: [2500, 4000],
+  INP: [200, 500],
+  CLS: [0.1, 0.25],
+  FCP: [1800, 3000],
+  TTFB: [800, 1800],
+} as const;
+
+type WebVitalMetric = keyof typeof webVitalThresholds;
+
+function observeWebVitals(
+  report: (metric: WebVitalMetric, value: number, navigationType: string | undefined) => void,
+) {
+  const timing = globalThis.performance as (Performance & { interactionCount?: number }) | undefined;
+  const observers: Array<{ observer: PerformanceObserver; consume: (entries: PerformanceEntry[]) => void }> = [];
+
+  function observe(type: string, consume: (entries: PerformanceEntry[]) => void, durationThreshold?: number): boolean {
+    if (typeof PerformanceObserver !== 'function') return false;
+    if (PerformanceObserver.supportedEntryTypes?.includes(type) === false) return false;
+    const observer = new PerformanceObserver(list => consume(list.getEntries()));
+    try {
+      const options: PerformanceObserverInit & { durationThreshold?: number } = { type, buffered: true, durationThreshold };
+      observer.observe(options);
+    } catch {
+      observer.disconnect();
+      return false;
+    }
+    observers.push({ observer, consume });
+    return true;
+  }
+
+  let lcp: number | undefined;
+  let cls = 0;
+  let shiftWindow = 0;
+  let firstShift = -Infinity;
+  let lastShift = -Infinity;
+  const interactions = new Map<number, number>();
+
+  observe('largest-contentful-paint', entries => {
+    lcp = entries.at(-1)?.startTime ?? lcp;
+  });
+  const observesCls = observe('layout-shift', entries => {
+    for (const { hadRecentInput, startTime, value } of entries as Array<PerformanceEntry & { value: number; hadRecentInput: boolean }>) {
+      if (hadRecentInput) continue;
+      // A CLS session window spans less than five seconds, with less than a second between shifts.
+      if (startTime - lastShift < 1000 && startTime - firstShift < 5000) {
+        shiftWindow += value;
+      } else {
+        firstShift = startTime;
+        shiftWindow = value;
+      }
+      lastShift = startTime;
+      cls = Math.max(cls, shiftWindow);
+    }
+  });
+  function recordInteractions(entries: PerformanceEntry[]): void {
+    for (const { interactionId, duration } of entries as PerformanceEventTiming[]) {
+      if (interactionId > 0) interactions.set(interactionId, Math.max(interactions.get(interactionId) ?? 0, duration));
+    }
+  }
+  observe('event', recordInteractions, 16);
+  observe('first-input', recordInteractions);
+
+  function dispose(): void {
+    for (const { observer } of observers) observer.disconnect();
+    observers.length = 0;
+    interactions.clear();
+  }
+
+  return {
+    finish() {
+      for (const { observer, consume } of observers) consume(observer.takeRecords());
+      const navigation = timing?.getEntriesByType?.('navigation')[0] as (PerformanceNavigationTiming & { activationStart?: number }) | undefined;
+      const activation = navigation?.activationStart ?? 0;
+      const fcp = timing?.getEntriesByName?.('first-contentful-paint', 'paint')[0]?.startTime;
+      // INP uses the longest event per interaction and excludes one outlier per 50 interactions.
+      const durations = [...interactions.values()].sort((a, b) => b - a);
+      const inp = durations[Math.min(durations.length - 1, Math.floor((timing?.interactionCount ?? durations.length) / 50))];
+      if (lcp !== undefined) report('LCP', Math.max(0, lcp - activation), navigation?.type);
+      if (inp !== undefined) report('INP', inp, navigation?.type);
+      if (observesCls && fcp !== undefined) report('CLS', cls, navigation?.type);
+      if (fcp !== undefined) report('FCP', Math.max(0, fcp - activation), navigation?.type);
+      if (navigation && navigation.responseStart > 0) report('TTFB', Math.max(0, navigation.responseStart - activation), navigation.type);
+    },
+    dispose,
+  };
+}
+
 export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient {
   const batchSize = Math.min(100, Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE));
   const maxBuffered = Math.max(batchSize, options.maxBufferedEvents ?? HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS);
@@ -87,6 +199,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   let inFlight: Promise<void> | undefined;
   let optedOut = false;
   let distinctId: string | undefined;
+  let hasPageview = false;
+  const browserDocument = typeof document === 'undefined' ? undefined : document;
 
   function trackingDisabled() {
     const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
@@ -161,20 +275,13 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     }
   }
 
-  const attachUnload = options.flushOnPageHide !== false
-    && typeof globalThis.addEventListener === 'function'
-    && typeof globalThis.removeEventListener === 'function';
-  if (attachUnload) {
-    globalThis.addEventListener('pagehide', flushWithBeacon);
-  }
-
   function enqueue(
     name: string,
     actorId?: string,
     properties?: AnalyticsProperties,
     extra?: Readonly<{ path?: string; referrer?: string }>,
-  ): void {
-    if (trackingDisabled() || !name || queue.length >= maxBuffered) return;
+  ): boolean {
+    if (trackingDisabled() || !name || queue.length >= maxBuffered) return false;
     const scalars = extractScalars({ ...properties, ...options.metadata });
     const at = Date.now();
     const id = globalThis.crypto?.randomUUID?.() ?? `${at}-${Math.random()}-${Math.random()}`;
@@ -187,45 +294,86 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       ...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
       ...(scalars ? { properties: scalars } : {}),
     });
-    if (inFlight) return;
-    if (queue.length >= batchSize) void flush();
-    else if (timer === undefined) timer = setTimeout(() => { void flush(); }, flushDelayMs);
+    if (!inFlight) {
+      if (queue.length >= batchSize) void flush();
+      else if (timer === undefined) timer = setTimeout(() => { void flush(); }, flushDelayMs);
+    }
+    return true;
   }
+
+  const documentPath = browserDocument && typeof location !== 'undefined' ? location.pathname : undefined;
+  let vitals = options.captureWebVitals !== false && browserDocument?.visibilityState === 'visible' && !trackingDisabled()
+    ? observeWebVitals((metric, value, navigationType) => {
+      const [good, poor] = webVitalThresholds[metric];
+      const rating = value <= good ? 'good' : value <= poor ? 'needs-improvement' : 'poor';
+      enqueue('$web_vital', distinctId, { metric, value, rating, navigationType }, { path: documentPath });
+    }) : undefined;
+
+  function stopVitals(): void {
+    if (!vitals) return;
+    vitals.dispose();
+    vitals = undefined;
+    browserDocument?.removeEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  function onPageHide(): void {
+    const hadVitals = vitals !== undefined;
+    if (!trackingDisabled()) vitals?.finish();
+    stopVitals();
+    if (options.flushOnPageHide !== false) flushWithBeacon();
+    else if (hadVitals) void flush();
+  }
+
+  function onVisibilityChange(): void {
+    if (browserDocument?.visibilityState === 'hidden') onPageHide();
+  }
+
+  const attachUnload = (options.flushOnPageHide !== false || vitals !== undefined)
+    && typeof globalThis.addEventListener === 'function'
+    && typeof globalThis.removeEventListener === 'function';
+  if (attachUnload) globalThis.addEventListener('pagehide', onPageHide);
+  if (vitals) browserDocument?.addEventListener('visibilitychange', onVisibilityChange);
 
   function optOut(): void {
     optedOut = true;
+    stopVitals();
     queue.length = 0;
     clearTimer();
   }
 
   return {
-    capture: (name, properties) => enqueue(name, distinctId, properties),
+    capture: (name, properties) => void enqueue(name, distinctId, properties),
     pageview(path, properties) {
-      const resolvedPath = path ?? (typeof location !== 'undefined' ? location.pathname : undefined);
-      const referrer = typeof document !== 'undefined' && document.referrer ? document.referrer : undefined;
-      enqueue('$pageview', distinctId, properties, { path: resolvedPath, referrer });
+      const resolvedPath = pageviewPath(path, typeof location === 'undefined' ? undefined : location);
+      const referrer = hasPageview ? undefined : browserDocument?.referrer.split(/[?#]/, 1)[0] || undefined;
+      const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
+      if (enqueue('$pageview', distinctId, attributes, { path: resolvedPath, referrer }) && browserDocument) {
+        hasPageview = true;
+      }
     },
-    screen: (name, properties) => enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
+    screen: (name, properties) => void enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
     identify(id, properties) {
       if (trackingDisabled() || !id) return;
       distinctId = id;
       enqueue('$identify', id, properties);
     },
     group: (type, key, properties) =>
-      enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
+      void enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
     flush,
     optIn: () => { optedOut = false; },
     optOut,
     reset() {
       distinctId = undefined;
+      stopVitals();
       queue.length = 0;
       clearTimer();
     },
     dispose() {
+      stopVitals();
       clearTimer();
       queue.length = 0;
       if (attachUnload) {
-        globalThis.removeEventListener('pagehide', flushWithBeacon);
+        globalThis.removeEventListener('pagehide', onPageHide);
       }
     },
   };

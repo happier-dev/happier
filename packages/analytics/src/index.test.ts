@@ -99,3 +99,159 @@ it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])('honors browser p
         expect(events[0].id).not.toBe(events[1].id);
     } finally { vi.unstubAllGlobals(); }
 });
+
+describe('browser analytics', () => {
+  function browser() {
+    const window = new EventTarget();
+    const document = Object.assign(new EventTarget(), {
+      referrer: 'https://referrer.example.test/entry?private=secret#fragment',
+      visibilityState: 'visible',
+    });
+    const location = new URL('https://site.example.test/landing?private=secret&utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two%20words&utm_content=hero#fragment');
+    const observers = new Map<string, TestObserver>();
+    class TestObserver {
+      static supportedEntryTypes = ['largest-contentful-paint', 'layout-shift', 'event', 'first-input'];
+      records: Partial<PerformanceEntry>[] = [];
+
+      constructor(private readonly callback: (list: { getEntries(): Partial<PerformanceEntry>[] }) => void) {}
+
+      observe({ type }: PerformanceObserverInit) {
+        if (type) observers.set(type, this);
+      }
+
+      deliver(entries: Partial<PerformanceEntry>[]) {
+        this.callback({ getEntries: () => entries });
+      }
+
+      takeRecords() { return this.records.splice(0); }
+      disconnect() {
+        for (const [type, observer] of observers) {
+          if (observer === this) observers.delete(type);
+        }
+      }
+    }
+    const events: unknown[] = [];
+    function receive(body: string) {
+      const batch = JSON.parse(body) as { events: unknown[] };
+      events.push(...batch.events);
+    }
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('addEventListener', window.addEventListener.bind(window));
+    vi.stubGlobal('removeEventListener', window.removeEventListener.bind(window));
+    vi.stubGlobal('PerformanceObserver', TestObserver);
+    vi.stubGlobal('performance', {
+      interactionCount: 50,
+      getEntriesByType: (type: string) => type === 'navigation' ? [{ responseStart: 800, type: 'navigate' }] : [],
+      getEntriesByName: (name: string) => name === 'first-contentful-paint' ? [{ startTime: 1800 }] : [],
+    });
+    const sendBeacon = vi.fn((_url: string, body: string) => { receive(body); return true; });
+    vi.stubGlobal('navigator', { sendBeacon });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      receive(String(init?.body));
+      return new Response();
+    });
+    return { window, document, location, observers, events, sendBeacon, fetch };
+  }
+
+  const options = { url: 'https://example.test/v1/analytics/events', key: 'pub_test' };
+
+  it('preserves the five campaign parameters and sends the document referrer only with the entry pageview', async () => {
+    const { events, fetch, location } = browser();
+    const client = createAnalyticsClient({ ...options, fetch });
+    try {
+      client.pageview(location.pathname);
+      await client.flush();
+      client.reset();
+      client.pageview('/next?utm_content=article&token=secret#open', { navigationType: 'navigate' });
+      client.pageview('/last?private=secret');
+      await client.flush();
+      expect(events).toEqual([
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview',
+          path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two+words&utm_content=hero',
+          referrer: 'https://referrer.example.test/entry' },
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next?utm_content=article', properties: { navigationType: 'spa' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/last', properties: { navigationType: 'spa' } },
+      ]);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it('keeps acquisition data on the first admitted pageview and strips private URL parts', async () => {
+    const { events, fetch } = browser();
+    const client = createAnalyticsClient({ ...options, fetch });
+    try {
+      client.optOut();
+      client.pageview('/private');
+      client.optIn();
+      client.pageview();
+      await client.flush();
+      expect(events).toEqual([{
+        id: expect.any(String), at: expect.any(Number), name: '$pageview',
+        path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two+words&utm_content=hero',
+        referrer: 'https://referrer.example.test/entry',
+      }]);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it('emits one final sample per metric for the document path and drains pending measurements before beacon delivery', () => {
+    const { window, document, location, observers, events, sendBeacon, fetch } = browser();
+    const client = createAnalyticsClient({ ...options, fetch });
+    try {
+      observers.get('largest-contentful-paint')?.deliver([{ startTime: 1200 }]);
+      observers.get('largest-contentful-paint')?.records.push({ startTime: 3000 });
+      const shift = (startTime: number, value: number, hadRecentInput = false) => ({ startTime, value, hadRecentInput });
+      observers.get('layout-shift')?.deliver([shift(100, 0.125), shift(400, 0.0625), shift(500, 1, true), shift(1500, 0.125)]);
+      const timing = (interactionId: number, duration: number) => ({ interactionId, duration });
+      observers.get('event')?.deliver([timing(1, 200), timing(1, 600), timing(2, 400), timing(0, 900)]);
+      location.pathname = '/spa-route';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(events).toHaveLength(0);
+      document.visibilityState = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('pagehide'));
+      expect(sendBeacon).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(5);
+      const sample = (metric: string, value: number, rating: string) => ({
+        id: expect.any(String), at: expect.any(Number), name: '$web_vital', path: '/landing',
+        properties: { metric, value, rating, navigationType: 'navigate' },
+      });
+      expect(events).toEqual(expect.arrayContaining([
+        sample('LCP', 3000, 'needs-improvement'), sample('INP', 400, 'needs-improvement'),
+        sample('CLS', 0.1875, 'needs-improvement'), sample('FCP', 1800, 'good'), sample('TTFB', 800, 'good'),
+      ]));
+      expect(observers.size).toBe(0);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it('falls back to available paint and navigation timings on pagehide without performance observers', async () => {
+    const { window, events, sendBeacon, fetch } = browser();
+    vi.stubGlobal('PerformanceObserver', undefined);
+    const client = createAnalyticsClient({ ...options, fetch, flushOnPageHide: false });
+    try {
+      window.dispatchEvent(new Event('pagehide'));
+      await client.flush();
+      expect(sendBeacon).not.toHaveBeenCalled();
+      expect(events).toHaveLength(2);
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: '$web_vital', properties: expect.objectContaining({ metric: 'FCP', value: 1800 }) }),
+        expect.objectContaining({ name: '$web_vital', properties: expect.objectContaining({ metric: 'TTFB', value: 800 }) }),
+      ]));
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it.each(['opt-out', 'reset', 'dispose', 'privacy signal', 'disabled option'])('keeps discarded document vitals private (%s)', async mode => {
+    const { window, observers, events, sendBeacon, fetch } = browser();
+    if (mode === 'privacy signal') vi.stubGlobal('navigator', { sendBeacon, globalPrivacyControl: true });
+    const client = createAnalyticsClient({ ...options, fetch, captureWebVitals: mode !== 'disabled option' });
+    try {
+      observers.get('largest-contentful-paint')?.deliver([{ startTime: 1200 }]);
+      if (mode === 'opt-out') { client.optOut(); client.optIn(); }
+      if (mode === 'reset') client.reset();
+      if (mode === 'dispose') client.dispose();
+      window.dispatchEvent(new Event('pagehide'));
+      await client.flush();
+      expect(events).toEqual([]);
+      expect(observers.size).toBe(0);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+});

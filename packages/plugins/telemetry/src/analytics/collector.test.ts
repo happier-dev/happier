@@ -87,6 +87,50 @@ const otherOrigin = 'https://other.example';
 const key = 'pub_shop';
 const jsonHeaders = { authorization: 'Bearer private-bearer', 'content-type': 'application/json' };
 
+it('keeps only campaign tags and a referral host on entry, with no repeat SPA acquisition', async () => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const post = (ua: string, events: unknown[]) => fetch(`${endpoint}/v1/analytics/events?key=${key}`, {
+            method: 'POST', headers: { origin, 'content-type': 'text/plain', 'user-agent': ua },
+            body: JSON.stringify({ events }),
+        });
+        const referrer = 'https://chatgpt.com/private-referral?token=private-referral';
+        expect((await post('Mozilla/5.0 (Android) SamsungBrowser/26.1 Chrome/130 Mobile private-UA', [
+            { id: 'entry', name: '$pageview', path: '/first?utm_source=url&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=docs&token=private-query#private-fragment', referrer, utm_source: 'explicit' },
+            { id: 'spa', name: '$pageview', path: '/second', referrer, properties: { navigationType: 'spa' } },
+        ])).status).toBe(200);
+        expect((await post('Mozilla/5.0 Chrome/130 Googlebot/2.1 private-UA', [
+            { id: 'bot', name: '$pageview', path: '/bot' },
+        ])).status).toBe(200);
+        const rows = await analytics.db.query("SELECT * FROM analyticsEvents WHERE partition = 'environment:shop' ORDER BY id");
+        expect(rows).toMatchObject([
+            { id: 'bot', browser: null, actorId: null },
+            { id: 'entry', path: '/first', referrer: 'chatgpt.com', utm_source: 'explicit', utm_medium: 'social',
+                utm_campaign: 'launch', browser: 'Samsung Internet',
+                properties: JSON.stringify({ utm_content: 'hero', utm_term: 'docs', browserVersion: '26.1' }) },
+            { id: 'spa', referrer: null },
+        ]);
+        expect(JSON.stringify(rows)).not.toContain('private-');
+    });
+});
+
+it('admits typed web vital samples through the existing privacy boundary', async () => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const sample = { id: 'vital', name: '$web_vital', path: '/checkout?secret=value',
+            properties: { metric: 'CLS', value: 0.125, rating: 'needs-improvement', device: 'mobile',
+                deploymentId: 'deploy-1', navigationType: 'navigate' } };
+        const post = (events: unknown[], privacy: Record<string, string> = {}) => fetch(`${endpoint}/v1/analytics/events?key=${key}`, {
+            method: 'POST', headers: { origin, 'content-type': 'text/plain', ...privacy },
+            body: JSON.stringify({ events }),
+        });
+        expect(await (await post([sample], { 'sec-gpc': '1' })).json()).toMatchObject({ accepted: 0 });
+        expect((await post([{ ...sample, properties: { ...sample.properties, value: '0.125' } }])).status).toBe(400);
+        expect(await (await post([sample])).json()).toEqual({ accepted: 1 });
+        expect(await (await post([sample])).json()).toEqual({ accepted: 0 });
+        expect(await analytics.db.query("SELECT path, device FROM analyticsEvents WHERE id = 'vital'"))
+            .toEqual([{ path: '/checkout', device: 'mobile' }]);
+    });
+});
+
 function nativePost(endpoint: string, events: unknown[]) {
     return fetch(`${endpoint}/v1/analytics/events`, { method: 'POST', headers: { ...jsonHeaders, authorization: `Bearer ${key}` },
         body: JSON.stringify({ events }) });
@@ -125,7 +169,8 @@ it('admits browser, native and server events only through their assigned analyti
         }
         expect(await otlp.db.query('SELECT id FROM captureSummaries')).toEqual([]);
         expect(await analytics.db.query("SELECT id, path, actorId, device, browser, os, serviceVersion, properties FROM analyticsEvents WHERE partition = 'environment:shop' ORDER BY id")).toEqual([
-            { id: 'beacon', path: '/first', actorId: expect.stringMatching(/^[a-f0-9]{64}$/), device: 'mobile', browser: 'Chrome', os: 'Android', serviceVersion: null, properties: null },
+            { id: 'beacon', path: '/first', actorId: expect.stringMatching(/^[a-f0-9]{64}$/), device: 'mobile', browser: 'Chrome', os: 'Android', serviceVersion: null,
+                properties: JSON.stringify({ browserVersion: '130' }) },
             { id: 'native', path: '/home', actorId: null, device: 'mobile', browser: null, os: 'iOS', serviceVersion: '1.2.3',
                 properties: JSON.stringify({ platform: 'ios', os: 'iOS', appVersion: '1.2.3' }) },
             { id: 'server', path: null, actorId: null, device: null, browser: null, os: null, serviceVersion: null, properties: null },

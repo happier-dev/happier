@@ -62,7 +62,7 @@ export interface NormalizedException {
     fingerprint?: string;
 }
 
-export interface NormalizedSpan extends NormalizedResourceIdentity {
+export interface NormalizedSpan extends NormalizedResourceIdentity, Partial<import('../analytics/uaAndPrivacy.js').HttpClientClassification> {
     type: 'span';
     traceId: string;
     spanId: string;

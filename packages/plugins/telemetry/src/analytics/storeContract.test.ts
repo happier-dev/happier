@@ -115,6 +115,53 @@ function storeContract(open: () => Promise<StoreFixture>) {
             filters: [{ kind: 'path', operator: 'is_not', value: '' }] })).totalEvents).toBe(8);
     });
 
+    it('computes interpolated p75 over deduplicated samples within each metric, bucket, path and deployment', async () => {
+        const { store } = fixture;
+        const sample = (id: string, value: number, patch: Partial<AnalyticsEventV1> = {}, metric = 'LCP', deploymentId = 'blue'): AnalyticsEventV1 =>
+            ({ id, at: start, name: '$web_vital', path: '/shop', properties: { metric, value, deploymentId }, ...patch });
+        const input = { ...window(), bucketMs: 1000 };
+        await store.ingest(partition, [
+            ...[10, 20, 40, 100].map((value, index) => sample(String(index), value)),
+            sample('other-path', 14, { path: '/home' }),
+            sample('other-deploy', 16, {}, 'LCP', 'green'),
+            sample('other-metric', 0.125, {}, 'CLS'),
+            sample('later', 17, { at: start + 1000 }),
+            sample('excluded', 999, { at: now }),
+            sample('bad', 20, { properties: { metric: 'LCP', value: '999', deploymentId: 'blue' } }),
+        ]);
+        await store.ingest(partition, [sample('3', 999)]);
+        await store.ingest(other, [sample('other-account', 999)]);
+        expect(await store.queryWebVitals(input)).toEqual({ hasMore: false, rows: [
+            { at: start, metric: 'CLS', path: '/shop', deploymentId: 'blue', p75: 0.125, samples: 1 },
+            { at: start, metric: 'LCP', path: '/home', deploymentId: 'blue', p75: 14, samples: 1 },
+            { at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 },
+            { at: start, metric: 'LCP', path: '/shop', deploymentId: 'green', p75: 16, samples: 1 },
+            { at: start + 1000, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 17, samples: 1 },
+        ] });
+        expect(await store.queryWebVitals({ ...input, metric: 'INP' })).toEqual({ rows: [], hasMore: false });
+        expect(await store.queryWebVitals({ ...input, metric: 'LCP', limit: 1, offset: 1 })).toEqual({
+            hasMore: true, rows: [{ at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 }],
+        });
+    });
+
+    it('classifies historical and new referral hosts at read time and counts a dual-signal entry once', async () => {
+        const { store } = fixture;
+        const entry = (id: string, referrer?: string, utm_medium?: string, name = '$pageview') =>
+            ({ id, referrer, utm_medium, name, at: start });
+        await store.ingest(partition, [
+            entry('historical', 'https://www.google.com/a'), entry('ai', 'gemini.google.com'),
+            entry('copilot', 'copilot.microsoft.com'), entry('dual', 'https://www.linkedin.com/a', 'social'),
+            entry('tag', undefined, 'Social'), entry('network', 'mastodon.social'),
+            entry('lookalike', 'chatgpt.com.example.org'), entry('conversion', 'claude.ai', undefined, 'buy'),
+        ]);
+        await store.ingest(other, [entry('other-account', 'x.com')]);
+        expect(await store.queryReferralChannels(window())).toEqual({ rows: [
+            { channel: 'organic_search', entries: 1 },
+            { channel: 'ai_referrals', entries: 2 },
+            { channel: 'social_referrals', entries: 3 },
+        ] });
+    });
+
     it('groups pages, actor entry and exit, attribution, custom events, properties and client dimensions', async () => {
         const { store } = fixture;
         await store.ingest(partition, events);
