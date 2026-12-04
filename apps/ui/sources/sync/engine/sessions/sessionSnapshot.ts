@@ -64,6 +64,7 @@ type HydratedSession = Omit<Session, 'presence'> & {
     metadataUnavailable?: boolean;
 };
 export type SessionListFetchResult = Readonly<{
+    /** Recheck immediately before using the result after another await. */
     current: boolean;
     sessionIds: string[];
     nextCursor: string | null;
@@ -105,17 +106,20 @@ const DEFAULT_SESSION_LIST_PATH = '/v2/sessions';
 const NO_SERVER_ID_ABORT_KEY = '__default__';
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_BATCH_SIZE = 4;
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_FLUSH_DELAY_MS = 64;
-type ActiveSessionListFetch = { controller: AbortController; acquired: boolean };
-const activeSessionListFetches = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, ActiveSessionListFetch>>();
+type ActiveSessionListFetch = { cursor: string; controller: AbortController; acquired: boolean };
+type SessionListFetchScope = {
+    latestAcquisition: ActiveSessionListFetch | null;
+    activePages: Map<string, ActiveSessionListFetch>;
+};
+const sessionListFetchScopes = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, SessionListFetchScope>>();
 
 function normalizeSessionListAbortScope(params: Readonly<{
     serverId?: string | null;
     sessionListPath?: string;
-    sessionListScope?: 'account' | 'required';
 }>): string {
     const serverId = String(params.serverId ?? '').trim() || NO_SERVER_ID_ABORT_KEY;
     const sessionListPath = String(params.sessionListPath ?? '').trim() || DEFAULT_SESSION_LIST_PATH;
-    return `${serverId}\u0000${sessionListPath}\u0000${params.sessionListScope ?? 'account'}\u0000`;
+    return `${serverId}\u0000${sessionListPath}`;
 }
 
 function createSessionListDataKeyHydrationAbortController(params: Readonly<{
@@ -128,40 +132,49 @@ function createSessionListDataKeyHydrationAbortController(params: Readonly<{
     // Required-only reads may prove different rows for different callers. A later
     // read of one row cannot supersede the earlier caller's other required rows.
     if (params.sessionListScope === 'required') {
-        return { controller: new AbortController(), finishAcquisition: () => {}, release: () => {} };
+        return { controller: new AbortController(), isLatest: () => true, finishAcquisition: () => {}, release: () => {} };
     }
-    let fetches = activeSessionListFetches.get(params.encryption);
-    if (!fetches) {
-        fetches = new Map();
-        activeSessionListFetches.set(params.encryption, fetches);
+    let scopes = sessionListFetchScopes.get(params.encryption);
+    if (!scopes) {
+        scopes = new Map();
+        sessionListFetchScopes.set(params.encryption, scopes);
     }
-    const activeFetches = fetches;
-
-    const scope = normalizeSessionListAbortScope(params);
-    const key = `${scope}${String(params.sessionListCursor ?? '').trim()}`;
+    const scopeKey = normalizeSessionListAbortScope(params);
+    let scope = scopes.get(scopeKey);
+    if (!scope) {
+        scope = { latestAcquisition: null, activePages: new Map() };
+        scopes.set(scopeKey, scope);
+    }
+    const fetchScope = scope;
+    const cursor = String(params.sessionListCursor ?? '').trim();
+    const previousAcquisition = fetchScope.latestAcquisition;
+    const previousPage = fetchScope.activePages.get(cursor);
+    const fetch = { cursor, controller: new AbortController(), acquired: false };
+    fetchScope.latestAcquisition = fetch;
+    fetchScope.activePages.set(cursor, fetch);
+    const release = (attempt: ActiveSessionListFetch) => {
+        if (fetchScope.activePages.get(attempt.cursor) === attempt) {
+            fetchScope.activePages.delete(attempt.cursor);
+        }
+    };
     // Keep superseding in-flight reads and same-page retries. An acquired page's
     // deferred rows still need to finish when a different page is read.
-    for (const [activeKey, activeFetch] of activeFetches) {
-        if (activeKey === key || (activeKey.startsWith(scope) && !activeFetch.acquired)) {
-            activeFetches.delete(activeKey);
-            activeFetch.controller.abort();
-        }
+    if (previousAcquisition && !previousAcquisition.acquired) {
+        release(previousAcquisition);
+        previousAcquisition.controller.abort();
     }
-    const fetch = { controller: new AbortController(), acquired: false };
-    activeFetches.set(key, fetch);
+    previousPage?.controller.abort();
     return {
         controller: fetch.controller,
+        isLatest: () => fetchScope.latestAcquisition === fetch,
         finishAcquisition: () => { fetch.acquired = true; },
-        release: () => {
-            if (activeFetches.get(key) === fetch) {
-                activeFetches.delete(key);
-            }
-        },
+        release: () => release(fetch),
     };
 }
 
 type SessionListDataKeyHydrationLease = Readonly<{
     controller: AbortController;
+    isLatest: () => boolean;
     finishAcquisition: () => void;
     release: () => void;
 }>;
@@ -1308,11 +1321,13 @@ export async function fetchAndApplySessions(
             const background = lifetime.backgroundHydration;
             if (fetchFailed) {
                 abortAndRelease();
-            } else if (background) {
-                lease.finishAcquisition();
-                void background.then(lease.release, abortAndRelease);
             } else {
-                lease.release();
+                lease.finishAcquisition();
+                if (background) {
+                    void background.then(lease.release, abortAndRelease);
+                } else {
+                    lease.release();
+                }
             }
         }
     }
@@ -1419,7 +1434,7 @@ async function fetchAndApplySessionsOnce(params: {
     let serverReportedListEnd = false;
     let source: 'v2' | 'v1' = 'v2';
     const buildFetchResult = (current = shouldContinue()): SessionListFetchResult => ({
-        current,
+        get current() { return current && dataKeyHydrationLease.isLatest() && rawShouldContinue(); },
         sessionIds: sessions.map((session) => session.id),
         nextCursor: nextCursorForMore,
         hasNext: hasNextForMore,
