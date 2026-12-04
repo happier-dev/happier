@@ -8,7 +8,6 @@ import { scmRemotePreferenceAsks } from '@/sync/domains/settings/actionsSettings
 import { normalizeScmRemoteConfirmPolicy } from '@/scm/settings/remoteConfirmationPolicy';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { normalizeActionsSettings } from './normalizeActionsSettings';
 import {
     resolveActionSettingsTargetDefinition,
     isVoiceTargetId,
@@ -89,7 +88,7 @@ export function getActionTargetApprovalPolicy(params: Readonly<{
     scmRemoteConfirmPolicy?: unknown;
 }>): Readonly<{ approvalRequiredByPolicy: boolean; approvalWaivable: boolean; approvalAskedBySourceControl: boolean;
     approvalAskedForInput?: true }> {
-    const normalizedSettings = normalizeActionsSettings(params.settings);
+    const normalizedSettings = params.settings;
     const surface = resolveActionSettingsExecutionSurface(params.actionId, params.targetId, params.target);
     const foreign = params.targetId === 'foreign_session_html';
     const context: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']> = {
@@ -149,7 +148,7 @@ export function getActionTargetApprovalOverride(params: Readonly<{
     targetId: ActionSettingsTargetId;
     target?: ActionSettingsTargetDefinition;
 }>): boolean | null {
-    const normalizedSettings = normalizeActionsSettings(params.settings);
+    const normalizedSettings = params.settings;
     const surface = resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
     if (!surface) return null;
     if (surface === 'foreign_session_html') {
@@ -174,7 +173,7 @@ export function setActionTargetApprovalRequired(params: Readonly<{
     target?: ActionSettingsTargetDefinition;
     approvalRequired: boolean | null;
 }>): ActionsSettingsV1 {
-    const normalizedSettings = normalizeActionsSettings(params.settings);
+    const normalizedSettings = params.settings;
     const surface = resolveActionSettingsApprovalSurface(params.actionId, params.targetId, params.target);
     if (!surface) {
         return normalizedSettings;

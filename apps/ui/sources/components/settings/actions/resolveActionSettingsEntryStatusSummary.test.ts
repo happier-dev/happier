@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
     listActionSettingsEntryStatusParts,
     resolveActionSettingsEntryStatusSummary,
@@ -23,6 +24,27 @@ function target(
 }
 
 describe('resolveActionSettingsEntryStatusSummary', () => {
+    it('does not reparse the admitted Account document for each visible Action status', () => {
+        // QA A's measured document has 44 overrides. Keep the real policy and schema path;
+        // the spy observes ingress work without replacing the schema implementation.
+        const settings = normalizeActionsSettings({ v: 1, actions: Object.fromEntries(
+            Array.from({ length: 44 }, (_, index) => [`qa.cost/actions/action-${index}`, {
+                approvalRequiredSurfaces: ['agent'],
+            }]),
+        ) });
+        const parse = vi.spyOn(ActionsSettingsV1Schema, 'safeParse');
+        try {
+            for (let index = 0; index < 44; index++) {
+                const actionId = `qa.cost/actions/action-${index}` as const;
+                const definitions = listActionSettingsTargetDefinitions({ surfaces: { agent: true }, placements: [] });
+                const summary = resolveActionSettingsEntryStatusSummary({ settings, actionId,
+                    targets: definitions.map(definition => ({ id: definition.id, definition, state: 'on' as const })),
+                });
+                expect(summary.askFirstCount).toBe(1);
+            }
+            expect(parse).toHaveBeenCalledTimes(0);
+        } finally { parse.mockRestore(); }
+    });
     it('describes effective approval by audience and declared danger, including an explicit integration waiver', () => {
         const actionId = 'acme.forge/actions/merge' as const;
         const definitions = listActionSettingsTargetDefinitions({

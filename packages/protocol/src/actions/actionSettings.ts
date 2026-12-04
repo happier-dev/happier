@@ -431,7 +431,8 @@ export function setActionApprovalOverride(params: Readonly<{
   surface: ActionSurfaceKey;
   approvalRequired: boolean | null;
 }>): ActionsSettingsV1 {
-  const settings = normalizeActionsSettingsV1(params.settings);
+  // The caller supplies admitted settings; only the edited override needs parsing.
+  const settings = params.settings;
   const prior = settings.actions[params.actionId];
   const required = prior?.approvalRequiredSurfaces.filter((surface) => surface !== params.surface) ?? [];
   if (params.approvalRequired === true) required.push(params.surface);
