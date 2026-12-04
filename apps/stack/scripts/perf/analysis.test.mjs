@@ -215,3 +215,27 @@ test('network aggregation brackets starts and distinguishes failed, canceled, la
   assert.equal(result.encodedBytesObserved, 30);
   assert.equal(result.routeClasses['session-exact'], 1, 'fixed list routes must not be exact Session rows');
 });
+
+test('Home pending admission joins an existing turn by the admitted Session and input', () => {
+  const atMs = Date.parse('2026-12-04T18:00:00.250Z');
+  const json = JSON.stringify({ time: atMs, module: 'session-input-journey', phase: 'home_pending_input_accepted',
+    sessionId: 'session-1', localId: 'send-1', durationMs: 30, body: 'private' });
+  const pretty = `[18:00:00.260] INFO: [Session input] Pending admission | [${atMs + 10}]
+    module: "session-input-journey"
+    phase: "home_pending_input_accepted"
+    sessionId: "session-1"
+    localId: "send-2"
+    durationMs: 25
+    body: "private"`;
+  const native = `[${new Date(atMs + 20).toISOString()}] [NativeAgentSession] Turn phase {"phase":"first_assistant_text","sessionId":"session-1","localId":"send-1"}`;
+  const result = summarizeLogs([json, pretty, native].join('\n'), {
+    date: '2026-12-04', startMs: atMs - 100, endMs: atMs + 100,
+  });
+  assert.deepEqual(result.journeyPhases.map(journey => [journey.identity, journey.spans.map(span => span.phase)]), [
+    [['session-1', 'send-1'], ['home_pending_input_accepted', 'first_assistant_text']],
+    [['session-1', 'send-2'], ['home_pending_input_accepted']],
+  ]);
+  assert.equal(result.journeyPhases[0].spans[0].durationMs, 30);
+  assert.equal(result.journeyPhases[1].spans[0].atMs, atMs + 10);
+  assert.ok(!JSON.stringify(result).includes('private'));
+});

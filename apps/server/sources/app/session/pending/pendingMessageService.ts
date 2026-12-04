@@ -875,7 +875,8 @@ async function enqueuePendingMessageWithAdmission(
     const replyDiscussionId = params.reply?.discussion?.discussionId;
 
     try {
-        return await inPendingQueuePositionTx(sessionId, async (tx) => pendingPublicationResult<EnqueuePendingMessageResult>(async () => {
+        const startedAt = performance.now();
+        const result = await inPendingQueuePositionTx(sessionId, async (tx) => pendingPublicationResult<EnqueuePendingMessageResult>(async () => {
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
@@ -1772,6 +1773,17 @@ async function enqueuePendingMessageWithAdmission(
             ? admission.targetMachineId
             : params.targetMachineId,
         replyDiscussionId ? async tx => [...await resolveDiscussionAudienceInTx(tx, replyDiscussionId)].sort() : undefined);
+        if (result.ok && result.didWrite && result.pending.messageRole === "user"
+            && /^[a-zA-Z0-9:_-]+$/.test(sessionId) && /^[a-zA-Z0-9:_-]+$/.test(localId)) {
+            log({
+                module: "session-input-journey",
+                phase: "home_pending_input_accepted",
+                sessionId,
+                localId,
+                durationMs: performance.now() - startedAt,
+            }, "[Session input] Pending admission");
+        }
+        return result;
     } catch (error) {
         // inTx owns terminal classification. Preserve its typed refusal;
         // raw indeterminate commit failures remain on the unknown-outcome path.

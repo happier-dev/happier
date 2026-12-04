@@ -223,6 +223,10 @@ function readJourneyModule(prefix) {
   if (prefix.includes('[WORKFLOW] Run phase')) return 'workflow-run';
 }
 
+function isHomeInputJourney(record) {
+  return record.module === 'session-input-journey' && record.phase === 'home_pending_input_accepted';
+}
+
 function projectJourneyPhase(module, atMs, event) {
   if (typeof event.phase !== 'string' || !/^[a-z][a-z0-9_.-]*$/.test(event.phase)) return;
   const phase = { module, atMs, phase: event.phase };
@@ -301,8 +305,17 @@ function summarizeJourneyPhases(records) {
 
 export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) {
   const records = [];
-  let pretty;
-  const flush = () => { if (pretty) records.push(pretty); pretty = undefined; };
+  let pretty, prettyHomeInput;
+  const flush = () => {
+    if (pretty) {
+      if (prettyHomeInput && isHomeInputJourney(pretty)) {
+        const span = projectJourneyPhase('session-turn', pretty.atMs, pretty);
+        if (span) records.push(span);
+      } else if (!prettyHomeInput) records.push(pretty);
+    }
+    pretty = undefined;
+    prettyHomeInput = false;
+  };
   const project = record => Object.fromEntries(Object.entries(record).flatMap(([key, value]) => {
     const safe = key === 'atMs' ? value : projectLogField(key, value);
     return safe === undefined ? [] : [[key, safe]];
@@ -333,8 +346,8 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
               operation: event.operation, maxDelayMs: event.maxDelayMs });
             continue;
           }
-          if (journeyModule) {
-            const span = projectJourneyPhase(journeyModule, atMs, event);
+          if (journeyModule || isHomeInputJourney(event)) {
+            const span = projectJourneyPhase(journeyModule ?? 'session-turn', atMs, event);
             if (span) records.push(span);
             continue;
           }
@@ -354,12 +367,17 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
       const emittedAt = line.match(/\|\s*\[(\d+)\]\s*$/)?.[1];
       pretty = { atMs: emittedAt ? Number(emittedAt) : iso ? Date.parse(iso) : Date.parse(`${date}T${clock}Z`) + timezoneOffsetMinutes * 60000 };
       if (line.includes('[web-latency]')) pretty.module = 'web-latency';
+      prettyHomeInput = line.includes('[Session input] Pending admission');
     } else if (pretty) {
       const match = line.replace(/^\[server\] \[[^\]]+\]\s*/, '').trim().match(/^"?([\w]+)"?:\s*(.*?)(?:,)?$/);
-      if (!match || !logFields.has(match[1])) continue;
+      if (!match) continue;
+      const key = match[1];
+      const isHomeIdentity = prettyHomeInput && (key === 'sessionId' || key === 'localId');
+      if (!isHomeIdentity && !logFields.has(key)) continue;
       try {
-        const value = projectLogField(match[1], JSON.parse(match[2].replace(/,$/, '')));
-        if (value !== undefined) pretty[match[1]] = value;
+        const field = JSON.parse(match[2].replace(/,$/, ''));
+        const value = isHomeIdentity ? field : projectLogField(key, field);
+        if (value !== undefined) pretty[key] = value;
       } catch { continue; }
     }
   }
