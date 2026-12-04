@@ -1,3 +1,4 @@
+import { COMPANY_PASS, PLUS_PRICE, SUPPORTER_FROM } from '../../data/cloudPlans';
 import { supporterPlanetHTML } from '../../engines/supporter-planet.js';
 
 // /open, the philosophy page. Words from the R20 copy deck (.project/tmp/website-r12/r20/open-copy.md); behaviour in
@@ -13,9 +14,9 @@ const FAQ: ReadonlyArray<readonly [string, string]> = [
     ['Why MIT instead of AGPL or a source-available licence?', 'Because the goal is for Happier to be free and accessible to everyone: individuals, contributors and companies alike, without legal friction or compliance work. MIT lets anyone read, fork, embed and run the whole stack with no ambiguity. We would rather earn your trust and your support through the product and the hosted convenience than through a restrictive licence.'],
     ['Will features ever move behind a paywall?', 'No. Every feature in Happier is MIT-licensed and stays free for everyone. Paid plans on Happier Cloud cover only the infrastructure and services Happier operates for you, like longer cloud history, always-on connections and monitoring, or Happier Voice, and each one keeps an equal free path you can run yourself.'],
     ['If I self-host Happier, am I on my own?', 'No. Self-hosting runs the same code as Happier Cloud, with the same documentation, the same releases and the same community on GitHub and Discord. Choosing Happier Cloud only means you would rather have us run the server, the uptime and the setup for you.'],
-    ['How does the Supporter Pack work if I self-host?', 'The Supporter Pack works from any server, self-hosted ones included, monthly or one-time, from $3. A company, or a self-hosted server run for a team, can take the $100 one-time Company / Self-Hosted Server Supporter Pass instead. Every amount gets the same thank-you: a permanent supporter number, your dot on the supporter planet, an optional badge in the app, and an optional listing on the supporters page, in the app’s credits and in the README.'],
+    ['How does the Supporter Pack work if I self-host?', `The Supporter Pack works from any server, self-hosted ones included, monthly or one-time, from ${SUPPORTER_FROM}. A company, or a self-hosted server run for a team, can take the ${COMPANY_PASS} one-time Company / Self-Hosted Server Supporter Pass instead. Every amount gets the same thank-you: a permanent supporter number, your dot on the supporter planet, an optional badge in the app, and an optional listing on the supporters page, in the app’s credits and in the README.`],
     ['What happens to my data if I stop paying or switch servers?', 'Your code never leaves your machines, your agents run on your own accounts, and your sessions sync end-to-end encrypted with keys on your devices. Export any session as Markdown or JSON, free on every plan, move to your own server, or leave Happier Cloud whenever you want.'],
-    ['How can a company support Happier?', 'Take the $100 one-time Company / Self-Hosted Server Supporter Pass, use Happier Cloud for your team, sponsor development through GitHub Sponsors, or write to <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a> about a direct sponsorship. Every contribution goes into infrastructure and engineering time that keep Happier independent and MIT-licensed.'],
+    ['How can a company support Happier?', `Take the ${COMPANY_PASS} one-time Company / Self-Hosted Server Supporter Pass, use Happier Cloud for your team, sponsor development through GitHub Sponsors, or write to <a class="ul" href="mailto:hello@happier.dev">hello@happier.dev</a> about a direct sponsorship. Every contribution goes into infrastructure and engineering time that keep Happier independent and MIT-licensed.`],
 ];
 
 // The five promises: [dot icon, promise, what it means].
@@ -89,13 +90,13 @@ export const HTML = `
     <ul class="funding" data-reveal>
       <li class="sheet">
         <h3>Happier Cloud</h3>
-        <p>If you would rather not keep a machine online, maintain a server or manage API keys, Happier Cloud runs those parts for you on monthly plans: longer session history with Plus ($6.99 a month), always-on connections and monitoring, and Happier Voice. You pay for what we operate, never to unlock software.</p>
+        <p>If you would rather not keep a machine online, maintain a server or manage API keys, Happier Cloud runs those parts for you on monthly plans: longer session history with Plus (${PLUS_PRICE} a month), always-on connections and monitoring, and Happier Voice. You pay for what we operate, never to unlock software.</p>
         <div class="actions"><a class="btn btn--ghost" href="/plans">See the plans</a></div>
       </li>
       <li class="sheet">
         <h3>The Supporter Pack</h3>
         <p>For people who use Happier, self-hosters included, and want it to stay independent and keep improving. Every amount gets the same thank-you: a permanent supporter number, a dot on the supporter planet, an optional badge in the app, and an optional listing on the supporters page, in the app’s credits and in the README.</p>
-        <ul class="funding__prices"><li><span>Individuals, monthly or once</span><b>from $3</b></li><li><span>Company / Self-Hosted Server Supporter Pass</span><b>$100 once</b></li></ul>
+        <ul class="funding__prices"><li><span>Individuals, monthly or once</span><b>from ${SUPPORTER_FROM}</b></li><li><span>Company / Self-Hosted Server Supporter Pass</span><b>${COMPANY_PASS} once</b></li></ul>
         <div class="actions"><a class="btn btn--ghost" href="/plans#any-server">Get the Supporter Pack</a></div>
       </li>
       <li class="sheet">

@@ -4,8 +4,9 @@
 import { boot, $, q, ICON, stateBar, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
 import { TINY, chip, rand } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
-import { SUPPORTER_INTRO } from './html/supporters.ts';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters, supporterLineHtml, supporterRowHtml, supportersSummary } from '../engines/publicWalls.ts';
+// The hero's words as prerendered from the plans catalog (pages/html/supporters.ts), read once before the hero repaints.
+const SUPPORTER_INTRO = document.querySelector('[data-supporter-intro]')?.innerHTML ?? '';
 
 const world = boot();
 const purchasesLive = q.get('purchases') !== 'off';

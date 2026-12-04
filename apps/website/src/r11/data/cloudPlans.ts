@@ -1,0 +1,263 @@
+/**
+ * The website's one reading of the Happier Cloud plans catalog (packages/protocol/src/plans/happierCloudPlansCatalog.ts).
+ * Every plan name, limit and price the site prints comes through here, so the site cannot drift from the app and server.
+ *
+ * Prerender only: page HTML modules (src/r11/pages/html/*.ts) import this, and client scripts read what that markup
+ * carries (data attributes, text). Importing it from a client script would ship the catalog's schema validator.
+ */
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import type { AccountLimitsV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+
+export { CATALOG };
+
+const CURRENCY_NAME = { usd: 'US dollars' } as const;
+export const CURRENCY_NAME_PLURAL = CURRENCY_NAME[CATALOG.currency];
+
+/** 299 → "$2.99", 1900 → "$19", 100000 → "$1,000". */
+export function money(minor: number): string {
+  const whole = minor % 100 === 0;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: CATALOG.currency.toUpperCase(),
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  }).format(minor / 100);
+}
+
+/** 365 → "1 year", 60 → "60 days". */
+export function retention(days: number | null): string {
+  if (days === null) return 'No limit';
+  return days % 365 === 0
+    ? days === 365
+      ? '1 year'
+      : `${days / 365} years`
+    : `${days} days`;
+}
+
+/** 500 MB, 1 GB, 5 GB (decimal units, as the catalog defines them). */
+export function storage(bytes: number | null): string {
+  if (bytes === null) return 'No limit';
+  return bytes >= 1_000_000_000
+    ? `${bytes / 1_000_000_000} GB`
+    : `${bytes / 1_000_000} MB`;
+}
+
+const count = (n: number) => new Intl.NumberFormat('en-US').format(n);
+
+/** "Pro · Always-On" → the name and its qualifier, the way the app's plan header prints them. */
+function splitName(name: string): { name: string; qualifier?: string } {
+  const [head, ...rest] = name.split(' · ');
+  return rest.length ? { name: head!, qualifier: rest.join(' · ') } : { name };
+}
+
+export type CloudPlanId = 'free' | 'lite' | 'plus' | 'pro' | 'team';
+
+export interface CloudPlanColumn {
+  id: CloudPlanId;
+  name: string;
+  qualifier?: string;
+  priceMinor: number;
+  /** What the price is per. */
+  per: string;
+  limits: AccountLimitsV1;
+  managedServers: number;
+  /** Whether Happier Voice comes with the plan (minute counts stay off the site, owner 12-02). */
+  voiceIncluded: boolean;
+  /** Facts that are per member on a Team. */
+  perMember: boolean;
+}
+
+const plan = (id: string) => {
+  const found = CATALOG.config.plans.find((p) => p.id === id);
+  if (!found) throw new Error(`Happier Cloud catalog has no plan "${id}"`);
+  return found;
+};
+const monthly = (
+  prices: readonly { interval: string; amountMinor: number }[],
+) => {
+  const price = prices.find((p) => p.interval === CATALOG.billingInterval);
+  if (!price)
+    throw new Error('Happier Cloud catalog plan has no monthly price');
+  return price.amountMinor;
+};
+
+const teams = CATALOG.config.teams;
+if (!teams) throw new Error('Happier Cloud catalog has no Team offer');
+const teamLimits = plan(teams.limitsFromPlanId).limits;
+
+/** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
+export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
+  {
+    id: 'free',
+    ...splitName(CATALOG.free.name),
+    priceMinor: CATALOG.free.amountMinor,
+    per: 'a month',
+    limits: CATALOG.free.limits,
+    managedServers: CATALOG.free.limits.includedManagedServers ?? 0,
+    voiceIncluded: (CATALOG.free.limits.voiceMinutesPerMonth ?? 0) > 0,
+    perMember: false,
+  },
+  ...CATALOG.config.plans.map((p) => ({
+    id: p.id as CloudPlanId,
+    ...splitName(p.name),
+    priceMinor: monthly(p.prices),
+    per: 'a month',
+    limits: p.limits,
+    managedServers: p.limits.includedManagedServers ?? 0,
+    voiceIncluded: (p.limits.voiceMinutesPerMonth ?? 0) > 0,
+    perMember: false,
+  })),
+  {
+    id: 'team',
+    name: 'Team',
+    priceMinor: CATALOG.team.seatPriceMinor,
+    per: 'a seat a month',
+    limits: teamLimits,
+    managedServers: CATALOG.team.includedManagedServers,
+    voiceIncluded: CATALOG.team.voiceMinutesPerMemberPerMonth > 0,
+    perMember: true,
+  },
+];
+
+export const PRO_PLAN_NAME = plan('pro').name;
+export const TEAM_LIMITS_PLAN_NAME = plan(teams.limitsFromPlanId).name;
+
+export interface PlanFactValue {
+  value: string;
+  sub?: string;
+}
+
+export interface PlanFact {
+  id: string;
+  label: string;
+  sub?: string;
+  /** Shown at rest; the rest open with "Compare every limit", as in the app. */
+  core: boolean;
+  value: (column: CloudPlanColumn) => PlanFactValue;
+}
+
+const selfHost = { value: 'Self-host' };
+const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor);
+
+/** The rows every column prints, in the app's order (planPrintFacts, then planCompareRows). */
+export const PLAN_FACTS: readonly PlanFact[] = [
+  {
+    id: 'history',
+    label: 'Session history',
+    sub: 'After last activity',
+    core: true,
+    value: (c) => ({ value: retention(c.limits.sessionRetentionDays) }),
+  },
+  {
+    id: 'files',
+    label: 'Files',
+    core: true,
+    value: (c) => ({ value: storage(c.limits.artifactStorageBytes) }),
+  },
+  {
+    id: 'pins',
+    label: 'Pins',
+    core: true,
+    value: (c) => ({
+      value:
+        c.limits.pinnedSessions === null
+          ? 'No limit'
+          : count(c.limits.pinnedSessions),
+    }),
+  },
+  {
+    id: 'servers',
+    label: 'Managed servers',
+    sub: 'Run and watched by Happier',
+    core: true,
+    value: (c) =>
+      c.managedServers > 0
+        ? {
+            value: `${c.managedServers} included`,
+            sub: `+${extraServer} a month each`,
+          }
+        : selfHost,
+  },
+  {
+    id: 'voice',
+    label: 'Happier Voice',
+    sub: 'No keys, no setup',
+    core: true,
+    value: (c) =>
+      c.voiceIncluded
+        ? {
+            value: 'Included',
+            sub: c.perMember ? 'For each member' : 'Then voice packs',
+          }
+        : { value: 'Local or own key' },
+  },
+  {
+    id: 'subagents',
+    label: 'Subagent transcripts',
+    core: false,
+    value: (c) => ({ value: retention(c.limits.subagentRetentionDays) }),
+  },
+  {
+    id: 'toolOutputs',
+    label: 'Tool outputs',
+    core: false,
+    value: (c) => ({
+      value: retention(c.limits.toolOutputRetentionDays ?? null),
+    }),
+  },
+  {
+    id: 'monitors',
+    label: 'Server monitors',
+    core: false,
+    value: (c) =>
+      (c.limits.includedServerMonitors ?? 0) > 0
+        ? { value: count(c.limits.includedServerMonitors!) }
+        : selfHost,
+  },
+  {
+    id: 'voiceSessions',
+    label: 'Voice sessions at once',
+    core: false,
+    value: (c) =>
+      (c.limits.voiceConcurrentSessions ?? 0) > 0
+        ? { value: count(c.limits.voiceConcurrentSessions!) }
+        : { value: 'Own key' },
+  },
+  {
+    id: 'automationRuns',
+    label: 'Automation runs at once',
+    core: false,
+    value: (c) => {
+            const runs = c.limits.automationConcurrentRuns;
+            return { value: runs === null || runs === undefined ? 'No limit' : count(runs) };
+        },
+  },
+];
+
+/** The Supporter Pack and the Company / Self-Hosted Server pass, for /plans, /open and /supporters. */
+export const SUPPORTER_FROM = money(
+  CATALOG.addOns.supporterPack.minimumAmountMinor,
+);
+export const COMPANY_PASS = money(
+  CATALOG.addOns.companySupporterPass.amountMinor,
+);
+
+/** "$10" or "$10–$12". */
+const moneyRange = (min: number, max: number) => (min === max ? money(min) : `${money(min)}–${money(max)}`);
+
+/** Voice packs: "$10–$12" for 200 minutes. */
+export const VOICE_PACK = {
+  price: moneyRange(CATALOG.addOns.voicePack.minAmountMinor, CATALOG.addOns.voicePack.maxAmountMinor),
+  minutes: count(CATALOG.addOns.voicePack.minutes),
+};
+
+export const EXTRA_SERVER = money(
+  CATALOG.addOns.extraManagedServer.amountMinor,
+);
+export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
+  price: money(tier.amountMinor),
+  storage: `${tier.storageGb} GB`,
+}));
+
+/** Plus's monthly price, where a page names it in a sentence (/open). */
+export const PLUS_PRICE = money(monthly(plan('plus').prices));
