@@ -45,7 +45,7 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function setup(mode: 'plain' | 'e2ee') {
+    async function setup(mode: 'plain' | 'e2ee', { active = false } = {}) {
         const keys = tweetnacl.box.keyPair();
         const account = await db.account.create({ data: { encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}) } });
@@ -55,7 +55,7 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : 'opaque',
             dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) : null } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: source.id, data: 'opaque' } });
-        await db.session.update({ where: { id: source.id }, data: { publisherGeneration: 1n, runtimeMachineTarget: {
+        await db.session.update({ where: { id: source.id }, data: { active, publisherGeneration: 1n, runtimeMachineTarget: {
             homeId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', accountId: account.id, sessionId: source.id,
             machineId: machine.id, installationId: machine.installationId!,
         } } });
@@ -258,7 +258,7 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('does not consume partial or replaced %s request maps and rejects stale source, rule, mute and Account witnesses', async mode => {
-        const s = await setup(mode);
+        const s = await setup(mode, { active: true });
         try {
             const witness = await s.rule('first');
             const createdAt = Date.now();
@@ -346,7 +346,7 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
     });
 
     it('settles mixed-age current request maps only for each rule\'s post-inception selected originals', async () => {
-        const s = await setup('plain');
+        const s = await setup('plain', { active: true });
         try {
             const rule = await s.rule('first');
             const requests = [{ requestId: 'before-rule', createdAt: 0 }, { requestId: 'after-rule', createdAt: Date.now() }];
