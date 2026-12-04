@@ -707,6 +707,28 @@ describe('qualified External Session hook transport', () => {
         },
     );
 
+    it('omits the matcher from native settings when the hook declares none', async () => {
+        const { listener } = await createListener();
+        const credential = await listener.createOrReuseCredential(credentialInput);
+        const event = {
+            eventId: credentialInput.eventId,
+            targetId: 'settings',
+            nativeEventName: 'Stop',
+            command: {
+                kind: 'happier_observation_v1' as const,
+                shellDialect: 'posix' as const,
+            },
+        };
+        const entry = listener.buildOwnedEntry({ credential, event });
+
+        expect(entry).not.toHaveProperty('matcher');
+        expect(listener.buildOwnedEntryPreview({
+            qualifiedContributionId: credentialInput.qualifiedContributionId,
+            hostInstallationId: credentialInput.hostInstallationId,
+            event,
+        })).toEqual(entry);
+    });
+
     it('builds POSIX and Windows cmd entries from the leaf-declared dialect', async () => {
         const { listener } = await createListener();
         const event = {
