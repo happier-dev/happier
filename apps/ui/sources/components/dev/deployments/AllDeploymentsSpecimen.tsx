@@ -32,7 +32,7 @@ type ReceiptState = DeploymentReceiptHeaderV1['state'];
 
 const STEPS_RUNNING = [
   { id: 'sync', label: 'Sync', state: 'succeeded' as const, durationMs: 4_000 },
-  { id: 'build', label: 'Build', state: 'running' as const },
+  { id: 'build', label: 'Build', state: 'running' as const, durationMs: 52_000 },
   { id: 'migrate', label: 'Migrate', state: 'pending' as const },
   { id: 'rollout', label: 'Roll out', state: 'pending' as const },
   { id: 'route', label: 'Route', state: 'pending' as const },
@@ -76,6 +76,7 @@ function row(
           settledAtMs: input.state === 'running' || input.state === 'queued' ? undefined : NOW - input.ageHours * HOUR + 60_000,
           }),
           ...(input.steps ? { steps: input.steps } : {}),
+          ...(input.state === 'running' ? { actor: { actorKind: 'person' as const, accountId: 'account-owner' } } : {}),
         }
       : null,
   };
@@ -173,6 +174,15 @@ function transportFor(state: string, machineId: string): DeploymentReadTransport
         return query.cursor
           ? { ok: true, value: { items: later, nextCursor: null } }
           : { ok: true, value: { items: first, nextCursor: 'env-docs-site' } };
+      if (state === 'f-e4' || state === 'closed-deploying')
+        return {
+          ok: true,
+          value: {
+            items: first.filter((item) => item.environment.id !== 'env-api-preview'),
+            nextCursor: null,
+            coverage: 'complete',
+          },
+        };
       return {
         ok: true,
         value: { items: first, nextCursor: null, coverage: 'complete' },

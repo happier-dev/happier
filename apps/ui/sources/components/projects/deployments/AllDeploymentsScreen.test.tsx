@@ -684,6 +684,44 @@ describe('Projects → All deployments', () => {
     expect(paddingBottom).toBeGreaterThanOrEqual(floatingTabBarHeight);
     controller.retire();
   });
+
+  it('renders flat "{project} · {environment}" rows with no column header row, deploying step dots + caption, and non-shrinking state cell (Fix 11)', async () => {
+    const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
+    const deploying = {
+      ...environment('env-shop-prod', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
+      currentDeployment: {
+        ...createDeploymentReceiptHeaderV1({ id: 'receipt-run', environmentId: 'env-shop-prod', state: 'running' }),
+        steps: [
+          { id: 'sync', label: 'Sync', state: 'succeeded' as const, durationMs: 4_000 },
+          { id: 'build', label: 'Build', state: 'running' as const, durationMs: 52_000 },
+          { id: 'migrate', label: 'Migrate', state: 'pending' as const },
+          { id: 'rollout', label: 'Roll out', state: 'pending' as const },
+          { id: 'route', label: 'Route', state: 'pending' as const },
+        ],
+      },
+    };
+    const deployed = {
+      ...environment('env-docs', 'source-docs', 'Docs site', { projectSourceName: 'docs-site', liveVersionTitle: 'docs: deploy guide' }),
+      currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-done', environmentId: 'env-docs', state: 'succeeded' }),
+    };
+    const { controller } = controllerFor(() => page([deploying, deployed]));
+    const screen = await render(controller, 'all-deployments.row.env-shop-prod');
+    // No column header row ("Environment / Last deploy / State").
+    expect(screen.findByTestId('all-deployments.table:sheet-header')).toBeNull();
+    const rowText = screen.findByTestId('all-deployments.row.env-shop-prod')!.findAll(() => true)
+      .map((node) => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
+    expect(rowText).toContain('storefront · Production');
+    expect(rowText).toContain('Build · 0:52');
+    // Step dots rendered in lastDeploy column.
+    expect(screen.findByTestId('all-deployments.row.env-shop-prod.steps')).not.toBeNull();
+    // State cell has flexShrink: 0 so "Deployed" never clips.
+    const { StyleSheet } = await import('react-native');
+    const stateCell = screen.findByTestId('all-deployments.row.env-docs:column:state');
+    expect(stateCell).not.toBeNull();
+    const flatStyle = StyleSheet.flatten(stateCell!.props.style) as { flexShrink?: number };
+    expect(flatStyle.flexShrink).toBe(0);
+    controller.retire();
+  });
 });
 
 describe('Services (pfc-redesign svcApps · svcDb)', () => {
