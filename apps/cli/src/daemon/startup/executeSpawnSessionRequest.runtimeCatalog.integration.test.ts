@@ -2481,6 +2481,7 @@ describe('executeSpawnSessionRequest', () => {
       const base = createParams();
       const result = await executeSpawnSessionRequest({
         ...base,
+        organizationPolicy: { status: 'absent' },
         options: { ...base.options, directory: workspace, resume: undefined },
       });
       expect(result).toMatchObject({
