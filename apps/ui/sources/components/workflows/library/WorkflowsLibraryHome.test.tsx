@@ -1548,7 +1548,7 @@ describe('workflow library page anatomy', () => {
         });
         const reads = () => execute.mock.calls.filter(([id]) => id === 'workflow.run.list').length;
         const navigation = { push: routerPush, replace: () => {}, back: () => {} };
-        const route = { kind: 'workflows' } as const;
+        const route: React.ComponentProps<typeof DestinationInstanceHost>['ref'] = { kind: 'workflows', params: {} };
         const destination = (visible: boolean, focused: boolean) => <DestinationInstanceHost
             tabId="library-history" ref={route} pathname="/workflows" focused={focused} visible={visible} navigation={navigation}>
             <WorkflowsLibraryHome />

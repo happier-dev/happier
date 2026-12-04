@@ -11,6 +11,7 @@ import type { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJso
 import type { TranslationKeyNoParams } from '@/text';
 import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
 
+import type { SETTINGS_ROUTES } from './routes';
 import type { SettingsPageId } from './types';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import type { Settings, WritableSettingsKey } from '@/sync/domains/settings/settings';
@@ -580,7 +581,10 @@ export function collectDeclaredFeatureIds(declarations: readonly SettingsPageDec
 /** The route query parameter that names the setting a page should reveal. */
 export const SETTING_ANCHOR_QUERY_PARAM = 'setting';
 
+type BuiltInSettingsPath = Exclude<(typeof SETTINGS_ROUTES)[keyof typeof SETTINGS_ROUTES], `${string}?${string}`>;
+
 /** The link that opens a settings page and reveals one declared setting on it. */
+export function buildSettingHref<Route extends BuiltInSettingsPath>(route: Route, ref: Pick<SettingRef, 'anchor'>): `${Route}?setting=${string}`;
 export function buildSettingHref<Route extends string>(route: Route, ref: Pick<SettingRef, 'anchor'>): `${Route}${'?' | '&'}setting=${string}`;
 export function buildSettingHref(route: SettingsSubpageRoute, ref: Pick<SettingRef, 'anchor'>, context?: SettingsRouteContext): string | null;
 export function buildSettingHref(route: SettingsSubpageRoute, ref: Pick<SettingRef, 'anchor'>, context?: SettingsRouteContext): string | null {

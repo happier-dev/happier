@@ -155,7 +155,7 @@ export function SurfaceStateCard(props: Readonly<{
     /** Optional glyph decoration inside the existing title Text; semantic copy stays in `title`. */
     titleContent?: React.ReactNode;
     /** Already-translated human explanation — the promise, or the cause (never a raw reason code). */
-    reason?: string;
+    reason?: string | null;
     /** Optional glyph decoration inside the existing reason Text; semantic copy stays in `reason`. */
     reasonContent?: React.ReactNode;
     /** Raw machine reason code — collapsed Details disclosure and testID marker only. */

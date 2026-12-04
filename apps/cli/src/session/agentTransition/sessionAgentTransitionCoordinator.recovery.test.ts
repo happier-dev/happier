@@ -7,7 +7,7 @@ import {
   type SessionAgentTransitionResultV1,
 } from '@happier-dev/protocol';
 
-import { runSessionAgentTransition } from './sessionAgentTransitionCoordinator';
+import { runSessionAgentTransition, type SessionAgentTransitionDeps, type SessionAgentTransitionParams } from './sessionAgentTransitionCoordinator';
 import { observeTransitionTargetSpawn, resolveFailedFirstLaunchAccountSwitch } from './failedFirstLaunch';
 import * as pendingQueueTransport from '@/api/session/pendingQueueV2Transport';
 import { buildProviderPromptWithReplaySeed, readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
@@ -152,13 +152,13 @@ describe('section 7.5 recovery projection', () => {
     let metadata = CLAUDE_SOURCE_METADATA;
     const harness = createTransitionDepsHarness({
       decryptOwnerMetadataView: () => metadata,
-      applySessionAgentTransitionCutover: vi.fn(async ({ currentView }) => {
+      applySessionAgentTransitionCutover: vi.fn<SessionAgentTransitionDeps['applySessionAgentTransitionCutover']>(async ({ currentView }) => {
         if (currentView.kind !== 'legacy_v0') throw new Error('Expected layout-0 cutover');
         metadata = JSON.parse(currentView.metadataCiphertext);
         return { ok: true, dividerSeq: 77 };
       }),
     });
-    const invocation = {
+    const invocation: SessionAgentTransitionParams = {
       credentials: TEST_CREDENTIALS,
       request: buildTransitionRequest({ input: undefined }),
       actionRequestId: TEST_LOCAL_ID,
@@ -180,7 +180,7 @@ describe('section 7.5 recovery projection', () => {
         ? { ok: false as const, effect, error: 'internal' as const }
         : { ok: false as const, effect, error: 'transport' as const }),
     });
-    const invocation = {
+    const invocation: SessionAgentTransitionParams = {
       credentials: TEST_CREDENTIALS,
       request: buildTransitionRequest({ input: undefined }),
       actionRequestId: TEST_LOCAL_ID,

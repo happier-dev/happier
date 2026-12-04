@@ -286,13 +286,15 @@ describe('admitted background Task transport', () => {
     });
 
     const anthropicEndpoint = ANTHROPIC_PROVIDER_CONTRIBUTION.endpointTemplates.find(endpoint => endpoint.protocol === 'anthropic')!;
-    const cliProxyAnthropicEndpoint = CLIPROXYAPI_PROVIDER_CONTRIBUTION.endpointTemplates.find(endpoint => endpoint.protocol === 'anthropic')!;
+    const cliProxyAnthropicEndpoint = CLIPROXYAPI_PROVIDER_CONTRIBUTION.endpointTemplates.find(endpoint => endpoint.protocol === 'anthropic');
+    if (cliProxyAnthropicEndpoint?.protocol !== 'anthropic') throw new Error('Expected the CLIProxyAPI Anthropic endpoint');
+    const cliProxyAnthropicProtocol = cliProxyAnthropicEndpoint.protocol;
 
     it.each([
         { protocol: 'anthropic', basePath: new URL(anthropicEndpoint.baseUrl!).pathname, path: '/v1/messages', maxTokens: 192,
             publicHeaders: anthropicEndpoint.publicHeaders,
             name: 'Anthropic', output: { content: [{ type: 'text', text: '{"text":"Task result"}' }] } },
-        { protocol: cliProxyAnthropicEndpoint.protocol, basePath: new URL(cliProxyAnthropicEndpoint.localUrlCandidates[0]!).pathname,
+        { protocol: cliProxyAnthropicProtocol, basePath: new URL(cliProxyAnthropicEndpoint.localUrlCandidates[0]!).pathname,
             path: '/v1/messages', maxTokens: undefined, publicHeaders: undefined,
             name: 'CLIProxyAPI Anthropic', output: { content: [{ type: 'text', text: '{"text":"Task result"}' }] } },
         { protocol: 'openai-chat', basePath: new URL(OPENROUTER_PROVIDER_CONTRIBUTION.endpointTemplates[0].baseUrl).pathname,
@@ -479,7 +481,10 @@ describe('admitted background Task transport', () => {
             if (selection && !selection.ok) throw new Error('Expected native-only Auto resolution');
             const started = await test.bridge.start({ sessionId: 'parent', intent: 'task',
                 ...(mode !== 'deploy' ? { intentInput: { taskId: 'voice_cleanup', input: { transcript: 'corrected dictation' } } } : {}),
-                backendTarget: test.input.backendTarget, modelSelection: selection?.runner.modelSelection ?? test.input.selection,
+                backendTarget: test.input.backendTarget,
+                ...(selection?.runner.modelSelection
+                    ? projectSessionModelRefToExecutionModelSelection(selection.runner.modelSelection)
+                    : { modelSelection: test.input.selection }),
                 ...(selection ? { connectedServices: selection.runner.connectedServices } : {}),
                 instructions: 'Return the result.', permissionMode: 'no_tools', retentionPolicy: 'ephemeral',
                 runClass: 'bounded', ioMode: 'request_response' });

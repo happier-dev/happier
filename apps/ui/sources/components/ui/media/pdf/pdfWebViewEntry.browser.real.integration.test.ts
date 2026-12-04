@@ -8,7 +8,11 @@ import { PDF_WEBVIEW_CSP, type PdfWebViewMessage } from './pdfNativeBridge';
 import { PDFJS_WEBVIEW_BUNDLE_JS } from './pdfjsWebViewBundle.generated';
 
 type Message = PdfWebViewMessage & { documentId: string };
-type RendererWindow = Window & { pdfMessages: Message[] };
+declare global {
+    interface Window {
+        __pdfTestMessages?: Message[];
+    }
+}
 
 it('unlocks the bundled PDF renderer on its locked, opaque origin without requesting new bytes', async () => {
     const bytes = await readFile(new URL('./fixtures/password-protected.pdf', import.meta.url));
@@ -26,9 +30,9 @@ it('unlocks the bundled PDF renderer on its locked, opaque origin without reques
                 '<div id="pdf-pages" style="position:absolute;inset:0;overflow:auto"></div>',
             );
             await page.evaluate(() => {
-                const renderer = window as RendererWindow;
-                renderer.pdfMessages = [];
-                renderer.ReactNativeWebView = { postMessage: raw => renderer.pdfMessages.push(JSON.parse(raw)) };
+                const messages: Message[] = [];
+                window.__pdfTestMessages = messages;
+                window.ReactNativeWebView = { postMessage: raw => messages.push(JSON.parse(raw)) };
             });
             await page.evaluate(PDFJS_WEBVIEW_BUNDLE_JS);
             await page.evaluate(({ documentId, size, base64 }) => {
@@ -39,8 +43,11 @@ it('unlocks the bundled PDF renderer on its locked, opaque origin without reques
             }, { documentId, size: bytes.length, base64: bytes.toString('base64') });
             return page;
         };
-        const snapshot = (page: Awaited<ReturnType<typeof open>>) => page.evaluate(() => (window as RendererWindow).pdfMessages
-            .filter(message => message.type === 'password' || message.type === 'state' || message.type === 'ready'));
+        const snapshot = (page: Awaited<ReturnType<typeof open>>) => page.evaluate(() => {
+            const messages = window.__pdfTestMessages;
+            if (!messages) throw new Error('Expected the PDF test message collector');
+            return messages.filter(message => message.type === 'password' || message.type === 'state' || message.type === 'ready');
+        });
 
         const first = await open('initial');
         const loading: Message = { type: 'state', state: 'loading', documentId: 'initial' };

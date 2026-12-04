@@ -231,7 +231,7 @@ describe('configured HTTP quota through the qualified operation', () => {
         writeProviderAccountUsage: async ({ write }) => {
           const parsed = QualifiedProviderAccountUsageWriteV4Schema.parse(write);
           const next = parsed.sealedPayload && openSealedProviderAccountUsageSnapshot({ material: encryption, sealed: parsed.sealedPayload });
-          if (!next) throw new Error('Expected an encrypted usage publication');
+          if (parsed.status === 'refresh_requested' || !next) throw new Error('Expected an encrypted usage publication');
           snapshot = next;
           status = parsed.status;
           writes.push(parsed);
