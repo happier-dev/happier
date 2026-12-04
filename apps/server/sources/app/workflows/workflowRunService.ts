@@ -1162,7 +1162,13 @@ export async function admitWorkflowInvocations(params: Readonly<{
         // capacity/review change is immediately visible. Direct `admitting`
         // keeps the exact input-deliverable Session hint and wake.
         if (publishesChange) {
-            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, undefined, {
+            const summaryOrAttentionChanged = replacements.length > 0
+                || created.some((row) => row.lifecycle === "waiting_for_capacity"
+                    || WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1.some((lifecycle) => lifecycle === row.lifecycle));
+            await markWorkflowRunChangedTx(tx, params.accountId, params.runId, deliveryBefore, inputDeliverable, {
+                summaryChanged: summaryOrAttentionChanged,
+                attentionChanged: summaryOrAttentionChanged,
+            }, {
                 prefetchedRun: { ...current, revision: params.expectedRevision + 1 },
                 skipLifecycleAdmission: true,
             });

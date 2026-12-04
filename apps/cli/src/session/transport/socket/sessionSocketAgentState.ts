@@ -9,6 +9,7 @@ import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTr
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
+import type { ChangeKind } from '@happier-dev/protocol/changes';
 import type { UpdateContainer } from '@happier-dev/protocol/updates';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -20,7 +21,7 @@ import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shar
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
-  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user' },
+  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; accountChangeRows?: readonly ChangeKind[] },
   handlers: { onUpdate?: (value: unknown) => void; onEphemeral?: (value: unknown) => void; onConnected?: () => void; onError: (error: unknown) => void },
 ): Readonly<{ dispose: () => Promise<void> }> {
   const startSupervisedObservation = (triggerReconnectHooksOnInitialConnect: boolean): Readonly<{ dispose: () => Promise<void> }> => {
@@ -69,7 +70,7 @@ export function observeSessionSocketEvents(
     return { dispose: () => supervisor.stop() };
   };
 
-  if (opts.scope === 'user') {
+  if (opts.scope === 'user' && !opts.accountChangeRows?.length) {
     const shared = acquireSharedUserScopedSocket({
       token: opts.token,
       ...(opts.serverUrl ? { serverUrl: opts.serverUrl } : {}),

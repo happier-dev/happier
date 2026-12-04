@@ -25,7 +25,7 @@ import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execut
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type { ExecutionRunResumeMaterializationAuthority } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
-import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1 } from '@happier-dev/protocol/changes';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -7590,8 +7590,20 @@ export class ApiMachineClient {
                 publishPluginAccountKvChanges(accountScopeKey, changes);
                 const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
                     && asRecord(change.hint)?.sessionFollows === true);
-                const workflowRunIds = changes.flatMap(change => change.kind === 'account' && change.entityId.startsWith('workflow-run:')
-                    ? [change.entityId.slice('workflow-run:'.length)] : []);
+                const workflowRunIds = changes.flatMap(change => {
+                    if (change.kind !== 'account' || !change.entityId.startsWith('workflow-run:')) return [];
+                    if (reason === 'live') {
+                        const hint = readWorkflowRunChangeHintV1(change.hint);
+                        // Intermediate non-attention step progress writes cannot produce a
+                        // Follow occurrence. Unknown/absent hints or coalesced windows that
+                        // replaced an unseen cursor retain the canonical Follow route read.
+                        if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                            && (hint.previousCursor === null || (hint.previousCursor < change.cursor && hint.previousCursor <= after))) {
+                            return [];
+                        }
+                    }
+                    return [change.entityId.slice('workflow-run:'.length)];
+                });
                 const discussionIds = changes.flatMap(change => {
                     if (change.kind !== 'discussion') return [];
                     const hint = readDiscussionChangeHintV1(change.hint);

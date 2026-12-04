@@ -4,6 +4,7 @@ import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunCustodyStateV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
@@ -58,8 +59,49 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   const readBaseUrl = () => params.serverHttpBaseUrl ?? readDefaultBaseUrl();
   const createPublisherHeader = params.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader;
   const client = {
-    observeChanges: (runId: string, onChange: () => void, onError: (error: unknown) => void) =>
-      observeAccountChanges({ token: params.token, serverUrl: readBaseUrl(), entityId: `workflow-run:${runId}` }, { onChange, onError }),
+    observeChanges: (
+      runId: string,
+      onChange: () => void,
+      onError: (error: unknown) => void,
+      options?: Readonly<{ suppressProgressOnly?: boolean }>,
+    ) => {
+      const entityId = `workflow-run:${runId}`;
+      if (!options?.suppressProgressOnly) {
+        return observeAccountChanges({ token: params.token, serverUrl: readBaseUrl(), entityId }, { onChange, onError });
+      }
+      let lastSeenCursor: number | undefined;
+      return observeAccountChanges({ token: params.token, serverUrl: readBaseUrl(), entityId, accountChangeRows: ['account'] }, {
+        onError,
+        onChange: (change) => {
+          if (!change) {
+            lastSeenCursor = undefined;
+            onChange();
+            return;
+          }
+          if (change.t === 'account-change' && change.rows) {
+            const { page } = change.rows;
+            if (!page.full) {
+              const row = page.changes.find(entry => entry.kind === 'account' && entry.entityId === entityId);
+              if (!row) {
+                lastSeenCursor = page.nextCursor;
+                return;
+              }
+              const hint = readWorkflowRunChangeHintV1(row.hint);
+              if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                && (hint.previousCursor === null || (lastSeenCursor !== undefined && hint.previousCursor <= lastSeenCursor))) {
+                lastSeenCursor = page.nextCursor;
+                return;
+              }
+            }
+            lastSeenCursor = page.full ? undefined : page.nextCursor;
+            onChange();
+            return;
+          }
+          lastSeenCursor = undefined;
+          onChange();
+        },
+      });
+    },
     execute: async (operation: WorkflowRunStorageOperation, options: Readonly<{ signal?: AbortSignal; publisherMachineId?: string }> = {}): Promise<unknown> => {
       const baseUrl = readBaseUrl();
       const startedAtMs = Date.now();

@@ -76,6 +76,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       const witness = readWorkflowStepAdmissionWitness(context);
       context.signal?.throwIfAborted();
       if (witness?.kind === 'absent_approved_operation' && witness.runId === runId) return null;
+      if (witness?.kind === 'unpersisted_prepare' && witness.runId === runId && phase === 'prepare') return null;
       const matchedWitness = witness?.kind === 'step_witness'
         && witness.runId === runId
         && witness.actionRequestId !== undefined

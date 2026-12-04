@@ -207,7 +207,7 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
   let cursor: string | undefined;
   do {
     const page = RunPageSchema.parse(await storage.execute({ operation: 'list', request: {
-      runId: input.scopeId, machineId: input.machineId, ...(cursor ? { cursor } : {}),
+      runId: input.scopeId, machineId: input.machineId, projection: 'membership' as const, ...(cursor ? { cursor } : {}),
     }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     if (page.runs.some(run => run.id === input.scopeId && isTerminalAutomationRunStateV3(run.state)
       && run.workflowCustodyState !== 'pending')) {
@@ -235,8 +235,8 @@ export async function settleWorkflowRequesterCredentialRetirement(input: ScopeBi
   let cursor: string | undefined;
   do {
     const page = RunPageSchema.parse(await storage.execute({ operation: 'list', request: {
-      ...(savedAutomationId ? { automationId: savedAutomationId, projection: 'membership' as const } : { runId: input.scopeId }),
-      machineId: input.machineId, ...(cursor ? { cursor } : {}),
+      ...(savedAutomationId ? { automationId: savedAutomationId } : { runId: input.scopeId }),
+      machineId: input.machineId, projection: 'membership' as const, ...(cursor ? { cursor } : {}),
     }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
     if (page.runs.some(run => {
       if (isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending') return false;

@@ -3948,6 +3948,36 @@ describe('shared Account workflow run owner', () => {
     } finally { controller.abort(); vi.useRealTimers(); }
   });
 
+  it('requests suppressProgressOnly on workflow.run.wait when not streaming passive snapshots or checking target-conversation self-dependency', async () => {
+    const observeOptions: Array<unknown> = [];
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({
+      execute: async () => ({
+        observation: 'terminal',
+        matchedCondition: 'terminal',
+        run: { ...runSnapshot().run, state: 'succeeded', workflowCustodyState: 'settled' },
+      }),
+      observeChanges: (_runId, _onChange, _onError, options) => {
+        observeOptions.push(options);
+        return { dispose() {} };
+      },
+    }));
+    await owner.execute({
+      actionId: 'workflow.run.wait',
+      input: WorkflowRunWaitRequestV1Schema.parse({ runId }),
+      context: {},
+    });
+    expect(observeOptions).toEqual([{ suppressProgressOnly: true }]);
+
+    observeOptions.length = 0;
+    const passiveAbort = new AbortController();
+    await expect(owner.execute({
+      actionId: 'workflow.run.wait',
+      input: WorkflowRunWaitRequestV1Schema.parse({ runId, timeoutSeconds: 1 }),
+      context: { signal: passiveAbort.signal, onWaitSnapshot: async () => { passiveAbort.abort(new Error('done')); } },
+    })).rejects.toThrow('done');
+    expect(observeOptions).toEqual([undefined]);
+  });
+
   it('returns typed unmatched terminal evidence for an attention-only wait', async () => {
     const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => ({
       observation: 'not_matched_terminal', run: { ...runSnapshot().run, state: 'cancelled', attentionRequired: false },

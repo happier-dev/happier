@@ -25,6 +25,7 @@ const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
 /** Host-private witness shared only in-process for one exact admitted Run/step; never serialized or reused across requests. */
 export type WorkflowStepAdmissionWitness =
   | Readonly<{ kind: 'absent_approved_operation'; runId: string }>
+  | Readonly<{ kind: 'unpersisted_prepare'; runId: string }>
   | Readonly<{
     kind: 'step_witness';
     runId: string;

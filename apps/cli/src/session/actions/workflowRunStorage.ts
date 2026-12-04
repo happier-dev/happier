@@ -63,8 +63,8 @@ export function createCliWorkflowRunStorage(
       }
     };
     const storage: WorkflowAccountRunActionDeps['storage'] = {
-    observeChanges: (runId, onChange, onError) => {
-      if (!combined && !retainedRequesterContext) return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).observeChanges(runId, onChange, onError);
+    observeChanges: (runId, onChange, onError, options) => {
+      if (!combined && !retainedRequesterContext) return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).observeChanges(runId, onChange, onError, options);
       let disposed = false;
       let observation: ReturnType<ReturnType<typeof createWorkflowRunStorageClient>['observeChanges']> | undefined;
       const failed = (error: unknown) => {
@@ -78,7 +78,7 @@ export function createCliWorkflowRunStorage(
         if (disposed) return;
         observation = createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).observeChanges(runId, () => {
           if (!disposed) onChange();
-        }, failed);
+        }, failed, options);
       })().catch(failed);
       return { dispose: async () => { disposed = true; await started; await observation?.dispose(); } };
     },

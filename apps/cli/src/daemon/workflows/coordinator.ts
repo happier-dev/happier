@@ -2190,7 +2190,9 @@ async function executeActionBlock(
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
     const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
       ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'absent_approved_operation', runId: context.runId })
-      : builtActionContext;
+      : !persisted
+        ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'unpersisted_prepare', runId: context.runId })
+        : builtActionContext;
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const prepared = await context.holds.track(() => builtinActionId.success

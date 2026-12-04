@@ -413,4 +413,112 @@ describe('workflow Run storage client', () => {
       .rejects.toMatchObject({ response: { status: 400 } });
     expect(post).toHaveBeenCalledTimes(1);
   });
+
+  it('suppresses progress-only workflow-run account-change wakes when suppressProgressOnly is enabled while preserving reconnect, coalesced, attention, summary, and legacy wakes', async () => {
+    const accountChanges = await import('@/api/observeAccountChanges');
+    let capturedOpts: Parameters<typeof accountChanges.observeAccountChanges>[0] | undefined;
+    let capturedHandlers: Parameters<typeof accountChanges.observeAccountChanges>[1] | undefined;
+    const spy = vi.spyOn(accountChanges, 'observeAccountChanges').mockImplementation((opts, handlers) => {
+      capturedOpts = opts;
+      capturedHandlers = handlers;
+      return { dispose: async () => {} };
+    });
+    try {
+      const client = createWorkflowRunStorageClient({ token: 'token', serverHttpBaseUrl: 'https://home.test' });
+      const wakes: number[] = [];
+      const obs = client.observeChanges('run-1', () => { wakes.push(wakes.length + 1); }, () => {}, { suppressProgressOnly: true });
+      expect(capturedOpts).toMatchObject({ entityId: 'workflow-run:run-1', accountChangeRows: ['account'] });
+
+      // 1. Initial connect / reconnect -> always wakes (and resets cursor baseline).
+      capturedHandlers?.onChange(undefined);
+      expect(wakes).toHaveLength(1);
+
+      // 2. Run-level initialize (summary !== null) -> wakes and records lastSeenCursor=10.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 9, page: {
+            nextCursor: 10,
+            changes: [{ cursor: 10, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 10,
+              hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: true, previousCursor: null } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(2);
+
+      // 3. Intermediate step progress writes (summary: null, attentionChanged: false, previousCursor <= lastSeenCursor) -> 0 wakes!
+      for (let cursor = 11; cursor <= 20; cursor += 1) {
+        capturedHandlers?.onChange({
+          t: 'account-change',
+          changeKinds: ['account'],
+          entityIds: ['workflow-run:run-1'],
+          rows: {
+            v: 1, after: cursor - 1, page: {
+              nextCursor: cursor,
+              changes: [{ cursor, kind: 'account', entityId: 'workflow-run:run-1', changedAt: cursor,
+                hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: cursor - 1 } } }],
+            },
+          },
+        });
+      }
+      expect(wakes).toHaveLength(2);
+
+      // 4. Coalesced progress-only write whose previousCursor > lastSeenCursor -> must wake (fail open).
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 24, page: {
+            nextCursor: 25,
+            changes: [{ cursor: 25, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 25,
+              hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 23 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(3);
+
+      // 5. Attention entered -> wakes immediately.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 25, page: {
+            nextCursor: 26,
+            changes: [{ cursor: 26, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 26,
+              hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 25 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(4);
+
+      // 6. Legacy server wake without pushed rows -> wakes (fail open).
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+      });
+      expect(wakes).toHaveLength(5);
+
+      // 7. Terminal transition (summary !== null) -> wakes immediately.
+      capturedHandlers?.onChange({
+        t: 'account-change',
+        changeKinds: ['account'],
+        entityIds: ['workflow-run:run-1'],
+        rows: {
+          v: 1, after: 26, page: {
+            nextCursor: 27,
+            changes: [{ cursor: 27, kind: 'account', entityId: 'workflow-run:run-1', changedAt: 27,
+              hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: true, previousCursor: 26 } } }],
+          },
+        },
+      });
+      expect(wakes).toHaveLength(6);
+
+      await obs.dispose();
+    } finally { spy.mockRestore(); }
+  });
 });

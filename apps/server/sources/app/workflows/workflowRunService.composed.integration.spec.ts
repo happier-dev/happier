@@ -1790,6 +1790,38 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it("publishes progress-only WorkflowRunChangeHint for non-attention running invocation admission while keeping attentionChanged for capacity waits", async () => {
+        const seeded = await seedPendingAdmission();
+        const entityId = `workflow-run:${seeded.runId}`;
+        const changeWhere = { accountId: seeded.accountId, kind: "account", entityId };
+        const beforeRunning = await db.accountChange.findFirstOrThrow({ where: changeWhere });
+        const runningId = randomUUID();
+        const runningEnvelope = progressEnvelope({ ...seeded, id: runningId, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n });
+        await admitWorkflowInvocationsWithClaim({
+            accountId: seeded.accountId,
+            runId: seeded.runId,
+            expectedRevision: 2,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 3n),
+            invocations: [{ id: runningId, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 1n, lifecycle: "running", contentEnvelope: runningEnvelope }],
+        });
+        expect(await db.accountChange.findFirstOrThrow({ where: changeWhere })).toMatchObject({
+            hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: beforeRunning.cursor } },
+        });
+        const beforeCapacity = await db.accountChange.findFirstOrThrow({ where: changeWhere });
+        const capacityId = randomUUID();
+        const capacityEnvelope = progressEnvelope({ ...seeded, id: capacityId, sequence: 3n, parentRecordId: seeded.rootId, memberOrdinal: 2n });
+        await admitWorkflowInvocationsWithClaim({
+            accountId: seeded.accountId,
+            runId: seeded.runId,
+            expectedRevision: 3,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 4n),
+            invocations: [{ id: capacityId, sequence: 3n, parentRecordId: seeded.rootId, memberOrdinal: 2n, lifecycle: "waiting_for_capacity", contentEnvelope: capacityEnvelope }],
+        });
+        expect(await db.accountChange.findFirstOrThrow({ where: changeWhere })).toMatchObject({
+            hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: true, previousCursor: beforeCapacity.cursor } },
+        });
+    });
+
     // 10-29 present-user floors simplify: Action admission owns agent approval.
     it.each(["present_user", "account_automation", "signed_agent"] as const)("completes review over authenticated HTTP as %s while retaining access and CAS", async (caller) => {
         const seeded = await seedPendingAdmission();

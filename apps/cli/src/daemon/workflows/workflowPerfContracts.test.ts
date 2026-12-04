@@ -991,6 +991,213 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
     });
   });
 
+  it('skips op=get and 404 invocations.get during unpersisted prepare while keeping 1x fresh dispatch read', async () => {
+    const qualifiedId = formatQualifiedPluginActionId({ pluginId: 'acme.deploy', localId: 'deploy' });
+    const definitionSpec = ActionDefinitionV1Schema.parse({
+      kindVersion: 1,
+      id: qualifiedId,
+      title: 'Deploy',
+      description: null,
+      safety: 'danger',
+      sideEffectClass: 'write',
+      placements: [],
+      slash: null,
+      bindings: null,
+      examples: null,
+      surfaces: { agent: true },
+      inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, additionalProperties: false },
+      inputHints: { fields: [] },
+    });
+    const directActionRunId = '00000000-0000-4000-8000-000000000304';
+    const directPrepareActionId = 'action.invoke';
+    const stepInput = { target: 'prod' };
+    const directDefinition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      blocks: [
+        {
+          kind: 'action',
+          id: 'step-direct',
+          actionId: qualifiedId,
+          input: { target: { kind: 'literal', value: 'prod' } },
+        },
+      ],
+    });
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition: directDefinition,
+      context: {
+        source: { kind: 'inline' },
+        inputs: {},
+        machineId,
+        executionTarget: { kind: 'detached_run' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === qualifiedId
+          ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema, secretInputPaths: [] }
+          : null,
+      },
+    });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const operation = WorkflowApprovedOperationV1Schema.parse({
+      parent: { actionId: 'workflow.trigger.add', input: {
+        target: { kind: 'inline', definition: StrictJsonValueSchema.parse(directDefinition) },
+        project: { machineId, directory: '/repo' },
+        trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+        actionApproval: 'automatic',
+      } },
+      approvedBy: { accountId },
+      steps: [{ actionId: qualifiedId, input: stepInput }],
+    });
+    const directAccepted = { ...materialized.snapshot, approvedOperation: operation };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: directActionRunId },
+      acceptedSnapshot: directAccepted,
+    }));
+    const origin = {
+      kind: 'automation' as const,
+      automationId: 'auto-1',
+      cause: {
+        kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: 'trig-1',
+        triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+          triggerId: 'trig-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
+        }), occurredAt: 1, evidence: { scheduledFor: 1 },
+      },
+    };
+    const directStorage = createWorkflowRunStorageTestkit({
+      runId: directActionRunId,
+      machineId,
+      accountId,
+      state: 'claimed',
+      origin,
+      acceptedEnvelope,
+    });
+    const directRootId = 'root-direct-0';
+    const checkpoint = {
+      kind: 'happier.workflow-checkpoint.v1' as const,
+      rootRecordId: directRootId,
+      nextSequence: '1',
+      frontier: { nextBlockOrdinal: 0, paused: false },
+    };
+    const directInit = await directStorage.execute({
+      operation: 'initialize',
+      runId: directActionRunId,
+      parentAttempt: 0,
+      expectedRevision: 0,
+      checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId: directActionRunId },
+        checkpoint,
+      })),
+      rootInvocation: {
+        id: directRootId,
+        contentEnvelope: sealProgress({
+          runId: directActionRunId, recordId: directRootId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+          progress: {
+            kind: 'happier.workflow-progress.v1',
+            blockKind: 'root',
+            attempt: '0',
+            invocationPath: { blockId: '$root', scope: [] },
+            logicalInvocationRecordId: directRootId,
+          },
+        }),
+      },
+      rootLifecycle: 'running',
+    }) as { run: { revision: number } };
+    const directStore = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId: directActionRunId,
+      parentAttempt: 0,
+      rootRecordId: directRootId,
+      checkpoint,
+      encryption,
+      storage: directStorage,
+      revision: directStorage.run().revision,
+      authoredDefinition: directAccepted.authoredDefinition,
+      definition: directAccepted.definition,
+    });
+    const directReaderCalls: Array<{ operation: string }> = [];
+    const directReader = createWorkflowApprovedOperationReader({
+      storage: {
+        execute: async (op, opts) => {
+          directReaderCalls.push({ operation: op.operation });
+          return directStorage.execute(op, opts);
+        },
+      },
+      nativeAccountId: accountId,
+      resolveEncryption: async () => encryption,
+      readSavedTriggerConsent: async req => req.operation,
+    });
+    let directEffects = 0;
+    const directExecutor = createActionExecutor({
+      listContributedActionDefinitions: () => [definitionSpec],
+      readContributedActionSchemas: async id => id === qualifiedId
+        ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema }
+        : null,
+      readApprovedOperation: req => req.runId ? directReader({ ...req, runId: req.runId }) : Promise.resolve(null),
+      invokeContributedAction: async req => {
+        const approvedOperation = readHostReviewedChildOperationV1(req.context, qualifiedId, req.input);
+        if (resolveActionApprovalRouting({
+          actionId: directPrepareActionId,
+          profileActionId: qualifiedId,
+          spec: getActionSpec(directPrepareActionId),
+          settings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+          context: req.context,
+          defaultSafety: definitionSpec.safety,
+          defaultConfirmation: definitionSpec.safety === 'danger',
+          input: req.input,
+          approvedOperation,
+        }).required) {
+          return { ok: false, errorCode: 'approval_required', error: 'approval_required' };
+        }
+        directEffects++;
+        return { ok: true, result: { ok: true } };
+      },
+    });
+    const directCoordinator = createWorkflowCoordinator({
+      store: directStore,
+      rootInvocationRecordId: directRootId,
+      executeStep: async () => ({ kind: 'completed', result: 'ok' }),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+      action: {
+        executor: directExecutor,
+        buildContext: async exec => ({
+          surface: 'agent',
+          authority: 'account_automation',
+          runtimeAccountId: accountId,
+          actionCaller: { kind: 'workflowRun', runId: exec.runId, authorization: exec.authorization },
+          executionRunWorkflowRunId: exec.runId,
+          callerPermissionMode: exec.authorization.admittedPermissionCeiling,
+        }),
+        prepareTargetAction: async actionId => actionId === qualifiedId ? { definition: definitionSpec } : { definition: null },
+        observeRun: async () => { throw new Error('unexpected observeRun'); },
+      },
+    });
+    const directResult = await directCoordinator.run({
+      runId: directActionRunId,
+      definition: directAccepted.definition,
+      authoredDefinition: directAccepted.authoredDefinition,
+      inputs: directAccepted.inputs,
+      authorization: directAccepted.authorization,
+      executionTarget: directAccepted.executionTarget,
+      materializedLeaves: directAccepted.materializedLeaves,
+      frozenChildren: directAccepted.frozenChildren,
+      workDepth: directAccepted.workDepth,
+      source: directAccepted.source,
+      origin,
+      hasApprovedOperation: true,
+    });
+    expect(directResult).toEqual({ state: 'succeeded' });
+    expect(directEffects).toBe(1);
+    expect(directReaderCalls.filter(c => c.operation === 'get')).toHaveLength(1);
+    expect(directReaderCalls.filter(c => c.operation === 'invocations.get')).toHaveLength(1);
+  });
+
   it('W7-13: loadInvocationsBatch fallback loads pending IDs concurrently via Promise.all while preserving order and errors', async () => {
     const runId = '00000000-0000-4000-8000-000000000713';
     const { storage, rootId, checkpoint, definition } = await seedRunWithChildren({

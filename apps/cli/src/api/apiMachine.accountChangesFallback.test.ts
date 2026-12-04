@@ -203,4 +203,77 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             else process.env.HAPPY_ENABLE_V2_CHANGES = previousFlag;
         }
     });
+
+    it('suppresses Follow notifications for live progress-only workflow-run changes while retaining coalesced, attention, summary, and absent-hint wakes', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'wf-follow-account' })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'wf-follow-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        let changes: Array<{ cursor: number; kind: string; entityId: string; changedAt: number; hint?: unknown }> = [];
+        let cursor = 0;
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: 'wf-follow-account' } };
+            if (path === '/v2/changes') return { status: 200, data: { changes, nextCursor: cursor } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
+        const followChanges: unknown[] = [];
+        client.onConnectedServicesProjection(async () => {});
+        client.onSessionFollowRulesChanged(change => { followChanges.push(change); });
+        const sync = client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' | 'live' }): Promise<void> };
+        try {
+            await sync.syncChangesOnConnect({ reason: 'reconnect' });
+            followChanges.length = 0;
+
+            // 1. Live progress-only workflow-run writes (previousCursor <= after) -> 0 Follow notifications.
+            changes = [
+                { cursor: 1, kind: 'account', entityId: 'workflow-run:run-progress-1', changedAt: 1,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: null } } },
+                { cursor: 2, kind: 'account', entityId: 'workflow-run:run-progress-2', changedAt: 2,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 0 } } },
+            ];
+            cursor = 2;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([]);
+
+            // 2. Live coalesced progress-only write whose previousCursor > after -> must wake Follow (fail open).
+            changes = [
+                { cursor: 5, kind: 'account', entityId: 'workflow-run:run-coalesced', changedAt: 5,
+                    hint: { workflowRun: { summary: null, attentionChanged: false, previousCursor: 4 } } },
+            ];
+            cursor = 5;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([{ full: false, workflowRunIds: ['run-coalesced'], discussionIds: [] }]);
+            followChanges.length = 0;
+
+            // 3. Live attention/summary/absent-hint workflow-run writes -> all wake Follow.
+            changes = [
+                { cursor: 6, kind: 'account', entityId: 'workflow-run:run-attention', changedAt: 6,
+                    hint: { workflowRun: { summary: null, attentionChanged: true, previousCursor: 5 } } },
+                { cursor: 7, kind: 'account', entityId: 'workflow-run:run-terminal', changedAt: 7,
+                    hint: { workflowRun: { summary: { sourceArtifactId: null, automationId: null }, attentionChanged: false, previousCursor: 5 } } },
+                { cursor: 8, kind: 'account', entityId: 'workflow-run:run-unhinted', changedAt: 8 },
+            ];
+            cursor = 8;
+            await sync.syncChangesOnConnect({ reason: 'live' });
+            expect(followChanges).toEqual([{
+                full: false,
+                workflowRunIds: ['run-attention', 'run-terminal', 'run-unhinted'],
+                discussionIds: [],
+            }]);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
 });

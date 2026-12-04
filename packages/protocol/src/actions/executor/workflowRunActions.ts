@@ -269,7 +269,12 @@ async function admitRunTriageSubject(input: NonNullable<WorkflowActionExecuteArg
 
 type Storage = Readonly<{
   /** Existing Account feed, including a current-facts invalidation on reconnect. */
-  observeChanges?: (runId: string, onChange: () => void, onError: (error: unknown) => void) => Readonly<{ dispose(): void | Promise<void> }>;
+  observeChanges?: (
+    runId: string,
+    onChange: () => void,
+    onError: (error: unknown) => void,
+    options?: Readonly<{ suppressProgressOnly?: boolean }>,
+  ) => Readonly<{ dispose(): void | Promise<void> }>;
   execute: (operation: import('../../workflows/workflowRunStorageV1.js').WorkflowRunStorageOperation, options?: Readonly<{
     signal?: AbortSignal;
     /** Host-only witness emitted by the delete transport, never storage input. */
@@ -3665,9 +3670,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return () => { if (timer !== undefined) clearTimeout(timer); };
       };
       args.context.signal?.throwIfAborted();
+      const suppressProgressOnly = !(!automaticCheck && args.context.onWaitSnapshot)
+        && !(args.context.defaultSessionId && (args.context.surface === 'agent' || args.context.surface === 'mcp'));
       const observation = deps.storage.observeChanges?.(args.input.runId,
         () => { revision += 1; wake?.(); },
-        (error) => { failure = error; wake?.(); });
+        (error) => { failure = error; wake?.(); },
+        suppressProgressOnly ? { suppressProgressOnly: true } : undefined);
       try { for (;;) {
         args.context.signal?.throwIfAborted();
         if (failure !== undefined) throw failure;

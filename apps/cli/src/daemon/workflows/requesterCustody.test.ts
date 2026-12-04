@@ -216,7 +216,7 @@ it('keeps direct Run custody across offline terminal cleanup until the exact Run
     for (const path of unrelated) await expect(access(path)).resolves.toBeUndefined();
     expect(selectors.length).toBeGreaterThan(0);
     expect(selectors.every(selector => JSON.stringify(selector) === JSON.stringify({ runId: binding.scopeId,
-      machineId: attribution.machineId }))).toBe(true);
+      machineId: attribution.machineId, projection: 'membership' }))).toBe(true);
   } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -243,8 +243,11 @@ it.each(['trigger', 'manual'] as const)('keeps custody for an admitted queued %s
   });
   app.post<{ Body: { operation: string; request: { runId?: string; triggerId?: string; automationId?: string; cursor?: string } } }>('/v3/automations/runs/workflow-storage', async request => {
     expect(request.headers.authorization).toBe('Bearer guest-token');
-    if (request.body.request.runId) return { runs: request.body.request.runId === 'finished-direct'
-      ? [{ ...kit.run(), id: 'finished-direct', state: 'succeeded', workflowCustodyState: 'settled' }] : [] };
+    if (request.body.request.runId) {
+      expect(request.body.request.projection).toBe('membership');
+      return { runs: request.body.request.runId === 'finished-direct'
+        ? [{ ...kit.run(), id: 'finished-direct', state: 'succeeded', workflowCustodyState: 'settled' }] : [] };
+    }
     if (request.body.request.triggerId === 'finished-direct') return { runs: [] };
     expect(request.body).toMatchObject({ operation: 'list', request: { machineId: 'machine' } });
     const selector = request.body.request;
