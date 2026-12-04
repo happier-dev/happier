@@ -616,17 +616,21 @@ export async function prepareMemoryWorker(params: Readonly<{
       if (stopped || !desired.enabled) return;
       const held = pushedAdmissions.get(change.sessionId);
       const pushedSeq = change.pushed?.transcriptSeq;
-      if (held && held.basis === desired && pushedSeq !== undefined
-        && change.pushed?.localityUnchanged === true && hasAdmittedSessionWork(change.sessionId)) {
-        const pending = pendingRevisions.get(change.sessionId);
-        const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
-        if (observed !== undefined && pushedSeq <= observed) return;
-        const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
-        pushedAdmissions.set(change.sessionId, { ...held, eligibility });
-        pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
-          seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
-        workLoop?.trigger();
-        return;
+      if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true) {
+        if (hasAdmittedSessionWork(change.sessionId)) {
+          const pending = pendingRevisions.get(change.sessionId);
+          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
+          if (observed !== undefined && pushedSeq <= observed) return;
+          const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
+          pushedAdmissions.set(change.sessionId, { ...held, eligibility });
+          pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
+            seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
+          workLoop?.trigger();
+          return;
+        }
+        // Eligibility was already proved for this never-admitted Session at or above
+        // this transcript seq and locality did not change; no indexable rows exist yet.
+        if (pushedSeq <= held.eligibility.observedSeq) return;
       }
       const request = { sessionId: change.sessionId, removed: false };
       activeSessionRequests.add(request);
@@ -670,11 +674,12 @@ export async function prepareMemoryWorker(params: Readonly<{
           || startupRetainedSessionIds.has(change.sessionId) || withReaders((tier1, deep) =>
             tier1?.hasSessionIndexData(change.sessionId) === true || deep?.hasSessionIndexData(change.sessionId) === true);
         if (observed === undefined && !known) {
-          if (eligibility.observedSeq === 0) return;
+          if (eligibility.observedSeq === 0) { admit(); return; }
           const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId: change.sessionId,
             afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
           signal.throwIfAborted();
-          if (stopped || desired !== basis || request.removed || indexable.messages.length === 0) return;
+          if (stopped || desired !== basis || request.removed) return;
+          if (indexable.messages.length === 0) { admit(); return; }
         }
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
