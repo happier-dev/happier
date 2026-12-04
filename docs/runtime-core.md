@@ -5524,7 +5524,11 @@ The mounted Session running-Run roster applies usable state from an admitted
 `execution-run-updated` publication after its baseline List has settled.
 Incomplete hints, reconnects and frames received during a List read trigger
 catch-up. Finite recipients continue to observe their admitted content pages.
-Run Details still reads authorized structured results from the Run endpoint.
+Run Details and lean reviewer/header reads apply the same validated public state
+without another Get after loading. Terminal, incomplete and unknown-Run hints
+still read the Run endpoint. Review surfaces consuming findings keep their
+authorized result reads: a retained reviewer can publish findings while its Run
+remains running.
 
 For an attached Run, the Session host builds its executable engine adapter
 registry. The daemon snapshot service serves profile declarations from the

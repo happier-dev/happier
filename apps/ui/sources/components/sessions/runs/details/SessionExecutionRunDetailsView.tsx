@@ -55,7 +55,9 @@ import {
 } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { SessionParticipantComposer, type ParticipantComposerPreparedSubmission } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { useSessionRecipientState } from '@/components/sessions/agentInput/routing/useSessionRecipientState';
@@ -403,16 +405,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // store. A notification naming another Run of this Session is not this
     // surface, so it does not refetch; an unknown Run (`runId: null`) does.
     const runActivityServerId = explicitServerId ?? session?.serverId ?? null;
+    const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
+        if (notification.runId !== null && notification.runId !== props.runId) return;
+        const next = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
+            ? applyExecutionRunActivityState(state, notification) : null;
+        if (next) {
+            setState(next);
+            return;
+        }
+        void load();
+    });
     React.useEffect(() => {
         if (!hasQualifiedSession || !runActivityServerId || props.sessionId === null) return;
         return subscribeExecutionRunActivity(
             { serverId: runActivityServerId, sessionId: props.sessionId },
-            (notification) => {
-                if (notification.runId !== null && notification.runId !== props.runId) return;
-                void load();
-            },
+            onRunActivity,
         );
-    }, [hasQualifiedSession, load, props.runId, props.sessionId, runActivityServerId]);
+    }, [hasQualifiedSession, onRunActivity, props.sessionId, runActivityServerId]);
 
     const transcriptToolId = React.useMemo(() => {
         if (state.status !== 'loaded') return null;

@@ -13,6 +13,7 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isExecutionRunTargetUnavailable } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { reviewRoundReviewerName, reviewRoundRunReviewerId } from '../reviewRoundReviewers';
@@ -169,6 +170,17 @@ export function useReviewQuestionRuns(params: Readonly<{
             ? { serverId: lifetime.scope.serverId, sessionId: reference.sessionId }
             : { serverId: lifetime.scope.serverId, machineId: reference.machineId }, event => {
             if (event.runId === null || event.runId === reference.runId) {
+                const retained = snapshotRef.current;
+                const prior = retained.key === key ? retained.reads.find(read => read.key === referenceKey(reference)) : null;
+                // Findings can change while a retained Run stays running. Only
+                // lean readers can be satisfied by the public-state projection.
+                const next = !includeStructured && !loading && prior && !prior.unavailableReason
+                    ? applyExecutionRunActivityState(prior, event) : null;
+                if (next) {
+                    setSnapshot(previous => previous.key === key ? { ...previous,
+                        reads: previous.reads.map(read => read.key === next.key ? next : read) } : previous);
+                    return;
+                }
                 pending.add(reference);
                 schedule();
             }

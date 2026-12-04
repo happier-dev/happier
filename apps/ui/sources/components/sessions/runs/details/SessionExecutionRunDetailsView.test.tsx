@@ -51,7 +51,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
-import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { notifyExecutionRunActivity, notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { ensureSessionDraftRepositoryHydrated, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { SessionParticipantComposer } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
@@ -1223,11 +1223,30 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             });
         }
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before);
-        runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', current: { turnId: 'turn-1', inputIds: ['input-1'], state: 'active' } } });
-        await refresh(); expect(composer()[0]).toBe(mountedComposer);
+        for (let index = 0; index < 100; index += 1) {
+            runState = liveRun({ inputTurns: { occurrenceId: 'occurrence-1', current: {
+                turnId: `turn-${index}`, inputIds: [`input-${index}`], state: 'active',
+            } } });
+            await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+                type: 'execution-run-updated', sessionId: 's1', run: runState,
+            }));
+            expect(info().run).toEqual(runState);
+            expect(composer()[0]).toBe(mountedComposer);
+        }
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before);
+        runState = liveRun({ status: 'succeeded' });
+        latestToolResult = { completed: true };
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: runState,
+        }));
+        await vi.waitFor(() => expect(info().run.status).toBe('succeeded'));
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before + 1);
-        runState = liveRun({ status: 'succeeded' }); await refresh();
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        expect(screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children).toBe(JSON.stringify(latestToolResult, null, 2));
+        await refresh();
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before + 2);
+        await act(async () => notifyExecutionRunActivity({ sessionId: 's1', serverId }));
+        await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(before + 3));
         expect(screen.findByTestId('session-run-details-loading')).toBeNull(); expect(composer()).toHaveLength(0);
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(0);
         await menu();
@@ -1235,8 +1254,53 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(1);
 
         console.info('flows.F.G1 selected Run reads', { beforeOpen: 0, onOpen: before, unrelatedActivity: 1_000,
-            unrelatedReads: 0, relevantActivityReads: calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length - before });
+            unrelatedReads: 0, nonTerminalPushes: 100, nonTerminalReads: 0, terminalReads: 1, missingStateReads: 1, unknownRunReads: 1 });
     });
+
+    it('applies public Run pushes to lean reviewer reads and shared headers without another get', async () => {
+        const runs = [{ kind: 'execution' as const, machineId: 'm1', sessionId: 's1', runId: 'run_1' }];
+        let run = createRun();
+        getReply = async () => ({ run });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { createExecutionRunHeaderDemand } = await import('@/sync/runtime/executionRuns/executionRunHeaderReads');
+        const { notifyExecutionRunActivityFromUpdate } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
+        const { useReviewQuestionRuns } = await import('@/components/reviews/detail/useReviewQuestionRuns');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const address = { serverId: lifetime.scope.serverId, sessionId: 's1' };
+        const source = { kind: 'execution_run', sessionId: 's1', runId: run.runId } as const;
+        const header = createExecutionRunHeaderDemand(lifetime, () => {});
+        let latest: ReturnType<typeof useReviewQuestionRuns> | undefined;
+        function Reader() {
+            latest = useReviewQuestionRuns({ runs, accountLifetime: lifetime, enabled: true, includeStructured: false,
+                round: { ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: [], runs } });
+            return null;
+        }
+        screen = await renderScreen(<Reader />);
+        const gets = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        try {
+            header.update([{ source, demanded: true, refreshKey: '' }]);
+            await vi.waitFor(() => { expect(header.read(source).run?.runId).toBe(run.runId); expect(latest?.runs.get(run.runId)?.run).toEqual(run); });
+            const initial = gets();
+            for (let index = 0; index < 20; index++) {
+                run = { ...run, turnInFlight: index % 2 === 0 };
+                await act(async () => notifyExecutionRunActivityFromUpdate(address.serverId, {
+                    type: 'execution-run-updated', sessionId: address.sessionId, run,
+                }));
+
+                expect(header.read(source).run).toEqual(run);
+                expect(latest?.runs.get(run.runId)?.run).toEqual(run);
+            }
+            expect(gets()).toBe(initial);
+            run = { ...run, status: 'succeeded' };
+            await act(async () => notifyExecutionRunActivityFromUpdate(address.serverId, {
+                type: 'execution-run-updated', sessionId: address.sessionId, run,
+            }));
+            await vi.waitFor(() => expect(gets()).toBe(initial + 2));
+            await vi.waitFor(() => expect(latest?.runs.get(run.runId)?.run?.status).toBe('succeeded'));
+            expect(header.read(source).run?.status).toBe('succeeded');
+        } finally { header.dispose(); await screen.unmount(); }
+    });
+
     it('ignores a Run response that resolves after a newer exact-address response', async () => {
         await mount(); await loaded();
         let resolveOlder!: (value: unknown) => void;

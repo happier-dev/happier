@@ -7,6 +7,7 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { subscribeExecutionRunActivity } from './executionRunActivityBus';
+import { applyExecutionRunActivityState } from './executionRunActivityState';
 
 type Source = Extract<OtherFollowSourceRefV1, { kind: 'execution_run' }>;
 export type ExecutionRunHeaderReference = Readonly<{ source: Source; demanded: boolean; refreshKey: string }>;
@@ -100,7 +101,13 @@ export function createExecutionRunHeaderDemand(lifetime: ServerAccountScopeLifet
                     const address = 'sessionId' in source ? { serverId: lifetime.scope.serverId, sessionId: source.sessionId }
                         : { serverId: lifetime.scope.serverId, machineId: source.machineId };
                     const activity = subscribeExecutionRunActivity(address, event => {
-                        if (event.runId === null || event.runId === source.runId) refresh(created, lifetime);
+                        if (event.runId !== null && event.runId !== source.runId) return;
+                        const next = applyExecutionRunActivityState(created.snapshot, event);
+                        if (next && !created.request && demanded(created) && !created.snapshot.failed && !created.snapshot.unavailable) {
+                            publish(created, next);
+                            return;
+                        }
+                        refresh(created, lifetime);
                     });
                     const changes = subscribeHomeAccountChange(event => {
                         const kinds = event.changeKinds;
