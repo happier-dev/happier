@@ -5,8 +5,9 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-de
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
@@ -227,6 +228,8 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(updatedRun.managedCreationId).toBe(acquireFirst.machine.id);
         expect(updatedRun.assignments.map(a => a.machineId)).toEqual([enrolled.enrolledMachineId]);
         expect(await db.machine.count({ where: { accountId: account.id } })).toBe(1);
+        const activeManagedServers = await inReadSnapshot(tx => countAccountManagedServersInTx(tx, account.id));
+        expect(activeManagedServers).toBe(0);
 
         const remainingJobs = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId }));
         expect(remainingJobs).toEqual([]);

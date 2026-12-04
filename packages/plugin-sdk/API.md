@@ -404,6 +404,7 @@
 | `.` | `projectDeploymentTargetHttpFailureV1` | value | any |
 | `.` | `projectPluginFailureText` | value | any |
 | `.` | `readCanonicalPaddedBase64DecodedLength` | value | any |
+| `.` | `readHealthCheckTransitionV1` | value | any |
 | `.` | `readPluginErrorRequestIdV1` | value | any |
 | `.` | `readString` | value | any |
 | `.` | `readTrimmedString` | value | any |

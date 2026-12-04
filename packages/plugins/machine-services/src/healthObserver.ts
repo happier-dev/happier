@@ -1,6 +1,6 @@
 import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema,
     HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema, HEALTH_CHECK_KINDS_V1,
-    computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual,
+    computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
     type HealthCheckSourceConfigV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
@@ -125,25 +125,25 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                         if (nextMonitorResults.get(identity) === identityOfResult) continue;
                         nextMonitorResults.set(identity, identityOfResult);
                     }
-                    if (result.status === 'unknown') { nextFailures.delete(identity); continue; }
-                    if (result.status !== 'up') {
-                        const count = (nextFailures.get(identity) ?? 0) + 1;
-                        nextFailures.set(identity, count);
-                        if (count < check.consecutiveFailuresBeforeAlerting) continue;
-                        if (!replaying && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
-                    } else nextFailures.delete(identity);
                     const offered = offeredChecks.get(identity);
                     const latest = transitions.get(identity);
                     const priorStatus = latest?.result.status ?? offered?.status;
-                    // Down and degraded are the same failed condition. A change
-                    // between them does not recover or open another failure.
-                    if (priorStatus && (priorStatus === 'up') === (result.status === 'up')) continue;
+                    const change = readHealthCheckTransitionV1({
+                        status: result.status, previousStatus: priorStatus,
+                        consecutiveFailures: nextFailures.get(identity) ?? 0,
+                        threshold: check.consecutiveFailuresBeforeAlerting,
+                    });
+                    if (change.consecutiveFailures) nextFailures.set(identity, change.consecutiveFailures);
+                    else nextFailures.delete(identity);
+                    if (!change.settled) continue;
+                    if (!replaying && result.status !== 'up' && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
                     const ordinal = (latest?.ordinal ?? offered?.ordinal ?? 0) + 1;
                     if (!priorStatus && result.status === 'up') {
                         offeredChecks.set(identity, { checkId: identity, status: result.status, ordinal });
                         baselineChanged = true;
                         continue;
                     }
+                    if (!change.transition) continue;
                     transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time });
                     transitionsChanged = true;
                 }

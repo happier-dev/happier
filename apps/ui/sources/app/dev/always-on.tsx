@@ -20,7 +20,7 @@ import { Text } from '@/components/ui/text/Text';
  * props, one block per lab state, `?theme=dark` for dark. No sign-in. Offers are what `resolveAlwaysOnOffer` returns
  * for a Home selling Always-On, an Account already on it, and a self-hosted Home (`plans: []`).
  */
-const PRICE = { amount: '$15', amountMinor: 1500, currency: 'USD' };
+const PRICE = { amount: '$19', amountMinor: 1900, currency: 'USD' };
 const FREE: AlwaysOnOffer = {
   kind: 'hosted',
   homeName: 'Fathom Cloud',
@@ -28,8 +28,9 @@ const FREE: AlwaysOnOffer = {
   price: PRICE,
   includedManagedServers: 3,
   includedServerMonitors: 25,
+  managedServerCapacity: 0,
 };
-const ACTIVE: AlwaysOnOffer = { ...FREE, status: 'active' };
+const ACTIVE: AlwaysOnOffer = { ...FREE, status: 'active', managedServerCapacity: 3 };
 const SELF_HOSTED: AlwaysOnOffer = {
   kind: 'selfHosted',
   homeName: 'home.fathom.dev',

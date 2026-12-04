@@ -53,6 +53,7 @@ import {
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { registerMachineReplacementRoutes } from "./registerMachineReplacementRoutes";
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
+import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
@@ -245,6 +246,7 @@ function describeUnknownError(error: unknown): { code?: string; message: string 
 
 export function machinesRoutes(app: Fastify) {
     registerMachineAdmissionRoutes(app);
+    registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineReplacementRoutes(app);

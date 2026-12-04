@@ -1,3 +1,7 @@
+import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { HomeMonitorDefinitionV1Schema } from '../deployments/healthCheckSourceV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -51,6 +55,8 @@ import {
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 export { AutomationRunCauseSchema, type AutomationRunCause, type AutomationRunCauseDeclarationV1 };
 import {
+  AutomationPluginEventDefinitionTriggerSchema,
+  AutomationPluginEventEncryptedDefinitionTriggerSchema,
   AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
   AutomationScheduleTriggerSchema,
   AutomationTriggerDefinitionSchema,
@@ -1226,3 +1232,33 @@ export const AutomationDeleteResponseSchema = lazyZodSchema(() => z.strictObject
   removedRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
 }));
 export type AutomationDeleteResponse = z.infer<typeof AutomationDeleteResponseSchema>;
+
+export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [
+  z.strictObject({
+    placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
+    expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorDefinitionV1Schema,
+    bundledMachineId: z.optional(DeploymentIdentifierV1Schema),
+  }),
+  z.strictObject({
+    placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
+    expectedRevision: z.int().check(z.nonnegative()),
+  }),
+  z.strictObject({
+    placement: z.literal('machine'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
+    expectedRevision: z.int().check(z.nonnegative()),
+    trigger: z.union([AutomationPluginEventDefinitionTriggerSchema, AutomationPluginEventEncryptedDefinitionTriggerSchema])
+      .check(z.refine(({ eventRef }) => eventRef.pluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
+        && eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId)),
+  }),
+]));
+export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
+export const HomeMonitorPlacementSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true), placement: z.enum(['server', 'machine', 'disabled']), revision: z.int().check(z.nonnegative()),
+}));
+export const HomeMonitorPlacementSetFailureV1Schema = lazyZodSchema(() => z.union([
+  AlwaysOnLimitFailureV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.enum(['not_found', 'revision_conflict', 'plan_config_unavailable',
+    'monitor_interval_too_short', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
+    'machine_monitor_unavailable', 'machine_monitor_requires_separate_source', 'observation_monitor_requires_machine',
+    'bundled_monitor_unavailable']) }),
+]));

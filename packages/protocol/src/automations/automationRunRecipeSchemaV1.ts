@@ -7,6 +7,7 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { HOME_MONITOR_EVENT_REFS_V1, HomeMonitorTransitionPayloadV1Schema, isHomeMonitorTransitionEventV1 } from '../deployments/healthCheckV1.js';
 import {
   AutomationConversationOccurrenceEvidenceV1Schema,
   AutomationPluginEventOccurrenceEvidenceV1Schema,
@@ -739,6 +740,21 @@ function envelopeMatchesCurrentness(
     : envelope.t === 'encrypted';
 }
 
+/** A Home-authored status is public metadata even when the Run's template is E2EE. */
+export function readPublicHomeMonitorEvidenceV1(envelope: AutomationRunExecutionRecipeV1['triggerEvidence']): AutomationRunPluginEventTriggerEvidenceV1 | null {
+  if (envelope?.t !== 'plain') return null;
+  const parsed = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(envelope.v);
+  if (!parsed.success || !isHomeMonitorTransitionEventV1(parsed.data.eventRef)) return null;
+  const localId = parsed.data.eventRef.localId;
+  const daemonOffline = localId === HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId;
+  const transition = localId === HOME_MONITOR_EVENT_REFS_V1.recovered.localId ? 'recovered' : 'failed';
+  const payload = HomeMonitorTransitionPayloadV1Schema.safeParse(parsed.data.payload);
+  if (!payload.success || payload.data.transition !== transition) return null;
+  const reportsDaemon = 'monitorKind' in payload.data && payload.data.monitorKind === 'daemon_offline';
+  if (transition === 'failed' && reportsDaemon !== daemonOffline) return null;
+  return parsed.data;
+}
+
 /**
  * Parses the unencrypted recipe framing and verifies that each private content
  * envelope has the Account mode currently under custody. Decryption and
@@ -760,6 +776,7 @@ export function inspectAutomationRunExecutionRecipeOuterV1(params: Readonly<{
     || (
       recipe.data.triggerEvidence !== null
       && !envelopeMatchesCurrentness(recipe.data.triggerEvidence, accountCurrentness.data)
+      && !readPublicHomeMonitorEvidenceV1(recipe.data.triggerEvidence)
     )
   ) {
     return { kind: 'modeMismatch' };
@@ -816,7 +833,8 @@ function readRecipeContent(params: Readonly<{
       },
     };
   }
-  if (params.recipe.triggerEvidence !== null && params.recipe.triggerEvidence.t !== 'encrypted') {
+  const homeEvidence = readPublicHomeMonitorEvidenceV1(params.recipe.triggerEvidence);
+  if (params.recipe.triggerEvidence !== null && params.recipe.triggerEvidence.t !== 'encrypted' && !homeEvidence) {
     return { kind: 'contentInvalid' };
   }
   if (params.openedContent === undefined) return { kind: 'materialUnavailable' };
@@ -825,7 +843,7 @@ function readRecipeContent(params: Readonly<{
     triggerEvidence: z.nullable(AutomationRunTriggerEvidenceV1ReadSchema),
   })).safeParse(params.openedContent);
   return openedContent.success
-    ? { kind: 'available', content: openedContent.data }
+    ? { kind: 'available', content: { ...openedContent.data, triggerEvidence: homeEvidence ?? openedContent.data.triggerEvidence } }
     : { kind: 'contentInvalid' };
 }
 

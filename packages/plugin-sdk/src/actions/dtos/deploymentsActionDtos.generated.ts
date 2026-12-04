@@ -293,8 +293,8 @@ export type DeploymentsActionInputById = {
     readonly "deployments.environments.create": ActionDtoShape_a6407da128593681 | {
         serverId: string;
         purpose: 'preview' | 'standard';
-        requestKey: string;
         protection: 'nonProduction' | 'production';
+        requestKey: string;
         deployerMode: 'chosen' | 'managers' | 'members';
         projectSourceId?: string | undefined;
         newProject?: ActionDtoShape_3a36fe2ea7327f3b;
@@ -781,8 +781,8 @@ export type DeploymentsActionInputById = {
         targetLinkId: string;
         expectedTargetLinkRevision: number;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
-        machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
+        machines?: string[] | undefined;
         removeEnvironment?: true | undefined;
     } | {
         expectedRevision: number;
@@ -792,8 +792,8 @@ export type DeploymentsActionInputById = {
         requestKey: string;
         targetLinkId: string;
         expectedTargetLinkRevision: number;
-        machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
+        machines?: string[] | undefined;
         removeEnvironment?: true | undefined;
     } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
@@ -1298,8 +1298,8 @@ export type DeploymentsActionResultById = {
         input: ActionDtoShape_8800f775dbb8ed4e | {
             serverId: string;
             purpose: 'preview' | 'standard';
-            requestKey: string;
             protection: 'nonProduction' | 'production';
+            requestKey: string;
             deployerMode: 'chosen' | 'managers' | 'members';
             name: string;
             projectSourceId?: string | undefined;

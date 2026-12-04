@@ -1,6 +1,7 @@
 import type { SupporterKindV1 } from "@happier-dev/protocol";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
+import { lockAlwaysOnCapacityInTx, writeVerifiedAccountPlanAddOnsInTx } from "@/app/plans/accountPlanAddOns";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
@@ -11,6 +12,19 @@ import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient } from "./revenueCatClient";
 import { combineBillingFacts, deriveRevenueCatFacts, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
+
+/** A quantity is usable only on live subscriptions for the operator's exact product. */
+export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscription[], productId: string) {
+    const matches = subscriptions
+        .filter(subscription => subscription.product_id === productId && LIVE_SUBSCRIPTION_STATUSES.has(subscription.status))
+        .sort((left, right) => (toDate(left.started_at)?.getTime() ?? Infinity) - (toDate(right.started_at)?.getTime() ?? Infinity)
+            || left.id.localeCompare(right.id));
+    if (matches.length === 0) return undefined;
+    if (matches.some(subscription => subscription.units == null)) return null;
+    const [primary, ...duplicates] = matches;
+    const units = matches.reduce((sum, subscription) => sum + (subscription.units ?? 0), 0);
+    return { id: primary!.id, productId, units, duplicateIds: duplicates.map(subscription => subscription.id) };
+}
 
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
@@ -162,8 +176,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ACCOUNT_ID_PATTERN.test(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
     ] as const)));
     const read = async (id: string) => {
+        const addOnConfig = ACCOUNT_ID_PATTERN.test(id) ? table.config?.alwaysOn : undefined;
         const [subscriptions, orders, subscriber] = await Promise.all([
-            deps.polar?.listSubscriptionsForRef(id) ?? [],
+            deps.polar?.listSubscriptionsForRef(id, addOnConfig ? "units" : undefined) ?? [],
             deps.polar?.listOrdersForRef(id) ?? [],
             deps.revenueCat?.readSubscriber(id) ?? null,
         ]);
@@ -171,48 +186,79 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
         const voicePackOrders = ACCOUNT_ID_PATTERN.test(id) && deps.polar
             ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), voicePackOrders };
+        const addOns = addOnConfig && deps.polar ? {
+            managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
+            serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
+        } : null;
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, voicePackOrders };
     };
     const [first, ...rest] = refs;
-    const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
+    const readFacts = () => Promise.all([read(first), ...rest.map(read)] as const);
+    const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(id => ACCOUNT_ID_PATTERN.test(id)) : [];
+    const factsReadOutsideFence = capacityOwners.length === 0 ? await readFacts() : null;
 
-    const apply = async () => await inTx(async (tx) => {
-        let movedFrom: string | null = null;
-        if (destination.revenueCat.supporter.earned) {
-            for (const source of sources) {
-                if (!source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
-                    movedFrom = source.id;
-                    break;
+    const apply = async () => {
+        const lapsedAddOnSubscriptionIds: string[] = [];
+        const result = await inTx(async (tx) => {
+            // A provider read that predates a concurrent reduction must not restore stale paid capacity.
+            await lockAlwaysOnCapacityInTx(tx, capacityOwners);
+            const [destination, ...sources] = factsReadOutsideFence ?? await readFacts();
+            let movedFrom: string | null = null;
+            if (destination.revenueCat.supporter.earned) {
+                for (const source of sources) {
+                    if (!source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
+                        movedFrom = source.id;
+                        break;
+                    }
                 }
             }
-        }
-        let changed = movedFrom !== null;
-        for (const { id, facts, voicePackOrders } of [destination, ...sources]) {
-            const account = ACCOUNT_ID_PATTERN.test(id)
-                ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
-                : null;
-            if (!account && !isSupporterCode(id)) continue;
-            const supporter = await applySupporterPurchaseFactsInTx(tx, {
-                accountId: account?.id ?? null,
-                code: account ? null : id,
-                facts: facts.supporter,
-                now,
-            });
-            changed ||= supporter.changed;
-            if (!account) continue;
-            const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
-            const planColumns = nextPlanColumns(account, facts.plan, now);
-            const clearRing = supporter.revokedNow || id === movedFrom;
-            const plan = await writeAccountPlanStateInTx(tx, account.id, {
-                ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
-            });
-            if (!plan.changed && (voicePacksChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
-                await markAccountChangedForPlanInTx(tx, account.id);
+            let changed = movedFrom !== null;
+            const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
+            for (const { id, facts, addOns, voicePackOrders } of [destination, ...sources]) {
+                const account = ACCOUNT_ID_PATTERN.test(id)
+                    ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
+                    : null;
+                if (!account && !isSupporterCode(id)) continue;
+                const supporter = await applySupporterPurchaseFactsInTx(tx, {
+                    accountId: account?.id ?? null,
+                    code: account ? null : id,
+                    facts: facts.supporter,
+                    now,
+                });
+                changed ||= supporter.changed;
+                if (!account) continue;
+                const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
+                const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
+                    facts.plan?.planId === alwaysOnPlanId
+                    || ((account.planSource === "manual" || account.planSource === "team") && account.plan === alwaysOnPlanId)
+                );
+                let effectiveAddOns = addOns;
+                if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
+                    for (const sub of [addOns.managedServers, addOns.serverMonitors]) {
+                        if (sub) lapsedAddOnSubscriptionIds.push(sub.id, ...sub.duplicateIds);
+                    }
+                    effectiveAddOns = { managedServers: null, serverMonitors: null };
+                }
+                const addOnsChanged = !!effectiveAddOns && await writeVerifiedAccountPlanAddOnsInTx(tx, account.id, effectiveAddOns);
+                const planColumns = nextPlanColumns(account, facts.plan, now);
+                const clearRing = supporter.revokedNow || id === movedFrom;
+                const plan = await writeAccountPlanStateInTx(tx, account.id, {
+                    ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
+                });
+                if (!plan.changed && (voicePacksChanged || addOnsChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                    await markAccountChangedForPlanInTx(tx, account.id);
+                }
+                changed ||= plan.changed || addOnsChanged || voicePacksChanged;
             }
-            changed ||= plan.changed || voicePacksChanged;
+            return { changed };
+        }, { isolationLevel: "Serializable" });
+        if (deps.polar?.revokeSubscription) {
+            for (const subscriptionId of new Set(lapsedAddOnSubscriptionIds)) {
+                await deps.polar.revokeSubscription(subscriptionId);
+            }
         }
-        return { changed };
-    }, { isolationLevel: "Serializable" });
+        return result;
+    };
 
     try {
         return await apply();

@@ -6,6 +6,18 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./deploymentHealth": {
+      "happier-source": "./src/deploymentHealth/index.ts",
+      "types": "./dist/deploymentHealth/index.d.ts",
+      "import": "./dist/deploymentHealth/index.js",
+      "default": "./dist/deploymentHealth/index.js"
+    },
+    "./deploymentHealth/tlsError": {
+      "happier-source": "./src/deploymentHealth/tlsError.ts",
+      "types": "./dist/deploymentHealth/tlsError.d.ts",
+      "import": "./dist/deploymentHealth/tlsError.js",
+      "default": "./dist/deploymentHealth/tlsError.js"
+    },
     "./machineSetup/credentialFile": {
       "happier-source": "./src/machineSetup/credentialFile.ts",
       "types": "./dist/machineSetup/credentialFile.d.ts",

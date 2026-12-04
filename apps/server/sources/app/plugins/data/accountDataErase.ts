@@ -10,6 +10,8 @@ import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './c
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
+import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
+import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readMachineAccessKeySessionBindingsByMachineInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "@/app/machines/machineRecipientWork";
 import { applyMachineAccessImpactsInTx, captureMachineAccessImpactsInTx, readMachineAccessGrantsForAccountErasureInTx } from "@/app/machines/machineAccessEffects";
@@ -1053,6 +1055,9 @@ export async function deleteAccountForErasure(input: Readonly<{
                 by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
                 where: { accountId: deletedAccountId, teamCredentialResourceId: { not: null } },
             });
+            await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
+            await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
+            await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

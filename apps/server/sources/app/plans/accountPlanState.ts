@@ -1,6 +1,8 @@
 import { markAccountChanged, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { type Tx } from "@/storage/inTx";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
+import { resumeParkedHomeMonitorsInTx } from "@/app/workers/homeMonitorWake";
+import { lockAlwaysOnCapacityInTx } from "./accountPlanAddOns";
 
 export const SANDBOX_PLAN_SOURCES = ["app_store_sandbox", "play_sandbox"] as const;
 export type AccountPlanSource = "polar" | "app_store" | "play" | "manual" | "team" | typeof SANDBOX_PLAN_SOURCES[number];
@@ -35,13 +37,17 @@ export async function writeTeamPlanStateInTx(
     });
     if (!current || (current.paidSeats === next.paidSeats && sameDate(current.planEndsAt, next.planEndsAt)
         && current.planVoiceBillingBlocked === next.planVoiceBillingBlocked)) return;
-    await tx.team.update({ where: { id: teamId }, data: next });
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
     });
+    const accountIds = accounts.map(({ accountId }) => accountId);
+    const changedEntitlement = next.paidSeats !== current.paidSeats || !sameDate(next.planEndsAt, current.planEndsAt);
+    if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, accountIds);
+    await tx.team.update({ where: { id: teamId }, data: next });
+    if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, accountIds);
     await publishTeamChangedInTx(tx, { teamId });
     await markAccountsChanged(tx, {
-        accountIds: accounts.map(({ accountId }) => accountId),
+        accountIds,
         kind: "account",
         entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID,
         hint: { plan: true },
@@ -78,7 +84,10 @@ export async function writeAccountPlanStateInTx(
     if (next.supporterRing !== undefined && next.supporterRing !== current.supporterRing) data.supporterRing = next.supporterRing;
     if (Object.keys(data).length === 0) return { changed: false };
 
+    const changedEntitlement = data.plan !== undefined || data.planSource !== undefined || data.planEndsAt !== undefined;
+    if (changedEntitlement) await lockAlwaysOnCapacityInTx(tx, [accountId]);
     await tx.account.update({ where: { id: accountId }, data });
+    if (changedEntitlement) await resumeParkedHomeMonitorsInTx(tx, [accountId]);
     await markAccountChangedForPlanInTx(tx, accountId);
     return { changed: true };
 }

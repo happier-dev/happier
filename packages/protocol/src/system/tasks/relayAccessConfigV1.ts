@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccessProviderSelectionV1Schema, type AccessProviderSelectionV1 } from '../../plugins/contributions/accessProviderSelection.js';
-import { isExactBaseCredentialKey } from '../../common/sensitiveKeys.js';
+import { isExactBaseCredentialKey, isUnsafeTelemetryDataKey } from '../../common/sensitiveKeys.js';
 import { stripBrowserDiagnosticUrlValues } from '../../browser/diagnostics/egress/url.js';
 import { SystemTaskJsonValueSchema, type SystemTaskJsonValue } from './spec.js';
 
@@ -25,7 +25,7 @@ function projectConfiguration(value: SystemTaskJsonValue): SystemTaskJsonValue {
   if (typeof value === 'string') return stripBrowserDiagnosticUrlValues(value);
   if (Array.isArray(value)) return value.map(projectConfiguration);
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => !isExactBaseCredentialKey(key))
+    .filter(([key]) => !isExactBaseCredentialKey(key) && !isUnsafeTelemetryDataKey(key))
     .map(([key, entry]) => [key, projectConfiguration(entry)]));
   return value;
 }

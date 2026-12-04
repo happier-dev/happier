@@ -3,11 +3,22 @@ import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 
-import { AccountPlanResponseV1Schema, AccountSupporterResponseV1Schema } from "@happier-dev/protocol";
+import {
+    AccountPlanResponseV1Schema, AccountSupporterResponseV1Schema, ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    encodePlainArtifactStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
+} from "@happier-dev/protocol";
 
-import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
+import { db } from "@/storage/db";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
+import { registerHomeMonitorRoutes } from "@/app/api/routes/automations/registerHomeMonitorRoutes";
+import { registerAlwaysOnServerEnrollmentRoutes } from "@/app/api/routes/machines/registerAlwaysOnServerEnrollmentRoutes";
+import { AutomationDefinitionCreateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { createAutomation } from "@/app/automations/automationCrudService";
+import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceService";
+import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 
@@ -50,11 +61,21 @@ type FakeItem = Record<string, unknown> & { metadata: { reference_id: string } }
 
 /** Polar's REST API at the HTTP boundary: list filters by `metadata[reference_id]`, one page. */
 function createFakePolar() {
-    const state = { subscriptions: [] as FakeItem[], orders: [] as FakeItem[], failing: false, calls: 0 };
-    const fetchImpl: typeof fetch = async (input) => {
+    const state = { subscriptions: [] as FakeItem[], orders: [] as FakeItem[], failing: false, calls: 0,
+        unitMutations: [] as Array<{ method: string; id: string; body: unknown }> };
+    const fetchImpl: typeof fetch = async (input, init) => {
         state.calls += 1;
         const url = new URL(String(input));
         if (state.failing) return new Response(JSON.stringify({ error: "boom" }), { status: 500 });
+        if (init?.method === "PATCH" || init?.method === "DELETE") {
+            const item = state.subscriptions.find(item => url.pathname === `/v1/subscriptions/${item.id}`);
+            if (!item || new Headers(init.headers).get("Polar-Version") !== "2026-10") return new Response("{}", { status: 404 });
+            const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
+            state.unitMutations.push({ method: init.method, id: String(item.id), body });
+            if (init.method === "DELETE") item.status = "canceled";
+            else item.units = body.units;
+            return Response.json(item);
+        }
         const ref = url.searchParams.get("metadata[reference_id]");
         const source = url.pathname === "/v1/subscriptions/" ? state.subscriptions : url.pathname === "/v1/orders/" ? state.orders : null;
         if (!source) return new Response("{}", { status: 404 });
@@ -88,36 +109,27 @@ function signedWebhookHeaders(body: string, id = `msg_${randomUUID()}`) {
 }
 
 describe("Polar billing end to end on a real database", () => {
-    let harness: LightSqliteHarness | undefined;
-    const postgresUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
-    const originalEnv = { ...process.env };
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        if (postgresUrl) {
-            if (process.env.DATABASE_URL !== postgresUrl) throw new Error('Use the disposable PostgreSQL database URL');
-            initDbPostgres();
-            await db.$connect();
-            return;
-        }
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-billing-", initAuth: false, initEncrypt: false, initFiles: false });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-billing-", initAuth: false, initEncrypt: true });
     }, 120_000);
 
     beforeEach(() => {
-        if (harness) harness.resetEnv();
-        else process.env = { ...originalEnv };
+        harness.resetEnv();
         emitUpdate.mockClear();
     });
 
     afterAll(async () => {
-        if (harness) await harness.close();
-        else await shutdownDbClient();
+        await harness?.close();
     });
 
-    async function buildApp(env: Record<string, string>, fetchImpl: typeof fetch) {
+    async function buildApp(env: Record<string, string>, fetchImpl: typeof fetch, routes?: typeof registerDeploymentRoutes) {
         Object.assign(process.env, env);
         const app = createAuthenticatedTestApp();
         registerAccountPlanRoute(app);
         billingRoutes(app, { env: process.env, fetchImpl });
+        routes?.(app);
         await app.ready();
         return app;
     }
@@ -132,6 +144,179 @@ describe("Polar billing end to end on a real database", () => {
             })).id);
         }
         return { accountId: account.id, sessionIds };
+    }
+
+    async function verifyMonthlyUnits() {
+        const managedSku = randomUUID();
+        const monitorSku = randomUUID();
+        const serverId = `srv_${"c".repeat(32)}`;
+        const polar = createFakePolar();
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, supporter: null, teams: null,
+            plans: [{ ...PLUS, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+                limits: { ...PLUS.limits, includedManagedServers: 3, includedServerMonitors: 1 } }],
+            alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                serverMonitors: { polarProductId: monitorSku, amountMinor: 900 } },
+        }) }, polar.fetchImpl, app => {
+            registerDeploymentRoutes(app);
+            registerHomeMonitorRoutes(app);
+            registerAlwaysOnServerEnrollmentRoutes(app);
+        });
+        try {
+            const { accountId } = await createAccountWithSessions(0);
+            await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId,
+                { serverId, requestKey: randomUUID(), name: "Monthly deployment capacity" }));
+            if (!source.ok) throw new Error(source.error);
+            const viewer = await createAccountWithSessions(0);
+            await db.projectSource.update({
+                where: { id: source.source.id },
+                data: { audience: [{ principal: { kind: 'account', accountId: viewer.accountId }, level: 'view' }] },
+            });
+            const machines = await Promise.all(Array.from({ length: 5 }, (_, index) => db.machine.create({ data: {
+                id: randomUUID(), accountId, installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: `Host ${index}`, platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            } })));
+            const content = async (kind: string) => {
+                const created = await createArtifact({ actorUserId: accountId, artifactId: randomUUID(),
+                    header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: "Monthly capacity" })),
+                    body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "{}" })),
+                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+                if (!created.ok) throw new Error(created.error);
+                return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            };
+            const environmentContent = await content("deployment-environment.v1");
+            const environments = await Promise.all(machines.map(machine => db.deploymentEnvironment.create({ data: {
+                ...environmentContent, projectSourceId: source.source.id, createdByAccountId: accountId,
+                controllerMachineId: machine.id, purpose: "standard", deployerMode: "managers", protection: "nonProduction",
+            } })));
+            const targetContent = await content("deployment-target-link.v1");
+            async function place(index: number) {
+                const machine = machines[index]!;
+                const environment = environments[index]!;
+                return await app.inject({ method: "POST", url: `/v1/deployments/environments/${environment.id}/targets`,
+                    headers: { "x-test-user-id": accountId }, payload: {
+                        ...targetContent, serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                        targetId: "own-server", role: "runtime", requestKey: randomUUID(),
+                        machines: [{ machineId: machine.id, installationId: machine.installationId! }],
+                    } });
+            }
+            const enroll = (index: number, enabled = true) => app.inject({
+                method: 'POST', url: '/v1/machines/always-on/enrollment/set', headers: { 'x-test-user-id': accountId },
+                payload: { machineId: machines[index]!.id, enabled },
+            });
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+                method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
+            })).json());
+            const automation = await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
+                automationId: randomUUID(), name: 'Monthly monitor capacity', enabled: true,
+                executionRecipe: { v: 1, templateVersion: 1, triggerEvidence: null,
+                    target: { kind: 'contributedAction', action: { pluginId: 'com.example.jobs', localId: 'investigate' } },
+                    template: { t: 'plain', v: { v: 1, prompt: '', actionInput: { kind: 'literal', value: {} } } } },
+                assignments: [{ machineId: machines[0]!.id }], triggers: [],
+            }) });
+            const monitor = (triggerId: string, placement: 'server' | 'disabled' = 'server') => app.inject({
+                method: 'POST', url: '/v1/automations/home-monitor/placement', headers: { 'x-test-user-id': accountId },
+                payload: { placement, automationId: automation.id, triggerId, ...(placement === 'server' ? {
+                    expectedRevision: null, definition: { kind: 'http', target: { endpoint: `https://example.com/${triggerId}`, expectStatus: 200 },
+                        intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+                } : { expectedRevision: 0 }) },
+            });
+            const update = async (signed: boolean) => {
+                const payload = JSON.stringify({ type: "subscription.updated", data: { units: 90, metadata: { reference_id: accountId } } });
+                return await app.inject({ method: "POST", url: "/v1/billing/polar", payload,
+                    headers: signed ? signedWebhookHeaders(payload) : { "content-type": "application/json" },
+                });
+            };
+            const manual = await place(4);
+            expect(manual.statusCode, manual.body).toBe(200);
+            expect((await readPlan()).usage.managedServers).toBe(0);
+            expect((await readPlan()).offers?.alwaysOn?.alwaysOn.monthlyPriceCents).toBe(1900);
+            const freeRefusal = await enroll(0);
+            expect(freeRefusal.statusCode, freeRefusal.body).toBe(409);
+            expect(freeRefusal.json()).toMatchObject({ error: "managed_server_limit", included: 0, current: 0,
+                pricePreview: { amountMinor: 400, interval: "month", currency: "usd", unitsPerPack: 1 } });
+            const freeMonitor = await monitor(randomUUID());
+            expect(freeMonitor.statusCode, freeMonitor.body).toBe(409);
+            expect(freeMonitor.json()).toMatchObject({ error: 'server_monitor_limit', included: 0, current: 0,
+                pricePreview: { amountMinor: 900, interval: 'month', currency: 'usd', unitsPerPack: 25 } });
+            const monitorPack = subscription(accountId, "server-monitors", { product_id: monitorSku, units: 2 });
+            const managed = subscription(accountId, "managed-servers", { product_id: managedSku, units: 2 });
+            polar.state.subscriptions.push(subscription(accountId, "plus"), monitorPack,
+                subscription(accountId, "managed-servers", { product_id: randomUUID(), units: 99 }));
+            expect((await update(false)).statusCode).toBe(403);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(0);
+            expect((await update(true)).statusCode).toBe(200);
+            for (const index of [0, 1, 2]) {
+                const response = await enroll(index);
+                expect(response.statusCode, response.body).toBe(200);
+            }
+            const fourth = await enroll(3);
+            expect(fourth.statusCode, fourth.body).toBe(409);
+            expect(fourth.json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 3 });
+            polar.state.subscriptions.push(managed);
+            const resize = (addOn: "managedServers" | "serverMonitors", units: number) => app.inject({
+                method: "POST", url: "/v1/billing/always-on/add-ons/set", headers: { "x-test-user-id": accountId },
+                payload: { addOn, units },
+            });
+            const changed = await resize("managedServers", 1);
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(changed.json()).toEqual({ ok: true, kind: "updated", units: 1 });
+            expect(polar.state.unitMutations).toEqual([{ method: "PATCH", id: managed.id, body: { units: 1 } }]);
+            expect((await enroll(3)).json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 3 });
+            expect((await update(true)).statusCode).toBe(200);
+            const admitted = await enroll(3);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const linked = await place(3);
+            expect(linked.statusCode, linked.body).toBe(200);
+            expect(await db.accountChange.count({ where: {
+                accountId: viewer.accountId, entityId: {
+                    startsWith: `deployment-environment:${encodeURIComponent(environments[3]!.id)}:`,
+                },
+            } })).toBeGreaterThan(0);
+            const reduction = await resize("managedServers", 0);
+            expect(reduction.statusCode, reduction.body).toBe(409);
+            expect(reduction.json()).toMatchObject({ error: "managed_server_limit", included: 3, current: 4 });
+            const paid = await readPlan();
+            expect(paid.limits).toMatchObject({ includedManagedServers: 3, managedServers: 4, includedServerMonitors: 1, serverMonitors: 51 });
+            expect(paid.offers?.alwaysOn).toMatchObject({ managedServers: { addOnUnits: 1 }, serverMonitors: { addOnUnits: 2 } });
+            const changeCount = await db.accountChange.count({ where: { accountId } });
+            expect((await update(true)).statusCode).toBe(200);
+            expect(await db.accountChange.count({ where: { accountId } })).toBe(changeCount);
+            expect((await resize("serverMonitors", 1)).statusCode).toBe(200);
+            const firstMonitor = await monitor(randomUUID());
+            expect(firstMonitor.statusCode, firstMonitor.body).toBe(200);
+            const secondMonitorId = randomUUID();
+            const secondMonitor = await monitor(secondMonitorId);
+            expect(secondMonitor.statusCode, secondMonitor.body).toBe(200);
+            const monitorReduction = await resize('serverMonitors', 0);
+            expect(monitorReduction.statusCode, monitorReduction.body).toBe(409);
+            expect(monitorReduction.json()).toMatchObject({ error: 'server_monitor_limit', included: 1, current: 2 });
+            expect((await monitor(secondMonitorId, 'disabled')).statusCode).toBe(200);
+            expect((await resize("serverMonitors", 0)).statusCode).toBe(200);
+            expect(polar.state.unitMutations.slice(1)).toEqual([
+                { method: "PATCH", id: monitorPack.id, body: { units: 1 } },
+                { method: "DELETE", id: monitorPack.id, body: null },
+            ]);
+            expect((await monitor(randomUUID())).json()).toMatchObject({
+                error: 'server_monitor_limit', included: 1, current: 1,
+            });
+            expect((await update(true)).statusCode).toBe(200);
+            const limit = await monitor(randomUUID());
+            expect(limit.statusCode, limit.body).toBe(409);
+            expect(limit.json()).toMatchObject({ error: 'server_monitor_limit', included: 1, current: 1 });
+            expect((await readPlan()).limits).toMatchObject({ managedServers: 4, serverMonitors: 1 });
+            const disabled = await enroll(3, false);
+            expect(disabled.statusCode, disabled.body).toBe(200);
+            expect((await resize("managedServers", 0)).statusCode).toBe(200);
+            expect(polar.state.unitMutations.at(-1)).toEqual({ method: "DELETE", id: managed.id, body: null });
+            expect((await update(true)).statusCode).toBe(200);
+            expect((await readPlan()).limits).toMatchObject({ managedServers: 3, serverMonitors: 1 });
+        } finally {
+            await app.close();
+        }
     }
 
     it("a paid Plus subscription lifts the pin limit through the webhook, and replays write nothing", async () => {
@@ -357,21 +542,86 @@ describe("Polar billing end to end on a real database", () => {
         expect(await read()).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: true, plan: { id: PLUS.id } });
     });
 
-    it("blocks yearly Polar product tags from granting a plan while monthly-only is active", async () => {
+    it("scales both monthly add-ons using verified Polar subscription units", verifyMonthlyUnits);
+
+    it("handles duplicate add-on checkouts, revokes add-ons when Pro lapses, keeps Polar HTTP outside the capacity lock, and ignores yearly product tags", async () => {
+        const managedSku = randomUUID();
+        const monitorSku = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null, portalUrl: PUBLIC_PORTAL_URL,
+                alwaysOn: {
+                    planId: "plus",
+                    managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                    serverMonitors: { polarProductId: monitorSku, amountMinor: 900 },
+                },
+            }),
+        };
         const polar = createFakePolar();
-        const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
+        let lockVerifiedOutsideTx = false;
+        let activeAccountIdForLockCheck: string | null = null;
+        const wrappedFetch: typeof fetch = async (input, init) => {
+            if (activeAccountIdForLockCheck && init?.method === "PATCH") {
+                // If Polar HTTP runs inside an open SQLite write transaction holding lockAlwaysOnCapacityInTx,
+                // a separate write transaction on the same row will fail or deadlock.
+                await db.simpleCache.upsert({
+                    where: { key: `billing.polar-lock-probe:${activeAccountIdForLockCheck}` },
+                    create: { key: `billing.polar-lock-probe:${activeAccountIdForLockCheck}`, value: "ok" },
+                    update: { value: "ok" },
+                });
+                lockVerifiedOutsideTx = true;
+            }
+            return await polar.fetchImpl(input, init);
+        };
+        const app = await buildApp(env, wrappedFetch);
         try {
             const { accountId } = await createAccountWithSessions(0);
             const headers = { "x-test-user-id": accountId };
-            polar.state.subscriptions.push(
-                subscription(accountId, "plus", { recurring_interval: "year" }),
-                subscription(accountId, "plus", { product: { metadata: { happier_kind: "plus", happier_interval: "year" } } }),
-            );
-            const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
-            const delivered = await app.inject({ method: "POST", url: "/v1/billing/polar", payload, headers: signedWebhookHeaders(payload) });
-            expect(delivered.statusCode).toBe(200);
-            const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
-            expect(plan.plan).toBeNull();
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+                method: "GET", url: "/v1/account/plan", headers,
+            })).json());
+            const webhook = async () => {
+                const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
+                return await app.inject({ method: "POST", url: "/v1/billing/polar", payload, headers: signedWebhookHeaders(payload) });
+            };
+
+            // 1. Yearly product tags must NOT grant a plan while monthly-only is active.
+            const yearlyByInterval = subscription(accountId, "plus", { recurring_interval: "year" });
+            const yearlyByMeta = subscription(accountId, "plus", { product: { metadata: { happier_kind: "plus", happier_interval: "year" } } });
+            polar.state.subscriptions.push(yearlyByInterval, yearlyByMeta);
+            expect((await webhook()).statusCode).toBe(200);
+            expect((await readPlan()).plan).toBeNull();
+            polar.state.subscriptions.length = 0;
+
+            // 2. Duplicate add-on checkouts preserve paid capacity (never 0) and collapse cleanly on resize.
+            const proSub = subscription(accountId, "plus", { recurring_interval: "month" });
+            const dup1 = subscription(accountId, "managed-servers", { product_id: managedSku, units: 1, started_at: new Date(Date.now() - 2 * DAY_MS).toISOString() });
+            const dup2 = subscription(accountId, "managed-servers", { product_id: managedSku, units: 2, started_at: new Date(Date.now() - DAY_MS).toISOString() });
+            polar.state.subscriptions.push(proSub, dup1, dup2);
+            expect((await webhook()).statusCode).toBe(200);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(3);
+
+            // 3. Polar HTTP calls during resize must run outside the DB capacity lock, and collapse duplicates.
+            activeAccountIdForLockCheck = accountId;
+            const resized = await app.inject({
+                method: "POST", url: "/v1/billing/always-on/add-ons/set", headers,
+                payload: { addOn: "managedServers", units: 2 },
+            });
+            activeAccountIdForLockCheck = null;
+            expect(resized.statusCode, resized.body).toBe(200);
+            expect(resized.json()).toEqual({ ok: true, kind: "updated", units: 2 });
+            expect(lockVerifiedOutsideTx).toBe(true);
+            expect(polar.state.unitMutations).toContainEqual({ method: "PATCH", id: String(dup1.id), body: { units: 2 } });
+            expect(polar.state.unitMutations).toContainEqual({ method: "DELETE", id: String(dup2.id), body: null });
+            expect(dup2.status).toBe("canceled");
+
+            // 4. When Pro lapses, live add-on subscriptions are revoked in Polar and cleared locally.
+            proSub.status = "canceled";
+            expect((await webhook()).statusCode).toBe(200);
+            expect(polar.state.unitMutations).toContainEqual({ method: "DELETE", id: String(dup1.id), body: null });
+            expect(dup1.status).toBe("canceled");
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(0);
         } finally {
             await app.close();
         }

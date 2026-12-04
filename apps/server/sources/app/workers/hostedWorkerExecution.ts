@@ -238,3 +238,9 @@ export function createConnectionWorker(): NarrowHostedWorker<ConnectionWorkerSec
         },
     };
 }
+
+/** monitor_worker probes public targets and consumes heartbeat observations without Saved Secrets. */
+export async function runHostedMonitorProbe(...args: Parameters<typeof import('./homeMonitorProbe').probeHomeMonitor>) {
+    const { probeHomeMonitor } = await import('./homeMonitorProbe');
+    return probeHomeMonitor(...args);
+}

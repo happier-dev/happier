@@ -1,6 +1,8 @@
 
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from './localHistoryActionIdsV1.js';
 
+export const MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID = 'machines.storage.docker.prune' as const;
+
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const MACHINE_STORAGE_OPERATION_ACTION_IDS = [
   'machines.storage.summary.get', 'machines.storage.path.capacity.get', 'machines.storage.category.list', 'machines.storage.size.refresh',
@@ -9,7 +11,7 @@ export const MACHINE_STORAGE_OPERATION_ACTION_IDS = [
   'machines.storage.worktrees.list', 'machines.storage.suggestions.list', 'machines.storage.suggestions.decline',
   'machines.storage.scan.start', 'machines.storage.scan.get', 'machines.storage.scan.cancel', 'machines.storage.scan.skip',
   'machines.storage.protected.add', 'machines.storage.protected.remove',
-  'machines.storage.docker.prune',
+  MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID,
 ] as const;
 export const MACHINE_STORAGE_ACTION_IDS = [
   ...MACHINE_STORAGE_OPERATION_ACTION_IDS, ...LOCAL_HISTORY_READ_ACTION_IDS, ...LOCAL_HISTORY_WRITE_ACTION_IDS,

@@ -10,7 +10,6 @@ export type PluginCollectionSharingActionInputById = {
         cursor?: string | undefined;
         limit?: number | undefined;
         projection?: 'identity' | undefined;
-        sharedWithTeamId?: string | undefined;
         query?: undefined | {
             order: 'asc' | 'desc';
             index: string;
@@ -23,6 +22,7 @@ export type PluginCollectionSharingActionInputById = {
             cursor?: string | undefined;
             limit?: number | undefined;
         };
+        sharedWithTeamId?: string | undefined;
     } & {
         clientId?: string | undefined;
     };

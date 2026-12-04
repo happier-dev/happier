@@ -24,8 +24,18 @@ import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { deriveActionInputHints } from './schemaInputHints.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
+  it('lets Agents request the same Always-On mutations as the app and holds paid changes for approval', () => {
+    for (const id of [HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1] as const) {
+      const spec = getActionSpec(id);
+      expect(spec.surfaces.ui).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId: id, spec,
+        context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    }
+  });
   it('discovers Team resource reads and policy changes on MCP with the owning approval policy', () => {
     for (const id of ['projects.sessionDefaults.get', 'teams.sharedResources.summary', 'teams.policy.set'] as const) {
       const spec = getActionSpec(id);
@@ -121,9 +131,9 @@ describe('Home runtime Action parity', () => {
     const credentialRefs = [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount',
       account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'account-a' } } }];
     const observed = spec.projectObservationInput?.({ config: { provider: { pluginId: 'happier.test', localId: 'access' },
-      config: { apiKey: 'private-key', token: 'public-option', tokenCount: 2, passwordPolicy: 'strict', body: 'ordinary config', url: 'https://user:password@relay.test/relay?secret=value' }, credentialRefs } });
+      config: { apiKey: 'private-key', token: 'private-token', tokenCount: 2, passwordPolicy: 'strict', body: 'private-body', url: 'https://user:password@relay.test/relay?secret=value' }, credentialRefs } });
     expect(observed).toEqual({ config: { provider: { pluginId: 'happier.test', localId: 'access' },
-      config: { token: 'public-option', tokenCount: 2, passwordPolicy: 'strict', body: 'ordinary config', url: 'https://relay.test/relay' }, credentialRefs } });
+      config: { tokenCount: 2, passwordPolicy: 'strict', url: 'https://relay.test/relay' }, credentialRefs } });
   });
   it('publishes the target and supported assignment choice for organization deletion', () => {
     for (const [actionId, identity, behavior] of [
@@ -571,8 +581,8 @@ describe('Home and Teams Action family', () => {
     }
   });
 
-  it('exposes the consumed Team lifecycle and invitation intents on MCP', () => {
-    const mcpActions = new Set(['teams.create', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
+  it('exposes Home policy and the consumed Team lifecycle and invitation intents on MCP', () => {
+    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
       'teams.invitations.create', 'teams.invitations.reissue', 'teams.invitations.preview',
       'teams.invitations.accept', 'teams.get', 'teams.list']);
     for (const actionId of LANE_01_ACTION_IDS) {

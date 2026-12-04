@@ -2,8 +2,10 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
-import { DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION } from '../storage/storageV1.js';
 
 /** Finite built-ins; installed qualified kinds use the contribution catalog. */
 export const HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 = 'happier.machine.services';
@@ -16,11 +18,73 @@ export const HEALTH_CHECK_EVENT_REFS_V1 = {
   failed: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-check-failed' },
   recovered: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health-check-recovered' },
 } as const;
+/** Home-authored status metadata is independent of Machine-authored private Event evidence. */
+export const HOME_MONITOR_EVENT_REFS_V1 = {
+  monitor: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'home-monitor' },
+  daemonOffline: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'daemon-offline' },
+  failed: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'home-monitor-failed' },
+  recovered: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'home-monitor-recovered' },
+} as const;
+
+export function isHomeMonitorTransitionEventV1(ref: Readonly<{ pluginId: string; localId: string }>): boolean {
+  return ref.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
+    && (ref.localId === HOME_MONITOR_EVENT_REFS_V1.failed.localId || ref.localId === HOME_MONITOR_EVENT_REFS_V1.recovered.localId
+      || ref.localId === HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId);
+}
 export const HEALTH_CHECK_KINDS_V1 = ['http', 'certificate', 'tcp', 'dns', 'heartbeat'] as const;
+/** Only this bounded metadata can accompany an E2EE template as Home-authored evidence. */
+const HomeMonitorIncidentPayloadV1Schema = lazyZodSchema(() => {
+  const monitorKind = z.enum([...HEALTH_CHECK_KINDS_V1, 'daemon_offline']);
+  return z.discriminatedUnion('transition', [
+    z.strictObject({ monitorKind, transition: z.literal('recovered') }),
+    z.strictObject({ monitorKind, transition: z.literal('failed'), options: z.tuple([
+      z.strictObject({ kind: z.literal('investigateAndDraftFixPr') }),
+      z.strictObject({
+        kind: z.literal('deterministicRemediation'), actionId: z.literal(MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID),
+        approval: z.literal('required'),
+        target: z.discriminatedUnion('kind', [
+          z.strictObject({ kind: z.literal('chooseMachine') }),
+          z.strictObject({ kind: z.literal('machine'), machineId: DeploymentIdentifierV1Schema }),
+        ]),
+        selection: z.strictObject({ kind: z.literal(MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION) }),
+      }),
+    ]) }),
+  ]);
+});
+export type HomeMonitorIncidentPayloadV1 = z.infer<typeof HomeMonitorIncidentPayloadV1Schema>;
+export const HomeMonitorTransitionPayloadV1Schema = lazyZodSchema(() => z.union([
+  HomeMonitorIncidentPayloadV1Schema,
+  z.strictObject({ transition: z.enum(['failed', 'recovered']) }), // Retained runs predate structured incidents.
+]));
+
+export function readHomeMonitorRemediationV1(evidence: Readonly<{
+  eventRef: Readonly<{ pluginId: string; localId: string }>;
+  payload: unknown;
+}>) {
+  if (!isHomeMonitorTransitionEventV1(evidence.eventRef)) return null;
+  const parsed = HomeMonitorIncidentPayloadV1Schema.safeParse(evidence.payload);
+  return parsed.success && parsed.data.transition === 'failed' ? parsed.data.options[1] : null;
+}
+
 export const HealthCheckKindV1Schema = lazyZodSchema(() => z.enum(HEALTH_CHECK_KINDS_V1));
 export type HealthCheckKindV1 = z.infer<typeof HealthCheckKindV1Schema>;
-export const HealthCheckStatusV1Schema = lazyZodSchema(() => z.enum(['up', 'down', 'degraded', 'unknown']));
+export const HEALTH_CHECK_STATUS_VALUES = ['up', 'down', 'degraded', 'unknown'] as const;
+export const HealthCheckStatusV1Schema = lazyZodSchema(() => z.enum(HEALTH_CHECK_STATUS_VALUES));
 export type HealthCheckStatusV1 = z.infer<typeof HealthCheckStatusV1Schema>;
+
+/** Daemon and Home both group degraded and down, and establish the first healthy baseline silently. */
+export function readHealthCheckTransitionV1(input: Readonly<{
+  status: HealthCheckStatusV1; previousStatus?: HealthCheckStatusV1; consecutiveFailures: number; threshold: number;
+}>): { consecutiveFailures: number; settled: boolean; transition: 'failed' | 'recovered' | null } {
+  const { status, previousStatus } = input;
+  const consecutiveFailures = status === 'up' || status === 'unknown' ? 0 : input.consecutiveFailures + 1;
+  if (status === 'unknown' || (status !== 'up' && consecutiveFailures < input.threshold)) {
+    return { consecutiveFailures, settled: false, transition: null };
+  }
+  const changed = previousStatus === undefined || (previousStatus === 'up') !== (status === 'up');
+  return { consecutiveFailures, settled: true,
+    transition: !changed ? null : status !== 'up' ? 'failed' : previousStatus === undefined ? null : 'recovered' };
+}
 
 /** Finite producer diagnostics share the health Action's recursively closed
  * publication contract; retained readers own additive-field projection. */

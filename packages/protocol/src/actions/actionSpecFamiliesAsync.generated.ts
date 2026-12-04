@@ -185,7 +185,7 @@ export const ACTION_SPEC_FAMILY_LOADERS: readonly (() => Promise<ActionSpecFamil
 
 /** The ids each family declares, parallel to ACTION_SPEC_FAMILY_LOADERS. */
 export const ACTION_SPEC_FAMILY_ASYNC_IDS: readonly (readonly string[])[] = [
-  ["account.plan.get", "billing.checkout.open", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.summary.get", "session.export"],
+  ["machines.alwaysOn.enrollment.set", "deployments.health.monitorPlacement.set", "billing.alwaysOn.addOns.set", "account.plan.get", "billing.checkout.open", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.summary.get", "session.export"],
   ["memory.decision.save", "memory.remember", "memory.update", "memory.forget", "memory.read", "memory.list"],
   ["doc.read", "doc.comment.reply", "doc.edit.propose", "doc.edit.accept", "doc.edit.decline"],
   ["projects.pages.list", "projects.trust.list", "projects.trust.revoke", "projects.prepare", "projects.script.run", "projects.compute.exec"],

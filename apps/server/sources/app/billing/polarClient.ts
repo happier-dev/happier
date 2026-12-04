@@ -103,9 +103,10 @@ function listPageSchema<T extends z.ZodMiniType>(item: T) {
 }
 
 export type PolarClient = Readonly<{
-    listSubscriptionsForRef(ref: string): Promise<PolarSubscription[]>;
+    listSubscriptionsForRef(ref: string, version?: "units"): Promise<PolarSubscription[]>;
     listOrdersForRef(ref: string): Promise<PolarOrder[]>;
     listDisputesForOrders?(orderIds: readonly string[]): Promise<PolarDispute[]>;
+    revokeSubscription?(subscriptionId: string): Promise<void>;
 }>;
 
 export type PolarTeamClient = Readonly<{
@@ -116,7 +117,9 @@ export type PolarTeamClient = Readonly<{
 
 type PolarAccountSessionClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
-    createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string }>): Promise<string>;
+    createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; units?: number }>): Promise<string>;
+    changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
+    revokeSubscription(subscriptionId: string): Promise<void>;
 }>;
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch): PolarClient & PolarTeamClient & PolarAccountSessionClient {
@@ -176,8 +179,17 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         }
     }
 
+    async function changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }> {
+        const parsed = PolarUnitChangeSchema.safeParse(await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+            version: POLAR_API_VERSION, method: "PATCH", body: { units },
+        }));
+        if (!parsed.success) throw new PolarRequestError("Invalid Polar units response", null);
+        return parsed.data;
+    }
+
     return {
-        listSubscriptionsForRef: async (ref) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema),
+        listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
+            version === "units" ? POLAR_API_VERSION : undefined),
         listOrdersForRef: async (ref) => await listAll("/v1/orders/", [["metadata[reference_id]", ref]], PolarOrderSchema),
         async getOrder(orderId: string): Promise<PolarOrder> {
             const parsed = PolarOrderSchema.safeParse(await request(`/v1/orders/${encodeURIComponent(orderId)}`, { version: POLAR_API_VERSION }));
@@ -189,11 +201,12 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForTeam: async (teamId) => await listAll(
             "/v1/subscriptions/", [["metadata[team_id]", teamId]], PolarUnitSubscriptionSchema, POLAR_API_VERSION,
         ),
-        async createCheckout({ accountId, productId, successUrl }) {
+        async createCheckout({ accountId, productId, successUrl, units }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 method: "POST",
+                ...(units === undefined ? {} : { version: POLAR_API_VERSION }),
                 body: { products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
-                    success_url: successUrl },
+                    success_url: successUrl, units },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout response", null);
             return parsed.data.url;
@@ -206,12 +219,12 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             if (!parsed.success) throw new PolarRequestError("Invalid Polar Team checkout response", null);
             return parsed.data;
         },
-        async changeTeamSubscriptionUnits(subscriptionId, units) {
-            const parsed = PolarUnitChangeSchema.safeParse(await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                version: POLAR_API_VERSION, method: "PATCH", body: { units },
-            }));
-            if (!parsed.success) throw new PolarRequestError("Invalid Polar Team units response", null);
-            return parsed.data;
+        changeTeamSubscriptionUnits: changeSubscriptionUnits,
+        changeSubscriptionUnits,
+        async revokeSubscription(subscriptionId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                version: POLAR_API_VERSION, method: "DELETE",
+            });
         },
     };
 }

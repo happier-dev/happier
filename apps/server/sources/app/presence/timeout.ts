@@ -58,6 +58,14 @@ export function isSessionPresenceFresh(input: Readonly<{
         && input.lastActiveAt.getTime() + timeoutMs > input.nowMs;
 }
 
+export function isMachinePresenceFresh(
+    machine: Readonly<{ active: boolean; lastActiveAt: Date }>,
+    nowMs: number,
+    timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
+): boolean {
+    return machine.active && machine.lastActiveAt.getTime() + timeoutMs > nowMs;
+}
+
 type TimedOutPresenceCandidate = {
     id: string;
     accountId: string;
@@ -142,12 +150,12 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
                     select: { id: true, accountId: true, active: true, lastActiveAt: true,
                         revokedAt: true, replacedByMachineId: true } });
                 if (!observed || !observed.active || observed.revokedAt || observed.replacedByMachineId) return null;
-                if (observed.lastActiveAt.getTime() + timeoutMs > Date.now()) return { kind: 'renewed' as const, machine: observed };
+                if (isMachinePresenceFresh(observed, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine: observed };
                 return inTx(async tx => {
                     const machine = await lockMachinePresenceInTx(tx, observation.machineId);
                     if (!machine || !machine.active
                         || machine.revokedAt || machine.replacedByMachineId) return null;
-                    if (machine.lastActiveAt.getTime() + timeoutMs > Date.now()) return { kind: 'renewed' as const, machine };
+                    if (isMachinePresenceFresh(machine, Date.now(), timeoutMs)) return { kind: 'renewed' as const, machine };
                     const expired = await persistMachineOfflineInTx(tx, machine);
                     return expired ? { kind: 'expired' as const, machine: expired } : null;
                 });

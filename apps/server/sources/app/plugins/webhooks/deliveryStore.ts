@@ -9,6 +9,8 @@ import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automatio
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
@@ -499,6 +501,11 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     pluginId: endpoint.pluginId,
                 });
             }
+            return { kind: "quotaExceeded" };
+        }
+
+        const planDeliveryAdmission = await admitWebhookDeliveryInTx(tx, endpoint.accountId, await readHomeEffectiveEnv({ tx }), now);
+        if (!planDeliveryAdmission.ok) {
             return { kind: "quotaExceeded" };
         }
 

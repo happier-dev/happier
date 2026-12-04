@@ -327,7 +327,17 @@ declared-service previews available when the other relay prerequisites are met.
 | --- | --- | --- |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` | on | The private preview feature itself. Loopback-only, no internet exposure, so it defaults on. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__TOKEN_TTL_MS` | 5 minutes | How long a preview access token stays valid. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` | unset | A base domain for host-mode previews, so each preview gets its own origin instead of a path under the API host. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` | unset | A base domain for host-mode previews. Use a separate registrable domain from your Home. |
+
+For an HTTPS Home at `home.example.com`, set the preview base to a domain such
+as `preview.example.net`. Point wildcard DNS for `*.preview.example.net` to
+your reverse proxy and serve a TLS certificate that covers that wildcard. Preserve
+the original `Host` header and forward WebSocket upgrades to the Home server.
+Keep the server-routed machine tunnel enabled as described above.
+
+After setup, open a preview and verify its generated hostname resolves, presents
+a trusted certificate, and loads the service. If the service uses WebSockets,
+verify that its connection upgrades successfully on the preview hostname.
 
 The complete index of every variable in this family is on
 [Feature environment variables](/self-hosting/feature-env).

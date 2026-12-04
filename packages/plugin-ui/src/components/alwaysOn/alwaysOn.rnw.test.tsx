@@ -7,6 +7,7 @@ import {
   CloudCheckPackDetail,
   ManagedServerBillingBlock,
   resolveAlwaysOnOffer,
+  resolveManagedServerBilling,
   type AlwaysOnOffer,
 } from '@happier-dev/plugin-ui/components';
 
@@ -91,6 +92,33 @@ const SELF_HOSTED = resolveAlwaysOnOffer({
   plan: planResponse({ plans: [], active: false }),
   homeName: 'home.fathom.dev',
   locale: 'en-US',
+});
+
+it('uses purchased capacity before asking for another monthly add-on', () => {
+  const plan = planResponse({ plans: [PLAN_DEFINITION], active: true });
+  const offer = resolveAlwaysOnOffer({
+    plan: {
+      ...plan,
+      limits: { ...plan.limits, managedServers: 4, serverMonitors: 50 },
+      offers: {
+        ...plan.offers!,
+        alwaysOn: {
+          homeKind: 'cloud',
+          homeName: 'Fathom Cloud',
+          alwaysOn: { status: 'active', monthlyPriceCents: 1900, currency: 'USD' },
+          managedServers: { active: 3, included: 3, addOnUnits: 1, unitPriceCents: 400 },
+          serverMonitors: { active: 25, included: 25, addOnPackSize: 25, addOnUnits: 1, packPriceCents: 500 },
+        },
+      },
+    },
+    homeName: 'Profile name',
+    locale: 'en-US',
+  });
+  expect(offer).toMatchObject({
+    homeName: 'Fathom Cloud', status: 'active', price: { amount: '$19' }, managedServerCapacity: 4,
+  });
+  expect(resolveManagedServerBilling({ offer, activeManagedServers: 3 })).toEqual({ kind: 'none' });
+  expect(resolveManagedServerBilling({ offer, activeManagedServers: 4 })).toMatchObject({ kind: 'extraServer', included: 3 });
 });
 
 function mount(children: React.ReactNode) {

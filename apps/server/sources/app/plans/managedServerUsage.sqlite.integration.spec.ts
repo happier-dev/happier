@@ -1,0 +1,120 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+
+import { countAccountManagedServersInTx, setManagedServerEnrollmentInTx } from './accountPlanEntitlement';
+
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+
+beforeAll(async () => {
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'managed-server-usage-' });
+}, 120_000);
+
+afterAll(async () => { await harness?.close(); });
+
+it('toggles enrollment through its Machine Action with the configured slot limit and price', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const machines = Array.from({ length: 4 }, () => randomUUID());
+    const first = machines[0]!;
+    const fourth = machines[3]!;
+    await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
+    const plan = 'enrollment-pro';
+    const pricePreview = { amountMinor: 400, currency: 'usd', interval: 'month', unitsPerPack: 1 };
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
+        v: 1, graceDays: 0, supporter: null, teams: null,
+        plans: [{ id: plan, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+                artifactStorageBytes: null, includedManagedServers: 3, includedServerMonitors: 25 } }],
+        alwaysOn: { planId: plan, managedServers: { polarProductId: randomUUID(), amountMinor: pricePreview.amountMinor },
+            serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
+    }));
+    try {
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const set = (machineId: string, enabled: boolean, accountId = owner.id) => app.inject({
+                method: 'POST', url: '/v1/machines/always-on/enrollment/set',
+                headers: { 'x-test-user-id': accountId }, payload: { machineId, enabled },
+            });
+            expect((await set(first, true, outsider.id)).statusCode).toBe(404);
+            const free = await set(first, true);
+            expect(free.statusCode, free.body).toBe(409);
+            expect(free.json()).toMatchObject({ error: 'managed_server_limit', included: 0, current: 0, pricePreview });
+            await db.account.update({ where: { id: owner.id }, data: { plan } });
+            for (const machineId of machines.slice(0, 3)) {
+                const enabled = await set(machineId, true);
+                expect(enabled.statusCode, enabled.body).toBe(200);
+                expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
+            }
+            const full = await set(fourth, true);
+            expect(full.statusCode, full.body).toBe(409);
+            expect(full.json()).toMatchObject({ error: 'managed_server_limit', included: 3, current: 3, pricePreview });
+            expect((await set(first, false)).json()).toMatchObject({ ok: true, enabled: false });
+            expect((await set(fourth, true)).json()).toMatchObject({ ok: true, enabled: true });
+            expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(3);
+            for (const machineId of machines.slice(1)) expect((await set(machineId, false)).statusCode).toBe(200);
+            expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(0);
+            expect(await db.machine.count({ where: { accountId: owner.id, active: true } })).toBe(4);
+        });
+    } finally { vi.unstubAllEnvs(); }
+});
+
+it('counts active Machine enrollments independently of coding, manual and API-only deployments', async () => {
+    const account = await db.account.create({ data: { publicKey: randomUUID(), plan: 'always-on' } });
+    const codingIds = Array.from({ length: 4 }, () => randomUUID());
+    const sandboxIds = Array.from({ length: 5 }, () => randomUUID());
+    const servers = [randomUUID(), randomUUID(), randomUUID()];
+    await db.machine.createMany({ data: [...codingIds, ...sandboxIds, ...servers].map((id) => ({
+        id, accountId: account.id, metadata: '{}',
+        kind: sandboxIds.includes(id) ? 'ephemeral_session_runner' : 'persistent',
+    })) });
+
+    const count = () => inTx(tx => countAccountManagedServersInTx(tx, account.id));
+    const setEnrollment = (machineIds: readonly string[], enabled = true) => inTx(tx =>
+        setManagedServerEnrollmentInTx(tx, account.id, { machineIds, enabled }));
+    expect(await count()).toBe(0);
+
+    const project = await db.projectSource.create({ data: { createdByAccountId: account.id, name: 'Usage fixture', audience: {}, attachments: [] } });
+    const content = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
+        header: Buffer.from('{}'), body: Buffer.from('{}'), dataEncryptionKey: Buffer.alloc(0) } });
+    const revision = { contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+    async function place(machineId: string | null) {
+        const environment = await db.deploymentEnvironment.create({ data: {
+            ...revision, projectSourceId: project.id, createdByAccountId: account.id, controllerMachineId: codingIds[3]!,
+            deployerMode: 'managers', protection: 'nonProduction', purpose: 'standard',
+        } });
+        const target = await db.deploymentTargetLink.create({ data: {
+            ...revision, environmentId: environment.id, createdByAccountId: account.id, role: 'runtime',
+            sourceKind: machineId === null ? 'plugin' : 'host',
+            ...(machineId === null ? { pluginId: 'example.cloud', contributionLocalId: 'deploy', targetKind: 'apiOnly' } : {
+                hostTargetId: 'own-server', targetKind: 'ownServer',
+                machines: { create: { machineId, position: 0, installationId: randomUUID(), state: 'active' } },
+            }), state: 'configured',
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: target.id } });
+        return environment.id;
+    }
+    await place(codingIds[0]!);
+    await place(null);
+    expect(await count()).toBe(0);
+    await place(servers[0]!);
+    await place(servers[0]!);
+    const secondServerEnvironment = await place(servers[1]!);
+    expect(await count()).toBe(0);
+    await expect(setEnrollment([sandboxIds[0]!])).resolves.toEqual({ ok: false, error: 'deployment_access_denied' });
+    await expect(setEnrollment([servers[0]!, servers[0]!, servers[1]!])).resolves.toBeNull();
+    await expect(setEnrollment([servers[0]!])).resolves.toBeNull();
+    expect(await count()).toBe(2);
+    await expect(inTx(tx => countAccountManagedServersInTx(tx, account.id, [servers[0]!, servers[2]!])))
+        .resolves.toEqual({ current: 2, projected: 3 });
+    await db.deploymentEnvironment.update({ where: { id: secondServerEnvironment }, data: { deletedAt: new Date() } });
+    expect(await count()).toBe(2);
+    await expect(setEnrollment([servers[1]!], false)).resolves.toBeNull();
+    expect(await count()).toBe(1);
+    await db.machine.update({ where: { id: servers[0]! }, data: { revokedAt: new Date() } });
+    expect(await count()).toBe(0);
+});

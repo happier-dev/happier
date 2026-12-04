@@ -1,12 +1,14 @@
 import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happier-dev/protocol";
+import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
-import { readAccountPlanEntitlementInTx } from "./accountPlanEntitlement";
+import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { Tx } from "@/storage/inTx";
+import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { defaultSupporterOffer } from "./plansConfig";
@@ -49,6 +51,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const renews = !team && account.planRenews;
     const artifactUsage = resolved.limits.artifactStorageBytes === null
         ? null : await readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement });
+    const alwaysOnCapacity = table.ok && (table.plans.size === 0 || table.config?.alwaysOn)
+        ? await readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null;
+    const showAlwaysOnOffer = alwaysOnCapacity && (alwaysOnCapacity.selfHosted || params.bits.plans);
+    // Both usage and the offer read the same active Machine enrollments.
+    const managedServers = showAlwaysOnOffer || (params.bits.plans && table.ok && table.plans.size > 0)
+        ? await countAccountManagedServersInTx(tx, params.accountId) : undefined;
+    const serverMonitors = showAlwaysOnOffer ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
     const { billingReference, revenueCat } = readBillingConfig(params.env);
@@ -70,8 +79,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 overdue: renews && endsAt !== null && endsAt < now.getTime(),
             }
             : null,
-        limits: table.ok ? { ...resolved.limits, artifactStorageBytes: artifactUsage?.limitBytes ?? null } : UNLIMITED_ACCOUNT_LIMITS,
-        usage: { pinnedSessions, artifactStorageBytes: artifactUsage?.usedBytes ?? null },
+        limits: table.ok ? {
+            ...withAlwaysOnLimits(resolved.limits, alwaysOnCapacity),
+            artifactStorageBytes: artifactUsage?.limitBytes ?? null,
+        } : UNLIMITED_ACCOUNT_LIMITS,
+        usage: { pinnedSessions, artifactStorageBytes: artifactUsage?.usedBytes ?? null,
+            ...(managedServers !== undefined && { managedServers }),
+            ...(serverMonitors !== undefined && { serverMonitors }) },
         supporter: {
             active: supporterActive,
             since: supporterActive ? record.grantedAt?.getTime() ?? null : null,
@@ -84,13 +98,36 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             graceDays: table.ok ? table.graceDays : 0,
             plans: plans.map((plan) => {
                 const monthly = plan.prices.filter((price) => price.interval === "month");
-                return { ...plan, prices: revenueCat ? monthly : monthly.map(withoutStorePrice) };
+                const publicPrices = monthly.map(({ polarProductId: _productId, ...price }) => price);
+                return { ...plan, prices: revenueCat ? publicPrices : publicPrices.map(withoutStorePrice) };
             }),
             teams: params.bits.plans && config?.teams
                 ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
             supporter: supporter && (revenueCat ? supporter : withoutStoreSupporter(supporter)),
             portalUrl: config?.portalUrl ?? null,
             billingReference,
+            ...(showAlwaysOnOffer && managedServers !== undefined && serverMonitors !== undefined && { alwaysOn: {
+                homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
+                homeName: resolveJoinScreenHomeDisplayName(params.env),
+                alwaysOn: {
+                    status: alwaysOnCapacity.status,
+                    monthlyPriceCents: alwaysOnCapacity.monthlyOffer?.price.amountMinor ?? null,
+                    currency: alwaysOnCapacity.monthlyOffer?.price.currency ?? null,
+                },
+                managedServers: {
+                    active: managedServers,
+                    included: alwaysOnCapacity.managedServers.included,
+                    addOnUnits: alwaysOnCapacity.managedServers.addOnUnits,
+                    unitPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.managedServers.amountMinor ?? null,
+                },
+                serverMonitors: {
+                    active: serverMonitors,
+                    included: alwaysOnCapacity.serverMonitors.included,
+                    addOnPackSize: SERVER_MONITOR_ADD_ON_PACK_SIZE,
+                    addOnUnits: alwaysOnCapacity.serverMonitors.addOnUnits,
+                    packPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.serverMonitors.amountMinor ?? null,
+                },
+            } }),
         },
     };
 }

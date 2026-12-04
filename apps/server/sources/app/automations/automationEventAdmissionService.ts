@@ -1,6 +1,7 @@
 import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -12,6 +13,8 @@ import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/a
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -50,6 +53,45 @@ import {
     admitAutomationRunsTx,
     type AutomationRunAdmissionIneligibleReason,
 } from "./automationRunAdmissionService";
+import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+
+function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
+    return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
+}
+
+/** Enter the same durable Event admission owner with Home-authored status metadata.
+ * The worker calls this after its conditional write on the due trigger has won. */
+export async function admitHomeMonitorTransitionInTx(params: {
+    tx: Tx; accountId: string; trigger: {
+        id: string; automationId: string; kind: string; eventPluginId: string | null;
+        eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
+    }; definition: HomeMonitorDefinitionV1; bundledMachineId?: string; transition: 'failed' | 'recovered'; due: Date; now: Date;
+}) {
+    const { tx, accountId, trigger, definition, transition, due, now } = params;
+    if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor transition requires a Home trigger');
+    const eventRef = transition === 'failed' && definition.kind === 'daemon_offline'
+        ? HOME_MONITOR_EVENT_REFS_V1.daemonOffline : HOME_MONITOR_EVENT_REFS_V1[transition];
+    const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+        eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
+        occurrenceId: `${trigger.revision}:${due.getTime()}`,
+        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, transition, params.bundledMachineId),
+    });
+    const [result] = await admitAutomationRunsTx({
+        tx, accountId, admissions: [{ automationId: trigger.automationId, now,
+            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+            executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
+                ...evidence, sourceInstanceId: trigger.id, sourceContractVersion: 1,
+                observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
+            }),
+            cause: { kind: 'trigger', triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: evidence.occurredAt,
+                evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId },
+            },
+        }],
+    });
+    return result;
+}
 
 export type AutomationEventAdmissionCallerV1 = AutomationEventCallerV1;
 
@@ -837,6 +879,9 @@ export async function admitAutomationEventV1(params: Readonly<{
     request: unknown;
 }>): Promise<AutomationEventAdmitHttpResultV1> {
     const admission = AutomationEventAdmitHttpRequestV1Schema.parse(params.request);
+    if (isHomeMonitorTransitionEventV1('input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef)) {
+        throw new AutomationEventAdmissionError('event_contribution_not_current');
+    }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     if (!("input" in admission)) {
         return await admitEncryptedAutomationEventV1({
@@ -1228,12 +1273,7 @@ export async function admitAutomationEventV1(params: Readonly<{
                     result: "matched" as const,
                 },
             };
-            const triggerEvidenceEnvelope = createCanonicalJsonSigningInput(
-                AutomationStoredContentEnvelopeV1Schema.parse({
-                    t: "plain",
-                    v: frozenTriggerEvidence,
-                }),
-            );
+            const triggerEvidenceEnvelope = encodeExecutionTriggerEvidence(frozenTriggerEvidence);
             candidates.push({
                 groupKey: group.key,
                 automationId: automation.id,

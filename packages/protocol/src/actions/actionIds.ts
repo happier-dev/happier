@@ -23,6 +23,9 @@ export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
 export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
+export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
+export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
+export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;
@@ -483,6 +486,9 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   workspace_layout: WORKSPACE_ACTION_IDS,
   plans: [
     'account.plan.get',
+    ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+    ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+    HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
     'billing.checkout.open',
     'billing.manage.open',
     'billing.restore',

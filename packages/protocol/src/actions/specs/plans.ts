@@ -1,7 +1,11 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AccountPlanResponseV1Schema } from '../../plans/accountPlanV1.js';
+import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+  AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema } from '../../plans/accountPlanV1.js';
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from '../actionIds.js';
+import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
+import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -44,7 +48,57 @@ const RetentionTickSchema = z.object({ atMs: natural, messages: natural, pinned:
 const UI_SURFACES = { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false } as const;
 
 export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
-  {
+  homeDomainActionRow({
+    id: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+    title: 'Set Always-On for a Machine',
+    description: 'Enable or disable Home-managed operations for this Machine. A plan lapse stops bundled monitoring and leaves Machine power unchanged.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    safety: 'safe',
+    sideEffectClass: 'write',
+    cliPath: ['machines', 'always-on', 'enrollment', 'set'],
+    path: '/v1/machines/always-on/enrollment/set',
+    inputSchema: AlwaysOnServerEnrollmentSetInputV1Schema,
+    outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema,
+    inputHints: { fields: [
+      { path: 'machineId', title: 'Machine', widget: 'text', required: true },
+      { path: 'enabled', title: 'Enable Always-On', widget: 'boolean', required: true },
+    ] },
+  }),
+  homeDomainActionRow({
+    id: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+    title: 'Configure a Home health monitor',
+    description: 'Place a built-in health monitor on the current Home, move it back to a Machine, or disable Home placement.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    safety: 'safe',
+    sideEffectClass: 'write',
+    cliPath: ['deployments', 'health', 'monitor-placement', 'set'],
+    path: '/v1/automations/home-monitor/placement',
+    inputSchema: HomeMonitorPlacementSetInputV1Schema,
+    outputSchema: HomeMonitorPlacementSetResultV1Schema,
+    inputHints: { fields: [
+      { path: 'automationId', title: 'Automation', widget: 'text', required: true },
+      { path: 'placement', title: 'Placement', widget: 'text', required: true },
+    ] },
+  }),
+  homeDomainActionRow({
+    id: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+    title: 'Set monthly Always-On add-on units',
+    description: 'Change the monthly quantity of Managed Servers or Monitor Packs on the current Home.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    safety: 'safe',
+    sideEffectClass: 'external',
+    cliPath: ['billing', 'always-on', 'add-ons', 'set'],
+    path: '/v1/billing/always-on/add-ons/set',
+    inputSchema: AlwaysOnAddOnSetInputV1Schema,
+    outputSchema: AlwaysOnAddOnSetResultV1Schema,
+    inputHints: { fields: [
+      { path: 'addOn', title: 'Add-on', widget: 'text', required: true },
+      { path: 'units', title: 'Monthly units', widget: 'number', required: true },
+    ] },
+  }),  {
     id: 'account.plan.get',
     title: 'Get account plan',
     description: 'Read the account plan, its limits and the offers available on this server.',

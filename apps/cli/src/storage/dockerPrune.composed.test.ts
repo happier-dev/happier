@@ -15,6 +15,8 @@ import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client'
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { HappierStorageSummaryV1Schema, MachineStorageDockerPruneResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
+import { HOME_MONITOR_EVENT_REFS_V1, readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { buildHomeMonitorIncidentPayloadV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -52,7 +54,7 @@ vi.mock('socket.io-client', () => ({ io: vi.fn(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 async function fixture(run: (value: Readonly<{
-    invoke(selection?: 'explicit' | 'safe' | 'unowned', signal?: AbortSignal): Promise<ReturnType<typeof MachineStorageDockerPruneResultV1Schema.parse>>;
+    invoke(selection?: 'explicit' | 'safe' | 'unowned' | 'incident', signal?: AbortSignal): Promise<ReturnType<typeof MachineStorageDockerPruneResultV1Schema.parse>>;
     summary(role?: 'manage' | 'use'): Promise<ReturnType<typeof HappierStorageSummaryV1Schema.parse>>;
     docker: Awaited<ReturnType<typeof createOwnServerDockerBoundary>>;
     ids: Readonly<Record<'active' | 'retained' | 'dangling' | 'foreign' | 'unowned' | 'running' | 'owned', string>>;
@@ -308,7 +310,20 @@ async function fixture(run: (value: Readonly<{
                 selection: { kind: 'unusedBuildCacheAndUnreferencedImages' } }, context)).toMatchObject({ ok: false });
             expect(await docker.readInvocations()).toEqual([]);
         }
-        const invoke = async (selection: 'explicit' | 'safe' | 'unowned' = 'safe', signal?: AbortSignal) => {
+        const invoke = async (selection: 'explicit' | 'safe' | 'unowned' | 'incident' = 'safe', signal?: AbortSignal) => {
+            if (selection === 'incident') {
+                const option = readHomeMonitorRemediationV1({ eventRef: HOME_MONITOR_EVENT_REFS_V1.daemonOffline,
+                    payload: buildHomeMonitorIncidentPayloadV1({
+                        kind: 'daemon_offline', target: { machineId: target.machineId },
+                        intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2,
+                    }, 'failed') });
+                if (!option || option.target.kind !== 'machine') throw new Error('Expected the incident’s Machine remediation');
+                const outcome = await executor.execute(option.actionId,
+                    { ...target, machineId: option.target.machineId, selection: option.selection }, context);
+                expect(outcome.ok, JSON.stringify({ outcome, httpTrace })).toBe(true);
+                if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+                return MachineStorageDockerPruneResultV1Schema.parse(outcome.result);
+            }
             const selectedName = selection === 'unowned' ? 'unowned' : 'dangling';
             const selectedImage = images[names.indexOf(selectedName)]!;
             const outcome = await executor.execute('machines.storage.docker.prune', { ...target, expectedEngineId: engineId,
@@ -440,12 +455,13 @@ it.each([
             || ['system', 'volume', 'builder'].includes(row.args[0] ?? '') || row.args[1] === 'prune')).toBe(false);
     }, mode);
 });
-it('prunes canonical Home image references when the daemon routes through a saved profile alias', async () => {
+it('executes one approved incident cleanup against canonical Home image references through a saved profile alias', async () => {
     await fixture(async ({ invoke, docker, ids, bindMarker }) => {
-        expect(await invoke()).toMatchObject({ kind: 'completed' });
-        const remaining = await docker.readPruneImageIds();
-        expect(remaining).not.toContain(ids.dangling);
-        for (const key of ['active', 'retained'] as const) expect(remaining).toContain(ids[key]);
+        expect(await docker.readInvocations()).toEqual([]);
+        const before = await docker.readPruneImageIds();
+        expect(before).toContain(ids.dangling);
+        expect(await invoke('incident')).toMatchObject({ kind: 'completed' });
+        expect(await docker.readPruneImageIds()).toEqual(before.filter(id => id !== ids.dangling));
         expect(await readFile(bindMarker, 'utf8')).toBe('retained bind data');
     }, 'plain', 'profile');
 });

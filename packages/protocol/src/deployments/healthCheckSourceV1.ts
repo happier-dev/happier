@@ -9,9 +9,12 @@ import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js
 import { EnvironmentHealthCheckSubjectV1Schema, HealthCheckSubjectV1Schema, type HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
 import type { AutomationPluginEventTrigger } from '../automations/automationTriggerProjectionV1.js';
 import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1 } from './healthCheckV1.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1,
+  type HomeMonitorIncidentPayloadV1 } from './healthCheckV1.js';
 import type { DeploymentDomainHealthCheckV1 } from './deploymentDomainHealthCheckV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION } from '../storage/storageV1.js';
 
 /** A listener reads saved transitions; it does not enroll or execute a probe. */
 export const SavedHealthTransitionSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -312,4 +315,44 @@ export function isHealthCheckLoopbackRefusedV1(input: Readonly<{
     if (input.kindLocalId !== 'http' && input.kindLocalId !== 'certificate') return false;
     const config = HealthCheckServiceHttpConfigV1Schema.safeParse(input.config);
     return config.success && isLoopbackHostname(new URL(config.data.endpoint).hostname);
+}
+
+/** Explicit Home-readable settings for a Home-placed built-in check. */
+export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
+  const timing = {
+    intervalSeconds: z.int().check(z.positive()),
+    timeoutMs: z.int().check(z.positive(), z.maximum(2_147_483_647)),
+    consecutiveFailuresBeforeAlerting: z.int().check(z.positive()),
+  };
+  const httpTarget = z.omit(HealthCheckServiceHttpConfigV1Schema, { keyword: true });
+  return z.discriminatedUnion('kind', [
+    z.strictObject({ ...timing, kind: z.literal('http'), target: httpTarget }),
+    z.strictObject({ ...timing, kind: z.literal('certificate'), target: z.extend(httpTarget, {
+      minimumValidForMs: z.optional(z.int().check(z.minimum(0))),
+    }) }),
+    z.strictObject({ ...timing, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
+    z.strictObject({ ...timing, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
+    z.strictObject({ ...timing, kind: z.literal('heartbeat'), target: HealthCheckHeartbeatConfigV1Schema }),
+    z.strictObject({ ...timing, kind: z.literal('daemon_offline'), target: z.strictObject({ machineId: id }) }),
+  ]).check(z.refine(definition => definition.intervalSeconds <= 2_147_483_647 / 1_000
+    && definition.timeoutMs <= definition.intervalSeconds * 1_000
+    && (definition.kind !== 'certificate' || new URL(definition.target.endpoint).protocol === 'https:')));
+});
+export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Schema>;
+
+/** Proposals carried in a Home-authored incident. The selected Action owns review and execution. */
+export function buildHomeMonitorIncidentPayloadV1(
+  definition: HomeMonitorDefinitionV1,
+  transition: 'failed' | 'recovered',
+  bundledMachineId?: string,
+): HomeMonitorIncidentPayloadV1 {
+  const monitorKind = definition.kind;
+  if (transition === 'recovered') return { monitorKind, transition };
+  return { monitorKind, transition, options: [
+    { kind: 'investigateAndDraftFixPr' },
+    { kind: 'deterministicRemediation', actionId: MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID, approval: 'required',
+      selection: { kind: MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION },
+      target: definition.kind === 'daemon_offline' ? { kind: 'machine', machineId: definition.target.machineId }
+        : bundledMachineId ? { kind: 'machine', machineId: bundledMachineId } : { kind: 'chooseMachine' } },
+  ] };
 }

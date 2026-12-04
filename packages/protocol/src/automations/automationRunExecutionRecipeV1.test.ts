@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { deriveAutomationOccurrenceKeyV1 } from './automationOccurrenceV1.js';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import { MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID } from '../actions/specs/storageActionIdsV1.js';
 import {
   AutomationRunExecutionRecipeV1Schema,
   AutomationStoredDefinitionExecutionRecipeV1Schema,
@@ -13,6 +15,7 @@ import {
   materializeAutomationRunExecutionRecipeV1,
   materializeAutomationRunPromptV1,
   parseAutomationRunExecutionRecipeV1,
+  readPublicHomeMonitorEvidenceV1,
   parseAutomationStoredDefinitionExecutionRecipeV1,
   serializeAutomationRunExecutionRecipeV1,
   serializeAutomationStoredDefinitionExecutionRecipeV1,
@@ -99,6 +102,24 @@ describe('materializeAutomationRunPromptV1', () => {
 });
 
 describe('AutomationRunExecutionRecipeV1', () => {
+  it('admits only bounded Home monitor metadata in E2EE execution evidence', () => {
+    const read = (eventRef: typeof HOME_MONITOR_EVENT_REFS_V1.failed | typeof HOME_MONITOR_EVENT_REFS_V1.daemonOffline, payload: unknown) =>
+      readPublicHomeMonitorEvidenceV1({ t: 'plain', v: { ...pluginEventEvidence, eventRef, payload } });
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.failed, { transition: 'failed' })).not.toBeNull();
+    const incident = { transition: 'failed', monitorKind: 'daemon_offline', options: [
+      { kind: 'investigateAndDraftFixPr' },
+      { kind: 'deterministicRemediation', actionId: MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID, approval: 'required',
+        selection: { kind: 'unusedBuildCacheAndUnreferencedImages' },
+        target: { kind: 'machine', machineId: 'vps' } },
+    ] };
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, incident)).toMatchObject({ payload: incident });
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.failed, incident)).toBeNull();
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, { ...incident, secret: 'private' })).toBeNull();
+    expect(read(HOME_MONITOR_EVENT_REFS_V1.daemonOffline, { ...incident, options: [
+      incident.options[0], { ...incident.options[1], approval: 'none' },
+    ] })).toBeNull();
+  });
+
   it('reads unknown stored recipe fields through materialization but rejects them at write admission', () => {
     const canonical = { v: 1, templateVersion: 1, assignmentMachineIds: [],
       template: { t: 'plain', v: { v: 1, prompt: 'Review' } }, triggerEvidence: null,

@@ -19,6 +19,7 @@ import { createRevenueCatClient, RevenueCatRequestError } from "./revenueCatClie
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
+import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
@@ -63,6 +64,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerPolarSessions(app, deps.env, polar);
     if (polar) registerTeamBillingRoutes(app, { env: deps.env, polar, canVerifyCheckout: Boolean(config.polar?.webhookSecret) });
     if (polar && config.polar?.webhookSecret) {
+        registerAlwaysOnAddOnRoutes(app, { env: deps.env, polar });
         registerPolarWebhookRoute(app as unknown as FastifyInstance, {
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,

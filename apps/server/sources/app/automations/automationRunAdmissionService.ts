@@ -141,16 +141,16 @@ function parseTriggerEvidenceEnvelope(raw: string | null | undefined): unknown |
     }
 }
 
-function hasCauseOwnedPrivateInput(cause: AutomationRunCause): boolean {
-    return cause.kind === "conversation"
-        || (cause.kind === "trigger" && cause.triggerKind === "pluginEvent");
+export function causeCarriesOccurrenceEvidence(cause: AutomationRunCause): cause is Extract<AutomationRunCause,
+    { kind: "conversation" } | { kind: "trigger"; triggerKind: "pluginEvent" }> {
+    return cause.kind === "conversation" || (cause.kind === "trigger" && cause.triggerKind === "pluginEvent");
 }
 
 function triggerEvidenceMatchesCause(
     cause: AutomationRunCause,
     triggerEvidence: unknown | null,
 ): boolean {
-    return hasCauseOwnedPrivateInput(cause)
+    return causeCarriesOccurrenceEvidence(cause)
         ? triggerEvidence !== null
         : triggerEvidence === null;
 }

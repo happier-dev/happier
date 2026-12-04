@@ -17,6 +17,7 @@ import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
+import { reserveHostedUsageBucketInTx, settleHostedUsageBucketInTx } from "@/app/plans/hostedUsageBucket";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import {
@@ -24,6 +25,7 @@ import {
     readMaterializedPluginCollectionContract,
 } from "@/app/plugins/data/collections/contracts";
 import { buildPluginCollectionIndexValues } from "./collections/mutation";
+import { deleteAccountForErasure } from "./accountDataErase";
 import {
     buildPluginAccountStoragePhysicalKey,
     buildPluginDeclarativeSettingsPhysicalKey,
@@ -356,6 +358,19 @@ describe("plugin Account data erasure", () => {
         expect(await db.account.findUnique({ where: { id: f.custodian.id } })).toBeNull();
         expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
         expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: session.id } })).toEqual([]);
+    });
+
+    it("does not recreate hosted metering after an Account is erased during reserved work", async () => {
+        const accountId = "erase-with-reserved-hosted-work";
+        await createPlainAccount(accountId);
+        const key = { ownerKind: "account", ownerId: accountId, metric: "analytics_events", period: "2026-12" } as const;
+        await expect(inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 3, limit: 10 })))
+            .resolves.toMatchObject({ ok: true, bucket: { reserved: 3, settled: 0 } });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        const count = () => db.hostedUsageBucket.count({ where: { ownerId: accountId, ownerKind: "account" } });
+        expect(await count()).toBe(0);
+        await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 3, settledDelta: 2 }));
+        expect(await count()).toBe(0);
     });
 
     it("reports account-not-found through the real Account-first erasure fence", async () => {

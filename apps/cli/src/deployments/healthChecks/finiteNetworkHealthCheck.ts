@@ -1,90 +1,35 @@
-import { Resolver } from 'node:dns/promises';
 import { createConnection } from 'node:net';
+import {
+    readDnsAnswerHealthCheckV1 as readDnsAnswer,
+    readDnsHealthCheckV1 as readDns,
+    readTcpHealthCheckV1 as readTcp,
+    resolveHealthDnsRecords,
+} from '@happier-dev/cli-common/deploymentHealth';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
-import type { HealthCheckResultV1, HealthCheckTcpConfigV1, HealthCheckDnsConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { finiteHealthCheckResult, type HealthCheckObservationBasisV1 } from './finiteHealthCheckResult';
 
-type Context = Readonly<{ signal: AbortSignal; now(): number }>;
+type DnsContext = Parameters<typeof readDnsAnswer>[1];
+type TcpContext = Parameters<typeof readTcp>[1];
 
-function nativeCode(error: unknown): string | undefined {
-    return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+const connectTcp: TcpContext['connectTcp'] = (check, signal) => new Promise<void>((resolve, reject) => {
+    const socket = createConnection({ host: check.host, port: check.port, signal });
+    socket.once('connect', () => { socket.destroy(); resolve(); });
+    socket.once('error', error => { socket.destroy(); reject(error); });
+});
+
+function reportIncomplete(kind: 'tcp' | 'dns', error: unknown): void {
+    logger.warnLocalFile(`[Deployment health] ${kind.toUpperCase()} observation unavailable`,
+        projectActionFailureCauseV1(error, `deployment.health.${kind}`, { allowUnknownErrorCode: false }));
 }
 
-/** Exactly one native connection, released on connect, failure or caller cancellation.
- * The OS and containing finite invocation own its lifetime; no probe-local timeout. */
-export async function readTcpHealthCheckV1(check: HealthCheckObservationBasisV1 & HealthCheckTcpConfigV1,
-    context: Context): Promise<HealthCheckResultV1> {
-    context.signal.throwIfAborted();
-    const startedAt = context.now();
-    let status: HealthCheckResultV1['status'] = 'up';
-    let reason = 'connected';
-    try {
-        await new Promise<void>((resolve, reject) => {
-            const socket = createConnection({ host: check.host, port: check.port, signal: context.signal });
-            socket.once('connect', () => { socket.destroy(); resolve(); });
-            socket.once('error', error => { socket.destroy(); reject(error); });
-        });
-    } catch (error) {
-        context.signal.throwIfAborted();
-        const code = nativeCode(error);
-        status = code !== undefined && ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code) ? 'down' : 'unknown';
-        reason = status === 'down' ? 'connection_failed' : 'connection_unavailable';
-        if (status === 'unknown') logger.warnLocalFile('[Deployment health] TCP observation unavailable',
-            projectActionFailureCauseV1(error, 'deployment.health.tcp', { allowUnknownErrorCode: false }));
-    }
-    context.signal.throwIfAborted();
-    return finiteHealthCheckResult(check, 'tcp', context.now(), startedAt, status, { reason });
+export function readDnsAnswerHealthCheckV1(check: Parameters<typeof readDnsAnswer>[0], context: Omit<DnsContext, 'resolveDns' | 'reportIncomplete'>) {
+    return readDnsAnswer(check, { ...context, resolveDns: resolveHealthDnsRecords, reportIncomplete });
 }
 
-function answerStrings(value: unknown): readonly string[] {
-    if (typeof value === 'string') return [value];
-    // TXT chunks comprise one record, rather than independently matching chunks.
-    if (Array.isArray(value)) return value.every(item => typeof item === 'string') ? [value.join('')] : [];
-    if (!value || typeof value !== 'object') return [];
-    const record = value as Record<string, unknown>;
-    return ['address', 'exchange', 'name', 'nsname', 'replacement', 'issue', 'issuewild', 'iodef']
-        .flatMap(key => typeof record[key] === 'string' ? [record[key]] : []);
+export function readDnsHealthCheckV1(check: Parameters<typeof readDns>[0], context: Omit<DnsContext, 'resolveDns' | 'reportIncomplete'>) {
+    return readDns(check, { ...context, resolveDns: resolveHealthDnsRecords, reportIncomplete });
 }
 
-/** One native resolver request. Cancellation tears down this request's resolver,
- * never another source's DNS query. Missing/mismatch differs from unavailable DNS. */
-export async function readDnsHealthCheckV1(check: HealthCheckObservationBasisV1 & HealthCheckDnsConfigV1,
-    context: Context): Promise<HealthCheckResultV1> {
-    return (await readDnsAnswerHealthCheckV1(check, context)).health;
-}
-
-export async function readDnsAnswerHealthCheckV1(check: HealthCheckObservationBasisV1 & HealthCheckDnsConfigV1,
-    context: Context): Promise<{ health: HealthCheckResultV1; answers: string[] | null }> {
-    context.signal.throwIfAborted();
-    const startedAt = context.now();
-    const resolver = new Resolver();
-    const cancel = () => resolver.cancel();
-    context.signal.addEventListener('abort', cancel, { once: true });
-    let status: HealthCheckResultV1['status'];
-    let reason: string;
-    let answers: string[] | null;
-    try {
-        const resolved: unknown = await resolver.resolve(check.hostname, check.recordType);
-        context.signal.throwIfAborted();
-        answers = (Array.isArray(resolved) ? resolved : [resolved]).flatMap(answerStrings);
-        const matched = check.expectedAnswer === undefined || answers.includes(check.expectedAnswer);
-        status = answers.length > 0 && matched ? 'up' : 'down';
-        reason = answers.length === 0 ? 'dns_missing' : matched ? 'dns_matched' : 'dns_mismatch';
-    } catch (error) {
-        context.signal.throwIfAborted();
-        const code = nativeCode(error);
-        status = code === 'ENODATA' || code === 'ENOTFOUND' ? 'down' : 'unknown';
-        answers = status === 'down' ? [] : null;
-        reason = status === 'down' ? 'dns_missing' : 'resolver_unavailable';
-        if (status === 'unknown') logger.warnLocalFile('[Deployment health] DNS observation unavailable',
-            projectActionFailureCauseV1(error, 'deployment.health.dns', { allowUnknownErrorCode: false }));
-    } finally {
-        context.signal.removeEventListener('abort', cancel);
-    }
-    const remedy = reason === 'dns_missing' ? 'Configure the DNS record, then verify again.'
-        : reason === 'dns_mismatch' ? 'Correct the DNS record, then verify again.'
-        : reason === 'resolver_unavailable' ? 'Restore DNS resolver access, then verify again.' : undefined;
-    return { answers, health: finiteHealthCheckResult(check, 'dns', context.now(), startedAt, status,
-        { reason, recordType: check.recordType, ...(remedy ? { remedy } : {}) }) };
+export function readTcpHealthCheckV1(check: Parameters<typeof readTcp>[0], context: Omit<TcpContext, 'connectTcp' | 'reportIncomplete'>) {
+    return readTcp(check, { ...context, connectTcp, reportIncomplete });
 }

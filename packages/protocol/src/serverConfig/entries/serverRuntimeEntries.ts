@@ -10,6 +10,7 @@ const PER_PROCESS_IDENTITY = 'Identifies one server process; a single stored val
 const BUILD_POLICY_CEILING = 'Build policy is the ceiling a Home feature switch must never lift.';
 const SET_BY_RUNTIME = 'Set by the Happier runtime that launches the server, not by an operator.';
 const INSTANCE_HEARTBEAT_OPT_OUT = 'Whoever runs the server process decides whether it sends the anonymous heartbeat, so it is set where the server runs.';
+const HOME_MONITOR_PROCESS_SETTING = 'Controls the Home monitor worker in this server process, so it is set where that process runs.';
 
 const DEFAULT_METRICS_PORT_VALUE = 9090;
 /** Socket.IO must carry the largest external Action relay request and response. */
@@ -348,6 +349,31 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         aliases: ['HAPPY_SOCKET_MESSAGE_DIAGNOSTIC_LOGS'],
         description: 'Logs socket message diagnostics. Only the value `1` turns it on. A Home settings change applies live on the server instance that saves it and at restart on other instances.',
         docs: 'self-hosting/env#advanced--debug-controls',
+    },
+    HAPPIER_HOME_MONITOR_WORKER_ENABLED: {
+        type: 'boolean',
+        default: true,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Set to `false` or `0` to disable Home monitoring in this process. Other workers continue to run.',
+        readOnlyReason: 'invariant',
+        reason: HOME_MONITOR_PROCESS_SETTING,
+    },
+    HAPPIER_HOME_MONITOR_CONCURRENCY: {
+        type: 'int',
+        default: 8,
+        bounds: { min: 1, max: 32 },
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Maximum concurrent Home monitor checks per worker process. Each network probe has a deadline of at most 30 seconds, including connection setup.',
+        readOnlyReason: 'invariant',
+        reason: HOME_MONITOR_PROCESS_SETTING,
     },
     METRICS_ENABLED: {
         type: 'boolean',

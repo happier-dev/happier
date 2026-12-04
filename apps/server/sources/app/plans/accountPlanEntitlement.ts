@@ -1,9 +1,13 @@
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
+import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLimitFailureV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Prisma } from '@prisma/client';
 
-import type { Tx } from '@/storage/inTx';
+import { afterTx, type Tx } from '@/storage/inTx';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
+import { storageSql } from '@/storage/storageSql';
+import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
+import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
 
 import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStateInTx } from './accountPlanState';
 
@@ -16,6 +20,7 @@ import {
     type ResolvedAccountAllowances,
     type ResolvedAllowance,
 } from './accountLimits';
+import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
 import { reserveHostedUsageBucketInTx } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 
@@ -137,7 +142,8 @@ export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: Node
     const table = resolveLimitTable(env);
     const result = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
     if (!result) return UNLIMITED_ACCOUNT_LIMITS;
-    return result.resolved.limits;
+    return withAlwaysOnLimits(result.resolved.limits, table.ok && table.config?.alwaysOn
+        ? await readAlwaysOnCapacityInTx(tx, accountId, table, result.resolved) : null);
 }
 
 const managedServerEnrollmentPrefix = (accountId: string) => `deployment.managed-server-enrollment.v1:${accountId}:`;
@@ -149,6 +155,42 @@ export async function hasManagedServerEnrollmentInTx(tx: Tx, accountId: string, 
     return enrolled !== null && await tx.machine.count({ where: {
         id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
     } }) > 0;
+}
+
+export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
+}
+
+/** Count distinct Machines with active enrollment, independent of their DeploymentEnvironments. */
+export function countAccountManagedServersInTx(tx: Tx, accountId: string): Promise<number>;
+export function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds: readonly string[]):
+    Promise<{ current: number; projected: number }>;
+export async function countAccountManagedServersInTx(tx: Tx, accountId: string, enrollingMachineIds?: readonly string[]) {
+    const { sql, identifier: id, mysql } = storageSql();
+    const prefix = managedServerEnrollmentPrefix(accountId);
+    const enrollmentKey = mysql ? sql.sql`CONCAT(${prefix}, machine.${id('id')})`
+        : sql.sql`${prefix} || machine.${id('id')}`;
+    const enrolled = sql.sql`enrollment.${id('key')} IS NOT NULL`;
+    const projected = enrollingMachineIds?.length
+        ? sql.sql`${enrolled} OR machine.${id('id')} IN (${sql.join(enrollingMachineIds)})` : enrolled;
+    const rows = await tx.$queryRaw<{ current: bigint | number; projected: bigint | number }[]>(sql.sql`
+        SELECT COUNT(DISTINCT CASE WHEN ${enrolled} THEN machine.${id('id')} END) AS ${id('current')}
+            ${enrollingMachineIds ? sql.sql`, COUNT(DISTINCT CASE WHEN ${projected} THEN machine.${id('id')} END) AS ${id('projected')}` : sql.sql``}
+        FROM ${id('Machine')} machine
+        LEFT JOIN ${id('SimpleCache')} enrollment ON enrollment.${id('key')} = (${enrollmentKey})
+        WHERE machine.${id('accountId')} = ${accountId}
+          AND machine.${id('kind')} = 'persistent'
+          AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
+    `);
+    const count = Number(rows[0]?.current ?? 0);
+    return enrollingMachineIds ? { current: count, projected: Number(rows[0]?.projected ?? 0) } : count;
+}
+
+export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string): Promise<number> {
+    return await tx.automationTrigger.count({ where: {
+        ...configuredHomeMonitorWhere, automation: { accountId, deletedAt: null },
+        OR: [{ subjectKind: null }, { subjectKind: { notIn: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] } }],
+    } });
 }
 
 function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null) {
@@ -169,6 +211,110 @@ export async function readHostedSharedAppEligibilityInTx(tx: Tx, accountId: stri
         return 'plan_config_unavailable';
     }
     return resolveAlwaysOnPlan(table, entitlement.resolved.plan).status === 'active' ? null : 'always_on_required';
+}
+
+/** Effective Always-On quotas come from resolved base allowances and verified monthly units. */
+export async function readAlwaysOnCapacityInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, resolved: {
+    limits: AccountLimitsV1; plan: PlanDefinitionV1 | null;
+}) {
+    const { selfHosted, monthlyOffer, status } = resolveAlwaysOnPlan(table, resolved.plan);
+    const purchased = await readAccountPlanAddOnsInTx(tx, accountId, monthlyOffer?.addOns);
+    const managedUnits = purchased.managedServers?.units ?? 0;
+    const monitorUnits = purchased.serverMonitors?.units ?? 0;
+    const includedManagedServers = selfHosted ? null : resolved.limits.includedManagedServers ?? 0;
+    const includedServerMonitors = selfHosted ? null : resolved.limits.includedServerMonitors ?? 0;
+    return {
+        selfHosted,
+        monthlyOffer,
+        status,
+        managedServers: {
+            included: includedManagedServers,
+            addOnUnits: managedUnits,
+            effective: includedManagedServers === null ? null : Math.min(Number.MAX_SAFE_INTEGER,
+                includedManagedServers + (status === 'active' ? managedUnits : 0)),
+        },
+        serverMonitors: {
+            included: includedServerMonitors,
+            addOnUnits: monitorUnits,
+            effective: includedServerMonitors === null ? null : Math.min(Number.MAX_SAFE_INTEGER,
+                includedServerMonitors + (status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0)),
+        },
+    };
+}
+
+type AlwaysOnCapacity = Awaited<ReturnType<typeof readAlwaysOnCapacityInTx>>;
+
+export function withAlwaysOnLimits(limits: AccountLimitsV1, capacity: AlwaysOnCapacity | null): AccountLimitsV1 {
+    return capacity ? { ...limits, managedServers: capacity.managedServers.effective, serverMonitors: capacity.serverMonitors.effective } : limits;
+}
+
+export async function readAccountAlwaysOnCapacityInTx(
+    tx: Tx, accountId: string, table: LimitTable, now: Date,
+): Promise<AlwaysOnCapacity | null> {
+    if (!table.ok) return null;
+    // Callers have already authenticated the Account. A self-hosted Home has no paid tier to look up.
+    if (table.plans.size === 0) return await readAlwaysOnCapacityInTx(tx, accountId, table, { limits: table.base, plan: null });
+    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
+    if (!entitlement || (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan))) return null;
+    return await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved);
+}
+
+export function alwaysOnUnitsPerPack(addOn: AlwaysOnAddOnV1): number {
+    return addOn === 'managedServers' ? 1 : SERVER_MONITOR_ADD_ON_PACK_SIZE;
+}
+
+export function alwaysOnLimitFailure(capacity: AlwaysOnCapacity, addOn: AlwaysOnAddOnV1, current: number): AlwaysOnLimitFailureV1 {
+    const offer = capacity.monthlyOffer;
+    return {
+        ok: false,
+        error: addOn === 'managedServers' ? 'managed_server_limit' : 'server_monitor_limit',
+        included: capacity[addOn].included ?? 0,
+        current,
+        pricePreview: offer && {
+            amountMinor: offer.addOns[addOn].amountMinor, currency: offer.price.currency,
+            interval: 'month', unitsPerPack: alwaysOnUnitsPerPack(addOn),
+        },
+    };
+}
+
+/** Applies an explicit Machine-level 24/7 operations decision. Ordinary deploys omit it. */
+export async function setManagedServerEnrollmentInTx(
+    tx: Tx, accountId: string, input: Readonly<{ machineIds: readonly string[]; enabled: boolean }>,
+) {
+    const machineIds = [...new Set(input.machineIds)];
+    const owned = await tx.machine.count({ where: { id: { in: machineIds }, accountId, kind: 'persistent',
+        revokedAt: null, replacedByMachineId: null } });
+    if (owned !== machineIds.length) return { ok: false as const, error: 'deployment_access_denied' as const };
+    const keys = machineIds.map(machineId => managedServerEnrollmentPrefix(accountId) + machineId);
+    if (!input.enabled) {
+        await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        await tx.simpleCache.deleteMany({ where: { key: { in: keys } } });
+        const parked = await tx.automationTrigger.updateMany({
+            where: { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
+                automation: { accountId, deletedAt: null }, subjectKind: { in: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] },
+                subjectKey: { in: machineIds } },
+            data: { scheduledAt: null },
+        });
+        if (parked.count > 0) afterTx(tx, publishHomeMonitorWake);
+        return null;
+    }
+    const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
+    if (!table.ok) return { ok: false as const, error: 'plan_config_unavailable' as const };
+    await lockAlwaysOnCapacityInTx(tx, [accountId]);
+    if (table.plans.size > 0) {
+        const capacity = await readAccountAlwaysOnCapacityInTx(tx, accountId, table, await readTransactionDatabaseTime(tx));
+        if (!capacity) return { ok: false as const, error: 'plan_config_unavailable' as const };
+        const { effective } = capacity.managedServers;
+        if (effective !== null) {
+            const { current, projected } = await countAccountManagedServersInTx(tx, accountId, machineIds);
+            if (projected > effective && projected > current) return alwaysOnLimitFailure(capacity, 'managedServers', current);
+        }
+    }
+    for (const key of keys) {
+        await tx.simpleCache.upsert({ where: { key }, create: { key, value: 'alwaysOn' }, update: {} });
+    }
+    await resumeParkedHomeMonitorsInTx(tx, [accountId], machineIds);
+    return null;
 }
 
 export type HostedAccountLimitsResult =
@@ -207,7 +353,8 @@ export async function readHostedAccountLimitsInTx(
         return { ok: false, error: 'plan_config_unavailable' };
     }
     const selfHosted = table.plans.size === 0;
-    const limits = entitlement.resolved.limits;
+    const limits = withAlwaysOnLimits(entitlement.resolved.limits, table.config?.alwaysOn
+        ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null);
     return {
         ok: true,
         selfHosted,
@@ -450,6 +597,7 @@ export async function admitServerMonitorProbeInTx(
 ): Promise<HostedCapAdmissionResult & Readonly<{ park?: true }>> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (monitor.bundledMachineId || table.plans.size > 0) await lockAlwaysOnCapacityInTx(tx, [accountId]);
     if (monitor.bundledMachineId && !await hasManagedServerEnrollmentInTx(tx, accountId, monitor.bundledMachineId)) {
         return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
     }

@@ -325,9 +325,8 @@ export function registerLocalServiceRoutes(
             : handleLocalServicePreviewHttpRequest(request, reply, previewRouteOptions);
     });
 
-    // U3: one-time exchange of the capability URL token. Mirrors the private preview
-    // url->cookie rotation: a `secret_link` URL token is validated once and rotated to a
-    // fresh follow-up credential, so the URL is not an indefinitely replayable credential.
+    // Exchange a secret link for a scoped viewer cookie. The link remains valid
+    // for other viewers until the exposure expires or its owner revokes it.
     registerLocalServicePublicExchangeRoute(publicRouteApp, runtimes, env);
 }
 

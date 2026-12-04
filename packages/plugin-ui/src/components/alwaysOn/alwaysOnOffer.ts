@@ -3,7 +3,7 @@ import type {
   PlanDefinitionV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-/** A price as the price line draws it: the amount ("$15") and its quiet unit, which the presenter adds. */
+/** A formatted amount and its corresponding monthly price in minor currency units. */
 export type AlwaysOnPrice = Readonly<{
   amount: string;
   amountMinor: number;
@@ -32,6 +32,7 @@ export type AlwaysOnOffer =
       price: AlwaysOnPrice | null;
       includedManagedServers: number;
       includedServerMonitors: number;
+      managedServerCapacity: number;
     }>
   | Readonly<{ kind: 'selfHosted'; homeName: string }>;
 
@@ -69,7 +70,7 @@ function monthlyPrice(
   };
 }
 
-/** Whole amounts drop their cents ("$15"); others keep them ("$4.50"). */
+/** Whole amounts drop their cents. */
 export function formatMinorAmount(
   amountMinor: number,
   currency: string,
@@ -98,23 +99,40 @@ export function resolveAlwaysOnOffer(
 ): AlwaysOnOffer {
   const { plan } = input;
   if (plan === null) return ALWAYS_ON_OFFER_UNAVAILABLE;
+  const homeOffer = plan.offers?.alwaysOn;
+  const homeName = homeOffer?.homeName ?? input.homeName;
   const plans = plan.offers?.plans ?? [];
-  if (plans.length === 0)
-    return { kind: 'selfHosted', homeName: input.homeName };
-  // `plans` is ordered lowest to highest: the first plan with Always-On allowances is the one to offer.
-  const offered = plans.find((definition) =>
-    includesAlwaysOn(definition.limits),
-  );
-  const active = includesAlwaysOn(plan.limits);
-  if (!offered && !active) return ALWAYS_ON_OFFER_UNAVAILABLE;
-  const allowances = active ? plan.limits : offered!.limits;
+  if (homeOffer?.homeKind === 'self_hosted' || (!homeOffer && plans.length === 0)) {
+    return { kind: 'selfHosted', homeName };
+  }
+  // Older Homes publish the plan catalog without the typed offer.
+  const offered = plans.find((definition) => includesAlwaysOn(definition.limits));
+  const active = homeOffer ? homeOffer.alwaysOn.status !== 'available' : includesAlwaysOn(plan.limits);
+  if (!homeOffer && !offered && !active) return ALWAYS_ON_OFFER_UNAVAILABLE;
+  const allowances = active ? plan.limits : offered?.limits;
+  const includedManagedServers = allowance(active
+    ? homeOffer?.managedServers.included ?? allowances?.includedManagedServers
+    : allowances?.includedManagedServers);
+  const includedServerMonitors = allowance(active
+    ? homeOffer?.serverMonitors.included ?? allowances?.includedServerMonitors
+    : allowances?.includedServerMonitors);
+  const amountMinor = homeOffer?.alwaysOn.monthlyPriceCents;
+  const currency = homeOffer?.alwaysOn.currency;
+  const price = homeOffer
+    ? amountMinor != null && currency
+      ? { amount: formatMinorAmount(amountMinor, currency, input.locale), amountMinor, currency }
+      : null
+    : offered ? monthlyPrice(offered, input.locale) : null;
   return {
     kind: 'hosted',
-    homeName: input.homeName,
+    homeName,
     status: active ? 'active' : 'available',
-    price: offered ? monthlyPrice(offered, input.locale) : null,
-    includedManagedServers: allowance(allowances.includedManagedServers),
-    includedServerMonitors: allowance(allowances.includedServerMonitors),
+    price,
+    managedServerCapacity: active
+      ? plan.limits.managedServers ?? includedManagedServers + (homeOffer?.managedServers.addOnUnits ?? 0)
+      : 0,
+    includedManagedServers,
+    includedServerMonitors,
   };
 }
 
@@ -135,8 +153,7 @@ export type ManagedServerBillingState =
     }>;
 
 /**
- * Coding machines and sandboxes are always free; only a Machine hosting a deployment environment counts. Self-hosted
- * Homes and Accounts under their allowance need nothing.
+ * The Home counts Machine enrollments. Self-hosted Homes and Accounts with spare capacity need nothing.
  */
 export function resolveManagedServerBilling(
   input: Readonly<{
@@ -156,7 +173,7 @@ export function resolveManagedServerBilling(
       includedServerMonitors: offer.includedServerMonitors,
     };
   }
-  if (input.activeManagedServers < offer.includedManagedServers)
+  if (input.activeManagedServers < offer.managedServerCapacity)
     return { kind: 'none' };
   return {
     kind: 'extraServer',

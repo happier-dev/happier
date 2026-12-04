@@ -26,6 +26,7 @@ import {
 } from './resourceStore.js';
 
 export type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+export { readAlwaysOnOffer, type AlwaysOnOfferV1 } from './alwaysOnOffer.public.js';
 export { useScmFileViewed, useScmFileViewedFile, useScmFileViewedStatus } from './scmFileViewed.public.js';
 export function useScmIncludeCoAuthoredBy(): boolean {
   return useOptionalPluginUiPresentationHost()?.useScmIncludeCoAuthoredBy?.() === true;

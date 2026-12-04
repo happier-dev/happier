@@ -82,7 +82,10 @@ import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
-import { admitAutomationRunTx } from "./automationRunAdmissionService";
+import { admitAutomationRunTx, causeCarriesOccurrenceEvidence } from "./automationRunAdmissionService";
+import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
+import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { AutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
 import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 import { fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
@@ -911,7 +914,7 @@ function readPlainAutomationPrivateTriggerDefinition(
     return opened.definition;
 }
 
-function readPlainAutomationPluginEventDefinition(
+export function readPlainAutomationPluginEventDefinition(
     automation: Pick<AutomationListItem, "id" | "templateVersion">,
     trigger: AutomationTriggerItem,
 ): ReturnType<typeof AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse> {
@@ -1461,6 +1464,7 @@ export type AutomationAccountEncryptionTransitionSourcePage = Readonly<{
 /** Workflow-key content stays with Artifact mode conversion, outside Account-key resealing. */
 function automationTriggerHasAccountDefinition(trigger: Readonly<{
     kind: string; consentForAutomationId?: string | null; definitionEnvelope: string | null;
+    eventPluginId?: string | null; eventLocalId?: string | null;
 }>): boolean {
     return automationTriggerHasPrivateDefinition(trigger)
         && !(trigger.kind === 'action' && trigger.definitionEnvelope !== null
@@ -1725,6 +1729,10 @@ function assertAutomationDefinitionStoredContentForAccountMode(params: Readonly<
     mode: "plain" | "e2ee";
 }>): void {
     for (const trigger of params.row.triggers) {
+        if (isHomeMonitorTrigger(trigger)) {
+            if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationValidationError("Home monitor definition is invalid");
+            continue;
+        }
         if (automationTriggerHasPrivateDefinition(trigger) && !automationTriggerHasAccountDefinition(trigger)) continue;
         if (!automationTriggerHasPrivateDefinition(trigger)) {
             if (trigger.definitionEnvelope !== null) {
@@ -3048,9 +3056,9 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         }
         return;
     }
-    const retainsPrivateOccurrenceEvidence = cause.kind === "conversation"
-        || (cause.kind === "trigger" && cause.triggerKind === "pluginEvent");
-    if (retainsPrivateOccurrenceEvidence) {
+    if (causeCarriesOccurrenceEvidence(cause)) {
+        const evidenceMode = cause.kind === 'trigger' && isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
+            ? 'plain' : params.mode;
         if (
             params.row.occurrenceKey === null
             || params.content.triggerEvidenceEnvelope === null
@@ -3061,14 +3069,14 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         }
         const outer = validateAutomationStoredContentEnvelopeOuterForMode({
             raw: params.content.triggerEvidenceEnvelope,
-            mode: params.mode,
+            mode: evidenceMode,
         });
         if (outer.kind !== "available") {
             throw new AutomationValidationError(
                 "Run evidence envelope does not match the Account mode",
             );
         }
-        if (params.mode === "e2ee") {
+        if (evidenceMode === "e2ee") {
             if (
                 params.content.occurrenceEvidenceEqualityTag === null
                 || !AutomationOccurrenceEvidenceEqualityTagV1Schema.safeParse(
@@ -4142,8 +4150,28 @@ export async function markAutomationChangedTx(tx: Tx, params: {
         kind: "automation",
         entityId: params.automationId,
     });
-    if (params.publication) await publishAutomationMutationInTx(tx, { ...params.publication, ownerCursor: cursor });
+    if (params.publication) {
+        await publishAutomationMutationInTx(tx, { ...params.publication, ownerCursor: cursor });
+        const { previous, current } = params.publication;
+        const homeTriggers = (item: AutomationMutationPublication['current']) => item?.enabled && !item.deletedAt
+            ? item.triggers.filter(isHomeMonitorTrigger).map(trigger => `${trigger.id}:${trigger.revision}`).join(',') : '';
+        if (homeTriggers(previous) !== homeTriggers(current)) afterTx(tx, publishHomeMonitorWake);
+    }
     return cursor;
+}
+
+/** Publish a dedicated monitor edit through the same revision and catalog owners as Event CRUD. */
+export async function publishHomeMonitorTriggerMutationInTx(tx: Tx, automation: AutomationListItem, triggerId: string, now: Date) {
+    await advanceAutomationTriggerSetRevisionTx(tx, automation, now);
+    if (automation.enabled) await ensureAutomationEventCatalogStateTx({ tx, accountId: automation.accountId, projectionChanged: true });
+    await deleteSupersededAutomationEventSourceStatusTx({ tx, triggerId });
+    const updated = await loadAutomationTx(tx, { accountId: automation.accountId, automationId: automation.id });
+    if (!updated) throw new Error('Failed to load Automation after Home monitor update');
+    const forPublication = (item: AutomationListItem): NonNullable<AutomationMutationPublication['current']> => ({
+        ...item, triggers: item.triggers.map(trigger => ({ ...trigger, definitionEnvelope: trigger.definitionEnvelope ?? null })),
+    });
+    await markAutomationChangedTx(tx, { accountId: automation.accountId, automationId: automation.id,
+        publication: { previous: forPublication(automation), current: forPublication(updated) } });
 }
 
 /**
@@ -4615,7 +4643,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         accountCurrentness: params.accountCurrentness,
         input: params.input,
     });
-    const previousDefinition = params.existing?.kind === "pluginEvent"
+    const previousDefinition = params.existing?.kind === "pluginEvent" && !isHomeMonitorTrigger(params.existing)
         ? readPlainAutomationPluginEventDefinition(params.automation, params.existing)
         : null;
     const sameSourceIdentity = params.existing?.kind === "pluginEvent"
@@ -6213,6 +6241,7 @@ export async function updateAutomationTrigger(params: Readonly<{
     expectedRevision: number;
     enabled?: boolean;
     trigger?: AutomationTriggerDefinition;
+    replaceHomeMonitor?: boolean;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
     triggerDefinitionEnvelope?: AutomationTriggerPatchRequest["triggerDefinitionEnvelope"];
 }>): Promise<AutomationListItem | null> {
@@ -6250,8 +6279,12 @@ export async function updateAutomationTrigger(params: Readonly<{
             (trigger) => trigger.id === params.triggerId,
         );
         if (!existing) return null;
+        if (params.replaceHomeMonitor && !isHomeMonitorTrigger(existing)) return null;
         if (existing.revision !== params.expectedRevision) {
             throw new AutomationTriggerMutationConflictError();
+        }
+        if (isHomeMonitorTrigger(existing) && params.trigger === undefined) {
+            throw new AutomationValidationError('Use the Home monitor placement Action to edit enablement');
         }
 
         const now = new Date();

@@ -8,8 +8,15 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
+import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { DockerResult } from '@/components/machines/storage/StorageDockerCleanup';
+import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machines/administration/useTargetSelection';
+import { pruneMachineStorageDockerViaAction } from '@/sync/domains/machines/storage/machineRpc';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -188,6 +195,7 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
     if (evidence === null) return null;
     if (evidence.kind === 'pluginEvent') {
         const payload = formatStructuredPrivateDetail(evidence.payload);
+        const remediation = readHomeMonitorRemediationV1(evidence);
         return (
             <>
                 <Item
@@ -217,6 +225,8 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
                     showChevron={false}
                 />
                 <TriggerFromActivityEvent evidence={evidence} accountLifetime={props.accountLifetime} />
+                {remediation && props.accountLifetime && <HomeMonitorRemediationItem
+                    remediation={remediation} lifetime={props.accountLifetime} />}
             </>
         );
     }
@@ -240,6 +250,51 @@ export function AutomationRunDetailEvidenceItems(props: Readonly<{
             />
         </>
     );
+}
+
+function HomeMonitorRemediationItem({ remediation, lifetime }: Readonly<{
+    remediation: NonNullable<ReturnType<typeof readHomeMonitorRemediationV1>>;
+    lifetime: ServerAccountScopeLifetime;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    const [busy, setBusy] = React.useState(false);
+    const [result, setResult] = React.useState<Awaited<ReturnType<typeof pruneMachineStorageDockerViaAction>>>();
+    const inFlight = React.useRef(false);
+    const { serverId, accountId } = lifetime.scope;
+    const pinnedMachineId = remediation.target.kind === 'machine' ? remediation.target.machineId : null;
+    const pinnedMachine = useServerScopedMachine(serverId, pinnedMachineId ?? '');
+    const candidates = useMachineAdministrationTargetPickerRows({ accountScope: lifetime.scope, enabled: open && pinnedMachineId === null });
+    const items = candidates.map(({ candidate }) => ({ id: candidate.target.machineId, title: candidate.displayName }));
+    const title = t('machineStorage.docker.freeSpace');
+    const review = async (machineId: string, machineName: string) => {
+        if (inFlight.current || !lifetime.isCurrent()) return;
+        inFlight.current = true;
+        setBusy(true);
+        try {
+            const approved = await Modal.confirm(`${title} · ${machineName}`, t('machineStorage.docker.reviewKept'),
+                { confirmText: t('machineStorage.docker.remove'), destructive: true });
+            if (!approved || !lifetime.isCurrent()) return;
+            const outcome = await pruneMachineStorageDockerViaAction({
+                machineId, serverId, expectedAccountId: accountId, reviewedByPerson: true, selection: remediation.selection,
+            });
+            if (lifetime.isCurrent()) setResult(outcome);
+        } finally {
+            inFlight.current = false;
+            if (lifetime.isCurrent()) setBusy(false);
+        }
+    };
+    if (result) return <DockerResult serverId={serverId} result={result} onDone={() => setResult(undefined)} />;
+    if (pinnedMachineId !== null) return <Item testID="automation-run-monitor-remediation" title={title}
+        disabled={busy} onPress={() => void review(pinnedMachineId, pinnedMachine ? getMachineDisplayName(pinnedMachine) : pinnedMachineId)} />;
+    return <Item testID="automation-run-monitor-remediation" title={title} mode="info" showChevron={false}
+        rightElement={<DropdownMenu open={open} onOpenChange={setOpen} items={items}
+            onSelect={(machineId) => {
+                setOpen(false);
+                const item = items.find(row => row.id === machineId);
+                if (item) void review(machineId, item.title);
+            }}
+            trigger={({ toggle }) => <SectionActionButton title={t('machineStorage.docker.freeSpace')}
+                disabled={busy} expanded={open} onPress={toggle} />} />} />;
 }
 
 function AutomationRunDetailRecipeItems(props: Readonly<{

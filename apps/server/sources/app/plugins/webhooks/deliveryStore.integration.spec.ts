@@ -30,6 +30,7 @@ import {
     admitPluginWebhookDeliveryV1,
     movePendingPluginWebhookDeliveriesV1,
 } from "./deliveryStore";
+import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 import { ingestPluginWebhookV1, type PluginWebhookIngestDependenciesV1 } from "./ingest";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
@@ -101,6 +102,30 @@ const RELEASE_FACTS = normalizePluginReleaseFactsV1({
 });
 
 describe("plugin webhook durable delivery admission", () => {
+    it("keeps the monthly ingress debit after duplicate delivery and retention compaction", async () => {
+        const { account } = await seedCurrentTarget();
+        Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "1" });
+        const first = await admitPluginWebhookDeliveryV1(admissionParams());
+        if (first.kind !== "admitted") throw new Error(`Expected admitted delivery, got ${first.kind}`);
+        const usage = () => db.hostedUsageBucket.findUnique({
+            where: { ownerKind_ownerId_period_metric: {
+                ownerKind: "account", ownerId: account.id, period: "2026-08", metric: "hosted_ingress_events",
+            } },
+            select: { reserved: true, settled: true },
+        });
+        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
+        await expect(admitPluginWebhookDeliveryV1(admissionParams())).resolves.toMatchObject({ kind: "duplicate" });
+        await expect(discardPluginWebhookDeliveryV1({ accountId: account.id, deliveryId: first.deliveryId,
+            expectedRevision: 0, discardedByUserId: account.id, reasonCode: "user_discarded", now: NOW }))
+            .resolves.toMatchObject({ kind: "discarded" });
+        await db.pluginWebhookDelivery.update({ where: { id: first.deliveryId }, data: { metadataDeleteAt: NOW } });
+        await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW })).resolves.toMatchObject({ metadataDeleted: 1 });
+        await expect(admitPluginWebhookDeliveryV1({ ...admissionParams(), deliveryIdentityDigest: "b".repeat(64) }))
+            .resolves.toEqual({ kind: "quotaExceeded" });
+        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
+    });
+
+
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
@@ -117,6 +142,7 @@ describe("plugin webhook durable delivery admission", () => {
     });
 
     afterEach(async () => {
+        await db.hostedUsageBucket.deleteMany();
         harness?.resetEnv();
         await harness?.resetDbTables([
             () => db.accountChange.deleteMany(),

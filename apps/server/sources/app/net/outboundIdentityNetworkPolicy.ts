@@ -34,8 +34,10 @@ export type OutboundNetworkPolicy = Readonly<{
     address: OutboundAddressPolicy;
     /** `any` preserves released deployment behavior; managed policies name exact ports. */
     allowedPorts: "any" | readonly number[];
-    /** Explicit local-development authority. Plaintext HTTP is never allowed off loopback. */
+    /** Explicit local-development authority for loopback HTTP. */
     allowLoopbackHttp: boolean;
+    /** Public reachability checks may use HTTP after the public-only address check. */
+    allowPublicHttp?: true;
     /** Decoded response bound, applied while reading, before any JSON parse. */
     maxResponseBytes?: number;
     maxHeaderBytes?: number;
@@ -143,10 +145,11 @@ export function evaluateOutboundUrl(policy: OutboundNetworkPolicy, url: URL): Ou
 
     let requiresLoopbackAddresses = false;
     if (protocol === "http:") {
-        if (!policy.allowLoopbackHttp || !isLoopbackHostname(url.hostname)) {
+        if (policy.allowLoopbackHttp && isLoopbackHostname(url.hostname)) {
+            requiresLoopbackAddresses = true;
+        } else if (policy.address.kind !== "publicOnly" || !policy.allowPublicHttp) {
             return { allowed: false, code: "outbound_scheme_forbidden", reason: "http is allowed only for loopback development endpoints" };
         }
-        requiresLoopbackAddresses = true;
     }
 
     if (policy.allowedPorts !== "any") {

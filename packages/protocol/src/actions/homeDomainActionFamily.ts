@@ -6,7 +6,9 @@ import { AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfilePreparedRequestV1 } from '../account/publicProfilePublication.js';
-import { ACTION_ID_FAMILIES_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
+import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
+import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema } from '../plans/accountPlanV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
 import { FriendsMutationErrorSchema } from '../social/friends.js';
 
@@ -59,6 +61,9 @@ import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, t
  */
 type AccountProfileHomeDomainActionIdV1 = Exclude<typeof ACTION_ID_FAMILIES_V1.account_profile[number], 'account.public_profile.preview'>;
 export const HOME_DOMAIN_ACTION_IDS_V1 = [
+  ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+  ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
@@ -79,6 +84,9 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
 ] as const;
 
 export type HomeDomainActionIdV1 =
+  | typeof ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1
+  | typeof ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1
+  | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
   | HomeGovernanceActionIdV1
@@ -104,6 +112,9 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
 }
 
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
+  AlwaysOnAddOnSetFailureV1Schema,
+  AlwaysOnServerEnrollmentSetFailureV1Schema,
+  HomeMonitorPlacementSetFailureV1Schema,
   ReviewHumanErrorV1Schema,
   lazyZodSchema(() => z.strictObject({ error: ReviewCommentOperationErrorCodeV1Schema })),
   AccountUsernameUpdateErrorV1Schema,

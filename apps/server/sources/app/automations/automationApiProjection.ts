@@ -6,6 +6,8 @@ import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkfl
 import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import type { AutomationEventStatusProjection } from "./automationEventStatusProjection";
 import type { AutomationSessionLifecycleTriggerStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
@@ -217,6 +219,10 @@ function assertPrivateTriggerDefinitionEnvelopes(
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
 ): void {
     for (const trigger of item.triggers) {
+        if (isHomeMonitorTrigger(trigger)) {
+            if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationStoredContentReadError('contentInvalid');
+            continue;
+        }
         if (!automationTriggerHasPrivateDefinition(trigger)) continue;
         const binding = readAutomationTriggerDefinitionBinding({
             automationId: item.id, triggerId: trigger.id, triggerRevision: trigger.revision,
@@ -480,7 +486,10 @@ export function toAutomationRunV3DetailApiDto(
             errorDetailEnvelope: storedFailureDetail(item.errorMessage, mode),
         });
     }
-    assertAutomationStoredContentEnvelopeOuterForMode({ raw: item.triggerEvidenceEnvelope, mode });
+    const cause = listItem.cause;
+    const evidenceMode = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && isHomeMonitorTransitionEventV1(cause.evidence.eventRef) ? 'plain' : mode;
+    assertAutomationStoredContentEnvelopeOuterForMode({ raw: item.triggerEvidenceEnvelope, mode: evidenceMode });
     assertAutomationExecutionInputEnvelopeOuterForMode({
         raw: item.executionInputEnvelope, mode,
         retainedV2OriginKind: retainedV2OriginKindForRun(item),

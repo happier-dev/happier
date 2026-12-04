@@ -311,7 +311,7 @@ function DockerReviewSheet(props: CustomModalInjectedProps & Readonly<{ candidat
 }
 
 /** The owner's typed outcome in words, with its one next step. */
-function DockerResult(
+export function DockerResult(
   props: Readonly<{
     serverId: string;
     result: MachineStorageResult<MachineStorageDockerPruneResultV1>;

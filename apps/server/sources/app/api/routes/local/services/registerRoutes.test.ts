@@ -411,7 +411,7 @@ describe("local service API route composition", () => {
         expect(proxyWebSocket).not.toHaveBeenCalled();
     });
 
-    it("uses shared default runtimes when preview is enabled by env", async () => {
+    it("registers previews on the separately configured HTTPS site", async () => {
         const mod = await loadLocalServiceRoutesModule();
         expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");
         if (!mod?.registerLocalServiceRoutes) return;
@@ -528,7 +528,9 @@ describe("local service API route composition", () => {
         }, revokeReply);
 
         expect(revokeReply.statusCode).toBe(200);
-        expect(revokeReply.send).toHaveBeenCalledWith({ ok: true });
+        expect(revokeReply.send).toHaveBeenCalledWith({ ok: true, snapshot: expect.objectContaining({
+            exposures: [expect.objectContaining({ exposureId, state: "revoked" })],
+        }) });
         expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({
             userId: "user_1",
             sessionId: "session_1",
@@ -623,6 +625,9 @@ describe("local service API route composition", () => {
                 previewId: "preview_1",
                 state: "active",
                 rateLimitProfileId: "default",
+            }),
+            snapshot: expect.objectContaining({
+                exposures: [expect.objectContaining({ previewId: "preview_1", state: "active" })],
             }),
         });
     });
@@ -826,6 +831,9 @@ describe("local service API route composition", () => {
                     previewId: "preview_1",
                     state: "active",
                     rateLimitProfileId: "default",
+                }),
+                snapshot: expect.objectContaining({
+                    exposures: [expect.objectContaining({ previewId: "preview_1", state: "active" })],
                 }),
             });
             const exposureResponse = exposureReply.send.mock.calls[0]?.[0] as { exposure?: { exposureId?: string; publicUrl?: string } } | undefined;

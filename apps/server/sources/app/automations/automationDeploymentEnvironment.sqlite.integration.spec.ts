@@ -30,6 +30,7 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
+import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
 
 const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
@@ -143,6 +144,13 @@ describe('Environment-owned Automation controller assignment', () => {
         expect(withdrawn).toMatchObject({ ok: true });
         expect(await getAutomation({ accountId: owner.id, automationId: observation.id }))
             .toMatchObject({ enabled: false, deploymentEnvironmentId: environment.environmentId });
+        const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        await expect(setHomeMonitor({ accountId: owner.id, input: {
+            placement: 'server', automationId: observation.id, triggerId, expectedRevision: null,
+            definition: { kind: 'http', target: { endpoint: 'https://example.test/health', expectStatus: 200 },
+                intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+        } })).resolves.toEqual({ ok: false, error: 'environment_unavailable' });
+        expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toBeNull();
     });
 
     async function seedSavedChecksEnvironment() {
@@ -194,6 +202,39 @@ describe('Environment-owned Automation controller assignment', () => {
         });
         return { owner, controller, alternate, replacement, environment, reference, create };
     }
+
+    it('keeps an observation-only check on its Machine alert owner when Home placement is requested', async () => {
+        const f = await seedSavedChecksEnvironment();
+        const created = AutomationDefinitionCreateRequestSchema.parse(f.create(f.controller.id, 'http', true));
+        const automation = await createAutomation({ accountId: f.owner.id, input: created });
+        const configured = created.triggers[0]!;
+        if (configured.trigger.kind !== 'pluginEvent') throw new Error('Expected Machine monitor fixture');
+        const { eventRef } = configured.trigger;
+        const identity = { accountId: f.owner.id, automationId: automation.id, triggerId: configured.triggerId };
+        const readPlacement = () => db.automationTrigger.findUniqueOrThrow({ where: { id: configured.triggerId },
+            select: { scheduledAt: true, watcherMachineId: true, eventLocalId: true, revision: true } });
+        const fromMachine = await readPlacement();
+        const { revision, ...machinePlacement } = fromMachine;
+        expect(machinePlacement).toMatchObject({ scheduledAt: null, watcherMachineId: f.controller.id });
+
+        const toHome = await setHomeMonitor({ accountId: identity.accountId, input: {
+            automationId: identity.automationId, triggerId: identity.triggerId, placement: 'server', expectedRevision: revision,
+            definition: { kind: 'http', target: { endpoint: 'https://production.example.test/health', expectStatus: 200 },
+                intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 1 },
+        } });
+        expect(toHome).toEqual({ ok: false, error: 'observation_monitor_requires_machine' });
+        expect(await readPlacement()).toEqual(fromMachine);
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: 'GET', url: `/v3/automations/${identity.automationId}`,
+                headers: { 'x-test-user-id': identity.accountId } });
+            expect(response.statusCode, response.body).toBe(200);
+            const detail = AutomationDefinitionDetailSchema.parse(response.json());
+            expect(detail.triggers[0]).toMatchObject({ eventRef });
+            // The released strict v3 projection identifies the owner by eventRef.
+            expect(response.json().triggers[0]).not.toHaveProperty('placement');
+        });
+
+    });
 
     it('disables the dedicated Deploy on push after deleting its Environment', async () => {
         const f = await seedSavedChecksEnvironment();

@@ -53,13 +53,15 @@ export const MachineStorageDockerSummaryV1Schema = lazyZodSchema(() => {
   ]);
 });
 export type MachineStorageDockerSummaryV1 = z.infer<typeof MachineStorageDockerSummaryV1Schema>;
+export const MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION = 'unusedBuildCacheAndUnreferencedImages';
+
 /** Closed native selectors are expectations, never custody or protection facts. */
 export const MachineStorageDockerPruneInputV1Schema = lazyZodSchema(() => z.readonly(z.union([
   z.strictObject({ ...target(), expectedEngineId: z.string().check(z.minLength(1)),
     selection: z.readonly(z.strictObject({ kind: z.literal('explicit'), images: z.readonly(z.array(dockerPruneImage())),
       buildCacheIds: z.readonly(z.array(z.string().check(z.minLength(1)))) })) }),
   z.strictObject({ ...target(), expectedEngineId: z.optional(z.string().check(z.minLength(1))),
-    selection: z.readonly(z.strictObject({ kind: z.literal('unusedBuildCacheAndUnreferencedImages') })) }),
+    selection: z.readonly(z.strictObject({ kind: z.literal(MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION) })) }),
 ])));
 export type MachineStorageDockerPruneInputV1 = z.infer<typeof MachineStorageDockerPruneInputV1Schema>;
 export const MachineStorageDockerPruneResultV1Schema = lazyZodSchema(() => {

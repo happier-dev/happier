@@ -1,0 +1,80 @@
+import { randomUUID } from 'node:crypto';
+
+import { getRedisClient } from '@/storage/redis/redis';
+import { warn } from '@/utils/logging/log';
+
+const channels = {
+    monitor: 'happier:home-monitor:changed',
+    discord: 'happier:home-discord:bindings-changed',
+} as const;
+type Topic = keyof typeof channels;
+type Listener = Readonly<{ wake: () => void; redisEnabled: boolean }>;
+const listeners = new Map<string, Set<Listener>>();
+const publisherId = randomUUID();
+let subscriber: ReturnType<typeof getRedisClient> | null = null;
+
+function hasRemoteListeners(channel: string): boolean {
+    return [...(listeners.get(channel) ?? [])].some(listener => listener.redisEnabled);
+}
+
+function wakeRemoteListeners(channel: string): void {
+    for (const listener of listeners.get(channel) ?? []) if (listener.redisEnabled) listener.wake();
+}
+
+function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, channel: string): void {
+    void connection.subscribe(channel).then(() => {
+        // A new or reconnected subscriber can have missed a commit. Each owner
+        // reads its durable state once after subscription acknowledgement.
+        if (connection === subscriber) wakeRemoteListeners(channel);
+    }, () => {
+        if (connection === subscriber) warn({ module: 'home-workers', channel }, 'Could not subscribe for Home worker wakes');
+    });
+}
+
+/** Local and cluster-wide hints for worker state committed to the Home database. */
+export function publishHomeWorkerWake(topic: Topic): void {
+    const channel = channels[topic];
+    for (const listener of listeners.get(channel) ?? []) listener.wake();
+    if (process.env.REDIS_URL?.trim()) {
+        void getRedisClient().publish(channel, publisherId).catch(() => warn(
+            { module: 'home-workers', topic }, 'Could not publish Home worker wake',
+        ));
+    }
+}
+
+/** The Home workers share one Redis subscription connection. */
+export function subscribeHomeWorkerWake(topic: Topic, wake: () => void, redisEnabled: boolean): () => void {
+    const channel = channels[topic];
+    const alreadySubscribed = hasRemoteListeners(channel);
+    const listener = { wake, redisEnabled };
+    const channelListeners = listeners.get(channel) ?? new Set<Listener>();
+    listeners.set(channel, channelListeners);
+    channelListeners.add(listener);
+
+    if (redisEnabled && !subscriber) {
+        const connection = getRedisClient().duplicate({ autoResubscribe: false });
+        subscriber = connection;
+        connection.on('error', () => warn({ module: 'home-workers' }, 'Home worker wake transport unavailable'));
+        connection.on('ready', () => {
+            for (const name of listeners.keys()) if (hasRemoteListeners(name)) subscribeToChannel(connection, name);
+        });
+        connection.on('message', (name, origin) => {
+            if (origin !== publisherId) wakeRemoteListeners(name);
+        });
+    }
+    if (redisEnabled && !alreadySubscribed && subscriber?.status === 'ready') subscribeToChannel(subscriber, channel);
+
+    return () => {
+        if (!channelListeners.delete(listener)) return;
+        if (channelListeners.size === 0) listeners.delete(channel);
+        if (!redisEnabled || !subscriber || hasRemoteListeners(channel)) return;
+        if (![...listeners.keys()].some(hasRemoteListeners)) {
+            subscriber.disconnect();
+            subscriber = null;
+        } else {
+            void subscriber.unsubscribe(channel).catch(() => warn(
+                { module: 'home-workers', topic }, 'Could not unsubscribe from Home worker wakes',
+            ));
+        }
+    };
+}

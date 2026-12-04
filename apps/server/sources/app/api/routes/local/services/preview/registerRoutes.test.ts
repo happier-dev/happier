@@ -14,7 +14,7 @@ import { startSocket } from '@/app/api/socket';
 import { createLocalServicePreviewRuntime } from '@/app/local/services/preview/runtime';
 import { createLocalServicePublicRuntime } from '@/app/local/services/public/runtime';
 import { createLocalServicePublicRateLimitChecker } from '@/app/local/services/public/rateLimits';
-import { DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { DaemonLocalServicePublicPreviewStatusResponseV1Schema, LocalServicePublicExposureV1Schema, LocalServicePublicPreviewSnapshotV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { OpenLocalServicePreviewTunnel } from '@/app/local/services/preview/httpAdapter';
 import { createLocalServiceRouteRuntimes, registerLocalServiceRoutes } from '../registerRoutes';
 import type { SessionAccessProjectionRow } from '@/app/session/access/sessionAccess';
@@ -158,7 +158,7 @@ describe('local service preview routes', () => {
         expect(runtimes.public.getSnapshot({ machineId: preview.machineId, previewId: preview.previewId }).exposures).toEqual([]);
     });
 
-    it('admits each distinct Service or Session once per machine-wide public status request while filtering denied links', async () => {
+    it('admits each distinct Service or Session once per machine-wide public status request and preserves the caller’s links', async () => {
         const account = { id: 'user_1', status: 'active', encryptionMode: 'plain' };
         machineFindUnique.mockResolvedValue({ id: 'machine_1', kind: 'persistent', accountId: account.id,
             installationId: 'installation_1', active: true, revokedAt: null, replacedByMachineId: null,
@@ -234,9 +234,8 @@ describe('local service preview routes', () => {
                 await handler({ userId: 'user_1', body: { machineId: 'machine_1' } }, reply);
                 expect(reply.statusCode).toBe(200);
                 const response = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(reply.send.mock.calls[0]?.[0]);
-                const expectedLinks = links.slice(0, deniedServiceAvailable ? 8 : 6);
-                expect(response.snapshot.exposures).toHaveLength(expectedLinks.length);
-                expect(response.snapshot.exposures).toEqual(expect.arrayContaining(expectedLinks));
+                expect(response.snapshot.exposures).toHaveLength(links.length);
+                expect(response.snapshot.exposures).toEqual(expect.arrayContaining(links));
                 expect(admittedTargets.sort()).toEqual(['instance_1', 'instance_denied']);
                 expect(sessionFindUnique).toHaveBeenCalledTimes(1);
             }
@@ -473,7 +472,12 @@ describe('local service preview routes', () => {
             const revoke = createReplyStub();
             await getRouteHandler(app, 'DELETE', '/v1/local-services/public/:exposureId')({ userId: 'viewer_1',
                 params: { exposureId: exposed.exposure.exposureId }, body: revokeBody }, revoke);
-            expect(revoke.send.mock.calls[0]?.[0]).toEqual({ ok: true });
+            const response = revoke.send.mock.calls[0]?.[0];
+            expect(response).toHaveProperty('ok', true);
+            expect(LocalServicePublicPreviewSnapshotV1Schema.parse(response?.snapshot).exposures)
+                .toEqual([expect.objectContaining({
+                    exposureId: exposed.exposure.exposureId, state: 'revoked', revokedAt: expect.any(Number),
+                })]);
             expect(runtimes.public.resolveExposure(exposed.exposure.exposureId)?.state).toBe('revoked');
             // F7: drive both real data planes with a verified Account bearer. No exposure
             // mode consumes a daemon admission per request; a people share is admitted once
