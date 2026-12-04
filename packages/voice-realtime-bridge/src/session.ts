@@ -23,8 +23,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
   let pendingTools: { calls: ToolCall[]; results: Map<string, string>; requested: boolean } | undefined;
   let closed = false;
+  let responseReady = false;
+  let responseRequested = false;
   let turns = 0;
   let inputAudioBytes = 0;
+  let pendingContextBytes = 0;
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
@@ -32,6 +35,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     send('error', { error: { code } });
     dispose();
     socket.close(1008, code);
+  }
+
+  function admitContextMessage(message: Message): boolean {
+    pendingContextBytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (pendingContextBytes <= limits.maxContextBytes) return true;
+    stopForLimit('voice_context_limit');
+    return false;
   }
 
   function cancel(responseId?: string) {
@@ -46,15 +56,37 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   }
 
   async function respond() {
-    if (dictation || active || closed) return;
+    if (dictation || closed) return;
     if (pendingTools) {
       pendingTools.requested = true;
       if (pendingTools.results.size !== pendingTools.calls.length) return;
+      if (active) return;
       for (const call of pendingTools.calls) {
         history.push({ role: 'tool', tool_call_id: call.id, content: pendingTools.results.get(call.id)! });
       }
       pendingTools = undefined;
+      responseReady = true;
     }
+    if (!responseReady) return;
+    responseRequested = true;
+    if (active) return;
+
+    const requestMessages = () => {
+      const messages = history.filter(item => item.content || ('tool_calls' in item && item.tool_calls));
+      if (session.instructions) messages.unshift({ role: 'system', content: session.instructions });
+      return messages;
+    };
+    let messages = requestMessages();
+    while (Buffer.byteLength(JSON.stringify({ messages, tools: session.tools })) > limits.maxContextBytes) {
+      const nextTurn = history.findIndex((item, index) => index > 0 && item.role === 'user');
+      if (nextTurn < 0) return stopForLimit('voice_context_limit');
+      history.splice(0, nextTurn);
+      for (const [itemId, output] of outputs) if (!history.includes(output.message)) outputs.delete(itemId);
+      messages = requestMessages();
+    }
+    responseReady = false;
+    responseRequested = false;
+    pendingContextBytes = 0;
 
     if (turns >= limits.maxTurnsPerSession) {
       stopForLimit('voice_turn_limit');
@@ -101,8 +133,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
-      const messages = history.slice(0, -1).filter(item => item.content || ('tool_calls' in item && item.tool_calls));
-      if (session.instructions) messages.unshift({ role: 'system', content: session.instructions });
       for await (const event of providers.llm(messages, session.tools, signal, limits.maxLlmOutputTokens)) {
         if (signal.aborted) break;
         if ('text' in event && ttsCharsRemaining > 0) {
@@ -146,6 +176,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
     } finally {
       if (active?.id === id) active = undefined;
+      if (responseRequested) void respond();
     }
   }
 
@@ -185,7 +216,13 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         stt = undefined;
         return;
       }
-      if (event.text) history.push({ role: 'user', content: event.text });
+      if (Buffer.byteLength(event.text) > limits.maxUserMessageBytes) return stopForLimit('voice_user_message_limit');
+      if (event.text) {
+        const message = { role: 'user', content: event.text } as const;
+        if (!admitContextMessage(message)) return;
+        history.push(message);
+        responseReady = true;
+      }
       if ((autoResponse && event.text) || (requested && (event.text || history.some(item => item.role === 'user')))) {
         void respond();
       }
@@ -280,12 +317,19 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (item.type === 'function_call_output') {
             const callId = string(item.call_id);
             if (!pendingTools?.calls.some(call => call.id === callId) || typeof item.output !== 'string') throw new Error();
+            if (Buffer.byteLength(item.output) > limits.maxToolResultBytes) return stopForLimit('voice_tool_result_limit');
+            if (pendingTools.results.has(callId)) break;
+            if (!admitContextMessage({ role: 'tool', tool_call_id: callId, content: item.output })) return;
             pendingTools.results.set(callId, item.output);
             if (pendingTools.requested) void respond();
           } else if (item.type === 'message' && (item.role === 'user' || item.role === 'system') && Array.isArray(item.content)) {
             const content = item.content.map(part => string(record(part).text)).filter(Boolean).join(' ');
             if (!content) throw new Error();
-            history.push({ role: item.role, content });
+            if (Buffer.byteLength(content) > limits.maxUserMessageBytes) return stopForLimit('voice_user_message_limit');
+            const message = { role: item.role, content } as const;
+            if (!admitContextMessage(message)) return;
+            history.push(message);
+            if (item.role === 'user') responseReady = true;
           } else throw new Error();
           break;
         }

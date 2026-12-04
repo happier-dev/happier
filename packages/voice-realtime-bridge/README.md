@@ -60,6 +60,9 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_INSTRUCTIONS_BYTES` | 32768 | UTF-8 session instructions |
 | `VOICE_BRIDGE_MAX_TOOLS` | 64 | Tools per session update |
 | `VOICE_BRIDGE_MAX_TOOL_SCHEMA_BYTES` | 131072 | Serialized tools per update |
+| `VOICE_BRIDGE_MAX_USER_MESSAGE_BYTES` | 32768 | UTF-8 user/system message or final transcript; reuses the instructions bound |
+| `VOICE_BRIDGE_MAX_TOOL_RESULT_BYTES` | 131072 | UTF-8 tool result; reuses the tool-schema bound |
+| `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Serialized provider messages and tools; reuses the WebSocket payload bound |
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
 | `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Decoded PCM per input turn |
 | `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
@@ -68,6 +71,27 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | 4000 | UTF-16 code units budgeted for speech |
 | `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
 | `VOICE_BRIDGE_MAX_SOCKET_BUFFERED_BYTES` | 2097152 | Outbound WebSocket queue per client |
+
+Each committed user turn and complete tool-result batch admits at most one
+assistant response. Repeated `response.create` events consume the same turn;
+they do not start extra provider requests. The bridge retains the first result
+for each call in a pending tool batch. Before a provider request, context trimming
+removes the oldest complete user turns, including their tool calls and results.
+If the current turn plus instructions and tools cannot fit, the bridge stops with
+`voice_context_limit`. Oversized user content or tool output stops with
+`voice_user_message_limit` or `voice_tool_result_limit`.
+
+## Custom provider endpoints
+
+Self-hosters may set `VOICE_BRIDGE_LLM_BASE_URL` for an OpenAI-compatible base
+(the bridge appends `/chat/completions`) and `VOICE_BRIDGE_TTS_BASE_URL` for
+OpenAI speech (appends `/audio/speech`). Use `VOICE_BRIDGE_STT_URL` for the full
+Deepgram-compatible WebSocket URL and `VOICE_BRIDGE_TTS_URL` for the full Cartesia
+WebSocket URL. HTTP(S) bases and WS(S) endpoints are validated at startup and
+cannot contain embedded credentials or fragments; HTTP bases also reject query
+parameters. Only operator environment configuration selects these destinations;
+clients cannot override them in session updates. Credentials remain in request
+headers, and HTTP redirects are refused.
 
 Set `VOICE_GLOBAL_MAX_MINUTES_PER_DAY` on Home to cap new grants across all
 accounts. It counts completed usage and unsettled reservations from the current

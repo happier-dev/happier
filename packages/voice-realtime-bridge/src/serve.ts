@@ -119,7 +119,20 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     }
     limits[key] = parsed;
   }
-  const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY') });
+  const endpoint = (name: string, protocols: readonly string[], path = '') => {
+    if (env[name] === undefined) return undefined;
+    const url = URL.parse(read(name));
+    if (!url || !protocols.includes(url.protocol) || url.username || url.password || url.hash) {
+      throw new Error(`${name} must be a provider URL without credentials or fragment`);
+    }
+    if (path) {
+      if (url.search) throw new Error(`${name} must be a base URL without query parameters`);
+      url.pathname = url.pathname.replace(/\/$/, '') + path;
+    }
+    return url.href;
+  };
+  const sttUrl = endpoint('VOICE_BRIDGE_STT_URL', ['ws:', 'wss:']);
+  const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY'), ...(sttUrl === undefined ? {} : { url: sttUrl }) });
 
   const llmProvider = read('VOICE_BRIDGE_LLM_PROVIDER', 'gemini');
   if (llmProvider !== 'gemini' && llmProvider !== 'openai') {
@@ -128,7 +141,8 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
   const gemini = llmProvider === 'gemini';
   const llm = createOpenAiCompatibleLlm({
     apiKey: read(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'),
-    url: gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions',
+    url: endpoint('VOICE_BRIDGE_LLM_BASE_URL', ['http:', 'https:'], '/chat/completions') ??
+      (gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions'),
     model: read('VOICE_BRIDGE_LLM_MODEL', gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
   });
 
@@ -141,9 +155,13 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
   const defaultVoice = cartesia
     ? read('CARTESIA_VOICE_ID', cartesiaVoiceIds.clara)
     : read('OPENAI_VOICE', openAiVoiceIds.clara);
+  const ttsUrl = cartesia
+    ? endpoint('VOICE_BRIDGE_TTS_URL', ['ws:', 'wss:'])
+    : endpoint('VOICE_BRIDGE_TTS_BASE_URL', ['http:', 'https:'], '/audio/speech');
+  const ttsEndpoint = ttsUrl === undefined ? {} : { url: ttsUrl };
   const ttsForPersona = (personaId: HappierVoicePersonaId) => cartesia
-    ? createCartesiaTts({ apiKey: ttsKey, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
-    : createOpenAiTts({ apiKey: ttsKey, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] });
+    ? createCartesiaTts({ apiKey: ttsKey, ...ttsEndpoint, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
+    : createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] });
 
   const tts = ttsForPersona(defaultHappierVoicePersonaId);
   return { ...createVoiceRealtimeBridge({ stt, llm, tts, ttsForPersona, verifyLease, limits, ...leaseCallbacks }), host, port };

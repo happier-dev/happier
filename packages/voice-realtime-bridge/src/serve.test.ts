@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { expect, it, vi } from 'vitest';
 import { createHostedRealtimeBridge } from '../../../apps/server/sources/voice/providers/hostedRealtimeBridge.js';
 import { createVoiceRealtimeBridge } from './index.js';
@@ -49,6 +49,8 @@ it('requires credentials for the selected providers and rejects invalid settings
     ['HOST', ' '],
     ['VOICE_BRIDGE_LLM_PROVIDER', 'unknown'],
     ['VOICE_BRIDGE_TTS_PROVIDER', 'unknown'],
+    ['VOICE_BRIDGE_LLM_BASE_URL', 'https://user:password@provider.invalid/v1'],
+    ['VOICE_BRIDGE_STT_URL', 'https://provider.invalid/listen'],
   ]) {
     expect(() => createVoiceRealtimeBridgeFromEnv({ ...env, [key!]: value })).toThrow(key);
   }
@@ -122,8 +124,15 @@ it('accepts a server-minted HS256 lease over WebSocket and rejects invalid lease
 });
 
 it('uses the signed persona for synthesis even after a client session update', async () => {
+  const recognition = createServer();
+  const recognitionSockets = new WebSocketServer({ server: recognition });
+  const recognitionPaths: string[] = [];
+  recognitionSockets.on('connection', (_socket, request) => recognitionPaths.push(request.url ?? ''));
+  recognition.listen(0, '127.0.0.1');
+  await once(recognition, 'listening');
   const nativeFetch = globalThis.fetch;
   const voices: string[] = [];
+  const providerUrls: string[] = [];
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname.endsWith('/claim')) {
@@ -131,9 +140,11 @@ it('uses the signed persona for synthesis even after a client session update', a
     }
     if (url.pathname.endsWith('/close')) return Response.json({ ok: true });
     if (url.pathname.endsWith('/chat/completions')) {
+      providerUrls.push(url.href);
       return new Response('data: {"choices":[{"delta":{"content":"Hello."}}]}\n\ndata: [DONE]\n\n');
     }
     if (url.pathname.endsWith('/audio/speech')) {
+      providerUrls.push(url.href);
       voices.push(JSON.parse(String(init?.body)).voice);
       return new Response(Buffer.alloc(2));
     }
@@ -141,6 +152,9 @@ it('uses the signed persona for synthesis even after a client session update', a
   });
   const bridge = createVoiceRealtimeBridgeFromEnv({
     ...env, VOICE_BRIDGE_TTS_PROVIDER: 'openai', OPENAI_API_KEY: 'test-openai',
+    VOICE_BRIDGE_LLM_BASE_URL: 'http://self-hosted.invalid/custom/v1/',
+    VOICE_BRIDGE_TTS_BASE_URL: 'http://speech-host.invalid/speech/v1',
+    VOICE_BRIDGE_STT_URL: `ws://127.0.0.1:${(recognition.address() as AddressInfo).port}/custom/listen?encoding=linear16&sample_rate=24000`,
   });
   try {
     bridge.server.listen(0, '127.0.0.1');
@@ -152,6 +166,8 @@ it('uses the signed persona for synthesis even after a client session update', a
     const events: string[] = [];
     socket.on('message', data => events.push(JSON.parse(String(data)).type));
     await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') }));
+    await vi.waitFor(() => expect(recognitionPaths).toEqual(['/custom/listen?encoding=linear16&sample_rate=24000']));
     socket.send(JSON.stringify({ type: 'session.update', session: { voice: 'alloy', personaId: 'clara' } }));
     socket.send(JSON.stringify({
       type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
@@ -159,8 +175,12 @@ it('uses the signed persona for synthesis even after a client session update', a
     socket.send(JSON.stringify({ type: 'response.create' }));
     await vi.waitFor(() => expect(events).toContain('response.done'));
     expect(voices).toEqual(['nova']);
+    expect(providerUrls).toEqual(['http://self-hosted.invalid/custom/v1/chat/completions', 'http://speech-host.invalid/speech/v1/audio/speech']);
   } finally {
     bridge.close();
+    for (const socket of recognitionSockets.clients) socket.terminate();
+    recognitionSockets.close();
+    recognition.close();
     vi.unstubAllGlobals();
   }
 });
