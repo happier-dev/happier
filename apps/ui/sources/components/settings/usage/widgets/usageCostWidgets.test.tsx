@@ -1470,6 +1470,9 @@ describe('one selected money basis across Usage bodies', () => {
     const detail = String(screen.findAllByType(ChartDatum).find(row => row.props.testID === 'facts.total.basis.detail')?.props.datum.subtitle);
     expect(detail).toContain(t('usage.board.page.factsOverlap'));
     expect(detail).toContain(t('usage.board.page.factUnpricedOverlap'));
+    expect(detail).toContain(t('usage.board.page.factInvoice'));
+    expect(detail).toContain(t('usage.board.page.factEstimated'));
+    expect(detail).toContain(t('usage.board.page.factUnpriced'));
   });
 
   it('says "partial history" once for the facts band when every fact shares it, never under each fact (R9)', async () => {

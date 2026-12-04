@@ -63,23 +63,18 @@ function costFactTokensCaption(fact: CostFact, tokens: string | null): string | 
     : t('usage.board.page.factCostTokens', { tokens });
 }
 
-/**
- * A fact's figure with its basis a press or hover away: the exact values the ink rounds (4.2M tokens, $0.0028), the
- * tokens the money was counted on, and whether its history is partial. At rest a fact is its label and figure; only
- * the lead keeps its basis in view, as its chip (82C Costs #1).
- */
-function withFactBasis(figure: React.ReactElement, fact: CostFact, appCalls: boolean, unpricedNote: string | null, testID: string): React.ReactElement {
+/** The exact value and the population used to calculate it, shared by both basis disclosures. */
+function readCostFactBasis(fact: CostFact, appCalls: boolean, unpricedNote: string | null) {
   const tokens = resolveUsageMeasuredTokens(fact.tokens);
   const exactTokens = formatHappierDataValue(tokens.total, getPreferredLanguage());
   const exactAmount = fact.amountUsd === null ? null : formatHappierDataValue(fact.amountUsd, getPreferredLanguage());
-  return <ChartDatum testID={testID}
-    datum={{ label: costFactTitle(fact.kind, appCalls),
-      value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
-      subtitle: [fact.amountUsd === null ? unpricedNote : costFactTokensCaption(fact, exactTokens),
-        tokens.fromParts ? t('usage.board.page.tokensFromParts') : null,
-        fact.complete ? null : t('usage.board.page.factIncomplete')].filter(Boolean).join(' · ') }}>
-    {figure}
-  </ChartDatum>;
+  return {
+    label: costFactTitle(fact.kind, appCalls),
+    value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
+    subtitle: [fact.amountUsd === null ? unpricedNote : costFactTokensCaption(fact, exactTokens),
+      tokens.fromParts ? t('usage.board.page.tokensFromParts') : null,
+      fact.complete ? null : t('usage.board.page.factIncomplete')].filter(Boolean).join(' · '),
+  };
 }
 
 function costFactTitle(kind: UsageAnalyticsCostFactKind, appCalls: boolean): string {
@@ -136,9 +131,12 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
       leadTokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') : null;
     // The row's caveats are read on demand, under the basis (81 R10, clarity §3): the figures count overlapping
     // populations, unpriced tokens may still carry recorded money, and API money names its prices.
-    const notes = [shownFacts.length > 0 ? t('usage.board.page.factsOverlap') : null,
-      shownFacts.some((fact) => fact.kind === 'unpriced') ? t('usage.board.page.factUnpricedOverlap') : null]
-      .filter((note): note is string => note !== null);
+    const notes = shownFacts.map(fact => {
+      const { label, value, subtitle } = readCostFactBasis(fact, appCalls, null);
+      return [label, value, subtitle].filter(Boolean).join(' · ');
+    });
+    if (shownFacts.length > 0) notes.push(t('usage.board.page.factsOverlap'));
+    if (shownFacts.some(fact => fact.kind === 'unpriced')) notes.push(t('usage.board.page.factUnpricedOverlap'));
     return <UsageCostBasisChip slice={props.slice} kind={total.selection.kind} appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
       pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent')} notes={notes}
       testID={`${props.testID}.total.basis`} />;
@@ -201,8 +199,10 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
             />;
           return <View key={`${fact.kind}:${fact.currency}`} style={styles.cell}>
             {/* Whether recorded money still covers unpriced tokens is the basis chip's caveat when there is one (81 R10). */}
-            {withFactBasis(figure, fact, appCalls, basisChip ? null : t('usage.board.page.factUnpricedOverlap'),
-              `${props.testID}.fact.${fact.kind}.detail`)}
+            <ChartDatum testID={`${props.testID}.fact.${fact.kind}.detail`}
+              datum={readCostFactBasis(fact, appCalls, basisChip ? null : t('usage.board.page.factUnpricedOverlap'))}>
+              {figure}
+            </ChartDatum>
           </View>;
         })}
       </View>
