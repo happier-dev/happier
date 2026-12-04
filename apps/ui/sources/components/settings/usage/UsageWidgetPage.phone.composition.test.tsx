@@ -285,19 +285,6 @@ it('lets a phone choose a view without arranging, and keeps arranging on a wide 
   expect(wide.findAllByType(WidgetAreaLayoutBar)[0]?.props.onCreate).toBeTypeOf('function');
 });
 
-it('keeps the typed page read failure and its Retry visible on a phone', async () => {
-  readFails = true;
-  const phone = await renderUsagePage('costs');
-  const line = () => phone.findAllByType(SurfaceFreshnessLine)
-    .find(candidate => candidate.props.testID === 'usage-page.header.failed');
-  await waitForHomeGovernance(() => expect(line()).toBeDefined());
-  expect(line()!.props.reason).toBe(t('usage.board.page.coverageFailed', { sources: usageSourceTitle('accounting') }));
-  const { action, actions } = line()!.props;
-  expect(actions ?? (action ? [action] : [])).toEqual([
-    expect.objectContaining({ testID: 'usage-page.header.retry' }),
-  ]);
-});
-
 // USAGE-VISUAL-80B P1: a read where nothing arrived folds the card bodies into one Error state with Retry, instead of
 // every card saying "Not read"; the cards stay mounted and reading behind it so Retry recovers them in place.
 it('folds every card into one Error state with Retry when nothing of the page was read', async () => {
@@ -305,6 +292,9 @@ it('folds every card into one Error state with Retry when nothing of the page wa
   const phone = await renderUsagePage('costs');
   await waitForHomeGovernance(() => expect(phone.findByTestId('usage-page.unread')).toBeTruthy());
   expect(phone.findByTestId('usage-page.unread.retry')).toBeTruthy();
+  expect(phone.findByTestId('usage-page.header.retry')).toBeNull();
+  const header = phone.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'usage-page.header.freshness');
+  expect(header?.props.reason).toBe('');
   expect(phone.findHostByTestId('usage-page.cards')!.props.accessibilityElementsHidden).toBe(true);
 });
 
@@ -411,13 +401,18 @@ it.each([
   refuseRead = refused;
   readFails = !refused;
   const screen = await renderUsagePage('costs', accounting, undefined, undefined, ['codex-native']);
+  if (!refused) {
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('usage-page.unread.retry')).not.toBeNull());
+    expect(screen.findByTestId('usage-page.header.retry')).toBeNull();
+    return;
+  }
   const line = () => screen.findAllByType(SurfaceFreshnessLine).find(candidate =>
-    ['usage-page.header.failed', 'usage-page.header.scopeRefused'].includes(candidate.props.testID));
+    candidate.props.testID === 'usage-page.header.scopeRefused');
   await waitForHomeGovernance(() => expect(line()).toBeDefined());
   const actions = (line()?.props.actions ?? (line()?.props.action ? [line()!.props.action] : [])) as
     readonly { testID?: string; onPress: () => void }[];
-  expect(actions.some(action => action.testID === 'usage-page.header.retry')).toBe(!refused);
-  if (!refused) return;
+  expect(screen.findByTestId('usage-page.header.retry')).toBeNull();
+  expect(screen.findByTestId('usage-page.unread.retry')).toBeNull();
 
   expect(line()?.props.tone).toBe('neutral');
   expect(screen.getTextContent()).not.toContain('denied');

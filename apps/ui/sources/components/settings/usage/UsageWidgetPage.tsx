@@ -513,7 +513,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     <UsageAgentColorProvider value={agentColor}>
       {publication}
       <UsagePageHeader facts={facts} retry={pageReadRetry ? retryRead : null} history={history}
-        appsShown={appsShown}
+        appsShown={appsShown} pageUnread={pageUnread}
         homeUnavailable={homeUnavailable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
           ? { sessionId: props.sessionId, serverId: props.authority?.scope.serverId } : {})} />
@@ -545,8 +545,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
         </View>
       ) : null}
       {appsNothing ? <UsageAppsNothingRecorded /> : null}
-      {pageUnread ? <SurfaceStateCard testID="usage-page.unread" kind="error" title={t('usage.board.page.readFailedTitle')}
-        reason={t('usage.board.page.readFailedReason')}
+      {pageUnread && !homeUnavailable ? <SurfaceStateCard testID="usage-page.unread" kind="error" title={t('usage.board.page.readFailedTitle')}
+        reason={[t('usage.board.page.readFailedReason'), layoutsFact ? t('usage.board.page.viewsReadFailed') : null]
+          .filter(Boolean).join(' · ')}
         {...(pageReadRetry && facts.failure?.retryable ? { action: { label: t('common.retry'), onPress: retryRead,
           testID: 'usage-page.unread.retry' } } : {})} /> : null}
       {/* Behind the scene the cards stay mounted and reading: their reads are what decide `nothingRecorded`, so the
@@ -658,7 +659,9 @@ function resolveUsagePageNotice(
   layouts: Readonly<{ retry: () => void }> | null | undefined,
   /** Absent on a Session's own page: starting another Session is not that page's next step (r230 #83). */
   startSession: (() => void) | null,
+  pageUnread: boolean,
 ): UsagePageNotice | null {
+  if (pageUnread) return { testID: 'usage-page.header.freshness', reason: '', tone: 'neutral' };
   const { pending, failure, newerServer, partial } = facts;
   // A refusal is disclosed independently. This line owns recovery for the unread data and Views.
   if (failure?.reason) {
@@ -730,6 +733,7 @@ function UsagePageHeader(
     onChangeScope?: () => void;
     /** Your apps is shown: an empty period is the apps' own fact, and starting a session is not its next step. */
     appsShown?: boolean;
+    pageUnread?: boolean;
   }>,
 ) {
   const { retry, history, layouts, phone, onChangeScope } = props;
@@ -760,7 +764,7 @@ function UsagePageHeader(
       </SurfaceFreshnessOnSheetProvider>
     );
     const resolved = resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
-      retry, history, layouts, props.sessionId ? null : startSession);
+      retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true);
     const showFreshness = !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0;
     if (!scopeRefusal && !showFreshness) return null;
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
@@ -768,13 +772,13 @@ function UsagePageHeader(
     const shortened = phone && resolved?.short && resolved.short !== resolved.reason ? resolved.short : null;
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
-    const detail = shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
+    const detail = !props.pageUnread && (shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
     const reason = [
       shortened && !expanded ? shortened : resolved?.reason ?? counts.map(count => count.text).join(' · '),
       expanded && resolved?.more ? resolved.more : null,
-      olderReadAtMs !== null ? t('usage.board.coach.staleEvidence') : null,
+      !props.pageUnread && olderReadAtMs !== null ? t('usage.board.coach.staleEvidence') : null,
       expanded && olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       expanded && olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
       ...(expanded ? workCauses.map(usageWorkCauseLabel) : []),
@@ -801,7 +805,7 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-  }, [props.facts, props.homeUnavailable, props.appsShown, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, counts, scopeRefusal, onChangeScope]);
+  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, counts, scopeRefusal, onChangeScope]);
   const facts = React.useMemo((): PageHeaderMetaFact[] => [
     ...(observedAtMs !== null
       ? [{ key: 'asOf', icon: 'clock' as const, text: t('usage.board.page.asOf', { time: formatUsageObservedAt(observedAtMs) }) }]

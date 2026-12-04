@@ -1288,7 +1288,7 @@ describe('mounted Usage page scope commands', () => {
                 <UsageWidgetPage initialFilters={{ layoutId: 'costs', period: '7days', metric: 'cost', costMode: 'auto', focus: null }} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>);
-        await waitForHomeGovernance(() => expect(screen.findHostByTestId('usage-page.header.failed')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('usage-page.unread.retry')).not.toBeNull());
         await act(async () => { getStorage().setState({ endpointStatus: 'offline', socketStatus: 'disconnected', endpointReason: null, syncError: null }); });
         await waitForHomeGovernance(() => expect(screen.findAllByTestId('home-unreachable').length).toBeGreaterThan(0));
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
@@ -1558,16 +1558,16 @@ describe('mounted Usage page scope commands', () => {
                 <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'costs', period: '7days', metric: 'cost', costMode: 'auto', focus: null }} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>, width);
-        // One notice under the purpose says what failed, when, and offers the one Retry (D23): never loose facts.
-        const retryFact = () => screen.findHostByTestId('usage-page.header.retry');
+        const retryFact = () => screen.findHostByTestId('usage-page.unread.retry');
         await waitForHomeGovernance(() => expect(retryFact()).not.toBeNull());
-        expect(screen.findAllHostsByTestId('usage-page.header.failed')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('usage-page.header.failed')).toHaveLength(0);
+        expect(screen.findByTestId('usage-page.header.retry')).toBeNull();
         expect(screen.findByType(PageHeader).props.meta, 'the notice replaces the facts line').toBeUndefined();
         await flushHookEffects({ cycles: 20 });
         expect(attempts).toBe(1);
         const command = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('usage.board.page.retryRead'));
         expect(command, 'the visible read Retry has a mounted command').toBeDefined();
-        await screen.pressByTestIdAsync('usage-page.header.retry');
+        await screen.pressByTestIdAsync('usage-page.unread.retry');
         await waitForHomeGovernance(() => expect(screen.findAllByType(UsageCostFactsWidget)[0]?.props.slice.accounting?.totals).toEqual(totals));
         await flushHookEffects({ cycles: 20 });
         expect(attempts).toBe(2);
