@@ -1,12 +1,13 @@
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { publishHostedSocial, type HostedSocialMedia } from '@happier-dev/plugins-social/hosted';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { startHostedGrowthMediaDelivery, type AdmittedJobMedia } from '@/app/growth/hostedGrowthMediaDelivery';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
 import { settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { inTx } from '@/storage/inTx';
-
-export { issueGrowthMediaDeliveryGrant } from '@/app/growth/hostedGrowthMediaDelivery';
+import { warn } from '@/utils/logging/log';
 
 type SeoCrawlJob = Readonly<{
     requesterAccountId: string;
@@ -17,8 +18,14 @@ type SeoCrawlJob = Readonly<{
     signal: AbortSignal;
 }>;
 
+type GrowthFailure = Readonly<{ ok: false; error: string }>;
 type CrawlResult = (Readonly<{ ok: true; value: Awaited<ReturnType<NonNullable<ReturnType<typeof selectVerifiedCloudGrowthJob>>['execute']>> }>
-    | Readonly<{ ok: false; error: string }>) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
+    | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
+type SocialPublishJob = Omit<Parameters<typeof publishHostedSocial>[0], 'growthMediaDelivery'> & Readonly<{
+    occurrenceSignal: AbortSignal;
+    admittedMedia: ReadonlyMap<HostedSocialMedia, Pick<AdmittedJobMedia, 'media' | 'key'>>;
+}>;
+type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof publishHostedSocial>> }>;
 
 let active: ReturnType<typeof createGrowthWorker> | undefined;
 
@@ -43,21 +50,56 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv } = {}) {
 
 function createGrowthWorker(env: NodeJS.ProcessEnv) {
     const controller = new AbortController();
-    const running = new Set<Promise<CrawlResult>>();
+    const running = new Set<Promise<unknown>>();
+    const { issueGrowthMediaDeliveryGrant } = startHostedGrowthMediaDelivery(env);
+
+    async function run<T>(jobSignal: AbortSignal, execute: (signal: AbortSignal) => Promise<T>): Promise<T | GrowthFailure> {
+        const signal = AbortSignal.any([controller.signal, jobSignal]);
+        if (signal.aborted) return { ok: false, error: 'growth_job_cancelled' };
+        const pending = execute(signal);
+        running.add(pending);
+        try {
+            return await pending;
+        } catch (error) {
+            return growthFailure(error, signal);
+        } finally {
+            running.delete(pending);
+        }
+    }
+
     return {
-        async run(job: SeoCrawlJob): Promise<CrawlResult> {
-            const signal = AbortSignal.any([controller.signal, job.signal]);
-            if (signal.aborted) return { ok: false, error: 'growth_job_cancelled' };
-            const pending = executeSeoCrawl(job, env, signal);
-            running.add(pending);
-            try {
-                return await pending;
-            } catch (error) {
-                return growthFailure(error, signal);
-            } finally {
-                running.delete(pending);
-            }
-        },
+        crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
+        publish: ({ signal, occurrenceSignal, admittedMedia, ...job }: SocialPublishJob) =>
+            run(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+                const grants: ReturnType<typeof issueGrowthMediaDeliveryGrant>[] = [];
+                const provider = job.provider === 'facebook-pages' ? 'facebook' : job.provider;
+                try {
+                    const value = await publishHostedSocial({
+                        ...job,
+                        signal: attemptSignal,
+                        growthMediaDelivery(attachment) {
+                            const admitted = admittedMedia.get(attachment);
+                            if (!admitted || admitted.media.binding.provider !== provider) return Promise.resolve(undefined);
+                            const pending = issueGrowthMediaDeliveryGrant({ ...admitted, signal: attemptSignal, occurrenceSignal });
+                            grants.push(pending);
+                            return pending.then(grant => {
+                                attemptSignal.throwIfAborted();
+                                return grant?.url;
+                            });
+                        },
+                    });
+                    return { ok: true as const, value };
+                } finally {
+                    // The adapter may request several URLs in parallel before one of them fails.
+                    const revoked = await Promise.allSettled(grants.map(async pending => {
+                        const grant = await pending.catch(() => null);
+                        await grant?.revoke();
+                    }));
+                    if (revoked.some(result => result.status === 'rejected')) {
+                        warn({ module: 'growth-worker' }, 'Failed to revoke a Growth media grant');
+                    }
+                }
+            }),
         async stop() {
             controller.abort();
             await Promise.allSettled(running);
@@ -111,5 +153,10 @@ async function executeSeoCrawl(job: SeoCrawlJob, env: NodeJS.ProcessEnv, signal:
 }
 
 export function runHostedGrowthSeoCrawl(job: SeoCrawlJob): Promise<CrawlResult> {
-    return active?.run(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
+    return active?.crawl(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
+}
+
+/** Publish using the requester's already admitted credential and per-attachment Artifact keys. */
+export function runHostedGrowthSocialPublish(job: SocialPublishJob): Promise<SocialPublishResult> {
+    return active?.publish(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
 }

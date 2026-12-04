@@ -2,32 +2,36 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { readSessionDataKeyBundleV0, SESSION_DATA_KEY_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { openAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { z } from 'zod';
 
 export const GROWTH_MEDIA_DELIVERY_PATH = '/v1/growth/media-delivery';
 const grantLifetimeMs = 5 * 60_000;
 const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
 
-export type GrowthMediaBinding = Readonly<{
-    requesterAccountId: string;
-    teamId: string | null;
-    occurrenceId: string;
-    jobId: string;
-    attempt: number;
-    artifactId: string;
-    revision: number;
-    blobId: string;
-    recipientKeyId: string;
-    provider: 'instagram' | 'facebook' | 'threads';
-}>;
+const growthMediaBindingSchema = z.object({
+    requesterAccountId: z.string(),
+    teamId: z.string().nullable(),
+    occurrenceId: z.string(),
+    jobId: z.string(),
+    attempt: z.int(),
+    artifactId: z.string(),
+    revision: z.int(),
+    blobId: z.string(),
+    recipientKeyId: z.string(),
+    provider: z.enum(['instagram', 'facebook', 'threads']),
+}).readonly();
 
-export type AdmittedGrowthMedia = Readonly<{
-    binding: GrowthMediaBinding;
-    mime: string;
-    sha256: string;
-    sizeBytes: number;
-    storedSizeBytes: number;
-}>;
+export const admittedGrowthMediaSchema = z.object({
+    binding: growthMediaBindingSchema,
+    mime: z.string(),
+    sha256: z.string(),
+    sizeBytes: z.int(),
+    storedSizeBytes: z.int(),
+}).readonly();
+
+export type GrowthMediaBinding = z.infer<typeof growthMediaBindingSchema>;
+export type AdmittedGrowthMedia = z.infer<typeof admittedGrowthMediaSchema>;
 
 type GrantRead<Media extends AdmittedGrowthMedia> =
     | Readonly<{ status: 200; media: Media }>
@@ -49,8 +53,7 @@ interface GrowthMediaDeliveryOptions<Media extends AdmittedGrowthMedia> {
     origin: string;
     now?: () => number;
     limits: GrowthMediaDeliveryLimits;
-    /** The occurrence owner atomically inserts once for the admitted blob, including across attempts. */
-    issueOnce(input: Readonly<{ media: Media; digest: string; expiresAt: number; requests: number }>): Promise<boolean>;
+    storeGrant(input: Readonly<{ media: Media; digest: string; expiresAt: number; requests: number }>): Promise<boolean>;
     /** One active-job lookup and atomic request debit. The occurrence owner checks expiry and attempt here. */
     consume(digest: string, now: number): Promise<GrantRead<Media>>;
     /** Return the admitted worker key and the immutable ciphertext for the tuple. */
@@ -100,19 +103,20 @@ export function createGrowthMediaDelivery<Media extends AdmittedGrowthMedia = Ad
     }
 
     return {
-        async issue(media: Media): Promise<string | null> {
+        async issue(media: Media): Promise<{ url: string; digest: string } | null> {
             if (!positiveInteger(media.sizeBytes) || media.sizeBytes > limits.maxPlaintextBytes
                 || !positiveInteger(media.storedSizeBytes) || media.storedSizeBytes > limits.maxStoredBytes
                 || !/^(?:image|video)\/[a-z\d][a-z\d.+-]*$/.test(media.mime)
                 || !/^[a-f0-9]{64}$/.test(media.sha256)) return null;
             const token = randomBytes(32).toString('base64url');
-            const accepted = await options.issueOnce({
-                digest: tokenDigest(token), media, expiresAt: now() + grantLifetimeMs, requests: limits.requestsPerGrant,
+            const digest = tokenDigest(token);
+            const accepted = await options.storeGrant({
+                digest, media, expiresAt: now() + grantLifetimeMs, requests: limits.requestsPerGrant,
             });
             if (!accepted) return null;
             const url = new URL(GROWTH_MEDIA_DELIVERY_PATH, origin);
             url.searchParams.set('capability', token);
-            return url.href;
+            return { url: url.href, digest };
         },
         async serve(
             request: Readonly<{ token: string; method: 'HEAD' | 'GET'; range?: string }>,

@@ -42,7 +42,7 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
     const delivery = createGrowthMediaDelivery({
         origin: 'https://worker.example', now: () => now,
         limits: { maxStoredBytes: ciphertext.length, maxPlaintextBytes: plaintext.length, concurrentBodies: 1, requestsPerGrant: 9 },
-        async issueOnce(input) {
+        async storeGrant(input) {
             if (JSON.stringify(input.media.binding) !== JSON.stringify(binding) || issued) return false;
             issued = { digest: input.digest, expiresAt: input.expiresAt };
             remaining = input.requests;
@@ -65,7 +65,7 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
             await expect(delivery.issue({ ...metadata, binding: { ...binding, ...substitution } })).resolves.toBeNull();
         }
         await expect(delivery.issue({ ...metadata, storedSizeBytes: ciphertext.length + 1 })).resolves.toBeNull();
-        const url = new URL((await delivery.issue(metadata))!);
+        const url = new URL((await delivery.issue(metadata))!.url);
         const token = url.searchParams.get('capability')!;
         expect(Buffer.from(token, 'base64url')).toHaveLength(32);
         const request = (method: 'GET' | 'HEAD', range?: string) =>

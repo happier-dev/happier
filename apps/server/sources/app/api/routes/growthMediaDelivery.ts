@@ -26,7 +26,7 @@ export function registerGrowthMediaDeliveryRoute<Logger extends FastifyBaseLogge
             }, async ({ status, headers, body }) => {
                 if (headers) reply.headers(headers);
                 reply.code(status).send(body);
-                // Keep the worker's memory slot until Fastify has flushed the response.
+                // Keep the API's memory slot until Fastify has flushed the response.
                 await reply;
             });
         },
