@@ -21,10 +21,10 @@ import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/co
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
 import { resolveAccountVoiceCredentialSourceSelection, resolveSelectedVoiceCredentialRawGrants } from '@/voice/credentials/accountVoiceCredential';
 import { inspectRawCredentialAuthorizationReadiness } from '@/voice/credentials/rawCredentialAuthorizationClient';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectVoiceProviderAgentRealtimePassiveSetup, readVoiceProviderConnectedServicesBinding, readVoiceProviderPassiveRealtimeSetupResult, type VoiceProviderAgentRealtimePassiveSetup } from './passiveSetup';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import { readVoiceDictationNativeModelReadiness } from '@/voice/dictation/voiceDictationNativeModelReadiness';
 import { resolveVoiceDictationNativeLocalNeuralModelSelection, resolveVoiceDictationReadiness } from '@/voice/dictation/voiceDictationReadiness';
 import { storage } from '@/sync/domains/state/storage';
@@ -65,10 +65,9 @@ export type VoiceRawSpeechReadinessTarget = Readonly<{
 
 /** Canonical selected speech credential targets, shared by page checks and Actions. */
 export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, 'voice' | 'voiceSettingsV1' | 'secrets'>, registry: VoiceProviderRegistry, machineId: string | null, purpose: 'conversation' | 'dictation', connectedPurposes: ConnectedPurposeCatalogV1 | null): readonly VoiceRawSpeechReadinessTarget[] | null {
-    const runtime = purpose === 'dictation' ? createVoiceDictationRuntimeSettingsSnapshot(settings) : settings;
-    const config = purpose === 'conversation'
-        ? resolveLocalVoiceAdapterSettingsFromVoice(settings.voice).config
-        : resolveLocalVoiceAdapterSettings(runtime).config;
+    const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings(settings, registry) : null;
+    if (dictation?.source === 'hosted') return [];
+    const config = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? settings.voice).config;
     const providerIds = purpose === 'dictation' ? [parseLocalVoiceSttSettings(config.stt).provider]
         : [parseLocalVoiceSttSettings(config.stt).provider, parseLocalVoiceTtsSettings(config.tts).provider];
     const targets: VoiceRawSpeechReadinessTarget[] = [];
@@ -142,13 +141,13 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const registry = createDefaultVoiceProviderRegistry();
     const parsedPlatform = VoiceRuntimePlatformSchema.safeParse(Platform.OS);
     const platform = parsedPlatform.success ? parsedPlatform.data : 'unknown';
-    const runtimeSettings = purpose === 'dictation' ? createVoiceDictationRuntimeSettingsSnapshot(settings) : settings;
-    const localAdapter = resolveLocalVoiceAdapterSettings(runtimeSettings);
+    const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings(settings, registry) : null;
+    const localAdapter = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
     const localConfig = localAdapter.config;
     const stt = parseLocalVoiceSttSettings(localConfig.stt);
     const tts = parseLocalVoiceTtsSettings(localConfig.tts);
-    const localSelected = voice.providerId === 'local_conversation' || voice.providerId === 'local_direct';
-    const requireStt = (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
+    const localSelected = voice.providerId === 'local_conversation';
+    const requireStt = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
         && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
     const requireTts = purpose === 'conversation' && localSelected && tts.provider === 'local_neural'
         && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
@@ -188,7 +187,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         })(),
         (requireStt || requireTts) && machine.machineId && input.isCurrent()
             ? TokenStorage.getCredentialsForServerUrl(appliedServer.serverUrl, { serverId: appliedServer.serverId }) : null,
-        platform === 'web' || stt.provider !== 'device' ? 'unknown' as const
+        platform === 'web' || dictation?.source === 'hosted' || stt.provider !== 'device' ? 'unknown' as const
             : import('expo-speech-recognition').then(({ ExpoSpeechRecognitionModule }) => readDeviceSpeechRecognitionAvailability(ExpoSpeechRecognitionModule), () => 'unknown' as const),
         context.services?.readConnectedAccountPurposes?.(context.signal),
     ]);
@@ -212,7 +211,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         ? purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null
         : inspectedConnectedPurposes;
     const resolveSavedSecret = (ref: string) => resolveSavedSecretReference(scope, settings.secrets, ref);
-    const rawTargets = purpose === 'dictation' || localSelected
+    const rawTargets = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected)
         ? projectVoiceRawSpeechReadinessTargets(settings, registry, machine.machineId, purpose, connectedPurposes) : [];
     // A selected speech credential that cannot be resolved without the connected-purpose catalog is not "ready":
     // the Action reports the catalog unavailable instead of projecting readiness from unknown credentials.
@@ -220,7 +219,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     if (purpose === 'dictation') {
         const selection = resolveVoiceDictationNativeLocalNeuralModelSelection({ registry, settings, platform });
         const inspection = await inspectVoiceDictationSettingsReadiness({ packId: selection.packId, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
-        const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes,
+        const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes, hostedVoiceEnabled: hostedEnabled,
             executionMachineId: machine.machineId, executionMachineSelectionKind: machine.selectionKind, localAvailability,
             nativeLocalNeuralModel: inspection.nativeLocalNeuralModel ?? undefined, resolveSavedSecret,
             ...(rawTargets?.[0] && inspection.rawCredentialAuthorization ? { rawCredentialAuthorization: {

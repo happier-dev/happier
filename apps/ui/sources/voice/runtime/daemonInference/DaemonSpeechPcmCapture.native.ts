@@ -15,6 +15,7 @@ import type { MicSession } from '@/voice/runtime/mic/MicSession';
 export type DaemonSpeechPcmCaptureOptions = Readonly<{
   micSession: MicSession;
   capturePurpose?: 'dictation' | 'conversation';
+  sampleRate?: number;
   onAudioStarted: () => void;
   onChunk: (pcm16Bytes: Uint8Array) => Promise<void>;
   onError?: (error: ReturnType<typeof createVoiceMachineError>) => void;
@@ -52,11 +53,8 @@ function decodePcm16Base64(value: unknown): Uint8Array | null {
   return decoded.byteLength === byteLength && decoded.byteLength % 2 === 0 ? decoded : null;
 }
 
-function isCanonicalFrame(event: AudioStreamFrameEvent): boolean {
-  return event.sampleRate === TARGET_SAMPLE_RATE && event.channels === TARGET_CHANNELS;
-}
-
 export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOptions): DaemonSpeechPcmCapture {
+  const sampleRate = options.sampleRate ?? TARGET_SAMPLE_RATE;
   const maxQueuedChunks = normalizePositiveInteger(options.maxQueuedChunks, DEFAULT_MAX_QUEUED_CHUNKS);
   let active = false;
   let audioStarted = false;
@@ -118,7 +116,7 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
   };
 
   const handleFrame = async (event: AudioStreamFrameEvent): Promise<void> => {
-    if (!active || !isCanonicalFrame(event)) return;
+    if (!active || event.sampleRate !== sampleRate || event.channels !== TARGET_CHANNELS) return;
     const pcm16Bytes = decodePcm16Base64(event.pcm16leBase64);
     if (!pcm16Bytes) return;
     if (!audioStarted) {
@@ -150,7 +148,7 @@ export function createDaemonSpeechPcmCapture(options: DaemonSpeechPcmCaptureOpti
       active = true;
       const acquiring = capture.acquire({
         ownerId: 'daemon-streaming-stt',
-        format: { sampleRate: TARGET_SAMPLE_RATE, channels: TARGET_CHANNELS, frameMs: FRAME_MS },
+        format: { sampleRate, channels: TARGET_CHANNELS, frameMs: FRAME_MS },
         audioSession: resolveVoicePcmCaptureAudioSession(options.capturePurpose ?? 'dictation'),
         maxQueuedFrames: maxQueuedChunks,
         shouldDeliver: () => active && !options.micSession.isMuted(),

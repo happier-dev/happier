@@ -28,6 +28,7 @@ import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/
 import { t } from '@/text';
 import { settingsParse, type Settings, type SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { LOCAL_SETTING_ARTIFACTS } from '@/sync/domains/settings/registry/local/localSettingDefinitions';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -634,6 +635,11 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         }
         if (!access.readable || !ref.storage) return refuse(`setting_${access.unavailableReason ?? 'not_bound'}`);
         const binding = ref.storage;
+        const clearAutomaticVoiceMachine = (appliedValue: unknown) => {
+            if (appliedValue === 'auto' && readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.owner === 'voiceExecutionMachineBinding') {
+                clearVoiceAutoTargetMachineChoice(owner.accountScope);
+            }
+        };
         if (binding.scope === 'local' && 'kind' in binding && binding.kind === 'atmospherePictureLibrary') {
             if (actionId !== 'settings.get') return refuse('setting_read_only');
             const read = owner.mutationServices?.readAtmospherePictureLibrary;
@@ -758,6 +764,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (!result) return refuse('setting_conditional_mutation_unsupported');
                 if (result.status === 'invalid') return refuse('account_settings_mutation_invalid');
                 if (result.status !== 'applied') return refuse(`account_settings_mutation_${result.status === 'conflict' ? 'conflict' : 'outcome_unknown'}`);
+                clearAutomaticVoiceMachine(projected);
                 const response = { anchor: ref.anchor, ...(projected === undefined ? { unset: true as const } : { value: SettingsDeclarationValueV1Schema.parse(projected) }),
                     settingsVersion: result.settingsVersion };
                 if (resetExpected !== undefined) {
@@ -825,7 +832,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 throwIfAborted(context?.signal);
                 if (!mutate) return refuse('setting_value_unavailable');
                 try {
-                    await owner.mutateAccountSettings((raw) => {
+                    const result = await owner.mutateAccountSettings((raw) => {
                         throwIfAborted(context?.signal);
                         const settings = settingsParse(raw);
                         const delta = reduceAccountSettingIntent({ anchor: ref.anchor, raw, settings,
@@ -833,6 +840,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         if (!delta) throw new RejectedSettingMutation();
                         return { ...raw, ...normalizeVoiceSettingsLocalDelta(delta, settings) };
                     });
+                    if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
                     if (error instanceof RejectedSettingMutation) return refuse('invalid_setting_value');
                     throw error;

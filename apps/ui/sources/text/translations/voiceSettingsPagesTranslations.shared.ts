@@ -1,3 +1,4 @@
+import type { HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 
 
 export type VoiceSettingsPagesCopy = Readonly<{
@@ -6,6 +7,32 @@ export type VoiceSettingsPagesCopy = Readonly<{
       providerChatConfigured: string;
       chooseService: string;
       select: (params: { choice: string; control: string }) => string;
+    }>;
+    minutes: Readonly<{
+      minLeft: (params: { minutes: number }) => string;
+      atATime: (params: { count: number }) => string;
+      monthLegend: (params: { left: number; total: number }) => string;
+      packLegend: (params: { minutes: number }) => string;
+      resets: (params: { date: string }) => string;
+      noMinutesOnPlan: (params: { plan: string }) => string;
+      noMinutesYourPlan: string;
+      noMinutesMeta: string;
+      addMinutes: string;
+      stoppedAtZero: string;
+      remainingOnPlan: (params: { minutes: number; plan: string }) => string;
+      remaining: (params: { minutes: number }) => string;
+      managed: string;
+      includedWith: (params: { plan: string }) => string;
+      noMinutesManaged: (params: { plan: string }) => string;
+      usedUpTitle: string;
+      usedUpBody: (params: { minutes: number; date: string }) => string;
+      usedUpBodyShort: string;
+      lowLeaseWarning: (params: { minutes: number }) => string;
+      switchToOwnStack: string;
+      leftNow: string;
+      thisPack: string;
+      thisMonth: string;
+      minutesValue: (params: { minutes: number }) => string;
     }>;
     hub: Readonly<{
       description: string;
@@ -138,17 +165,35 @@ export type VoiceSettingsPagesCopy = Readonly<{
       description: string;
       engineTitle: string;
       engineDescription: string;
-      engineOptionsDescription: string;
       sameAsConversations: string;
       sameAsConversationsUses: (params: { engine: string }) => string;
       languageTitle: string;
       dictateInTitle: string;
       dictateInDescription: string;
+      hostedTitle: string;
+      hostedDisclosure: string;
+      hostedSubtitle: string;
       pipelinePurpose: string;
+      relatedTitle: string;
+      cleanupTitle: string;
+      cleanupDescription: string;
     }>;
     conversations: Readonly<{
       description: string;
       serviceTitle: string;
+      modeTitle: string;
+      personaTitle: string;
+      providerTitle: string;
+      voiceTitle: string;
+      personaDescriptions: Readonly<Record<HappierVoicePersonaId, string>>;
+      effortTitle: string;
+      hostedModeTitle: string;
+      hostedModeSubtitle: string;
+      localModeTitle: string;
+      localModeSubtitle: string;
+      externalModeTitle: string;
+      externalModeSubtitle: string;
+      balanceDepleted: string;
       serviceDescription: string;
       offDescription: string;
       serviceReady: string;
@@ -174,9 +219,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       interruptDescription: string;
       talkToTitle: string;
       talkToSession: string;
-      talkToSessionDescription: string;
       talkToAgent: string;
-      talkToAgentDescription: string;
       agentFeatureRequired: (params: { feature: string }) => string;
       agentRunsOn: (params: { machine: string }) => string;
       itMayTitle: string;
@@ -224,6 +267,13 @@ export type VoiceSettingsPagesCopy = Readonly<{
       greetingOffDescription: string;
       greetingRightAwayDescription: string;
       greetingAfterISpeakDescription: string;
+      stageOnDevice: string;
+      stageCloud: string;
+      stageItsOwnAgent: string;
+      privacyHybrid: string;
+      privacyHybridDetail: (params: { place: string }) => string;
+      privacyCloudStages: (params: { count: number }) => string;
+      privacyCloudDetail: string;
       languageManagedDescription: string;
       languageServiceDefault: string;
     }>;
@@ -269,6 +319,32 @@ export const en: VoiceSettingsPagesCopy = {
       providerChatConfigured: 'Your configured Provider Chat controls the Agent and models.',
       chooseService: 'Choose a service to change this setting.',
       select: ({ choice, control }) => `Select ${choice} in ${control} to change this setting.`,
+    },
+    minutes: {
+      minLeft: ({ minutes }) => `${minutes} min left`,
+      atATime: ({ count }) => count === 1 ? '1 conversation at a time' : `${count} conversations at a time`,
+      monthLegend: ({ left, total }) => `${left} of ${total} this month`,
+      packLegend: ({ minutes }) => `${minutes} from a pack, used after`,
+      resets: ({ date }) => `Resets ${date}`,
+      noMinutesOnPlan: ({ plan }) => `No minutes on ${plan}`,
+      noMinutesYourPlan: 'No minutes on your plan',
+      noMinutesMeta: 'No minutes',
+      addMinutes: 'Add minutes',
+      stoppedAtZero: 'Stopped at 0, nothing billed. Or switch to your own stack.',
+      remainingOnPlan: ({ minutes, plan }) => `${minutes} min of Happier Voice remaining on ${plan}`,
+      remaining: ({ minutes }) => `${minutes} min of Happier Voice remaining`,
+      managed: 'Managed by Happier',
+      includedWith: ({ plan }) => `Managed by Happier · Included with ${plan}`,
+      noMinutesManaged: ({ plan }) => `Managed by Happier · no minutes on ${plan}`,
+      usedUpTitle: 'Happier Voice minutes are used up',
+      usedUpBody: ({ minutes, date }) => `The conversation stopped at 0 min, so nothing extra was charged. Your next ${minutes} min arrive on ${date}.`,
+      usedUpBodyShort: 'The conversation stopped at 0 min, so nothing extra was charged.',
+      lowLeaseWarning: ({ minutes }) => `${minutes} min of Happier Voice left · this conversation stops at 0`,
+      switchToOwnStack: 'Switch to your own stack',
+      leftNow: 'left now',
+      thisPack: 'this pack',
+      thisMonth: 'this month',
+      minutesValue: ({ minutes }) => `${minutes} min`,
     },
     hub: {
       description: 'Talk with your agents out loud, and dictate into any message.',
@@ -401,17 +477,35 @@ export const en: VoiceSettingsPagesCopy = {
       description: 'The mic in the composer turns your speech into text you can edit before sending.',
       engineTitle: 'Speech engine',
       engineDescription: 'Each engine says where your audio goes.',
-      engineOptionsDescription: 'Options for the engine you picked.',
       sameAsConversations: 'Same as voice conversations',
-      sameAsConversationsUses: ({ engine }) => `Uses ${engine}, like your voice conversations.`,
+      sameAsConversationsUses: ({ engine }) => `Uses ${engine}`,
       languageTitle: 'Language',
+      hostedTitle: "Happier Voice",
+      hostedDisclosure: "Happier Voice sends microphone audio to the hosted speech provider to transcribe your dictation.",
+      hostedSubtitle: "Transcribe with your Happier Voice minutes.",
       dictateInTitle: 'I dictate in',
-      dictateInDescription: 'Automatic uses the engine’s default. This doesn’t follow your conversation language.',
+      dictateInDescription: "Doesn’t follow your conversation language.",
       pipelinePurpose: 'works even when voice conversations are off',
+      relatedTitle: "Related",
+      cleanupTitle: "Dictation cleanup",
+      cleanupDescription: "Set in Background tasks.",
     },
     conversations: {
       description: 'Talk to your agents out loud, hands on the keyboard or not.',
-      serviceTitle: 'Service',
+      modeTitle: "Conversation mode",
+      personaTitle: "Voice persona",
+      providerTitle: "Provider",
+      voiceTitle: "Voice",
+      personaDescriptions: { clara: "Clear and steady", nora: "Warm and conversational", milo: "Bright and expressive", lina: "Gentle and relaxed", hugo: "Grounded and measured" },
+      effortTitle: "Think effort",
+      hostedModeTitle: "Happier Voice",
+      hostedModeSubtitle: "Managed by Happier",
+      localModeTitle: "Your own stack",
+      localModeSubtitle: "Your machine and models · Hear, Think, Speak",
+      externalModeTitle: "External Realtime",
+      externalModeSubtitle: "Your provider account",
+      balanceDepleted: "You’re out of Happier Voice minutes.",
+      serviceTitle: "Conversations",
       serviceDescription: 'Who hears you, thinks and speaks. You can switch any time; each keeps its own setup.',
       offDescription: 'No voice conversations. Dictation stays available.',
       serviceReady: 'Ready',
@@ -431,20 +525,18 @@ export const en: VoiceSettingsPagesCopy = {
       hearDescription: 'How your speech becomes text before it is answered.',
       speechRecognitionTitle: 'Speech recognition',
       handsFreeDescription: 'Keeps listening after each reply. Off: tap to talk each time.',
-      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a Happier speech model.',
+      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a local speech model.',
       handsFreeTimingUnavailable: 'Turn on Hands-free to change this.',
       interruptTitle: 'Interrupt by speaking',
       interruptDescription: 'Talking over a reply stops it.',
       talkToTitle: 'Talk to',
       talkToSession: 'The session',
-      talkToSessionDescription: 'You speak into the session you’re in; its own agent answers.',
       talkToAgent: 'A Voice agent',
-      talkToAgentDescription: 'A Voice agent reads your sessions and acts on them for you.',
       agentFeatureRequired: ({ feature }) => `Enable ${feature} in Settings → Features.`,
       agentRunsOn: ({ machine }) => `Runs on ${machine}, in a folder of its own.`,
       itMayTitle: 'It may',
       itMayReadOnly: 'Read only',
-      itMayReadOnlyDescription: 'It reads your sessions and files and changes nothing.',
+      itMayReadOnlyDescription: 'Can read sessions and files without making changes.',
       itMayAsk: 'Ask first',
       itMayAskDescription: "Every change asks you first.",
       duringConversationTitle: "During a conversation",
@@ -453,10 +545,10 @@ export const en: VoiceSettingsPagesCopy = {
       audibleWaitingCueTitle: "Waiting sound",
       audibleWaitingCueDescription: "Play a quiet sound when Voice starts processing your words or preparing an answer.",
       canApproveRequestsDescription: "It reads each request out and answers it the way you say. Off: you decide each one with a tap.",
-      itMaySafe: 'Safe changes',
-      itMaySafeDescription: 'It makes safe workspace changes on its own and asks for the rest.',
-      itMayAnything: 'Anything',
-      itMayAnythingDescription: 'It may make any change without asking you first.',
+      itMaySafe: 'Safe edits',
+      itMaySafeDescription: 'Can edit files and run safe checks; asks before destructive or external actions.',
+      itMayAnything: 'Full access',
+      itMayAnythingDescription: 'Can take any action without asking for approval.',
       repliesTitle: 'Replies',
       repliesShort: 'Short',
       repliesBalanced: 'Balanced',
@@ -487,6 +579,13 @@ export const en: VoiceSettingsPagesCopy = {
       greetingOffDescription: 'It waits for you to speak first.',
       greetingRightAwayDescription: 'It says hello as soon as the conversation starts.',
       greetingAfterISpeakDescription: 'It greets you in its first reply.',
+      stageOnDevice: 'on-device',
+      stageCloud: 'cloud',
+      stageItsOwnAgent: 'its own agent',
+      privacyHybrid: 'Hybrid.',
+      privacyHybridDetail: ({ place }) => `Audio stays on ${place}; only the words go to the engine’s model.`,
+      privacyCloudStages: ({ count }) => `${count} of 3 stages in the cloud.`,
+      privacyCloudDetail: 'Audio leaves this device for the services you connected.',
       languageManagedDescription: 'Your voice service controls its language.',
       languageServiceDefault: 'Service default',
     },

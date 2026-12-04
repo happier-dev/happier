@@ -98,7 +98,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           title: 'OpenAI credential',
           description: 'Credential used to mint short-lived OpenAI Realtime client authentication.',
         },
-        requirement: { kind: 'always' },
+        requirement: { kind: 'when_setting_equals', settingId: 'billingMode', value: 'byo' },
         sources: [{
           kind: 'savedSecret',
           secretKinds: ['apiKey'],
@@ -179,6 +179,18 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         schemaVersion: 1,
         presentation: JSON.parse(JSON.stringify(OPENAI_REALTIME_SETTINGS_SECTION)),
         fields: [{
+          id: 'billingMode',
+          title: 'Billing mode',
+          schema: { type: 'string', enum: ['byo', 'happier'] },
+          default: 'byo',
+          presentation: {
+            control: 'select',
+            options: [
+              { value: 'byo', title: 'My OpenAI account' },
+              { value: 'happier', title: 'Happier hosted' },
+            ],
+          },
+        }, {
           id: 'model',
           title: 'Model',
           schema: {
@@ -236,12 +248,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           presentation: { control: 'text' },
         }],
         privacyDisclosure: {
-          key: 'settingsVoice.realtimeProviders.openai.privacyDisclosure',
-          fallback: 'Audio and conversation content are sent from this device to OpenAI using WebRTC. When enabled or used, OpenAI may also receive bounded Voice context updates, client-tool definitions, and delegated results from this device. Happier uses the selected Saved Voice API key, OpenAI Connected Service, or experimental Codex OAuth account to mint short-lived client authentication; connected accounts are accessed through the selected machine. OpenAI processes the live conversation under the selected account and may retain received data according to that account’s settings and OpenAI’s terms. Happier’s server and relay do not carry live audio. Voice context-sharing controls are separate from this provider processing.',
+          key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
+          fallback: 'Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. Either mode may share enabled Voice context, tool definitions, and tool results with the processors.',
         },
         privacyFacts: {
-          audioDestination: 'OpenAI',
-          processor: 'OpenAI Realtime',
+          audioDestination: 'OpenAI or the Happier voice bridge',
+          processor: 'OpenAI or the hosted speech and model providers',
           retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
         },
       },

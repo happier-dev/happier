@@ -28,6 +28,7 @@ import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExe
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import { VoiceSetupBlockProjection } from '@/voice/settings/setup/VoiceSetupItem';
+import { VoiceStatusCard } from '@/voice/settings/status/VoiceStatusCard';
 import { useVoiceProviderDeclarationDemand } from '@/voice/registry/useVoiceProviderDeclarationDemand';
 import { useSetupDevice } from '@/components/hub/setup/useSetupDevice';
 import {
@@ -117,13 +118,18 @@ export function VoiceSettingsIntentIndexScreen() {
     machine,
   });
   const dictationPipeline = buildVoiceDictationPipeline({
-    sttProviderId: dictation.selectedStt.provider,
-    sttTitle: dictation.providerSpec?.title ?? dictation.selectedStt.provider,
-    localNeuralExecution: dictation.selectedStt.localNeural?.execution ?? null,
+    sttProviderId: dictation.pipelineStt.providerId,
+    sttTitle: dictation.pipelineStt.title,
+    localNeuralExecution: dictation.pipelineStt.localNeuralExecution,
     readiness: dictation.readiness,
     machine,
     language: voice.dictation.language ?? null,
   });
+  // What Your own stack or External Realtime runs on, from facts this page already holds.
+  const statusFacts = React.useMemo(() => ({
+    local: executionMachine.machineLabel ? [executionMachine.machineLabel] : [],
+    external: serviceTitle ? [serviceTitle] : [],
+  }), [executionMachine.machineLabel, serviceTitle]);
   const advancedSummary = [
     executionMachine.machineLabel ? t('settingsVoice.pages.hub.summaryVoiceComputer', { machine: executionMachine.machineLabel }) : null,
     t(PRESENCE_LABEL_KEYS[presence]),
@@ -148,6 +154,8 @@ export function VoiceSettingsIntentIndexScreen() {
           <SetupBlockGrid testID="settings.voice.setup" items={[voiceSetup]} columns={1} />
         </ItemGroup>
       ) : null}
+      {/* The Voice status card (lab v12): mode, minutes and one action, before the ways to use your voice. */}
+      <VoiceStatusCard voice={voice} facts={statusFacts} />
       <ItemGroup title={t('settingsVoice.pages.hub.modesTitle')} surface="none">
         <View style={styles.modes}>
         <VoicePipelineView

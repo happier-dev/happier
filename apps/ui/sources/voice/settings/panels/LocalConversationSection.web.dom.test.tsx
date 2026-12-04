@@ -96,6 +96,20 @@ function press(node: HTMLElement) {
     node.dispatchEvent(new MouseEvent('click', { ...event, buttons: 0 }));
 }
 
+/** The real gesture: Think, then the Voice agent's engine field, then the imported Chat's Agent. */
+async function chooseOpenCodeThroughEngine(container: HTMLElement) {
+    const think = container.querySelector<HTMLElement>('[data-testid="settings.voice.local.stage:think"]');
+    if (!think) throw new Error('missing the Think stage of Your own stack');
+    await act(async () => press(think));
+    const engine = '[data-testid="settings.voice.local.engine-agentTarget"]';
+    await waitForTestEvent(subscribeDom, () => container.querySelector(engine), node => node !== null);
+    await act(async () => press(container.querySelector<HTMLElement>(engine)!));
+    // Focusing an Agent in the engine popover's strip chooses it, keeping the popover open for its model.
+    const option = '[data-testid="agent-input-chip-picker.top-selector-option:agent:happier.agent.opencode/opencode"]';
+    await waitForTestEvent(subscribeDom, () => document.querySelector(option), node => node !== null);
+    await act(async () => press(document.querySelector<HTMLElement>(option)!));
+}
+
 function subscribeDom(notify: () => void) {
     const observer = new MutationObserver(notify);
     observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
@@ -108,10 +122,8 @@ function subscribeHomeOrDom(notify: () => void) {
     return () => { stopHome(); stopDom(); };
 }
 
-async function waitForSaveError() {
-    await waitForTestEvent(subscribeDom, () => document.body.textContent,
-        text => text?.includes(t('common.saveError')) === true);
-    expect(document.body.textContent).toContain(t('common.saveError'));
+function findWriteFailure() {
+    return document.querySelector<HTMLElement>('[data-testid="web-modal-button-0"]');
 }
 
 describe('imported Voice Chat Agent selection through the real settings gesture', () => {
@@ -297,15 +309,11 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
         mounted = { root: createRoot(container), container };
         await act(async () => mounted?.root.render(<Editor />));
         try {
-            const trigger = container.querySelector<HTMLElement>('[data-testid="settings.voice.local.agent"] button');
-            if (!trigger) throw new Error('missing actual pending Chat Agent dropdown');
-            await act(async () => press(trigger));
-            await waitForTestEvent(subscribeDom, () => expect(document.querySelector('[data-testid="dropdown-option-agent_happier_agent_opencode_opencode"]')).not.toBeNull());
-            await act(async () => press(document.querySelector<HTMLElement>('[data-testid="dropdown-option-agent_happier_agent_opencode_opencode"]')!));
+            await chooseOpenCodeThroughEngine(container);
             if (usesPersonalApproval) {
                 // Own UI Ask is answered in place; the Action owner does not create an Inbox item.
                 const approve = '[data-testid="actions.confirmation-review.decision-approve"]';
-                const cancel = '[data-testid="actions.confirmation-review.decision-reject"]';
+                const close = '[data-testid="modal-card-close"]';
                 await waitForTestEvent(subscribeDom, () => expect(document.querySelector(approve)).not.toBeNull());
                 expect(account.home.artifacts(scope.serverId).list()).toHaveLength(0);
                 expect(stored).toEqual(original);
@@ -322,9 +330,12 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
                     return;
                 }
                 const canceled = outcome === 'personal-approval-canceled';
-                await act(async () => press(document.querySelector<HTMLElement>(canceled ? cancel : approve)!));
+                const decision = await waitForTestEvent(subscribeDom,
+                    () => document.querySelector<HTMLElement>(canceled ? close : approve), node => node !== null);
+                await act(async () => press(decision!));
                 if (canceled) {
-                    await waitForSaveError();
+                    await waitForTestEvent(subscribeDom, () => document.querySelector(approve), node => node === null);
+                    expect(findWriteFailure()).toBeNull();
                     expect(account.home.requestsFor('/v1/account/saved-secrets/resources/promote')).toEqual([]);
                     expect(stored).toEqual(original);
                     expect(providerWrites).toBe(0);
@@ -333,9 +344,7 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
                 }
             }
             await waitForTestEvent(subscribeHomeOrDom, () => account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
-                .some(request => request.input !== undefined) || document.body.textContent?.includes(t('common.saveError')), Boolean);
-            expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
-                .some(request => request.input !== undefined) || document.body.textContent?.includes(t('common.saveError'))).toBe(true);
+                .some(request => request.input !== undefined) || findWriteFailure() !== null, Boolean);
             expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
                 .some(request => request.input !== undefined)).toBe(true);
             if (usesPersonalApproval) {
@@ -353,7 +362,8 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
             }
             acknowledge();
             if (outcome === 'provider-conflict' || outcome === 'settings-conflict') {
-                await waitForSaveError();
+                await waitForTestEvent(subscribeDom, findWriteFailure, node => node !== null);
+                expect(document.body.textContent).toContain(t('common.error'));
                 expect(stored.voice).toEqual(original.voice);
                 expect(readLocalConversationVoiceSettings(settingsParse(stored).voice).agent.providerChat)
                     .toEqual({ status: 'migration_required', reason: 'provider_catalog_import_required' });
@@ -465,11 +475,7 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
         const root = createRoot(container);
         mounted = { root, container };
         await act(async () => root.render(<Editor />));
-        const trigger = container.querySelector<HTMLElement>('[data-testid="settings.voice.local.agent"] button');
-        if (!trigger) throw new Error('missing actual imported Chat Agent dropdown trigger');
-        await act(async () => press(trigger));
-        await waitForTestEvent(subscribeDom, () => expect(document.querySelector('[data-testid="dropdown-option-agent_happier_agent_opencode_opencode"]')).not.toBeNull());
-        await act(async () => press(document.querySelector<HTMLElement>('[data-testid="dropdown-option-agent_happier_agent_opencode_opencode"]')!));
+        await chooseOpenCodeThroughEngine(container);
         await waitForTestEvent(subscribeDom, () => document.querySelector<HTMLElement>('[data-testid="web-modal-confirm"]'), node => node !== null);
         expect(readLocalConversationVoiceSettings(storage.getState().settings.voice).agent.providerChat?.status).toBe('needs_selection');
         await act(async () => press(document.querySelector<HTMLElement>('[data-testid="web-modal-confirm"]')!));

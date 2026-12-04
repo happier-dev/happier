@@ -4,6 +4,7 @@ import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { createVoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
+import { applyVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import {
   readLocalConversationVoiceSettings,
@@ -23,6 +24,22 @@ import {
 
 describe('resolveVoiceDictationReadiness', () => {
   const registry = createDefaultVoiceProviderRegistry();
+
+  it('resolves followed hosted Dictation independently of the local speech engine', () => {
+    const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted');
+    expect(hosted?.providerId).toBe('happier.voice.openai/realtime-openai');
+    if (!hosted) throw new Error('Expected the published Happier Voice option');
+    const voice = { ...hosted,
+      dictation: { ...voiceSettingsDefaults.dictation, sttBinding: 'same_as_local' as const },
+    };
+    const result = resolveVoiceDictationReadiness({
+      registry, settings: { voice }, platform: 'web', connectedPurposes: null,
+      executionMachineId: null, localAvailability: resolveVoiceProviderLocalAvailability({
+        platformOs: 'web', daemonFeatureEnabled: false, serverFeatures: null,
+      }),
+    });
+    expect(result.providerId).toBe('hosted');
+  });
 
   function addCredential(
     settings: Settings,

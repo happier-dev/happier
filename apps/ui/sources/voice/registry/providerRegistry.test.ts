@@ -388,7 +388,6 @@ describe('voice provider registry', () => {
       source: { kind: 'bundled', pluginId: 'happier.voice.elevenlabs' },
       roles: expect.arrayContaining(['realtime_conversation', 'turn_control']),
       requirementsByMode: {
-        happier: [],
         byo: ['credential'],
       },
     });
@@ -410,13 +409,7 @@ describe('voice provider registry', () => {
         agentId: 'agent_1',
       },
     })).toMatchObject({ status: 'ready', modeId: 'byo' });
-    expect(elevenLabs?.projectSettings?.({
-      schemaVersion: 2,
-      config: {
-        ...elevenLabsDefaults,
-        billingMode: 'happier',
-      },
-    })).toMatchObject({ status: 'ready', modeId: 'happier' });
+    expect(elevenLabs?.presentation?.selectionOptions?.map((option) => option.modeId)).toEqual(['byo']);
     expect(elevenLabs?.projectSettings?.({
       schemaVersion: 2,
       config: {

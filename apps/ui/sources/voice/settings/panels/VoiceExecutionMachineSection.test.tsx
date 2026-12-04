@@ -89,13 +89,9 @@ async function loadSection() {
 
 // Resolve the real registry/settings graph during collection rather than inside a timed interaction.
 const VoiceExecutionMachineSection = await loadSection();
-const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/screens/VoiceConversationsSettingsScreen');
+const { VoiceAdvancedSettingsScreen } = await import('@/voice/settings/screens/VoiceAdvancedSettingsScreen');
 
-it('opens the Machine picker when typed Voice recovery navigates to the Conversations screen', async () => {
-  // The opened chooser is a phone sheet that follows the browser window's resizes: stub that boundary here.
-  vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {}, setTimeout, clearTimeout,
-    visualViewport: undefined, innerWidth: 390, innerHeight: 844 });
-  onTestFinished(() => { vi.unstubAllGlobals(); });
+it('reveals the one Voice machine field in Advanced when typed Voice recovery asks for a machine', async () => {
   account.replaceVoice(localVoice('local_conversation'));
   const writesBeforeRecovery = account.writes.length;
   const target = VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET;
@@ -103,15 +99,14 @@ it('opens the Machine picker when typed Voice recovery navigates to the Conversa
     <AuthProvider initialCredentials={account.credentials}>
       <DestinationInstanceHost tabId="voice-machine-recovery" ref={{ kind: 'settings', params: target.params }}
         pathname={target.pathname} navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }} focused visible>
-        <VoiceConversationsSettingsScreen />
+        <VoiceAdvancedSettingsScreen />
       </DestinationInstanceHost>
     </AuthProvider>,
   );
   try {
-    // Recovery opens the header's "Runs on" chooser: New Session's Machine picker, led by Automatic.
-    const chip = screen.tree.root.findAll((node) => node.props.filter?.testID === 'settings.voice.executionMachine.chip')[0];
-    expect(chip?.props.filter.open).toBe(true);
-    expect(screen.findHostByTestId('settings.voice.executionMachine.chip-machine-option:default')).not.toBeNull();
+    // Lab v12 has no page-header chip: recovery lands on Advanced's Runs on field, revealed, without a write.
+    expect(screen.findByTestId('settings.voice.executionMachine.field')).toBeTruthy();
+    expect(screen.findByTestId('setting-reveal.voiceAdvanced.executionMachine')).toBeTruthy();
     expect(account.writes.length - writesBeforeRecovery).toBe(0);
   } finally {
     await screen.unmount();
@@ -255,8 +250,7 @@ describe('VoiceExecutionMachineSection', () => {
     await screen.unmount();
   });
 
-  it('retains the mounted chip presence through transport withdrawal until activity updates', async () => {
-    const presentation = 'chip' as const;
+  it('retains the mounted field presence through transport withdrawal until activity updates', async () => {
     onTestFinished(clearMachineRequestReachabilityForTest);
     onTestFinished(() => { vi.useRealTimers(); });
     const voice = localVoice('local_conversation');
@@ -264,9 +258,11 @@ describe('VoiceExecutionMachineSection', () => {
     storage.getState().applyMachines([createMachineFixture({ active: true, activeAt: Date.now() })], true,
       { sourceServerId: account.scope.serverId, sourceAccountId: account.scope.accountId });
     const screen = await renderSettingsView(<VoiceExecutionMachineSection voice={voice} setVoice={() => {}}
-      intent="advanced" presentation={presentation} />);
-    const chip = () => screen.tree.root.findAll((node) => node.props.filter?.testID === 'settings.voice.executionMachine.chip')[0]!;
-    const read = () => chip().props.filter.presence;
+      intent="advanced" />);
+    // The field names its Machine with the shared Machine mark, whose dot follows the Machine's reachability.
+    const mark = () => screen.tree.root.findAll((node) => typeof node.type === 'function'
+      && node.type.name === 'MachineFieldMark')[0]!;
+    const read = () => ({ reachable: 'online', unreachable: 'offline' } as Record<string, string>)[mark().props.reachability];
     expect(read()).toBe('online');
     const rows = storage.getState().machineListByServerId;
     await act(async () => { withdrawMachinePresenceForScope(account.scope); });
@@ -463,13 +459,13 @@ describe('VoiceExecutionMachineSection', () => {
     }));
   });
 
-  it('labels the header chip with what it decides, beside the machine it names', async () => {
+  it('labels the field with what it decides, beside the machine it names', async () => {
     const voice = {
       ...localVoice('local_conversation'),
       executionMachine: { mode: 'fixed' as const, machineId: 'machine-1' },
     };
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" presentation="chip" />,
+      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />,
     );
 
     expect(screen.getTextContent()).toContain(t('settingsVoice.pages.conversations.runsOn'));

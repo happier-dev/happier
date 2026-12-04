@@ -69,7 +69,7 @@ const { VoiceConversationsSettingsScreen } = await import('@/voice/settings/scre
 const { VoiceDictationSettingsScreen } = await import('@/voice/settings/screens/VoiceDictationSettingsScreen');
 const { VoicePrivacySettingsScreen } = await import('@/voice/settings/screens/VoicePrivacySettingsScreen');
 const { VoiceProviderSection } = await import('@/voice/settings/panels/VoiceProviderSection');
-const { LocalDirectSection } = await import('@/voice/settings/panels/LocalDirectSection');
+const { LocalConversationSection } = await import('@/voice/settings/panels/LocalConversationSection');
 const { resolveVoiceProviderAvailability } = await import('@/voice/settings/resolveVoiceProviderAvailability');
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>>;
 
@@ -143,6 +143,15 @@ function expectCatalogFor(machineId: string) {
     ]));
     expect(catalogRequests().every(request => request.method.startsWith(`${machineId}:`))).toBe(true);
 }
+/** A ready Dictation engine (lab v12): its row's tag says Ready and its row opens no readiness facts. */
+function expectDictationEngineReady(view: Awaited<ReturnType<typeof render>>) {
+    const list = view.findAll(node => node.props.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
+        && Array.isArray(node.props.options))[0];
+    expect(list).toBeTruthy();
+    const chosen = list!.props.options.find((option: { id: string }) => option.id === list!.props.value);
+    expect(chosen?.tag).toBe(t('settingsVoice.pages.pipeline.ready'));
+    expect(view.findAll(node => node.props.testID === 'settings.voice.dictation.pipeline' && Array.isArray(node.props.steps))).toHaveLength(0);
+}
 function pipeline(view: Awaited<ReturnType<typeof render>>, testID: string) {
     const card = view.findAll(node => node.props.testID === testID && Array.isArray(node.props.steps))[0];
     expect(card).toBeTruthy();
@@ -171,7 +180,7 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         // Privacy owns a passive diagnostics-status read; it must not mount speech/catalog work.
         expect(requests.filter(request => request.method.includes('voice') || request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)))
             .toEqual([{ method: `voice-runtime-machine:${RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_STATUS}`, params: {} }]);
-        expect(view.tree.root.findAllByType(LocalDirectSection)).toEqual([]);
+        expect(view.tree.root.findAllByType(LocalConversationSection)).toEqual([]);
         expect(view.tree.root.findAllByType(VoiceProviderSection)).toEqual([]);
         expect(device.permission).not.toHaveBeenCalled();
         expect(device.start).not.toHaveBeenCalled();
@@ -187,15 +196,18 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         expect(view.tree.root.findByType(VoiceProviderSection).props.localAvailability?.daemon)
             .toMatchObject({ modelState: 'ready', runtimeState: 'available' });
         expect(view.findByTestId(`voice-model-remove-${DIRECT_STT_PACK_ID}`)).toBeTruthy();
+        // Speak's model pack is one stage press away in Your own stack.
+        const stages = view.findAll(node => node.props?.testIDPrefix === 'settings.voice.local.stage' && typeof node.props?.onSelectTab === 'function')[0];
+        await act(async () => { stages!.props.onSelectTab('speak'); });
         expect(view.findByTestId(`voice-model-remove-${DIRECT_TTS_PACK_ID}`)).toBeTruthy();
     });
 
-    it('passes daemon relay-cap diagnostics into the real LocalDirectSection', async () => {
+    it('passes daemon relay-cap diagnostics into the real Your own stack panel', async () => {
         const voice = createVoice();
         await configure(voiceSettingsParse({ ...voice, dictation: { ...voice.dictation, sttBinding: 'explicit',
             stt: readLocalDirectVoiceSettings(voice).stt } }), { capped: true });
         const view = await render(<VoiceConversationsSettingsScreen />);
-        expect(view.tree.root.findByType(LocalDirectSection).props.daemonRouteDiagnosticReason).toBe('daemon_relay_capped');
+        expect(view.tree.root.findByType(LocalConversationSection).props.daemonRouteDiagnosticReason).toBe('daemon_relay_capped');
         expect(view.tree.root.findByType(VoiceProviderSection).props.localAvailability?.daemon?.route).toBe('relay_capped');
         expect(resolveVoiceProviderAvailability({
             happierVoiceSupported: view.tree.root.findByType(VoiceProviderSection).props.happierVoiceSupported, platformOs: 'web',
@@ -242,8 +254,8 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         await account.replaceConnectedPurposes(selected.connectedPurposes);
         account.replaceSettings(selected.settings);
         const view = await render(<VoiceConversationsSettingsScreen />);
-        // The header's "Runs on" chip opens New Session's Machine picker; choosing Primary Mac fixes it.
-        const chip = view.findAll(node => node.props?.testID === 'settings.voice.executionMachine.chip'
+        // The service's in-place "Runs on" field opens New Session's Machine picker; choosing Primary Mac fixes it.
+        const chip = view.findAll(node => node.props?.testID === 'settings.voice.executionMachine.field'
             && typeof node.props?.onSelectMachine === 'function')[0];
         expect(chip).toBeDefined();
         await act(async () => chip!.props.onSelectMachine(storage.getState().machines['machine-1']));
@@ -269,8 +281,7 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         await configure(voiceSettingsParse({ ...voice, dictation: { ...voice.dictation, sttBinding: 'same_as_local' } }));
         const view = await render(<VoiceDictationSettingsScreen />);
         expectCatalogFor('voice-runtime-machine');
-        expect(pipeline(view, 'settings.voice.dictation.pipeline').props.status.tone).toBe('ready');
-        expect(pipeline(view, 'settings.voice.dictation.pipeline').props.steps[0].readiness).toBeNull();
+        expectDictationEngineReady(view);
     });
 
     it('loads daemon STT catalog facts for explicit local Dictation under a non-local Voice provider', async () => {
@@ -279,7 +290,7 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
             stt: readLocalDirectVoiceSettings(voice).stt } }));
         const view = await render(<VoiceDictationSettingsScreen />);
         expectCatalogFor('voice-runtime-machine');
-        expect(pipeline(view, 'settings.voice.dictation.pipeline').props.status.tone).toBe('ready');
+        expectDictationEngineReady(view);
     });
 
     it.each(['auto', 'device'] as const)('does not request daemon work for native local-neural Dictation with %s execution', async execution => {
@@ -291,7 +302,6 @@ describe('VoiceSettingsScreen local_direct daemon readiness', () => {
         const view = await render(<VoiceDictationSettingsScreen />);
         expect(catalogRequests()).toEqual([]);
         expect(requests.filter(request => request.method.includes('daemon.voiceInference.'))).toEqual([]);
-        expect(pipeline(view, 'settings.voice.dictation.pipeline').props.steps[0].where).toBe(t('settingsVoice.pages.pipeline.onThisDevice'));
         expect(device.permission).not.toHaveBeenCalled();
         expect(device.start).not.toHaveBeenCalled();
     });

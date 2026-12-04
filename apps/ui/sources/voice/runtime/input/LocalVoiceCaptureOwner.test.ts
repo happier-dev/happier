@@ -84,6 +84,7 @@ const nativeAudio = { ...nativeSystem, capture, coordinator };
 const { createLocalVoiceCaptureOwner: createActualLocalVoiceCaptureOwner } = await import('./LocalVoiceCaptureOwner');
 const { resolveNativeSileroVadBridge } = await import('./NativeSileroVadBridge');
 const { createNativeVadController } = await import('./NativeVadController');
+type VoiceCaptureAdmissionBinding = import('./VoiceCaptureAdmissionBinding').VoiceCaptureAdmissionBinding;
 const { createVoiceCaptureAdmissionBinding } = await import('./VoiceCaptureAdmissionBinding');
 const { createVoiceCaptureAdmissionController } = await import('./VoiceCaptureAdmissionController');
 const { classifyVoiceMachineError } = await import('../machine/voiceMachineError');
@@ -1098,7 +1099,7 @@ describe('createLocalVoiceCaptureOwner', () => {
             const teardownEntered = createDeferred<void>();
             browser.audioContext.close.mockImplementation(() => { teardownEntered.resolve(); return teardownSettled.promise; });
             const admission = createVoiceCaptureAdmissionController();
-            let captureOwner!: ReturnType<typeof createVoiceCaptureAdmissionBinding>;
+            let captureOwner!: VoiceCaptureAdmissionBinding;
             const rawCaptureOwner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {},
                 onCaptureError: error => captureOwner.releaseAdmission(error.controlSessionId),
             });
@@ -1132,7 +1133,7 @@ describe('createLocalVoiceCaptureOwner', () => {
         browser.audioContext.close.mockImplementation(() => { micCleanupEntered.resolve(); return micCleanup.promise; });
         const admission = createVoiceCaptureAdmissionController();
         const onCaptureError = vi.fn();
-        let captureOwner!: ReturnType<typeof createVoiceCaptureAdmissionBinding>;
+        let captureOwner!: VoiceCaptureAdmissionBinding;
         const rawCaptureOwner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {},
             onCaptureError: error => { onCaptureError(error); captureOwner.releaseAdmission(error.controlSessionId); failureReported.resolve(); },
         });

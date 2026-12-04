@@ -35,7 +35,7 @@ import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncrypt
 import type { ProfileRecordV1, ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
-import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
@@ -1770,6 +1770,9 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
                     scope, expectedSettingsVersion: chatBaseline.source.version,
                     credential: { ...chatCredential, source: chatSource }, accountGrants: [], teamGrants: [], groupGrants: [],
                 }, capturedControlRevision, approval, onMaterialEffect, execution);
+                if (!result.ok && isActionApprovalDeclinedErrorCode(result.failure?.code)) {
+                    return { status: 'pending', reason: 'approval-declined' };
+                }
                 if (!result.ok) return { status: 'pending', reason: result.reason === 'changed' || result.reason === 'outcome_unknown'
                     ? result.reason : 'source-unavailable' };
                 if (!advanceRetainedReceiptBaselines(result.previousSource, result.acknowledgedSource)) return { status: 'pending', reason: 'changed' };

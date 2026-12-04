@@ -30,6 +30,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     disabled?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
+    leadingOptions?: readonly AgentInputChipPickerOption[];
     /**
      * The host writes to several Sessions that run different models (bulk Compose): until an Agent is staged, no
      * model reads as chosen and the running line names the mix. A staged Agent shows its own choice as usual.
@@ -71,7 +72,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     const options = React.useMemo<readonly AgentInputChipPickerOption[]>(() => buildSessionAgentPickerOptions({
         entries: targets.flatMap(option => option.pickerEntry ? [option.pickerEntry] : []),
         leadingOptions: [...(params.roleSelection ? [buildRolesRailPickerOption(params.roleSelection)] : []),
-            ...(catalogFailure ? [catalogFailure] : [])],
+            ...(params.leadingOptions ?? []), ...(catalogFailure ? [catalogFailure] : [])],
         identityScope: { machineId: context?.machineId ?? null, serverId: context?.serverId ?? null, current: true },
         resolvePresentation: entry => {
             const option = engineOptions?.get(entry.backendTargetKey);
@@ -151,7 +152,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                 }} />,
             };
         },
-    }), [targets, retainedTargets, engineOptions, context, params.disabled, params.roleSelection, catalogFailure, settings, params.values.teamCredentialBindings, params.values.modelSelection,
+    }), [targets, retainedTargets, engineOptions, context, params.disabled, params.roleSelection, params.leadingOptions, catalogFailure, settings, params.values.teamCredentialBindings, params.values.modelSelection,
         params.values.acpSessionModeId, params.values.sessionConfigOptionOverrides]);
     const onSelect = React.useCallback((id: string) => {
         options.find(option => option.id === id)?.onSelectImmediate?.();

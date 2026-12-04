@@ -44,5 +44,5 @@ export const BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES = Object.fre
  * manifest metadata so copied or colliding external entries fail closed.
  */
 export const BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES = Object.freeze([
-  ...ELEVENLABS_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,
+  ...OPENAI_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,
 ]) satisfies readonly BundledConversationRuntimeEntry[];

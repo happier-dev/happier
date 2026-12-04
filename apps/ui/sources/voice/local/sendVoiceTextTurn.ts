@@ -120,8 +120,7 @@ async function dispatchVoiceTextTurn(
   const { settings, userText } = params;
   const { adapterId, config } = resolveLocalVoiceAdapterSettings(settings);
   const networkTimeoutMs = resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000);
-  const conversationMode =
-    adapterId === 'local_conversation' ? ((config?.conversationMode ?? 'direct_session') as 'direct_session' | 'agent') : 'direct_session';
+  const { conversationMode } = config;
   const sessionBinding = resolveVoiceBindingBySessionId({ sessionId });
   const projectedConversationSessionId = sessionBinding?.conversationSessionId ?? null;
   const uiOwnsTranscriptProjection = sessionBinding?.transcriptMode === 'synthetic';

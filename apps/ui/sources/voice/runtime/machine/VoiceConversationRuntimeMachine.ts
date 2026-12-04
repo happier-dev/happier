@@ -71,6 +71,12 @@ export type VoiceConversationRuntimeMachine = Readonly<{
     setLocalCaptureNotice: (args: Readonly<{ controlSessionId: string; notice: VoiceMachineError }>) => void;
     setMuted: (args: MuteArgs) => void;
     setInUseVoice: (args: TransitionArgs & { inUseVoice: VoiceConversationInUseVoice | null }) => void;
+    setHostedLeaseWarning: (args: Readonly<{
+        controlSessionId: string;
+        adapterId: string;
+        attemptId: number;
+        minutes: number;
+    }>) => void;
     setPreparedInstructionsFor: (args: TransitionArgs & { preparedInstructionsFor: SessionAddress | null }) => void;
     setAgentRuntime: (args: TransitionArgs & { agentRuntime: VoiceConversationRuntimeSnapshot['agentRuntime'] | null }) => void;
     setError: (args: TransitionArgs & { error: VoiceMachineError }) => void;
@@ -291,6 +297,8 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     ? false
                     : current.micMuted,
                 inUseVoice: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.inUseVoice,
+                hostedLeaseWarningMinutes: terminalState || (isEntryTransition && !sameOwner)
+                    ? undefined : current.hostedLeaseWarningMinutes,
                 preparedInstructionsFor: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.preparedInstructionsFor,
                 agentRuntime: terminalState || (isEntryTransition && !sameOwner) ? undefined : current.agentRuntime,
                 endingBeforeConnect: transition.toState === 'ending'
@@ -492,6 +500,14 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                     || current.state === 'disconnected' || current.state === 'ending'
                     || current.state === 'error' || current.state === 'mic_error') return current;
                 return { ...current, inUseVoice: inUseVoice ?? undefined };
+            });
+        },
+        setHostedLeaseWarning: ({ controlSessionId, adapterId, attemptId, minutes }) => {
+            patchSnapshot(current => {
+                if (current.controlSessionId !== controlSessionId || current.adapterId !== adapterId
+                    || activeAttemptId !== attemptId || current.state === 'ending'
+                    || deriveLocalVoiceRuntimeProjection(current).sessionStatus !== 'connected') return current;
+                return { ...current, hostedLeaseWarningMinutes: minutes };
             });
         },
         setAgentRuntime: ({ controlSessionId, adapterId, attemptId, agentRuntime }) => {

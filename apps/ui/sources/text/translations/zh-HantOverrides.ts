@@ -12602,12 +12602,7 @@ settingsSession: {
         execution: {
           title: "本機神經執行",
           subtitle: "選擇本機神經語音在此裝置上執行，還是在你的機器上執行。",
-          options: { auto: "自動", device: "裝置", daemon: "機器" },
-          optionSubtitles: {
-            auto: "優先使用此平台建議的執行路徑。",
-            device: "支援時直接在此裝置上執行本機神經語音。",
-            daemon: "在你的 Voice 機器上執行本機神經語音。",
-          },
+          options: { auto: "自動", device: "此裝置", daemon: "在機器上" },
         },
         service: {
           title: "機器語音服務",

@@ -228,6 +228,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
         // being audible. `response.output_audio.done` only says the server
         // finished sending, so it must not move the meter.
         onAudioDelta: (value) => attemptMedia?.enqueueOutput(value) ?? false,
+        captureOutputPlayback: () => attemptMedia?.captureOutputPlayback?.() ?? null,
       });
       const hostText = createHostTextPlayback({ send: driver.sendControl,
         ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
@@ -240,17 +241,6 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
             if (value?.type === 'input_audio_buffer.speech_started') interruptOutput();
             hostText.observe(event);
             handlers.onControl(event);
-            if (value?.type === 'response.done') {
-              // Generation is finished; only the PCM owner can finish the
-              // audible burst. Keep tool/transcript delivery flowing meanwhile.
-              const playback = attemptMedia?.captureOutputPlayback?.();
-              void playback?.waitForDrain(handlers.signal).then(result => {
-                if (result === 'completed' && !handlers.signal.aborted) {
-                  handlers.onControl({ type: 'output_audio_buffer.stopped',
-                    event_id: value.event_id });
-                }
-              }, () => {});
-            }
           },
           onRemoteClose: reason => { hostText.cancel(); handlers.onRemoteClose(reason); },
         }),
@@ -269,6 +259,10 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
     },
     encodeToolResults: (results) => Object.freeze(results.map(encodeXaiToolResult)),
     encodeToolContinuation: () => ({ type: 'response.create' }),
+    encodePostCancelControls: (playback) => {
+      const truncate = protocol.encodeTurnControl('truncate_playback', playback);
+      return truncate ? [truncate] : [];
+    },
     async beforeToolContinuation(_responseId, signal) {
       await activeMedia?.media.waitForOutputDrain(signal);
     },

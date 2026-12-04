@@ -3,7 +3,7 @@ import { getSettingsDeclarationCatalogV1 } from '@happier-dev/protocol/actions/s
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { SETTING_ANCHOR_QUERY_PARAM } from '@/components/settings/catalog/settingDeclarations';
-import { VOICE_CONVERSATIONS_SETTINGS } from './voiceSettingsDeclarations';
+import { VOICE_ADVANCED_SETTINGS, VOICE_CONVERSATIONS_SETTINGS } from './voiceSettingsDeclarations';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 
@@ -19,9 +19,13 @@ export const VOICE_SETTINGS_PROVIDER_FOCUS_TARGET = {
   params: { [SETTING_ANCHOR_QUERY_PARAM]: VOICE_CONVERSATIONS_SETTINGS.settings.provider.anchor },
 } as const satisfies Href;
 
+/**
+ * Choosing the Voice machine as a recovery: Advanced always shows the one execution machine field, whatever
+ * runs where (lab v12 removed the page-header chip; Hear, Dictation and Think show it only beside "On a machine").
+ */
 export const VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET = {
-  pathname: SETTINGS_ROUTES.voiceConversations,
-  params: { [SETTING_ANCHOR_QUERY_PARAM]: VOICE_CONVERSATIONS_SETTINGS.settings.executionMachine.anchor, focus: 'execution_machine' },
+  pathname: SETTINGS_ROUTES.voiceAdvanced,
+  params: { [SETTING_ANCHOR_QUERY_PARAM]: VOICE_ADVANCED_SETTINGS.settings.executionMachine.anchor },
 } as const satisfies Href;
 
 export type VoiceSettingsRouteFocus = 'privacy' | 'provider' | 'execution_machine' | 'local';

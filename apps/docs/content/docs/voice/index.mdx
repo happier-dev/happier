@@ -51,14 +51,12 @@ The provider list is built from what is installed, so it grows when a plugin con
 
 | Capability or billing setup | What it is | Status |
 | --- | --- | --- |
-| **Happier Voice** | Realtime ElevenLabs voice on Happier-managed credentials and server-side quotas. | Shipped, where the server advertises it |
-| **My ElevenLabs account** | The same ElevenLabs provider billed to your own account and agent. | Shipped |
+| **Happier Voice** | Realtime voice through the configured hosted bridge, billed against your Account's voice allowance. | Development only, where the server advertises it |
+| **My ElevenLabs account** | ElevenLabs voice billed to your own account and agent. | Shipped |
 | **Local voice** | A configurable speech pipeline: device, self-hosted, Google, or on-device neural speech. | Shipped; **Agent** mode needs the Voice agent feature |
 | **OpenAI Realtime** | WebRTC voice against the OpenAI Realtime API, authenticated by a saved key or a Connected Service. | Development only |
 | **Grok Voice · BYOK** | xAI's realtime voice through Happier's shared PCM conversation host. | Development only |
 | **Codex Realtime (Experimental)** | A realtime conversation attached to a Codex agent session. Settings and privacy copy call this feature **Codex Live**. | Experimental, development only |
-
-**Happier Voice** and using your own ElevenLabs account are two billing choices on one ElevenLabs provider, sharing a voice picker, model list, and tuning panel. In the 0.3 development UI, select **ElevenLabs Voice**, then choose **Happier** or **My ElevenLabs account** under **Pay with** in its **Account** section.
 
 <Callout type="warn">
   "Development only" means the capability is in unreleased 0.3 development builds, not in a released Happier build. OpenAI Realtime, Codex Realtime, Grok Voice, and native ElevenLabs are development-only features.
@@ -68,14 +66,16 @@ The provider list is built from what is installed, so it grows when a plugin con
 
 If you only need one rule of thumb:
 
-- choose **ElevenLabs Voice** with **Pay with → Happier** for the simplest realtime voice experience
+- in a development build, choose **Happier Voice** to use the hosted bridge on a server that offers it
 - choose **ElevenLabs Voice** with **Pay with → My ElevenLabs account** if you want full control over your own ElevenLabs account and agent
 - choose **Local voice** if you want device speech, self-hosted endpoints, or on-device neural speech
 - in a development build, choose **OpenAI Realtime** for OpenAI WebRTC voice with an explicit saved-secret or Connected Service authentication source
 - in a development build, choose **Grok Voice · BYOK** for xAI's realtime conversation with host-owned microphone capture and playback
 - in a development build, choose **Codex Realtime (Experimental)** when you want a realtime conversation attached to an existing or global hidden Codex session
 
-Dictation is separate from every one of these. Use the microphone in a session composer to transcribe one bounded utterance into the draft — it works while the conversational provider is **Off**, and it has its own speech-to-text selection under **Settings → Voice → Dictation**. That selection defaults to **Device STT (experimental)**; choose **Same as Local Voice** if you would rather it follow whatever Local voice is using.
+Use the microphone in a session composer to transcribe one utterance into your draft. Choose a speech engine under **Settings → Voice → Dictation**. Dictation works while conversations are off.
+
+In 0.3 development, **Same as voice conversations** uses the hosted recognizer with **Happier Voice**, or the **Hear** engine from **Your own stack**. With **External realtime** or conversations off, it uses the local **Hear** engine. You can also choose **Happier Voice** or another speech engine directly. Happier Voice Dictation sends audio for transcription only. It uses automatic language detection.
 
 In 0.3 development, recognizers that stream partial results show a live preview in the composer while you speak. Finishing inserts the final transcript once; Cancel clears the preview. Providers that transcribe a finished recording, including daemon-backed Local neural dictation on web, return text after you stop.
 
@@ -361,18 +361,9 @@ This gives you a neutral default for global voice use, while still letting sessi
 
 ## Happier Voice
 
-**Happier Voice** is the managed realtime option.
+In 0.3 development, select **Happier Voice** in **Settings → Voice → Voice conversations** when your server offers it. Each call reserves time from your Account allowance and ends at the reserved deadline. The server counts the connected time reported by the bridge.
 
-In **Settings → Voice → Voice conversations**, select **ElevenLabs Voice**, then
-set **Pay with** to **Happier** in its **Account** section.
-
-Use it when you want:
-
-- the least setup
-- a true realtime voice session
-- server-managed access control and quotas
-
-Happier Voice is available only when the connected server advertises it. With the plans rollout, voice with your own key stays available on every plan. Your voice provider may charge for usage under its own terms.
+Happier Voice sends live audio and conversation content through the hosted bridge to third-party speech and model providers. Those providers can process this content outside Happier's end-to-end encryption.
 
 ### Native audio lifecycle
 
@@ -387,7 +378,7 @@ does not imply an iOS Live Activity.
 
 ## My ElevenLabs account
 
-**My ElevenLabs account** runs the same realtime ElevenLabs provider as Happier Voice, billed to your own ElevenLabs account settings instead.
+**My ElevenLabs account** uses your own ElevenLabs billing, agent, and voice settings.
 
 This billing choice is useful when you want:
 
@@ -610,7 +601,7 @@ or authority to the native Codex agent.
 
 ### I want the simplest realtime voice setup
 
-Select **ElevenLabs Voice**, then choose **Pay with → Happier**.
+In 0.3 development, choose **Happier Voice** when your server offers it.
 
 ### I want ElevenLabs, but with my own billing and voices
 

@@ -17,12 +17,41 @@ import { BUILT_IN_SETTINGS_METADATA_V1 } from '../../actions/settings/builtInSet
 describe('shared Voice settings owner', () => {
   const owner = createVoiceSettingsOwner({ bundledContributions: [] });
 
-  it('uses normal approval policy for a new Voice Agent and retains deliberate saved permission choices', () => {
+  it('uses normal approval policy for a new Voice Agent and keeps released Voice Agents read-only', () => {
     const fresh = owner.readLocalConversationVoiceSettings(owner.voiceSettingsParse({}));
     expect(fresh.agent.permissionIntent).toBe('default');
     const retained = owner.voiceSettingsParse({ providers: { local_conversation: { schemaVersion: 1,
       config: { agent: { permissionIntent: 'read-only' } } } } });
     expect(owner.readLocalConversationVoiceSettings(retained).agent.permissionIntent).toBe('read-only');
+    // The released 0.2 schema defaulted permissionPolicy to read_only.
+    for (const permissionPolicy of ['read_only', 'no_tools', 'default', undefined]) {
+      const legacy = owner.voiceSettingsParse({
+        providerId: 'local_conversation',
+        adapters: { local_conversation: { agent: { permissionPolicy } } },
+      });
+      expect(owner.readLocalConversationVoiceSettings(legacy).agent.permissionIntent).toBe('read-only');
+    }
+  });
+
+  it('projects a released direct selection without a stored adapter config', () => {
+    const voice = owner.voiceSettingsParse({ providerId: 'local_direct' });
+    expect(voice.providerId).toBe('local_conversation');
+    expect(owner.readLocalConversationVoiceSettings(voice).conversationMode).toBe('direct_session');
+  });
+
+  it('projects active 0.2 direct speech into the conversation pipeline and keeps the configured Agent', () => {
+    const voice = owner.voiceSettingsParse({
+      providerId: 'local_direct',
+      adapters: {
+        local_direct: { stt: { provider: 'device' }, handsFree: { enabled: true }, networkTimeoutMs: 42_000 },
+        local_conversation: { conversationMode: 'agent', agent: { chatModelId: 'configured-model', permissionPolicy: 'no_tools' } },
+      },
+    });
+    expect(voice.providerId).toBe('local_conversation');
+    expect(owner.readLocalConversationVoiceSettings(voice)).toMatchObject({
+      conversationMode: 'direct_session', networkTimeoutMs: 42_000, stt: { provider: 'device' },
+      handsFree: { enabled: true }, agent: { chatModelId: 'configured-model', permissionIntent: 'read-only' },
+    });
   });
 
   it('keeps audible waiting cues opt-in and persists the deliberate preference', () => {

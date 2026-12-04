@@ -392,6 +392,33 @@ describe('VoiceGlance', () => {
         expect(voice.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
     });
 
+    it('at 0 Happier Voice minutes says nothing extra was charged and offers Switch to your own stack, which puts the stopped attempt away', async () => {
+        const { applyVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { voiceSettingsDefaults } = await import('@/sync/domains/settings/voiceSettings');
+        const registry = createDefaultVoiceProviderRegistry();
+        const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted');
+        if (!hosted) throw new Error('expected the Happier Voice conversation mode');
+        const previous = storage.getState().settings;
+        storage.setState({ settings: { ...previous, voice: hosted } });
+        try {
+            const failed = resolveVoiceAttemptControl({ surfaceState: 'error', tone: 'error', status: 'error',
+                sessionId: 'voice-1', canStop: false, muted: false, capturing: false, startAdmitted: true, hasRecovery: false });
+            const voice = { ...attempt(), ...failed, recoveryLabel: null, recoveryIcon: null,
+                canDismissFailedAttempt: true, onDismissFailedAttempt: vi.fn() };
+            screen = await renderScreen(<VoiceGlance model={surface(voice, { canBargeIn: false, quotaStopped: true })} presentation="popover" />);
+            expect(screen.findByTestId('voice-glance-quota-stop')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpTitle'));
+            expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpBodyShort'));
+
+            await act(async () => { screen!.pressByTestId('voice-glance-switch-own-stack'); });
+            // The mode write itself goes through the Voice settings writer (its own Account-scoped tests).
+            expect(voice.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
+        } finally {
+            storage.setState({ settings: previous });
+        }
+    });
+
     it.each(['companion', 'popover', 'sheet'] as const)('submits admitted buffered input separately from Mute and End in %s', async (presentation) => {
         const voice = { ...attempt(), canCommitInput: true, commitInputLabel: t('common.send'), onCommitInput: vi.fn(), muted: true };
         screen = await renderScreen(<VoiceGlance model={surface(voice, { canBargeIn: false })} presentation={presentation} />);

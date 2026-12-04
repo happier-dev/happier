@@ -11,6 +11,7 @@ import {
 } from './providerSelection';
 
 const ELEVENLABS_PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
+const OPENAI_PROVIDER_ID = 'happier.voice.openai/realtime-openai';
 const CODEX_PROVIDER_ID = 'happier.agent.codex/realtime-codex';
 
 describe('voice registry provider selection', () => {
@@ -20,7 +21,7 @@ describe('voice registry provider selection', () => {
     // Lab C1: Local voice (Happier's own, nothing leaves your computers) leads the gallery.
     expect(rows.map((row) => `${row.providerId}:${row.optionId}`)).toEqual([
       'local_conversation:local',
-      'happier.voice.elevenlabs/realtime-elevenlabs:happier',
+      'happier.voice.openai/realtime-openai:happier',
       'happier.voice.elevenlabs/realtime-elevenlabs:byo',
       'happier.voice.openai/realtime-openai:byo',
       'happier.voice.xai/realtime-grok:byo',
@@ -255,13 +256,13 @@ describe('voice registry provider selection', () => {
     expect(resolveSelectedVoiceProviderTitleKey(settings, disabled)).toBeNull();
 
     const enabled = createDefaultVoiceProviderRegistry();
-    const defaults = enabled.get(ELEVENLABS_PROVIDER_ID)?.providerSettings?.defaultConfig;
-    if (!defaults) throw new Error('expected ElevenLabs provider defaults');
-    const withConfig = (billingMode: string) => voiceSettingsParse({
-      providerId: ELEVENLABS_PROVIDER_ID,
-      providers: { [ELEVENLABS_PROVIDER_ID]: { schemaVersion: 2, config: { ...defaults, billingMode } } },
-    });
-    expect(resolveSelectedVoiceProviderTitleKey(withConfig('happier'), enabled)).toBe('settingsVoice.mode.happier');
-    expect(resolveSelectedVoiceProviderTitleKey(withConfig('unsupported'), enabled)).toBeNull();
+    const hosted = selectVoiceProviderOption(settings, enabled, OPENAI_PROVIDER_ID, 'happier');
+    expect(hosted).toMatchObject({ providerId: OPENAI_PROVIDER_ID, providers: {
+      [OPENAI_PROVIDER_ID]: { config: { billingMode: 'happier' } },
+    } });
+    expect(resolveSelectedVoiceProviderTitleKey(hosted!, enabled)).toBe('settingsVoice.mode.happier');
+    const byo = selectVoiceProviderOption(hosted!, enabled, OPENAI_PROVIDER_ID, 'byo');
+    expect(byo).toMatchObject({ providers: { [OPENAI_PROVIDER_ID]: { config: { billingMode: 'byo' } } } });
+    expect(resolveSelectedVoiceProviderTitleKey(byo!, enabled)).toBe('settingsVoice.mode.openaiRealtime');
   });
 });

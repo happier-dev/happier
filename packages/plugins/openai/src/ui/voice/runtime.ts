@@ -1,25 +1,30 @@
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import type {
+  VoiceConnectionMediaHost,
   RealtimeVoiceProviderRuntime,
-  VoiceClientAuthArtifact } from '@happier-dev/plugin-sdk/voice/client';
-import type {
+  VoiceClientAuthArtifact,
+  VoiceHostedConversationService,
   VoiceRealtimeJsonValue,
+  VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
 import {
   createOpenAiWebRtcSignaling,
+  createOpenAiPcmDriver,
   OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS,
+  readOpenAiRealtimeWebSocketEndpoint,
 } from './connection.js';
 import {
   createOpenAiRealtimeProtocolAdapter,
+  createOpenAiPcmSessionUpdate,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
   encodeOpenAiToolResult,
   type OpenAiRealtimeClientToolDefinition,
 } from './protocol.js';
-import { createOpenAiRealtimeCredentialOperations } from './operations.js';
+import { createOpenAiRealtimeCredentialOperations, createOpenAiRealtimeSessionSettings } from './operations.js';
 import { openAiProviderFetch } from './providerFetch.js';
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -28,6 +33,15 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function createOpenAiRealtimeProviderRuntime(
 ): RealtimeVoiceProviderRuntime {
+  type PcmAdmission = Readonly<{
+    endpoint: string;
+    platform: VoiceRuntimePlatform;
+    sessionSettings: Readonly<Record<string, unknown>>;
+    hostedConversation: VoiceHostedConversationService;
+    reservedSeconds?: number;
+    identity: { providerSessionId: string | null };
+  }>;
+  type PcmMedia = ReturnType<VoiceConnectionMediaHost['createPcmConnection']>;
   const preparedAuthByAttemptId = new Map<number, Readonly<{
     attemptId: number;
     preparationId: number;
@@ -36,7 +50,9 @@ function createOpenAiRealtimeProviderRuntime(
     availableForConnection: boolean;
     greetOnOpen: boolean;
     inputCommitRequired: boolean;
+    pcm?: PcmAdmission;
   }>>();
+  let activePcmAttemptId: number | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
 
@@ -46,9 +62,11 @@ function createOpenAiRealtimeProviderRuntime(
       auth: VoiceClientAuthArtifact;
       model: string;
       inputCommitRequired: boolean;
+      pcm?: PcmAdmission;
     }>,
   ) => Object.freeze({
     inputCommitRequired: preparation.inputCommitRequired,
+    ...(preparation.pcm ? { microphoneMode: 'host_pcm' as const } : {}),
     config: Object.freeze({
       preparationId: preparation.preparationId,
       model: preparation.model,
@@ -56,10 +74,13 @@ function createOpenAiRealtimeProviderRuntime(
     safeMetadata: Object.freeze({
       model: preparation.model,
       authExpiresAtMs: preparation.auth.expiresAtMs,
+      ...(preparation.pcm ? { billingMode: 'happier', expiresAtMs: preparation.auth.expiresAtMs } : {}),
+      ...(preparation.pcm?.reservedSeconds === undefined ? {} : { reservedSeconds: preparation.pcm.reservedSeconds }),
     }),
   });
 
   const protocol = createOpenAiRealtimeProtocolAdapter({
+    usesPcm: () => activePcmAttemptId !== null,
     async preflight({ providerConfig, signal }) {
       if (!OpenAiRealtimeSettingsV1Schema.safeParse(providerConfig).success) {
         return { kind: 'declined', code: 'voice_provider_settings_invalid' };
@@ -67,7 +88,7 @@ function createOpenAiRealtimeProviderRuntime(
       if (signal.aborted) return { kind: 'aborted' };
       return { kind: 'ready' };
     },
-    async prepare({ attemptId, reason, providerConfig, credentials, attemptPolicy, signal }) {
+    async prepare({ attemptId, reason, request, platform, providerConfig, credentials, hostedConversation, attemptPolicy, signal }) {
       if (signal.aborted) return { kind: 'aborted' };
       const admitted = preparedAuthByAttemptId.get(attemptId);
       if (reason !== 'initial') {
@@ -80,9 +101,13 @@ function createOpenAiRealtimeProviderRuntime(
         if (
           !admitted
           || reason === 'auth_refresh'
-          || admitted.auth.expiresAtMs <= Date.now() + OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS
+          || admitted.auth.expiresAtMs <= Date.now() + (admitted.pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)
         ) {
-          preparedAuthByAttemptId.delete(attemptId);
+          if (admitted?.pcm) {
+            preparedAuthByAttemptId.set(attemptId, { ...admitted, availableForConnection: false });
+          } else {
+            preparedAuthByAttemptId.delete(attemptId);
+          }
           return { kind: 'declined', code: 'voice_auth_expired' };
         }
         const reconnectPreparation = Object.freeze({
@@ -104,24 +129,45 @@ function createOpenAiRealtimeProviderRuntime(
         return { kind: 'declined', code: 'voice_provider_settings_invalid' };
       }
       const settings = parsed.data;
-      if (!credentials.mediated) {
-        throw Object.assign(new Error('credential_unavailable'), {
-          code: 'credential_unavailable',
+      if (settings.endpointUrl) {
+        return { kind: 'declined', code: 'credential_unavailable' };
+      }
+      const sessionSettings = {
+        model: settings.model.id,
+        voice: settings.voice,
+        instructions: [attemptPolicy?.instructions, settings.instructions].filter(Boolean).join('\n\n'),
+        turnDetection: settings.turnDetection,
+        inputTranscriptionModel: settings.inputTranscriptionModel,
+      };
+      let auth: VoiceClientAuthArtifact;
+      let pcm: PcmAdmission | undefined;
+      if (settings.billingMode === 'happier') {
+        if (!hostedConversation) return { kind: 'declined', code: 'hosted_conversation_unavailable' };
+        const target = record(record(request)?.requestedTargetSessionAddress);
+        const admission = await hostedConversation.start({
+          sessionId: typeof target?.sessionId === 'string' ? target.sessionId : null,
+        });
+        if (!admission.allowed) return { kind: 'declined', code: admission.reason };
+        const endpoint = readOpenAiRealtimeWebSocketEndpoint(admission.endpointUrl);
+        if (signal.aborted || !endpoint || admission.expiresAtMs <= Date.now()) {
+          const outcome = signal.aborted ? { kind: 'aborted' as const }
+            : { kind: 'declined' as const, code: endpoint ? 'voice_auth_expired' : 'provider_response_invalid' };
+          await hostedConversation.abort();
+          return outcome;
+        }
+        auth = { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs };
+        pcm = { endpoint, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings),
+          hostedConversation, reservedSeconds: admission.reservedSeconds, identity: { providerSessionId: null } };
+      } else {
+        if (!credentials.mediated) {
+          throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
+        }
+        auth = await credentialOperations.mintClientAuthWithAccountOperations({
+          accountOperations: credentials.mediated, audience: JSON.stringify(sessionSettings), signal,
         });
       }
-      const auth = await credentialOperations.mintClientAuthWithAccountOperations({
-        accountOperations: credentials.mediated,
-        audience: JSON.stringify({
-          model: settings.model.id,
-          voice: settings.voice,
-          instructions: [attemptPolicy?.instructions, settings.instructions].filter(Boolean).join('\n\n'),
-          turnDetection: settings.turnDetection,
-          inputTranscriptionModel: settings.inputTranscriptionModel,
-        }),
-        signal,
-      });
       if (signal.aborted) return { kind: 'aborted' };
-      if (auth.expiresAtMs <= Date.now() + OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS) {
+      if (auth.expiresAtMs <= Date.now() + (pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)) {
         return { kind: 'declined', code: 'voice_auth_expired' };
       }
       const preparationId = ++nextPreparationId;
@@ -135,6 +181,7 @@ function createOpenAiRealtimeProviderRuntime(
           availableForConnection: true,
           greetOnOpen: attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
+          ...(pcm ? { pcm } : {}),
         }),
       );
       return {
@@ -144,12 +191,21 @@ function createOpenAiRealtimeProviderRuntime(
           auth,
           model: settings.model.id,
           inputCommitRequired: settings.turnDetection === 'manual',
+          ...(pcm ? { pcm } : {}),
         }),
       };
     },
     refreshAuth: async () => false,
-    releasePrepared({ attemptId }) {
-      preparedAuthByAttemptId.delete(attemptId);
+    async releasePrepared({ attemptId }) {
+      const prepared = preparedAuthByAttemptId.get(attemptId);
+      const pcm = prepared?.pcm;
+      if (activePcmAttemptId === attemptId) activePcmAttemptId = null;
+      if (pcm?.identity.providerSessionId) {
+        await pcm.hostedConversation.complete({ providerConversationId: pcm.identity.providerSessionId });
+      } else {
+        await pcm?.hostedConversation.abort();
+      }
+      if (preparedAuthByAttemptId.get(attemptId) === prepared) preparedAuthByAttemptId.delete(attemptId);
     },
   });
 
@@ -177,9 +233,8 @@ function createOpenAiRealtimeProviderRuntime(
       }
       if (
         activePreparedAuth.auth.expiresAtMs
-        <= Date.now() + OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS
+        <= Date.now() + (activePreparedAuth.pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)
       ) {
-        preparedAuthByAttemptId.delete(attemptId);
         throw Object.assign(new Error('voice_auth_expired'), {
           code: 'voice_auth_expired',
         });
@@ -188,6 +243,40 @@ function createOpenAiRealtimeProviderRuntime(
         ...activePreparedAuth,
         availableForConnection: false,
       }));
+      const pcm = activePreparedAuth.pcm;
+      if (pcm) {
+        let output: PcmMedia | null = null;
+        const driver = createOpenAiPcmDriver({
+          endpoint: pcm.endpoint,
+          platform: pcm.platform,
+          token: activePreparedAuth.auth.value,
+          expiresAtMs: activePreparedAuth.auth.expiresAtMs,
+          model: activePreparedAuth.model,
+          conversationId: null,
+          sessionUpdate: createOpenAiPcmSessionUpdate(pcm.sessionSettings, toOpenAiToolDefinitions(tools)),
+          greetOnOpen: activePreparedAuth.greetOnOpen,
+          ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
+          onAudioDelta: value => output?.enqueueOutput(value) ?? false,
+          captureOutputPlayback: () => output?.captureOutputPlayback?.() ?? null,
+        });
+        output = media.createPcmConnection({
+          driver: {
+            ...driver,
+            open: handlers => driver.open({
+              ...handlers,
+              onTransport(event) {
+                if (event.type === 'session_identity') pcm.identity.providerSessionId = event.sessionId;
+                handlers.onTransport(event);
+              },
+            }),
+          },
+          input: { sampleRate: 24_000, chunkMs: 100 },
+          output: { sampleRate: 24_000 },
+          onInputChunk: driver.sendAudioChunk,
+        });
+        activePcmAttemptId = attemptId;
+        return output.connection;
+      }
       const sessionUpdate = createOpenAiToolSessionUpdate(toOpenAiToolDefinitions(tools));
       return media.createWebRtcConnection({
         signaling: createOpenAiWebRtcSignaling({
@@ -209,11 +298,14 @@ function createOpenAiRealtimeProviderRuntime(
     },
     encodeToolResults: (results) => Object.freeze(results.map(encodeOpenAiToolResult)),
     encodeToolContinuation: () => encodeOpenAiRealtimeClientEvent({ type: 'response.create' }),
-    // OpenAI requires response.cancel before this WebRTC-only event so already
-    // buffered remote audio is cut off as part of an explicit interruption.
-    encodePostCancelControls: () => Object.freeze([
-      encodeOpenAiRealtimeClientEvent({ type: 'output_audio_buffer.clear' }),
-    ]),
+    // Cancel first, then reconcile the provider's buffered output or history.
+    encodePostCancelControls: (playback) => {
+      if (activePcmAttemptId !== null) {
+        const truncate = protocol.encodeTurnControl('truncate_playback', playback);
+        return truncate ? [truncate] : [];
+      }
+      return Object.freeze([encodeOpenAiRealtimeClientEvent({ type: 'output_audio_buffer.clear' })]);
+    },
     // With provider-side automatic interruption disabled, a VAD stop can race
     // the still-active response. After Happier confirms and cancels the old
     // response, explicitly create the response for the committed user turn.

@@ -39,6 +39,8 @@ import {
   migrateLegacySpeechProviderConfig,
 } from './migrations/speechProviders.js';
 
+import { defaultHappierVoicePersonaId, happierVoicePersonaIdSchema } from '../hostedVoice.js';
+
 const HostOwnedVoiceProviderIdSchema = z.enum(['local_direct', 'local_conversation']);
 export const VoiceProviderIdSchema = z.union([
   HostOwnedVoiceProviderIdSchema,
@@ -181,6 +183,7 @@ export {
 function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () => Record<string, VoiceProviderSettingsEnvelopeV1>) {
   return z.object({
   providerId: z._default(z.nullable(VoiceProviderIdSchema), null),
+  personaId: z._default(happierVoicePersonaIdSchema, defaultHappierVoicePersonaId),
   canApproveRequests: z._default(z.boolean(), true),
   audibleWaitingCue: z._default(z.boolean(), false),
   assistantLanguage: z._default(z.nullable(z.string()), null),
@@ -667,6 +670,9 @@ function voiceSettingsParse(
     if (providerId.success) base.providerId = providerId.data;
   }
 
+  const personaId = happierVoicePersonaIdSchema.safeParse(raw.personaId);
+  if (personaId.success) base.personaId = personaId.data;
+
   const canApproveRequests = CanonicalVoiceSettingsSchema.shape.canApproveRequests.safeParse(raw.canApproveRequests);
   if (canApproveRequests.success) base.canApproveRequests = canApproveRequests.data;
 
@@ -720,6 +726,18 @@ function voiceSettingsParse(
   }
 
   if (isCompleteUntouchedHostedDefault(raw)) base.providerId = null;
+
+  if (base.providerId === 'local_direct' && base.providers.local_direct?.schemaVersion === 1
+      && (base.providers.local_conversation?.schemaVersion ?? 1) === 1) {
+    const speech = createStoredReadSchema(VoiceLocalDirectSchema).safeParse(base.providers.local_direct.config);
+    if (speech.success) {
+      const local = readLocalConversationVoiceSettings(base);
+      base.providers = writeLocalConversationVoiceSettings(base, {
+        ...local, ...speech.data, conversationMode: 'direct_session',
+      }).providers;
+      base.providerId = 'local_conversation';
+    }
+  }
 
   if (raw.ui && typeof raw.ui === 'object') {
     const u = raw.ui as Record<string, unknown>;

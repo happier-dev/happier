@@ -5,7 +5,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -60,10 +59,7 @@ export function LocalVoiceTtsGroup(props: {
   const setCfg = (patch: Partial<VoiceLocalTtsSettings>) => props.setTts({ ...cfg, ...patch });
 
   return (
-    <ItemGroup
-      title={t('settingsVoice.pages.conversations.speakTitle')}
-      description={t('settingsVoice.pages.conversations.speakDescription')}
-    >
+    <>
       <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.ttsProvider}>
       <DropdownMenu
         open={openMenu === 'ttsProvider'}
@@ -78,6 +74,8 @@ export function LocalVoiceTtsGroup(props: {
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{
           title: t('settingsVoice.pages.conversations.voiceEngineTitle'),
+          // Where replies are spoken is said once, in the stack's privacy line.
+          showSelectedSubtitle: false,
         }}
         items={providerSpecs.map((spec) => ({
           id: spec.id,
@@ -160,6 +158,6 @@ export function LocalVoiceTtsGroup(props: {
         />}
       />
       </SettingAnchor>
-    </ItemGroup>
+    </>
   );
 }

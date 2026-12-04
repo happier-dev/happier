@@ -19,8 +19,10 @@ const VoiceDictationSttSchema = (<I extends z.core.$ZodType, O extends z.core.$Z
     : raw;
 }), VoiceLocalSttSchema);
 
+export const voiceDictationSttBindings = ['explicit', 'same_as_local', 'hosted'] as const;
+
 export const VoiceDictationSettingsSchema = z.object({
-  sttBinding: z._default(z.enum(['explicit', 'same_as_local']), 'explicit'),
+  sttBinding: z._default(z.enum(voiceDictationSttBindings), 'explicit'),
   language: z._default(VoiceDictationLanguageSchema, null),
   stt: z.prefault(VoiceDictationSttSchema, { provider: 'device', localNeural: { assetId: null } }),
 });

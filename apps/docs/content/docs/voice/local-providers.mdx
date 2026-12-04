@@ -42,7 +42,7 @@ which before you choose one.
 | **Device STT (experimental)** / **Device TTS (experimental)** | The browser or operating system speech service. Depending on the platform and the configured service, that can be off-device. |
 | **OpenAI-compatible endpoint** | Whatever endpoint you configured — your own server, or a remote one. |
 | Google Gemini STT / Google Cloud TTS | Google, reached through the selected execution machine using that machine's Google credential. |
-| **Local neural (beta)** | On web, the daemon, which needs the **Machine speech** feature. On native, downloadable on-device model packs. |
+| **Local speech and voice models** | On web, the daemon, which needs the **Machine speech** feature. On native, downloadable on-device model packs. |
 
 Happier shows the exact processing disclosure for whatever you have selected under
 **Settings → Voice → Privacy & data**. Genuinely on-device speech means a native build
@@ -58,7 +58,7 @@ You can choose one of these speech-to-text providers:
 - **Device STT (experimental)**: browser or platform speech recognition
 - **OpenAI-compatible endpoint**: your own `/v1/audio/transcriptions` endpoint
 - **Google Gemini Speech-to-Text**: Google Gemini audio transcription
-- **Local neural (beta)**: daemon-backed on web; native Sherpa streaming packs where supported
+- **Local speech model**: daemon-backed on web, with native Sherpa streaming packs where supported
 
 ### TTS providers
 
@@ -67,7 +67,7 @@ You can choose one of these text-to-speech providers:
 - **Device TTS (experimental)**: browser or platform speech synthesis
 - **OpenAI-compatible endpoint**: your own `/v1/audio/speech` endpoint
 - **Google Cloud Text-to-Speech**
-- **Local neural (beta)**: Kokoro — daemon-backed on web, native model packs on device
+- **Local voice model**: Kokoro, daemon-backed on web or downloadable on device
 
 You can mix providers freely. For example:
 
@@ -115,8 +115,12 @@ This mode is useful when you want voice to feel like a colleague instead of a di
 
 In the current development pipeline, a Voice agent runs through Happier's daemon on
 the selected Voice computer. Choose an Agent and its model configuration through the
-same Agent/Provider selection used for sessions. A configured model provider is a
-model source for that Agent, not a second Voice-owned chat-completions runtime.
+same Agent/Provider selection used for sessions. Choose the Agent's model and
+effort independently of **Hear** and **Speak**.
+
+New Voice Agent configurations ask for confirmation before file edits. **Read only**
+keeps write access restricted. Existing 0.2 read-only settings keep their restricted
+access on upgrade.
 
 Following a session's model requires an exact current model selection. In 0.3
 development, a dedicated Voice agent cannot inherit a Team credential model and
@@ -414,7 +418,7 @@ The Google Cloud voice picker is searchable and lets you choose from the voices 
 
 ## Local neural TTS: Kokoro
 
-Happier’s **Local neural (beta)** TTS currently uses **Kokoro**. Where it runs depends
+The **Local voice model** currently uses **Kokoro**. Where it runs depends
 on the platform, and the two paths do not offer the same controls.
 
 ### On web and desktop web
@@ -462,7 +466,7 @@ The Kokoro voice dropdown includes inline preview playback so you can audition a
 
 ## Local neural STT: Sherpa streaming STT
 
-**Local neural (beta)** speech-to-text uses **Sherpa** streaming packs. On a native
+**Local speech model** uses **Sherpa** streaming packs. On a native
 build these download to the device, where you can configure:
 
 - **Model pack**
@@ -476,7 +480,7 @@ no audio leaving the device. On web the same provider runs on the daemon instead
 the **Machine speech** feature, with an execution choice, model picker and
 daemon-side download controls.
 
-In 0.3 development, choosing Local neural for a new daemon Dictation setup selects
+In 0.3 development, choosing Local speech model for a new daemon Dictation setup selects
 Parakeet v3 (0.6B, int8). It supports 25 languages including French, with a
 487.2 MB archive and about 670.5 MB of model files. Models download only when you
 choose to install them through the existing download controls.

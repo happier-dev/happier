@@ -928,7 +928,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       ? { beforeInterrupt: () => runtime.beforeInterrupt!() }
       : {}),
     ...(declaration.capabilities.turn.cancelResponse && runtime.encodePostCancelControls
-      ? { encodePostCancelControls: () => runtime.encodePostCancelControls!() }
+      ? { encodePostCancelControls: (playback) => runtime.encodePostCancelControls!(playback) }
       : {}),
     ...(declaration.capabilities.turn.bargeIn && runtime.encodePostBargeInControls
       ? { encodePostBargeInControls: () => runtime.encodePostBargeInControls!() }

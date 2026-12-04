@@ -141,6 +141,7 @@ export type VoiceConversationControllerDeps = Readonly<{
       controlSessionId: string;
       attemptId: number;
       request: VoiceRealtimeJsonValue;
+      session: VoiceRealtimePreparedSession;
       signal: AbortSignal;
     }>): Promise<void | Extract<VoiceRealtimePreparation, { kind: 'declined' }>>;
     release(input: Readonly<{
@@ -552,13 +553,6 @@ export function createVoiceConversationController(
         }
       }
 
-      if (previousConnection) {
-        clearInputOrigins(attempt);
-        if (attempt.connection === previousConnection) attempt.connection = null;
-        await previousConnection.close({ code: 'remote_close' }).catch(() => {});
-        await endProviderSession(attempt, 'reconnect');
-      }
-
       for (let reconnectAttempt = 1; owns(attempt); reconnectAttempt += 1) {
         const backoffAbortController = new AbortController();
         const abortBackoff = () => backoffAbortController.abort();
@@ -575,6 +569,12 @@ export function createVoiceConversationController(
           retryAvailable: true,
         });
         try {
+          if (reconnectAttempt === 1 && previousConnection) {
+            clearInputOrigins(attempt);
+            if (attempt.connection === previousConnection) attempt.connection = null;
+            await previousConnection.close({ code: 'remote_close' }).catch(() => {});
+            await endProviderSession(attempt, 'reconnect');
+          }
           await waitBeforeReconnect(reconnectAttempt, backoffAbortController.signal);
         } finally {
           attempt.abortController.signal.removeEventListener('abort', abortBackoff);
@@ -1054,6 +1054,7 @@ export function createVoiceConversationController(
           controlSessionId: attempt.controlSessionId,
           attemptId: attempt.id,
           request: attempt.request,
+          session: preparation.session,
           signal: attempt.abortController.signal,
         });
         if (!owns(attempt) || !deps.isSelectionCurrent()) {

@@ -516,7 +516,7 @@ describe('Voice author source contract', () => {
     expectTypeOf<ConnectionInput['signal']>().toEqualTypeOf<AbortSignal>();
     expectTypeOf<ConnectionInput['session']>().toEqualTypeOf<PreparedSession>();
     expectTypeOf<keyof PreparedSession>()
-      .toEqualTypeOf<'config' | 'safeMetadata' | 'initialContextDelivery' | 'inputCommitRequired'>();
+      .toEqualTypeOf<'config' | 'safeMetadata' | 'initialContextDelivery' | 'inputCommitRequired' | 'microphoneMode'>();
     expectTypeOf<ConnectionInput['ui']>().toEqualTypeOf<PluginUiHostApi>();
     expectTypeOf<ConnectionInput['media']>().toEqualTypeOf<VoiceConnectionMediaHost>();
     expectTypeOf<ConnectionInput['execution']>().toEqualTypeOf<VoiceProviderExecutionAuthority>();

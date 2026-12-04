@@ -1,5 +1,5 @@
 import type { VoiceHostTextPlayback, VoiceRealtimeJsonValue, VoiceOutputPlayback } from '@happier-dev/plugin-sdk/voice/client';
-import { normalizeXaiRealtimeEventType } from './wire.js';
+import { normalizeOpenAiRealtimeEventType } from '@happier-dev/plugin-sdk/voice/client';
 
 type PlaybackResult = Awaited<ReturnType<VoiceHostTextPlayback>>;
 const unavailable = (): PlaybackResult => ({ status: 'unavailable', code: 'host_text_playback_unavailable' });
@@ -55,7 +55,7 @@ export function createHostTextPlayback(input: Readonly<{
     if (!current) return;
     const event = record(raw);
     if (!event || typeof event.type !== 'string') return;
-    const type = normalizeXaiRealtimeEventType(event.type);
+    const type = normalizeOpenAiRealtimeEventType(event.type);
     if (type === 'error') { current.finish(unavailable()); return; }
     if (type === 'input_audio_buffer.speech_started') { cancel(); return; }
     if (type === 'response.created') {

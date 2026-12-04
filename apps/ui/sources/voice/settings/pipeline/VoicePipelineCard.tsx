@@ -146,6 +146,23 @@ export const VoicePipelineCard = React.memo(function VoicePipelineCard(props: Vo
 });
 
 /**
+ * The pipeline's readiness without its steps (lab v12): inside a chosen mode or engine row, whose choice rows already
+ * name what hears, thinks and speaks. Each open fact keeps its message and the one action that fixes it; a ready
+ * pipeline draws nothing but its own rows.
+ */
+export function VoicePipelineReadinessFacts(props: Pick<VoicePipelineCardProps, 'status' | 'steps' | 'serviceReadiness' | 'children' | 'testID'>) {
+    const facts = props.steps.flatMap((step) => (step.readiness ? [{ key: step.key, readiness: step.readiness }] : []));
+    if (props.serviceReadiness) facts.push({ key: 'service', readiness: props.serviceReadiness });
+    if (facts.length === 0 && !props.children) return null;
+    return (
+        <View testID={props.testID} style={styles.factsOnly}>
+            {facts.map((fact) => <StepReadiness key={fact.key} readiness={fact.readiness} />)}
+            {props.children}
+        </View>
+    );
+}
+
+/**
  * One readiness condition in words: the tone's glyph, then the message in the tone's ink (amber needs
  * you, rose cannot work here, quiet otherwise). Pipeline steps and engine rows share it, so a condition
  * reads the same wherever it shows.
@@ -405,6 +422,10 @@ const styles = StyleSheet.create((theme) => ({
     },
     readinessAction: {
         flexDirection: 'row',
+    },
+    factsOnly: {
+        gap: theme.space.s10,
+        minWidth: 0,
     },
     rows: {
         borderTopWidth: StyleSheet.hairlineWidth,

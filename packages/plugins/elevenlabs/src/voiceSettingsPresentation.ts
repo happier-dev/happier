@@ -2,7 +2,7 @@ import { ELEVENLABS_SUPPORTED_LANGUAGE_CODES } from './ui/voice/runtime/resolveL
 
 export const ELEVENLABS_SETTINGS_SECTION = Object.freeze({
   kind: 'voice.provider-settings.v1' as const,
-  modes: Object.freeze(['happier', 'byo'] as const),
+  modes: Object.freeze(['byo'] as const),
   language: Object.freeze({ kind: 'single_language' as const, supportedLanguageCodes: ELEVENLABS_SUPPORTED_LANGUAGE_CODES }),
   titleKey: 'settingsVoice.byo.title',
   footerKey: 'settingsVoice.realtimeProviders.elevenLabs.accountFooter',

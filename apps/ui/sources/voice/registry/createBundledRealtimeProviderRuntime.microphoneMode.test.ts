@@ -11,12 +11,14 @@ import { getVoiceAdapterRegistry, registerVoiceAdapters } from '@/voice/session/
 import { resetVoiceSessionRuntimeStateForTests } from '@/voice/session/voiceSessionStore';
 import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
 import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { saveAndUseAccountVoiceCredential } from '@/voice/credentials/accountVoiceCredential';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { ELEVENLABS_AGENT_CLIENT_EVENTS } from '../../../../../packages/plugins/elevenlabs/src/ui/voice/operations';
 import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
 import type { RealtimeVoiceProviderRuntime } from '@happier-dev/plugin-sdk/voice/client';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -51,9 +53,12 @@ type MicrophoneMode = 'host_webrtc' | 'host_pcm' | 'provider_managed';
 /** Authored external provider: only its SDK mute/connection boundary is controlled. */
 async function createRuntimeForMode(
   mode: MicrophoneMode,
-  input?: Readonly<{ setInputMuted?: (muted: boolean) => Promise<void> | void }>,
+  input?: Readonly<{
+    setInputMuted?: (muted: boolean) => Promise<void> | void;
+    preparedMode?: 'host_pcm' | 'host_webrtc';
+  }>,
 ) {
-  const platform = mode === 'host_pcm' ? 'ios' : 'web';
+  const platform = (input?.preparedMode ?? mode) === 'host_pcm' ? 'ios' : 'web';
   vendor.platform = platform;
   vendor.setAudioModeAsync.mockClear();
   vendor.requestRecordingPermissionsAsync.mockClear();
@@ -84,16 +89,19 @@ async function createRuntimeForMode(
     kind: 'conversation', ...microphoneConfig,
     protocol: {
       async prepare({ signal }) {
-        return signal.aborted ? { kind: 'aborted' } : { kind: 'prepared', session: { config: null, safeMetadata: null } };
+        return signal.aborted ? { kind: 'aborted' } : { kind: 'prepared', session: {
+          config: null, safeMetadata: null, ...(input?.preparedMode ? { microphoneMode: input.preparedMode } : {}),
+        } };
       },
       decodeControl: () => [], encodeTurnControl: () => null,
     },
-    async createConnection({ media }) {
-      if (mode === 'host_webrtc') return media.createWebRtcConnection({
+    async createConnection({ media, session }) {
+      const captureMode = session.microphoneMode ?? mode;
+      if (captureMode === 'host_webrtc') return media.createWebRtcConnection({
         signaling: { async exchangeOffer() { await sdk.open(); return { answerSdp: 'v=0\r\na=microphone-answer\r\n' }; } },
         control: { label: 'microphone-events', onOpen: () => undefined },
       });
-      if (mode === 'host_pcm') return media.createPcmConnection({
+      if (captureMode === 'host_pcm') return media.createPcmConnection({
         driver: { open: sdk.open, sendControl: async () => undefined, close: sdk.close },
         input: { sampleRate: 24_000, chunkMs: 100 }, output: { sampleRate: 24_000 }, onInputChunk: () => undefined,
       }).connection;
@@ -140,6 +148,16 @@ async function createRuntimeForMode(
 }
 
 describe('public provider microphone mode', () => {
+  it('uses the admitted PCM mode for mic and connection when the same leaf defaults to WebRTC', async () => {
+    const pcm = await createRuntimeForMode('host_webrtc', { preparedMode: 'host_pcm' });
+    try {
+      await pcm.adapter.start({ sessionId: pcm.controlSessionId, requestedTargetSessionAddress: null });
+      expect(pcm.adapter.getSnapshot().status).toBe('connected');
+      expect(vendor.requestRecordingPermissionsAsync).toHaveBeenCalledTimes(1);
+      expect(pcm.browser.micTracks).toHaveLength(0);
+      expect(nativeAudio.nativeModule.start).toHaveBeenCalled();
+    } finally { await pcm.dispose(); }
+  });
   it('chooses one declared microphone authority before connection creation', async () => {
     const webRtc = await createRuntimeForMode('host_webrtc');
     try {
@@ -196,23 +214,61 @@ async function withGeneratedElevenLabs(
   voiceConversationRuntimeMachine.reset();
   const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
   if (!entry) throw new Error('Missing generated ElevenLabs contribution');
+  const credentialSlot = entry.declaration.credentials?.slot;
+  if (!credentialSlot) throw new Error('Missing generated ElevenLabs credential slot');
   vendor.setAudioModeAsync.mockReset().mockResolvedValue(undefined);
   vendor.platform = platform;
   const browser = installVoiceWebRtcBrowserBoundary();
   const getUserMedia = vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockRejectedValue(new Error('Host must not acquire the provider microphone'));
   const environment = await createOpenAiVoiceRuntimeEnvironment();
+  const agentId = 'mode-byo-agent';
+  const apiKey = 'mode-byo-api-key';
   await environment.configureVoice({
-    ...writeVoiceProviderSettingsConfig(environment.persistedAccountSettings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS),
+    ...writeVoiceProviderSettingsConfig(environment.persistedAccountSettings.voice, entry.providerId, {
+      ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
+      billingMode: 'byo',
+      agentId,
+    }),
     providerId: entry.providerId,
   });
-  // Compose the hosted service's HTTP boundary with the incumbent Account
-  // bootstrap. Tokens/leases remain parsed by the real hosted owner.
-  setRuntimeFetch(async (url, init) => {
-    const path = new URL(String(url)).pathname;
-    if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'mode-hosted-token', leaseId: 'mode-lease', bindingNonce: 'mode-nonce', expiresAtMs: Date.now() + 60_000 });
-    if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
-    if (path === '/health' || path === '/v1/auth/ping') return Response.json({ status: 'ok' });
-    return await environment.homeRequest(url, init) ?? new Response('{}', { status: 404 });
+  const { settingsVersion } = storage.getState();
+  if (settingsVersion === null) throw new Error('ElevenLabs Account settings were not hydrated');
+  await environment.publishAccountSettings(saveAndUseAccountVoiceCredential({
+    settings: environment.persistedAccountSettings,
+    contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
+    credentialSlotId: credentialSlot.id,
+    currentDeclaration: entry.declaration,
+    expectedSettingsVersion: settingsVersion,
+    value: apiKey,
+    generateId: () => 'mode-elevenlabs-secret',
+    now: 1,
+    expectedSecretId: null,
+    expectedSecretUpdatedAt: null,
+  }).settings);
+  const accountFetch = globalThis.fetch;
+  setRuntimeFetch(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== 'https://api.elevenlabs.io') return accountFetch(input, init);
+    expect(new Headers(init?.headers).get('xi-api-key')).toBe(apiKey);
+    if (url.pathname === `/v1/convai/agents/${agentId}`) {
+      return Response.json({
+        agent_id: agentId,
+        tags: ['happier_voice_config_v2'],
+        conversation_config: { conversation: { client_events: ELEVENLABS_AGENT_CLIENT_EVENTS } },
+        platform_settings: {
+          auth: { enable_auth: true },
+          overrides: { conversation_config_override: {
+            agent: { first_message: true, language: true, prompt: { prompt: true } },
+            conversation: { text_only: true },
+            tts: { voice_id: true },
+          } },
+        },
+      });
+    }
+    expect(url.searchParams.get('agent_id')).toBe(agentId);
+    if (url.pathname === '/v1/convai/conversation/token') return Response.json({ token: 'mode-byo-token' });
+    if (url.pathname === '/v1/convai/conversation/get-signed-url') return Response.json({ signed_url: 'wss://api.elevenlabs.io/v1/convai/conversation' });
+    throw new Error(`Unexpected ElevenLabs operation: ${url.pathname}`);
   });
   // The incumbent environment restored the Account through real TokenStorage
   // and hydrated the canonical settings document through Sync.
@@ -233,6 +289,7 @@ async function withGeneratedElevenLabs(
     await assembly.dispose();
     await resetVoiceSessionRuntimeStateForTests();
     voiceConversationRuntimeMachine.reset();
+    resetRuntimeFetch();
     await environment.dispose();
     browser.restore();
     registerVoiceAdapters(previousAdapters);

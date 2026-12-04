@@ -924,13 +924,13 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
           ],
           "fields": [
             {
-              "default": "happier",
+              "default": "byo",
               "id": "billingMode",
               "presentation": {
                 "control": "select",
                 "options": [
                   {
-                    "title": "Happier hosted",
+                    "title": "Legacy Happier hosted",
                     "value": "happier"
                   },
                   {
@@ -1240,7 +1240,6 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
               "apiKeys": "https://elevenlabs.io/app/settings/api-keys"
             },
             "modes": [
-              "happier",
               "byo"
             ],
             "titleKey": "settingsVoice.byo.title"
@@ -1634,7 +1633,9 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             ]
           },
           "requirement": {
-            "kind": "always"
+            "kind": "when_setting_equals",
+            "settingId": "billingMode",
+            "value": "byo"
           },
           "slot": {
             "description": "Credential used to mint short-lived OpenAI Realtime client authentication.",
@@ -1738,6 +1739,31 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
         ],
         "settings": {
           "fields": [
+            {
+              "default": "byo",
+              "id": "billingMode",
+              "presentation": {
+                "control": "select",
+                "options": [
+                  {
+                    "title": "My OpenAI account",
+                    "value": "byo"
+                  },
+                  {
+                    "title": "Happier hosted",
+                    "value": "happier"
+                  }
+                ]
+              },
+              "schema": {
+                "enum": [
+                  "byo",
+                  "happier"
+                ],
+                "type": "string"
+              },
+              "title": "Billing mode"
+            },
             {
               "default": {
                 "id": "gpt-realtime-2.1",
@@ -1991,12 +2017,12 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             "titleKey": "settingsVoice.realtimeProviders.setup.title"
           },
           "privacyDisclosure": {
-            "fallback": "Audio and conversation content are sent from this device to OpenAI using WebRTC. When enabled or used, OpenAI may also receive bounded Voice context updates, client-tool definitions, and delegated results from this device. Happier uses the selected Saved Voice API key, OpenAI Connected Service, or experimental Codex OAuth account to mint short-lived client authentication; connected accounts are accessed through the selected machine. OpenAI processes the live conversation under the selected account and may retain received data according to that account’s settings and OpenAI’s terms. Happier’s server and relay do not carry live audio. Voice context-sharing controls are separate from this provider processing.",
-            "key": "settingsVoice.realtimeProviders.openai.privacyDisclosure"
+            "fallback": "Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. Either mode may share enabled Voice context, tool definitions, and tool results with the processors.",
+            "key": "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure"
           },
           "privacyFacts": {
-            "audioDestination": "OpenAI",
-            "processor": "OpenAI Realtime",
+            "audioDestination": "OpenAI or the Happier voice bridge",
+            "processor": "OpenAI or the hosted speech and model providers",
             "retention": {
               "fallback": "Follows your service account settings and terms.",
               "key": "settingsVoice.pages.privacy.servicePolicy"

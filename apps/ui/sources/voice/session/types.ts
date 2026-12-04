@@ -100,6 +100,7 @@ export type VoiceSessionSnapshot = Readonly<{
   /** The current connected adapter's accepted application snapshot. Unknown is omitted. */
   inputDeviceLabel?: string;
   inUseVoice?: VoiceConversationInUseVoice;
+  hostedLeaseWarningMinutes?: number;
   /** Exact Session instructions accepted by this attempt's supported carrier; unknown is omitted. */
   preparedInstructionsFor?: SessionAddress;
   agentRuntime?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceAgentRuntimeProjection;

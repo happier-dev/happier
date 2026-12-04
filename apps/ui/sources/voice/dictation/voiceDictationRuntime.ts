@@ -11,7 +11,8 @@ import { resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachin
 import { recordedAudioTranscriptionController } from '@/voice/runtime/input/recordedAudioTranscriptionController';
 import { deleteRecordedAudioArtifact } from '@/voice/runtime/input/recordedAudioArtifactCleanup';
 
-import { createVoiceDictationController } from './VoiceDictationController';
+import { createVoiceDictationController, type DictationCaptureOwner } from './VoiceDictationController';
+import { createHostedDictationCapture } from './hostedDictationCapture';
 
 const rawDictationCaptureOwner = createLocalVoiceCaptureOwner({
     getSettings: () => storage.getState().settings,
@@ -21,9 +22,24 @@ const rawDictationCaptureOwner = createLocalVoiceCaptureOwner({
     onCaptureStarted: () => {},
     onPartialTranscript: partial => voiceDictationController.reportPartialTranscript(partial),
 });
+const hostedCapture = createHostedDictationCapture({
+    onError: error => voiceDictationController.reportCaptureError(error),
+    onPartialTranscript: partial => voiceDictationController.reportPartialTranscript(partial),
+});
+const captureOwner: DictationCaptureOwner = {
+    startCapture: args => args.provider === 'hosted'
+        ? hostedCapture.startCapture(args)
+        : rawDictationCaptureOwner.startCapture({ ...args, provider: args.provider }),
+    stopCapture: async args => args.provider === 'hosted'
+        ? { provider: 'hosted', text: await hostedCapture.stopCapture(args.sessionId) }
+        : rawDictationCaptureOwner.stopCapture({ ...args, provider: args.provider }),
+    async stopSession(sessionId) {
+        await Promise.all([hostedCapture.stopSession(sessionId), rawDictationCaptureOwner.stopSession(sessionId)]);
+    },
+};
 const dictationCaptureOwner = createVoiceCaptureAdmissionBinding({
     admission: voiceCaptureAdmissionController,
-    captureOwner: rawDictationCaptureOwner,
+    captureOwner,
     productOwner: 'dictation',
 });
 

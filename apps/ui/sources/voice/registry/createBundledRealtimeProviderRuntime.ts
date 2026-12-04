@@ -159,11 +159,10 @@ export function createBundledRealtimeProviderRuntime(
   config: BundledRealtimeProviderRuntimeConfig,
 ): BundledVoiceRuntimeContribution {
   const providerId = config.providerId;
-  const usesHostWebRtcMic = config.microphoneMode === 'host_webrtc';
-  const usesHostPcmCapture = config.microphoneMode === 'host_pcm';
   const usesProviderManagedMic = config.microphoneMode === 'provider_managed';
   let runtime: ReturnType<BundledRealtimeProviderRuntimeHost['createConversationController']> | null = null;
   type ResourceAttempt = {
+    microphoneMode: BundledRealtimeProviderRuntimeConfig['microphoneMode'];
     audioModeLease: Readonly<{ release(): Promise<void> }> | null;
     directMediaConversation: Readonly<{
       controlSessionId: string;
@@ -281,6 +280,7 @@ export function createBundledRealtimeProviderRuntime(
   let activeHostedLease: Readonly<{
     controlSessionId: string;
     expiresAtMs: number;
+    reservedSeconds?: number;
   }> | null = null;
   let hostedLeaseWarningTimer: ReturnType<typeof setTimeout> | null = null;
   let hostedLeaseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -290,40 +290,42 @@ export function createBundledRealtimeProviderRuntime(
     hostedLeaseWarningTimer = null;
     hostedLeaseExpiryTimer = null;
   };
-  const scheduleHostedLeaseNotices = (controlSessionId: string): void => {
+  const scheduleHostedLeaseNotices = (controlSessionId: string, attemptId: number): void => {
     clearHostedLeaseNotices();
     const lease = activeHostedLease;
     if (!lease || lease.controlSessionId !== controlSessionId) return;
     const remainingMs = lease.expiresAtMs - Date.now();
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
+    const admission = { controlSessionId, attemptId, providerId,
+      ...(lease.reservedSeconds === undefined ? {} : { reservedSeconds: lease.reservedSeconds }) };
     host.presentHostedLeaseNotice({
-      controlSessionId,
-      providerId,
+      ...admission,
       phase: 'started',
       remainingMs,
     });
     const warningDelayMs = remainingMs - 60_000;
     if (warningDelayMs <= 0) {
       host.presentHostedLeaseNotice({
-        controlSessionId,
-        providerId,
+        ...admission,
         phase: 'expiring',
         remainingMs,
       });
     } else {
       hostedLeaseWarningTimer = setTimeout(() => {
         host.presentHostedLeaseNotice({
-          controlSessionId,
-          providerId,
+          ...admission,
           phase: 'expiring',
           remainingMs: Math.max(0, lease.expiresAtMs - Date.now()),
         });
       }, warningDelayMs);
     }
     hostedLeaseExpiryTimer = setTimeout(() => {
+      if (lease.reservedSeconds !== undefined && runtime?.getOwnedControlSessionId() === controlSessionId) {
+        fireAndForget(runtime.fail('voice_lease_expired'), { tag: 'VoiceConversation.hostedLeaseExpiry' });
+        return;
+      }
       host.presentHostedLeaseNotice({
-        controlSessionId,
-        providerId,
+        ...admission,
         phase: 'expired',
         remainingMs: 0,
       });
@@ -340,6 +342,7 @@ export function createBundledRealtimeProviderRuntime(
     },
   });
   const createResourceAttempt = (): ResourceAttempt => ({
+    microphoneMode: config.microphoneMode,
     audioModeLease: null,
     directMediaConversation: null,
     transcriptCarrierRebindPromise: null,
@@ -500,14 +503,6 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
-  /**
-   * Whether an attempt acquires the shared host mic session (rather than only
-   * its permission). Web PCM capture reads the mic-owned `AudioContext`, so it
-   * acquires too; native PCM capture leaves acquisition to its stream owner.
-   */
-  const acquiresHostMicSession = (): boolean => (
-    usesHostWebRtcMic || (usesHostPcmCapture && host.getPlatform() === 'web')
-  );
   const isClientBargeInEnabled = (): boolean => {
     const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
     return capabilities?.bargeInEnabled === true
@@ -559,6 +554,7 @@ export function createBundledRealtimeProviderRuntime(
     },
     async prepare(input: Readonly<{
       controlSessionId: string; attemptId: number; request: VoiceRealtimeJsonValue; signal: AbortSignal;
+      session: VoiceRealtimePreparedSession;
     }>) {
       if (config.execution.kind === 'direct_media') {
         const transcriptAttempt = activeTranscriptAttempt;
@@ -579,6 +575,9 @@ export function createBundledRealtimeProviderRuntime(
       }
       const attempt: ResourceAttempt = existingAttempt ?? createResourceAttempt();
       resourceAttempts.set(input.attemptId, attempt);
+      if (!usesProviderManagedMic) attempt.microphoneMode = input.session.microphoneMode ?? config.microphoneMode;
+      const usesHostWebRtcMic = attempt.microphoneMode === 'host_webrtc';
+      const usesHostPcmCapture = attempt.microphoneMode === 'host_pcm';
       if (!existingAttempt?.preparePromise) {
         // Mute belongs to the controller attempt. A fresh Start establishes an
         // unmuted baseline once; reconnect/auth-refresh reuse the same resource
@@ -589,7 +588,8 @@ export function createBundledRealtimeProviderRuntime(
       // await. Release must be able to invalidate this attempt's acquisition
       // without first joining a preparation that the invalidation is what
       // settles, so the claim cannot be written from inside that preparation.
-      if (acquiresHostMicSession()) attempt.micRequested = true;
+      // Web PCM uses the mic-owned AudioContext. Native PCM acquires its own stream.
+      if (usesHostWebRtcMic || (usesHostPcmCapture && host.getPlatform() === 'web')) attempt.micRequested = true;
       const prepare = (async () => {
         if (usesHostWebRtcMic) {
           host.machine.transitionToAcquiringMic(input.controlSessionId, providerId, input.attemptId);
@@ -782,12 +782,12 @@ export function createBundledRealtimeProviderRuntime(
     adapter: protocol,
     // Track gating belongs to the host WebRTC mic owner. PCM and provider-managed
     // engines must prove their own capture/admission boundary before advertising hold.
-    ...(usesHostWebRtcMic ? { holdCapture: {
+    ...(config.microphoneMode === 'host_webrtc' ? { holdCapture: {
       async setOpen({ controlSessionId, attemptId, open }: Readonly<{
         controlSessionId: string; attemptId: number; open: boolean | null;
       }>) {
         const attempt = resourceAttempts.get(attemptId);
-        if (!attempt || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
+        if (attempt?.microphoneMode !== 'host_webrtc' || attempt.releasePromise || runtime?.getOwnedAttemptId() !== attemptId) return;
         attempt.holdCaptureOpen = open;
         const muted = await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
         if (muted === null || resourceAttempts.get(attemptId) !== attempt
@@ -808,7 +808,7 @@ export function createBundledRealtimeProviderRuntime(
           const attempt = resourceAttempts.get(attemptId);
           if (attempt) {
             attempt.holdCaptureOpen = null;
-            if (usesHostWebRtcMic) mic.setMuted(attempt.inputMuted);
+            if (attempt.microphoneMode === 'host_webrtc') mic.setMuted(attempt.inputMuted);
           }
         }
         if (retryAvailable === undefined) {
@@ -819,7 +819,7 @@ export function createBundledRealtimeProviderRuntime(
       },
       connected: ({ controlSessionId, attemptId }: Readonly<{ controlSessionId: string; attemptId: number }>) => {
         host.machine.transitionToConnected(controlSessionId, providerId, attemptId);
-        scheduleHostedLeaseNotices(controlSessionId);
+        scheduleHostedLeaseNotices(controlSessionId, attemptId);
       },
       ending: ({ controlSessionId, attemptId }: Readonly<{ controlSessionId: string; attemptId: number }>) =>
         host.machine.transitionToEnding(controlSessionId, providerId, attemptId),
@@ -869,6 +869,7 @@ export function createBundledRealtimeProviderRuntime(
       signal: AbortSignal,
     ) => {
       abortIfRequested(signal);
+      const microphoneMode = resourceAttempts.get(attemptId)?.microphoneMode ?? config.microphoneMode;
       closeOutputLevelWriter();
       const attemptOutputWriter = config.outputLevelMeter === 'measured'
         ? host.openLevelWriter({
@@ -896,7 +897,8 @@ export function createBundledRealtimeProviderRuntime(
       activeHostedLease = safeMetadata.billingMode === 'happier'
         && typeof safeMetadata.expiresAtMs === 'number'
         && Number.isFinite(safeMetadata.expiresAtMs)
-        ? Object.freeze({ controlSessionId, expiresAtMs: safeMetadata.expiresAtMs })
+        ? Object.freeze({ controlSessionId, expiresAtMs: safeMetadata.expiresAtMs,
+            ...(typeof safeMetadata.reservedSeconds === 'number' ? { reservedSeconds: safeMetadata.reservedSeconds } : {}) })
         : null;
       let execution: VoiceProviderExecutionAuthority;
       if (config.execution.kind === 'direct_media') {
@@ -959,7 +961,7 @@ export function createBundledRealtimeProviderRuntime(
         },
         createWebRtcConnection(input: Parameters<BundledVoiceProviderMediaPort['createWebRtcConnection']>[0]) {
           assertMediaConnectionAvailable();
-          if (!usesHostWebRtcMic) {
+          if (microphoneMode !== 'host_webrtc') {
             throw new Error('voice_webrtc_microphone_mode_required');
           }
           const micStream = mic.getStream();
@@ -981,7 +983,7 @@ export function createBundledRealtimeProviderRuntime(
         },
         createPcmConnection(input: Parameters<BundledVoiceProviderMediaPort['createPcmConnection']>[0]) {
           assertMediaConnectionAvailable();
-          if (!usesHostPcmCapture) {
+          if (microphoneMode !== 'host_pcm') {
             throw new Error('voice_pcm_microphone_mode_required');
           }
           const pcmMedia = host.createWebSocketPcmMedia({
@@ -1553,7 +1555,9 @@ export function createBundledRealtimeProviderRuntime(
     }
   };
 
-  const interruptActiveResponse = async (): Promise<void> => {
+  const interruptActiveResponse = async (
+    playback?: Parameters<NonNullable<BundledRealtimeProviderRuntimeConfig['encodePostCancelControls']>>[0],
+  ): Promise<void> => {
     let localFailure: unknown = null;
     try {
       await config.beforeInterrupt?.();
@@ -1562,7 +1566,7 @@ export function createBundledRealtimeProviderRuntime(
     }
     const cancelled = await runtime!.performTurnControl('cancel_response');
     if (cancelled.status === 'sent' && config.encodePostCancelControls) {
-      await sendEvents(config.encodePostCancelControls());
+      await sendEvents(config.encodePostCancelControls(playback));
     }
     if (localFailure) throw localFailure;
   };

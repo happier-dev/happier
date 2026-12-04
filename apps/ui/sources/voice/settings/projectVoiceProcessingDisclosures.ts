@@ -1,6 +1,6 @@
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import {
   isLocalVoiceProviderSelected,
   parseLocalVoiceSttSettings,
@@ -113,11 +113,19 @@ export function projectVoiceProcessingDisclosures(
     add(providerId, role, descriptor.privacyDisclosure ?? null, descriptor.titleKey, facts);
   };
 
-  const dictationRuntime = createVoiceDictationRuntimeSettingsSnapshot({ voice });
-  const dictationStt = parseLocalVoiceSttSettings(
-    resolveLocalVoiceAdapterSettings(dictationRuntime).config.stt,
-  );
-  addSpeechProvider(dictationStt.provider, 'stt');
+  const dictation = projectVoiceDictationRuntimeSettings({ voice }, registry);
+  if (dictation.source === 'hosted') {
+    add('hosted', 'stt', {
+      key: 'settingsVoice.pages.dictation.hostedDisclosure',
+      fallback: 'Happier Voice sends microphone audio to the hosted speech provider to transcribe your dictation.',
+    }, 'settingsVoice.pages.dictation.hostedTitle', {
+      audioDestination: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      processor: { key: 'settingsVoice.pages.dictation.hostedTitle', fallback: 'Happier Voice' },
+      retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
+    });
+  } else {
+    addSpeechProvider(resolveLocalVoiceAdapterSettings(dictation.settings).config.stt.provider, 'stt');
+  }
 
   if (isLocalVoiceProviderSelected({ voice })) {
     const local = resolveLocalVoiceAdapterSettings({ voice }).config;

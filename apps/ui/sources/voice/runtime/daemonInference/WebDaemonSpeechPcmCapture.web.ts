@@ -10,6 +10,7 @@ import type { MicSession } from '@/voice/runtime/mic/MicSession';
 export type WebDaemonSpeechPcmCaptureOptions = Readonly<{
   micSession: MicSession;
   capturePurpose?: 'dictation' | 'conversation';
+  sampleRate?: number;
   onAudioStarted: () => void;
   onChunk: (pcm16Bytes: Uint8Array) => Promise<void>;
   onError?: (error: ReturnType<typeof createVoiceMachineError>) => void;
@@ -62,7 +63,7 @@ export function createWebDaemonSpeechPcmCapture(
   return createWebPcmCapture({
     mic: options.micSession,
     format: {
-      sampleRate: VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz,
+      sampleRate: options.sampleRate ?? VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz,
       channels: VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.channelCount,
       encoding: 'pcm16le',
     },

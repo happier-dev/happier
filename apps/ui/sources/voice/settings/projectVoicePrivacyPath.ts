@@ -3,8 +3,8 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { readVoiceDiagnosticsSettings, voiceSettingsParse, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose } from '@/text';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
-import { parseLocalVoiceSttSettings, resolveLocalVoiceAdapterSettings } from '@/voice/local/localVoiceSettings';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { parseLocalVoiceSttSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveSelectedVoiceProviderTitleKey } from '@/voice/registry/providerSelection';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
@@ -104,11 +104,14 @@ function readsRow(step: VoiceSettingsPipelineStep, disclosure: VoiceProcessingDi
  * path. Pure over the pipeline owner (what runs where) and the disclosure owner (what each service
  * declares). Full disclosure text stays available as `details`, once.
  */
-export function projectVoicePrivacyPath(input: Readonly<{
+type PrivacyInput = Readonly<{
   voice: VoiceSettings;
   machine: VoicePipelineMachine;
   registry?: VoiceProviderRegistry;
-}>): VoicePrivacyPath {
+}>;
+
+/** The conversation's steps with where each speech step takes its input, from the pipeline and disclosure owners. */
+function conversationReach(input: PrivacyInput) {
   const registry = input.registry ?? defaultRegistry;
   const voice = voiceSettingsParse(input.voice);
   const disclosures = projectVoiceProcessingDisclosures(voice, registry);
@@ -125,10 +128,35 @@ export function projectVoicePrivacyPath(input: Readonly<{
   const hear = steps.find((step) => step.roles.includes('hear'));
   const speak = steps.find((step) => step.roles.includes('speak'));
   const think = steps.find((step) => step.roles.includes('think'));
-
-  const rows: VoicePrivacyRow[] = [];
   const hearReach = hear ? reachOf(hear, disclosureOf(hear, 'stt'), (facts) => localized(facts.audioDestination)) : null;
   const speakReach = speak && speak !== hear ? reachOf(speak, disclosureOf(speak, 'tts'), (facts) => localized(facts.processor)) : null;
+  return { registry, voice, disclosures, disclosureOf, serviceTitle, hear, speak, think, hearReach, speakReach };
+}
+
+const leavesYourMachines = (reach: Reach | null) => reach?.stops.some((stop) => stop.icon === 'cloud') === true;
+
+/**
+ * Your own stack's one privacy line (lab v12): whether audio stays on your machines, and how many of Hear, Think and
+ * Speak reach a service. Think always reaches its engine's model (the session's Agent or the Voice agent's): no
+ * current fact names a model that stays on your machines, so a fully on-device stack is not claimed.
+ */
+export type VoiceStackPrivacy =
+  | Readonly<{ kind: 'hybrid'; audioPlace: string }>
+  | Readonly<{ kind: 'cloud'; cloudStages: number }>;
+
+export function projectVoiceStackPrivacy(input: PrivacyInput): VoiceStackPrivacy | null {
+  const { hear, think, hearReach, speakReach } = conversationReach(input);
+  if (!hear || !think || !hearReach) return null;
+  const hearCloud = leavesYourMachines(hearReach);
+  const speakCloud = leavesYourMachines(speakReach);
+  if (!hearCloud && !speakCloud) return { kind: 'hybrid', audioPlace: hearReach.stops[hearReach.stops.length - 1]!.label };
+  return { kind: 'cloud', cloudStages: 1 + Number(hearCloud) + Number(speakCloud) };
+}
+
+export function projectVoicePrivacyPath(input: PrivacyInput): VoicePrivacyPath {
+  const { registry, voice, disclosures, disclosureOf, serviceTitle, hear, speak, think, hearReach, speakReach } = conversationReach(input);
+
+  const rows: VoicePrivacyRow[] = [];
   // Two facts name the same engine's destination differently (audio vs processor), so one provider
   // in one placement is one place whatever its facts call it.
   const sameEngine = Boolean(hear && speak && hear.engine.providerId && hear.engine.providerId === speak.engine.providerId
@@ -154,12 +182,14 @@ export function projectVoicePrivacyPath(input: Readonly<{
   }
   if (think) rows.push(readsRow(think, disclosureOf(think, 'stt')));
 
-  const dictationStt = parseLocalVoiceSttSettings(resolveLocalVoiceAdapterSettings(createVoiceDictationRuntimeSettingsSnapshot({ voice })).config.stt);
-  const dictationSpec = getLocalSttProviderSpec(dictationStt.provider, 'dictation_stt');
+  const dictation = projectVoiceDictationRuntimeSettings({ voice }, registry);
+  const dictationStt = dictation.source === 'hosted' ? null
+    : parseLocalVoiceSttSettings(resolveLocalVoiceAdapterSettingsFromVoice(dictation.settings.voice).config.stt);
+  const dictationSpec = dictationStt ? getLocalSttProviderSpec(dictationStt.provider, 'dictation_stt') : null;
   const dictationHear = buildVoiceDictationPipeline({
-    sttProviderId: dictationStt.provider,
-    sttTitle: dictationSpec?.title ?? dictationStt.provider,
-    localNeuralExecution: dictationStt.localNeural?.execution ?? null,
+    sttProviderId: dictationStt?.provider ?? 'hosted',
+    sttTitle: dictationSpec?.title ?? dictationStt?.provider ?? t('settingsVoice.pages.dictation.hostedTitle'),
+    localNeuralExecution: dictationStt?.localNeural.execution ?? null,
     readiness: null,
     machine: input.machine,
     registry,

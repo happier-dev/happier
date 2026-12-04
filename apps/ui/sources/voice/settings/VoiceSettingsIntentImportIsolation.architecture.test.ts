@@ -45,7 +45,6 @@ describe('Voice settings intent import isolation', () => {
     const forbiddenConversationImports = [
       'VoiceProviderSection',
       'BundledConversationSettingsSection',
-      'LocalDirectSection',
       'LocalConversationSection',
       'VoiceConversationsSettingsScreen',
     ];

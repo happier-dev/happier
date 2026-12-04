@@ -104,6 +104,7 @@ export type ResolveVoiceProviderAvailabilityInput = Readonly<{
     happierVoiceSupported: boolean;
     platformOs?: string;
     local?: Readonly<{
+        hostedVoiceEnabled?: boolean;
         browserSpeech?: VoiceBrowserSpeechCapability;
         daemon?: Readonly<{
             featureEnabled: boolean;
@@ -123,6 +124,7 @@ export type ResolveVoiceProviderAvailabilityInput = Readonly<{
 
 function createDefaultLocalInput(platformOs: string): Required<NonNullable<ResolveVoiceProviderAvailabilityInput['local']>> {
     return {
+        hostedVoiceEnabled: false,
         browserSpeech: platformOs === 'web'
             ? { support: 'unknown', onDevice: 'unknown' }
             : { support: 'unavailable' },

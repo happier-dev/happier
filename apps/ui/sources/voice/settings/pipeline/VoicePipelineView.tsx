@@ -8,7 +8,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSettingsPipeline, VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 
-import { VoicePipelineCard, type VoicePipelineStep } from './VoicePipelineCard';
+import { VoicePipelineCard, VoicePipelineReadinessFacts, type VoicePipelineStep } from './VoicePipelineCard';
 import { presentVoicePipeline } from './presentVoicePipeline';
 import { translateVoiceReadiness } from '../panels/voiceProviderReadinessPresentation';
 import { recoverVoiceSettingsReadiness } from '../voiceSettingsRecovery';
@@ -47,6 +47,11 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
     onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void;
     onPress?: () => void;
     layout?: 'auto' | 'rows';
+    /**
+     * `card` (default): the steps and their readiness. `readiness`: only the open facts and their actions, for a
+     * chosen mode or engine row that already names its steps.
+     */
+    presentation?: 'card' | 'readiness';
     testID?: string;
     /** The pipeline's own rows (its setup check and result), drawn inside the card under the steps. */
     children?: React.ReactNode;
@@ -97,6 +102,18 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
             : undefined,
     } : null), [card, navigate, onRecoveryAction, props.testID]);
     const statusText = props.purpose ? `${presentation.statusWord} · ${props.purpose}` : presentation.statusWord;
+    if (props.presentation === 'readiness') {
+        return (
+            <VoicePipelineReadinessFacts
+                status={{ tone: presentation.tone, text: statusText }}
+                steps={steps}
+                serviceReadiness={serviceReadiness}
+                testID={props.testID}
+            >
+                {props.children}
+            </VoicePipelineReadinessFacts>
+        );
+    }
     return (
         <VoicePipelineCard
             title={props.title}

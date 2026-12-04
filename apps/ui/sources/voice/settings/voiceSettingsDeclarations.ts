@@ -1,5 +1,5 @@
 import { builtInSettingUiDeclaration, defineSettingsPage, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding } from './voiceSettingBinding';
+import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding } from './voiceSettingBinding';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectConversationLanguagePreference } from './language/conversationLanguage';
@@ -43,6 +43,7 @@ export const VOICE_DICTATION_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.dictation.title',
             settings: {
                 provider: { storage: voiceSettingBinding('dictation.stt.provider') },
+                sttBinding: { storage: voiceSettingBinding('dictation.sttBinding') },
                 language: { storage: voiceSettingBinding('dictation.language') },
                 sttAssetId: { storage: voiceSettingBinding('dictation.stt.localNeural.assetId') },
                 sttExecution: { storage: voiceSettingBinding('dictation.stt.localNeural.execution') },
@@ -64,6 +65,8 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.providerSectionTitle',
             settings: {
                 provider: { storage: voiceSettingBinding('providerId') },
+                mode: { storage: voiceConversationsModeBinding },
+                personaId: { storage: voiceSettingBinding('personaId') },
                 greeting: { storage: voiceGreetingBinding },
             },
         },
@@ -116,6 +119,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 agentSource: { storage: voiceLocalConversationBinding('agent.agentSource') },
                 agent: { storage: voiceAgentSelectionBinding, operation: voiceSettingsOperation('legacy_chat_import') },
                 connectedServices: { storage: voiceAgentConnectedServicesBinding },
+                effort: { storage: voiceAgentEffortBinding },
                 customAgent: { storage: voiceCustomAgentBinding },
                 permissionIntent: { storage: voiceLocalConversationBinding('agent.permissionIntent') },
                 chatModelSource: { storage: voiceLocalConversationBinding('agent.chatModelSource') },

@@ -30,6 +30,8 @@ async function loadPluginBundles(): Promise<ReadonlyMap<SupportedLanguage, Reado
 }
 
 const IGNORED_UNTRANSLATED_KEYS = new Set([
+    'settingsVoice.pages.conversations.hostedModeTitle',
+    'settingsVoice.pages.dictation.hostedTitle',
     // Widget Add popover: the formats a new widget is written in (Markdown, HTML) and the Plugins page.
     'widgetAdd.noteSubtitle',
     'widgetAdd.interactiveViewSubtitle',

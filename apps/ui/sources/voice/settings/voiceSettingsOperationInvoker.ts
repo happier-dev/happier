@@ -5,17 +5,17 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import { Modal } from '@/modal';
-import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, readVoiceDiagnosticsSettings, voiceSettingsParse, writeVoiceDiagnosticsSettings } from '@/sync/domains/settings/voiceSettings';
+import { readLocalConversationVoiceSettings, readVoiceDiagnosticsSettings, voiceSettingsParse, writeVoiceDiagnosticsSettings } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
 import { t, tLoose } from '@/text';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { resolveLocalVoiceAdapterSettings, parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DAEMON_VOICE_INFERENCE_CLIENT_ERROR_CODES, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
-import { createVoiceDictationRuntimeSettingsSnapshot } from '@/voice/dictation/voiceDictationRuntimeSettings';
+import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
 import { createVoiceDiagnosticsClientForMachine } from '@/voice/diagnostics/client';
 import { applyVoiceDiagnosticsMachinePolicy, retryVoiceDiagnosticsRevocation, revokeVoiceDiagnosticsSessionAuthorization } from '@/voice/diagnostics/runtimeRevocation';
 import { readVoiceDiagnosticsRuntimeStatus } from '@/voice/diagnostics/runtimeStatus';
@@ -62,6 +62,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (operation === 'legacy_chat_import') {
             if (!context.actionContext || !context.services?.importLegacyVoiceChat) return unavailable('setting_not_bound');
             const result = await context.services.importLegacyVoiceChat(context.actionContext);
+            if (result.status === 'cancelled') return result;
             return result.status === 'applied' || result.status === 'unchanged'
                 ? completed() : unavailable('reason' in result ? result.reason : result.status);
         }
@@ -177,13 +178,12 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             }
         }
 
-        const runtimeSettings = purpose === 'dictation' ? { ...settings, voice: voiceSettingsParse(createVoiceDictationRuntimeSettingsSnapshot(settings).voice) } : settings;
-        const adapterId = resolveLocalVoiceAdapterSettings(runtimeSettings).adapterId;
-        const cfg = adapterId === 'local_direct' ? readLocalDirectVoiceSettings(runtimeSettings.voice) : readLocalConversationVoiceSettings(runtimeSettings.voice);
+        const dictation = purpose === 'dictation' ? projectVoiceDictationRuntimeSettings(settings) : null;
+        const cfg = readLocalConversationVoiceSettings(dictation?.settings.voice ?? voice);
         const stt = parseLocalVoiceSttSettings(cfg.stt);
         const tts = parseLocalVoiceTtsSettings(cfg.tts);
         if (operation === 'tts_catalog' || operation === 'tts_catalog_retry') {
-            if (voice.providerId !== 'local_direct' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
+            if (voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
             if (tts.provider !== 'local_neural') return unavailable('local_neural_engine_not_selected');
             const { readLocalNeuralVoiceCatalog } = await import('@/voice/kokoro/assets/readLocalNeuralVoiceCatalog');
             const { projectVoiceSettingsCatalogList } = await import('./panels/realtime/voiceCatalog');
@@ -192,7 +192,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             return current() ? completed({ rows: projectVoiceSettingsCatalogList(catalog.rows, true) }) : { status: 'cancelled' };
         }
         if (operation === 'tts_test' || operation === 'tts_preview') {
-            if (voice.providerId !== 'local_direct' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
+            if (voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
             if (Platform.OS === 'web' && typeof navigator !== 'undefined' && !navigator.userActivation?.isActive) return unavailable('audio_user_gesture_required');
             const { getLocalTtsProviderSpec } = await import('./panels/localTts/providers/registry');
             const spec = getLocalTtsProviderSpec(tts.provider);
@@ -203,7 +203,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
                 if (!current() || resolveVoiceExecutionMachineId() !== machineId) return false;
                 const latestVoice = storage.getState().settings.voice;
                 if (latestVoice.providerId !== voice.providerId) return false;
-                const latestConfig = adapterId === 'local_direct' ? readLocalDirectVoiceSettings(latestVoice) : readLocalConversationVoiceSettings(latestVoice);
+                const latestConfig = readLocalConversationVoiceSettings(latestVoice);
                 return latestConfig.tts.provider === tts.provider;
             };
             if (!current()) return { status: 'cancelled' };
@@ -233,8 +233,8 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         const role = operation.startsWith('tts_') ? 'tts_sherpa' : 'stt_sherpa';
         const selected = role === 'tts_sherpa' ? tts : stt;
         const isRoleModel = operation.startsWith('stt_') || operation.startsWith('tts_');
-        if (isRoleModel && purpose === 'conversation' && voice.providerId !== 'local_direct' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
-        if (isRoleModel && selected.provider !== 'local_neural') return unavailable('local_neural_engine_not_selected');
+        if (isRoleModel && purpose === 'conversation' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
+        if (isRoleModel && (dictation?.source === 'hosted' || selected.provider !== 'local_neural')) return unavailable('local_neural_engine_not_selected');
         const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId)
             : resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '');
         if (isRoleModel && input?.kind === 'model_pack' && packId !== resolveCanonicalModelPackId(selected.localNeural.assetId ?? getDefaultModelPackId(role) ?? '')) return unavailable('selected_model_pack_changed');

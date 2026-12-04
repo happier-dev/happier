@@ -1,11 +1,13 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
     LocalVoiceCaptureOwner,
     LocalVoiceCaptureProvider,
+    StopLocalVoiceCaptureResult,
 } from '@/voice/runtime/input/LocalVoiceCaptureOwner';
 import {
     resolveVoiceDictationSttCapturePlan,
@@ -41,6 +43,8 @@ const TRANSCRIPTION_CANCELLED = Symbol('voice_dictation_transcription_cancelled'
 export type VoiceDictationFailureReason =
     | 'capture_failed'
     | 'provider_unavailable'
+    | 'voice_balance_depleted'
+    | 'voice_lease_expired'
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
     | 'transcription_model_not_installed'
@@ -107,16 +111,23 @@ export type VoiceDictationTarget = Readonly<{
     transcriptionSessionId: string | null;
 }>;
 
-type DictationCaptureOwner = Pick<
-    LocalVoiceCaptureOwner,
-    'startCapture' | 'stopCapture' | 'stopSession'
->;
+type DictationCaptureProvider = LocalVoiceCaptureProvider | 'hosted';
+export type DictationCaptureOwner = Readonly<{
+    startCapture(args: Omit<Parameters<LocalVoiceCaptureOwner['startCapture']>[0], 'provider'> & Readonly<{
+        provider: DictationCaptureProvider;
+        transcriptionSessionId?: string | null;
+    }>): Promise<void>;
+    stopCapture(args: { sessionId: string; provider: DictationCaptureProvider }): Promise<
+        StopLocalVoiceCaptureResult | Readonly<{ provider: 'hosted'; text: string | null }>
+    >;
+    stopSession: LocalVoiceCaptureOwner['stopSession'];
+}>;
 
 type ActiveDictation = {
     generation: number;
     sessionId: string;
     transcriptionSessionId: string | null;
-    provider: LocalVoiceCaptureProvider;
+    provider: DictationCaptureProvider;
     executionMachineId: string | null;
     settings: any;
     abortController: AbortController;
@@ -621,6 +632,7 @@ export function createVoiceDictationController(deps: Readonly<{
             const captureStart = deps.captureOwner.startCapture({
                 sessionId,
                 provider: plan.provider,
+                ...(plan.provider === 'hosted' ? { transcriptionSessionId } : {}),
                 capturePurpose: 'dictation',
                 handsFree: false,
                 ...(plan.localNeuralExecution
@@ -701,7 +713,7 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             if (!failAttempt(attempt, {
                 kind: error.kind,
-                reason: error.kind === 'provider_error'
+                reason: isHostedVoiceStopCause(error.reason) ? error.reason : error.kind === 'provider_error'
                     ? 'provider_unavailable'
                     : 'capture_failed',
             })) return;

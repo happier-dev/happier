@@ -10,8 +10,6 @@ import * as React from 'react';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Platform } from 'react-native';
 
 
@@ -65,7 +63,9 @@ import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose, usePreferredLanguage } from '@/text';
-import { VoiceServiceGallery, VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
+import { VoiceServiceMark, type VoiceServiceTile } from '@/voice/settings/panels/VoiceServiceGallery';
+import { ExternalVoiceServiceChoices, HappierVoicePersonaField, resolveVoiceSelectionRowMode, VoiceConversationModeChoices } from '@/voice/settings/panels/VoiceConversationModeChoices';
+import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
@@ -1050,11 +1050,15 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
    * the service's account group, so the page has one Account section. Without it the rows stand alone.
    */
   renderServiceSettings?: (accountLead: React.ReactNode) => React.ReactNode;
+  /**
+   * Your own stack's panel (Hear · Think · Speak). One mount: inside the chosen "Your own stack" row, otherwise
+   * after the modes, where it renders only its search prerequisite.
+   */
+  localStack?: React.ReactNode;
 }>) {
   useVoiceProviderDeclarationDemand();
   const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
   const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
-  const router = useRouter();
   const {
     serviceTiles, isOff, select, selectService, voice, visibleRows, selectedServiceBillingRows, selectedProviderReadiness,
     selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedReadinessCheckKey, selectedProviderCredentialResolving,
@@ -1064,7 +1068,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
     selectedExternalRawReviewGrants, selectedExternalConnectedRawReviewEligible,
     selectedDeclarativeSettings, selectedDeclarativeSettingsSource, declarativeSettingsGroup, selectedDeclarativeConfig,
-    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting,
+    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider,
   } = useVoiceConversationsReadinessModel({ ...props, autoCheckReadiness: 'provider' });
   const executionMachine = useVoiceExecutionMachinePresentation();
   const selectedServiceTitle = serviceTiles.find((tile) => tile.selected)?.title ?? null;
@@ -1078,13 +1082,97 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
   }), [executionMachine.machineLabel, executionMachine.selectedMachineId, selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedProviderCredentialResolving, selectedProviderReadiness, selectedServiceTitle, voice]);
 
-  const payWith = selectedServiceBillingRows.length > 1 ? (
+  // Each selection row's mode, decided by the protocol mode owner. Who pays for a service is part of its mode
+  // (Happier Voice vs your own account), so Pay with offers only the current mode's ways to pay.
+  const currentMode = voice.providerId ? resolveVoiceConversationsMode(voice, registry) : null;
+  const rowModes = React.useMemo(() => new Map(visibleRows.map((row) => [
+    `${row.providerId}\u0000${row.optionId}`, resolveVoiceSelectionRowMode(voice, registry, row),
+  ])), [visibleRows, voice]);
+  const rowMode = (row: Pick<VoiceProviderSelectionRow, 'providerId' | 'optionId'>) => rowModes.get(`${row.providerId}\u0000${row.optionId}`) ?? null;
+  const modeBillingRows = selectedServiceBillingRows.filter((row) => rowMode(row) === currentMode);
+  // External Realtime's services, one per provider: the chosen option (or the first) of each, chooseable or not,
+  // with the readiness its gallery tile used to carry.
+  const externalProviders = React.useMemo(() => {
+    const byProvider = new Map<string, VoiceProviderSelectionRow>();
+    for (const row of visibleRows) {
+      if (rowMode(row) !== 'external') continue;
+      const known = byProvider.get(row.providerId);
+      if (!known || (row.selected && !known.selected) || (row.selectable && !known.selectable && !known.selected)) byProvider.set(row.providerId, row);
+    }
+    // A persisted selection whose contribution is gone or unreadable stays visibly chosen, disabled, with its reason.
+    const unavailableTile = selectedUnavailableProvider
+      ? serviceTiles.find((tile) => tile.testID === 'settings.voice.provider.selectedUnavailable') ?? null
+      : null;
+    const unavailable = selectedUnavailableProvider && unavailableTile && currentMode === 'external' ? [{
+      row: null,
+      title: unavailableTile.title,
+      choice: {
+        providerId: selectedUnavailableProvider.providerId,
+        title: unavailableTile.title,
+        description: unavailableTile.status?.text ?? unavailableTile.subtitle,
+        disabled: true,
+        testID: unavailableTile.testID,
+      },
+    }] : [];
+    return [...unavailable, ...[...byProvider.values()].map((row) => {
+      const tile = serviceTiles.find((candidate) => candidate.id === row.providerId);
+      const title = tile?.title ?? tLoose(row.titleKey);
+      // Readiness of this External option itself. A service's tile may show another of its options (Happier Voice
+      // billing), so only the chosen service reads the tile's status, which is the selected pipeline's.
+      const description = row.selected
+        ? (tile?.status?.tone === 'ready' ? tile.subtitle : tile?.status?.detail ?? tile?.status?.text) ?? tile?.subtitle
+        : row.readiness.status === 'ready'
+          ? tile?.subtitle ?? row.detail
+          : row.need ?? translateVoiceReadiness(row.readiness.reasonKey, { service: title });
+      return {
+        row,
+        title,
+        choice: {
+          providerId: row.providerId,
+          title,
+          description,
+          disabled: !row.selectable && !row.selected,
+          testID: `settings.voice.provider.${encodeURIComponent(row.providerId)}.${encodeURIComponent(row.optionId)}`,
+        },
+      };
+    })];
+  }, [visibleRows, rowModes, serviceTiles, selectedUnavailableProvider, currentMode]);
+  // Happier Voice and Your own stack are choosable when one of their rows is, as the readiness model decides it;
+  // otherwise the first row's own reason says why (the server's Happier billing switch reads as such).
+  const modeAvailability = React.useMemo(() => {
+    const availability: Partial<Record<'hosted' | 'local', Readonly<{ selectable: boolean; reason?: string }>>> = {};
+    for (const mode of ['hosted', 'local'] as const) {
+      const modeRows = visibleRows.filter((row) => rowMode(row) === mode);
+      if (modeRows.length === 0) continue;
+      const blocked = modeRows[0]!;
+      availability[mode] = modeRows.some((row) => row.selectable || row.selected) ? { selectable: true } : {
+        selectable: false,
+        reason: blocked.readiness.code === 'server_feature_disabled' && mode === 'hosted'
+          ? t('settingsVoice.pages.conversations.happierBillingUnavailable')
+          : blocked.need ?? translateVoiceReadiness(blocked.readiness.reasonKey, { service: tLoose(blocked.titleKey) }),
+      };
+    }
+    return availability;
+  }, [visibleRows, rowModes]);
+  const externalDetail = (
+    <ExternalVoiceServiceChoices
+      services={externalProviders.map((provider) => provider.choice)}
+      selectedProviderId={currentMode === 'external' ? voice.providerId : null}
+      onChoose={(providerId) => {
+        const target = externalProviders.find((provider) => provider.row?.providerId === providerId)?.row;
+        if (!target || target.providerId === voice.providerId || !target.selectable) return;
+        const next = selectVoiceProviderOption(voice, registry, target.providerId, target.optionId);
+        if (next) select(next);
+      }}
+    />
+  );
+  const payWith = modeBillingRows.length > 1 ? (
       <SegmentedChoiceItem<string>
         title={t('settingsVoice.pages.conversations.payWithTitle')}
         subtitleLines={0}
         testIDPrefix="settings.voice.provider.payWith"
-        value={selectedServiceBillingRows.find((row) => row.selected)?.optionId ?? ''}
-        options={selectedServiceBillingRows.map((row) => ({
+        value={modeBillingRows.find((row) => row.selected)?.optionId ?? ''}
+        options={modeBillingRows.map((row) => ({
           id: row.optionId,
           label: tLoose(row.titleKey),
           // What this way to pay means, in one sentence; its readiness is on the card above.
@@ -1099,26 +1187,51 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
             : row.need ?? translateVoiceReadiness(row.readiness.reasonKey, { service: tLoose(row.titleKey) }) }),
         }))}
         onChange={(optionId) => {
-          const target = selectedServiceBillingRows.find((row) => row.optionId === optionId);
+          const target = modeBillingRows.find((row) => row.optionId === optionId);
           if (!target || !target.selectable || target.selected) return;
           const next = selectVoiceProviderOption(voice, registry, target.providerId, target.optionId);
           if (next) select(next);
         }}
       />
   ) : null;
+  // The chosen mode's readiness and its fixes open first in that mode's row (lab v12): the row already names what
+  // hears, thinks and speaks, so no card above the choices repeats it.
+  const readiness = conversationsPipeline && selectedServiceTitle ? (
+    <VoicePipelineView
+      presentation="readiness"
+      testID="settings.voice.conversations.pipeline"
+      title={selectedServiceTitle}
+      pipeline={conversationsPipeline.pipeline}
+      cardReadiness={conversationsPipeline.cardReadiness}
+      onRecoveryAction={props.onRecoveryAction}
+    />
+  ) : null;
+  // Search reveals readiness on the choices it now lives in (the chosen row), the same section as the choice itself.
+  const modeChoices = (
+    <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.provider}>
+      <ItemGroup
+        title={t('settingsVoice.pages.conversations.serviceTitle')}
+        description={t('settingsVoice.pages.conversations.serviceDescription')}
+        surface="none"
+      >
+        <VoiceConversationModeChoices
+          voice={voice}
+          registry={registry}
+          onSelectVoice={select}
+          hostedDetail={<HappierVoicePersonaField voice={voice} setVoice={props.setVoice} popoverBoundaryRef={props.popoverBoundaryRef} />}
+          localDetail={currentMode === 'local' ? props.localStack : null}
+          externalDetail={externalDetail}
+          externalServiceTitles={externalProviders.filter((provider) => provider.row).map((provider) => provider.title)}
+          availability={modeAvailability}
+          readiness={readiness}
+        />
+      </ItemGroup>
+    </SettingAnchor>
+  );
   return (
     <>
-      {conversationsPipeline && selectedServiceTitle ? (
-        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>
-        <ItemGroup surface="none">
-          <VoicePipelineView
-            testID="settings.voice.conversations.pipeline"
-            title={selectedServiceTitle}
-            pipeline={conversationsPipeline.pipeline}
-            cardReadiness={conversationsPipeline.cardReadiness}
-            onRecoveryAction={props.onRecoveryAction}
-          >
-          <PoliteAccessibilityStatus
+      {/* The checked-readiness announcement lives outside the rows, so a ready mode's row opens with no empty gap. */}
+      {readiness ? <PoliteAccessibilityStatus
             announcement={showCheckedReadiness
               ? checkedProviderResult?.detail ?? t('settingsVoice.setupCheck.result')
               : ''}
@@ -1126,27 +1239,10 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
             transitionKey={showCheckedReadiness
               ? `${checkedReadinessRevision.current}:${checkedReadiness?.providerId ?? ''}:${checkedProviderResult?.kind ?? ''}:${checkedProviderResult?.detail ?? ''}`
               : `idle:${checkedReadinessRevision.current}`}
-          />
-          </VoicePipelineView>
-        </ItemGroup>
-        </SettingAnchor>
-      ) : searchPrerequisite({ settings: [VOICE_CONVERSATIONS_SETTINGS.settings.readiness],
-        reason: t('settingsVoice.pages.search.chooseService'), group: true })}
-      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.provider}>
-      <ItemGroup
-        title={t('settingsVoice.pages.conversations.serviceTitle')}
-        description={t('settingsVoice.pages.conversations.serviceDescription')}
-        surface="none"
-      >
-        <VoiceServiceGallery
-          tiles={serviceTiles}
-          offSelected={isOff}
-          onSelectOff={() => select({ ...voice, providerId: null })}
-          onSelect={selectService}
-          onOpenServiceList={() => router.push(SETTINGS_ROUTES.voiceService as never)}
-        />
-      </ItemGroup>
-      </SettingAnchor>
+          /> : null}
+      {/* One stable host: readiness search lands on the choices, where the chosen row says it (or Off says choose). */}
+      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>{modeChoices}</SettingAnchor>
+      {currentMode === 'local' ? null : props.localStack}
       {serviceTiles.filter((tile) => !tile.selected).map((tile) => (
         searchPrerequisite({ settings: getVoiceContributedSettingRefs(declarations, tile.id), reason: t('settingsVoice.pages.search.select', { choice: tile.title, control: t('settingsVoice.providerSectionTitle') }), group: true })
       ))}

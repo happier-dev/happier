@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const platform = vi.hoisted(() => ({ OS: 'web' }));
 vi.mock('react-native', () => ({ Platform: platform }));
 
 import { createXaiWebSocketDriver } from './connection.js';
+import { createXaiRealtimeProtocolAdapter } from './protocol.js';
 
 class FakeWebSocket {
   static readonly OPEN = 1;
@@ -40,6 +43,66 @@ function jsonEventWithExactUtf8Bytes(totalBytes: number): string {
 }
 
 describe('xAI WebSocket driver', () => {
+  it('carries PCM, session identity, interruption and batched tools over a real socket', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const protocol = createXaiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'aborted' }) });
+    const audio = vi.fn();
+    const identity = vi.fn();
+    const decoded: unknown[] = [];
+    const driver = createXaiWebSocketDriver({
+      auth: { kind: 'subprotocol_token', value: 'test-token', placement: 'websocket_subprotocol', expiresAtMs: Date.now() + 60_000 },
+      endpoint: `ws://127.0.0.1:${address.port}/realtime`,
+      model: 'test', conversationId: null, sessionUpdate: { type: 'session.update' },
+      createWebSocket: (url, protocols) => new WebSocket(url, protocols),
+      onAudioDelta: (value) => { audio(value); return true; },
+    });
+    try {
+      const peer = new Promise<Readonly<{ socket: WebSocket; sessionUpdate: Promise<unknown[]> }>>(resolve => {
+        server.once('connection', socket => resolve({ socket, sessionUpdate: once(socket, 'message') }));
+      });
+      const opening = driver.open({
+        signal: new AbortController().signal,
+        onControl: (event) => decoded.push(...protocol.decodeControl(event as Parameters<typeof protocol.decodeControl>[0])),
+        onTransport: identity,
+        onRemoteClose: vi.fn(),
+      });
+      const { socket, sessionUpdate } = await peer;
+      await opening;
+      expect(JSON.parse(String((await sessionUpdate)[0]))).toEqual({ type: 'session.update' });
+      const cancel = protocol.encodeTurnControl('cancel_response');
+      const truncate = protocol.encodeTurnControl('truncate_playback', { itemId: 'item', playedMs: 125 });
+      expect(cancel).toEqual({ type: 'response.cancel' });
+      expect(truncate).toEqual({ type: 'conversation.item.truncate', item_id: 'item', content_index: 0, audio_end_ms: 125 });
+      for (const control of [cancel, truncate]) {
+        const received = once(socket, 'message');
+        await driver.sendControl(control);
+        expect(JSON.parse(String((await received)[0]))).toEqual(control);
+      }
+      for (const event of [
+        { type: 'session.created', event_id: 'session', session: { id: 'sess' } },
+        { type: 'response.audio.delta', event_id: 'audio', item_id: 'item', delta: 'AQI=' },
+        { type: 'response.output_audio.delta', event_id: 'audio2', item_id: 'item', delta: 'AwQ=' },
+        { type: 'response.done', event_id: 'done', response: { id: 'reply', status: 'completed', output: [
+          { type: 'function_call', call_id: 'first', name: 'firstTool', arguments: '{}' },
+          { type: 'function_call', call_id: 'second', name: 'secondTool', arguments: '{}' },
+        ] } },
+      ]) socket.send(JSON.stringify(event));
+      await vi.waitFor(() => {
+        expect(identity).toHaveBeenCalledWith({ type: 'session_identity', sessionId: 'sess' });
+        expect(audio.mock.calls).toEqual([['AQI='], ['AwQ=']]);
+        expect(decoded).toContainEqual(expect.objectContaining({ type: 'tool_calls', calls: [
+          expect.objectContaining({ callId: 'first' }), expect.objectContaining({ callId: 'second' }),
+        ] }));
+      });
+    } finally {
+      await driver.close({ code: 'user_stop' });
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it.each(['rate_limit_exceeded', 'invalid_request_error'])('preserves safe close cause %s before and after opening', async (reason) => {
     for (const opened of [false, true]) {
       const socket = new FakeWebSocket('wss://example.test');

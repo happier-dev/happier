@@ -543,8 +543,8 @@ async function ensureLocalConversationBindingForSession(
   onConversationSelection?: (selection: import('@/voice/binding/voiceConversationBindingTypes').VoiceConversationSelection) => void,
   onAgentSelection?: VoiceAgentSelectionObserver,
 ): Promise<boolean> {
-  const { adapterId, config } = resolveLocalVoiceAdapterSettings(settings);
-  if (adapterId !== 'local_conversation' || (config?.conversationMode ?? 'direct_session') !== 'agent') {
+  const { config } = resolveLocalVoiceAdapterSettings(settings);
+  if (config.conversationMode !== 'agent') {
     return true;
   }
 

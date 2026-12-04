@@ -7,13 +7,13 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { t } from '@/text';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { DictationSettingsSection } from '@/voice/dictation/DictationSettingsSection';
-import { VoiceExecutionMachineSection } from '@/voice/settings/panels/VoiceExecutionMachineSection';
 import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCatalog/DaemonVoiceModelCatalogContext';
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 import {
   resolveVoiceSettingsRecoveryFocus,
   resolveVoiceSettingsRouteFocus,
+  VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET,
 } from '@/voice/settings/voiceSettingsRouteFocus';
 
 export function VoiceDictationSettingsScreen() {
@@ -30,15 +30,10 @@ export function VoiceDictationSettingsScreen() {
     () => focusRegistry.registerItemLayout('provider'),
     [focusRegistry.registerItemLayout],
   );
-  const onExecutionMachineSectionLayout = React.useMemo(
-    () => focusRegistry.registerItemLayout('execution_machine'),
-    [focusRegistry.registerItemLayout],
-  );
-  // A card that needs a machine opens the header's "Runs on" chooser: one machine control per page.
-  const [machineChooserOpen, setMachineChooserOpen] = React.useState(false);
   const focusRecovery = React.useCallback((action: Parameters<typeof resolveVoiceSettingsRecoveryFocus>[0]) => {
     const focus = resolveVoiceSettingsRecoveryFocus(action);
-    if (focus === 'execution_machine') setMachineChooserOpen(true);
+    // The Voice machine is chosen beside "On a machine", or in Advanced when Auto picked it.
+    if (focus === 'execution_machine') router.push(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET);
     else if (focus) router.setParams({ focus: focus === 'local' ? 'provider' : focus });
   }, [router]);
   const [voice, setVoice] = useVoiceSettingsMutable();
@@ -56,24 +51,7 @@ export function VoiceDictationSettingsScreen() {
           onScroll={focusRegistry.onScroll}
           scrollEventThrottle={16}
         >
-          <SettingsPageHeader
-            description={t('settingsVoice.pages.dictation.description')}
-            // Which machine Voice runs on is this page's first fact: the chip stays in the page on phones too.
-            actionsPlacement="page"
-            actions={(
-              <View testID="settings.voice.section.executionMachine" onLayout={onExecutionMachineSectionLayout}>
-                <VoiceExecutionMachineSection
-                  voice={voice}
-                  setVoice={setVoice}
-                  intent="dictation"
-                  presentation="chip"
-                  chooserOpen={machineChooserOpen}
-                  onChooserOpenChange={setMachineChooserOpen}
-                  popoverBoundaryRef={popoverBoundaryRef}
-                />
-              </View>
-            )}
-          />
+          <SettingsPageHeader description={t('settingsVoice.pages.dictation.description')} />
           <View onLayout={onProviderSectionLayout}>
             <DictationSettingsSection
               voice={voice}

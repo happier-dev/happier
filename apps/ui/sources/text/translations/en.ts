@@ -16842,9 +16842,9 @@ const enSettingsVoice = {
     provider: 'Speech-to-text provider',
     providerSubtitle:
       'Choose a dedicated Dictation provider or explicitly follow Local Voice.',
-    sameAsLocal: 'Same as Local Voice',
+    sameAsLocal: 'Follow Conversations',
     sameAsLocalSubtitle:
-      'Explicitly follow the current Local Voice speech-to-text selection.',
+      'Uses Happier Voice or your Hear settings, depending on your conversation mode.',
     language: 'Dictation language',
     languageSubtitle: 'Optional language hint used only for Dictation.',
     readiness: {
@@ -16882,7 +16882,7 @@ const enSettingsVoice = {
     off: 'Off',
     offSubtitle: 'No voice conversations. Dictation stays available.',
     happier: 'Happier',
-    happierSubtitle: 'Use Happier Voice (subscription required)',
+    happierSubtitle: 'Use your Account’s hosted voice allowance',
     local: 'Local voice',
     localSubtitle:
       'You choose how it hears and speaks.',
@@ -17751,7 +17751,7 @@ const enSettingsVoice = {
       },
 
       provider: {
-        title: 'Happier speech model',
+        title: 'Local speech model',
         subtitle: 'Runs on your machines; audio stays with you.',
         detail: 'Sherpa',
       },
@@ -18076,7 +18076,7 @@ const enSettingsVoice = {
 
     localNeuralTts: {
       provider: {
-        title: 'Local neural (beta)',
+        title: 'Local voice model',
         subtitle: "Natural-sounding replies, spoken on your own machines.",
         detail: 'Local neural',
       },
@@ -18104,14 +18104,8 @@ const enSettingsVoice = {
           "Choose whether local neural voice runs on this device or on your machine.",
         options: {
           auto: 'Auto',
-          device: 'Device',
-          daemon: "Machine",
-        },
-        optionSubtitles: {
-          auto: 'Prefer the recommended execution path for this platform.',
-          device:
-            'Run local neural voice directly on this device when supported.',
-          daemon: "Run local neural voice on your Voice machine.",
+          device: "This device",
+          daemon: "On a machine",
         },
       },
       service: {

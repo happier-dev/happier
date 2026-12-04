@@ -25,7 +25,7 @@ type Deps = Readonly<{
     playedMs: number;
     assistantEntryId: string | null;
   }>): void;
-  interrupt(): Promise<void>;
+  interrupt(playback?: Readonly<{ itemId: string; playedMs: number }>): Promise<void>;
   continueAfterConfirmedSpeech?(): Promise<void>;
   transitionToSpeaking(controlSessionId: string): void;
   transitionToConnected(controlSessionId: string): void;
@@ -178,7 +178,12 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       });
     }
     try {
-      if (shouldInterrupt) await deps.interrupt();
+      if (shouldInterrupt) {
+        const { assistantOutputItemId, playedMs } = expected;
+        await deps.interrupt(assistantOutputItemId && playedMs !== null
+          ? { itemId: assistantOutputItemId, playedMs: Math.floor(playedMs) }
+          : undefined);
+      }
     } catch (error) {
       if (confirmedTurn === confirmed) confirmedTurn = null;
       deps.onInterruptError?.(error);

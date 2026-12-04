@@ -556,9 +556,9 @@ describe('Voice provider selection persistence compatibility', () => {
     it.each([
         ['off', null],
         ['realtime_elevenlabs', 'happier.voice.elevenlabs/realtime-elevenlabs'],
-        ['local_direct', 'local_direct'],
+        ['local_direct', 'local_conversation'],
         ['local_conversation', 'local_conversation'],
-    ] as const)('preserves predecessor provider id %s for the new reader', (providerId, expected) => {
+    ] as const)('projects predecessor provider id %s for the new reader', (providerId, expected) => {
         const parsed = settingsParse({
             voice: {
                 providerId,
@@ -578,6 +578,11 @@ describe('Voice provider selection persistence compatibility', () => {
             },
         });
         expect(parsed.voice.providerId).toBe(expected);
+        if (providerId === 'local_direct') {
+            expect(readLocalConversationVoiceSettings(parsed.voice)).toMatchObject({
+                conversationMode: 'direct_session', stt: { provider: 'device' }, tts: { provider: 'device' },
+            });
+        }
 
         const persisted = normalizeVoiceSettingsServerDelta(parsed) as Record<string, unknown>;
         expect((persisted.voiceSettingsV1 as Record<string, unknown>).providerId).toBe(expected);
@@ -873,7 +878,9 @@ describe('0.2 `voice` data through the read path', () => {
 
     it('lets a 0.2 write select a built-in or off and edit its adapters through provider-owned migrations', () => {
         const persisted = canonicalAccount();
-        expect(settingsParse(predecessorVoiceWrite(persisted, { providerId: 'local_direct' })).voice.providerId).toBe('local_direct');
+        const direct = settingsParse(predecessorVoiceWrite(persisted, { providerId: 'local_direct' }));
+        expect(direct.voice.providerId).toBe('local_conversation');
+        expect(readLocalConversationVoiceSettings(direct.voice).conversationMode).toBe('direct_session');
         const off = settingsParse(predecessorVoiceWrite(persisted, { providerId: 'off' }));
         expect(off.voice.providerId).toBeNull();
         expect(off.voiceSettingsV1.providerId).toBeNull();

@@ -16,4 +16,4 @@ export type SavedSecretLegacyImportResult =
     | Readonly<{ status: 'complete'; verifiedReferences?: readonly SavedSecretVerifiedImportReference[];
         /** Present for a caller-pinned source only after exact own ACK/readback. */
         sourceSettingsVersion?: number }>
-    | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' }>;
+    | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' | 'approval-declined' }>;

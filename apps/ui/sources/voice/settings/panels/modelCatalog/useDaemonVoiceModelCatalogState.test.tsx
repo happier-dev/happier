@@ -367,8 +367,14 @@ describe('useDaemonVoiceModelCatalogState', () => {
                 <VoiceDictationSettingsScreen />
             </InjectedAuthProvider>);
             await settle();
-            expect(readiness(page.tree, 'settings.voice.dictation.pipeline')?.status).toBe('ready');
-            expect(readiness(hub.tree, 'settings.voice.intent.dictation')).toEqual(readiness(page.tree, 'settings.voice.dictation.pipeline'));
+            // A ready chosen engine's row opens no readiness facts (lab v12); its tag says Ready, as the hub's card does.
+            const { t } = await import('@/text');
+            const engines = page.tree.root.findAll(node => node.props.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
+                && Array.isArray(node.props.options))[0]!;
+            expect(engines.props.options.find((option: { id: string }) => option.id === engines.props.value)?.tag)
+                .toBe(t('settingsVoice.pages.pipeline.ready'));
+            expect(readiness(page.tree, 'settings.voice.dictation.pipeline')).toBeUndefined();
+            expect(readiness(hub.tree, 'settings.voice.intent.dictation')?.status).toBe('ready');
             expect(listingRequests()).toHaveLength(1);
             await page.unmount();
             await settle();

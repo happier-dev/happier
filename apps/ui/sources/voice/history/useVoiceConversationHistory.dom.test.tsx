@@ -107,6 +107,8 @@ describe.each([true, false])('Voice conversation History discovery (filtered lis
             await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages,
                 unrelated: createSessionMessagesFixture(),
             } })));
+            await act(async () => storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers }));
+            await act(async () => storage.setState(state => ({ machines: { ...state.machines } })));
             expect(readMetadata).toHaveBeenCalledTimes(0);
             const settledRenders = renders;
             projected.clear();

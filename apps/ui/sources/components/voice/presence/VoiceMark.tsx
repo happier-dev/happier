@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/brand/planet';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { shadowLevelStyle } from '@/shadowElevation';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceEnergyIfMounted, useVoiceEnergyPresenceIfMounted } from '@/components/voice/light/useVoiceEnergy';
@@ -245,8 +246,8 @@ export const VoiceMarkArt = React.memo(function VoiceMarkArt(props: Readonly<{
 });
 
 /**
- * The rest glyph: the app's line `waveform` icon in the composer's ordinary icon tint (VE-02, amended
- * 2026-10-10), never coloured and never dots. It hands over to the streaming dots early in the tap
+ * The rest glyph: the app's line `waveform` icon in the chrome glyph ink its neighbours use (VE-02,
+ * amended 2026-10-10; owner 11-10), never coloured and never dots. It hands over to the streaming dots early in the tap
  * and returns as End or a leave lands (Brand owns the timing); a settled planet asks nothing of it.
  */
 const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonly<{
@@ -255,7 +256,6 @@ const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonl
     leave: SharedValue<number>;
     testID?: string;
 }>) {
-    const { theme } = useUnistyles();
     const { morph, leave } = props;
     const shown = useAnimatedStyle(() => {
         const opacity = planetMarkRestGlyphOpacity(morph.value, leave.value);
@@ -264,7 +264,7 @@ const VoiceMarkRestGlyph = React.memo(function VoiceMarkRestGlyph(props: Readonl
     return (
         <View pointerEvents="none" style={styles.rest}>
             <Animated.View testID={props.testID} style={shown}>
-                <Icon name="waveform" size={Math.max(16, Math.round(props.size * 0.62))} color={theme.colors.button.secondary.tint} />
+                <ChromeGlyph name="waveform" size={Math.max(16, Math.round(props.size * 0.62))} />
             </Animated.View>
         </View>
     );

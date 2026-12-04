@@ -538,7 +538,8 @@ const POLICY_CODE = {
 <span class="c-dim"># Default privacy boundaries (always enforced)</span>
 File paths     : <span class="c-sun">never shared</span>
 Tool arguments : <span class="c-sun">never shared</span>
-Realtime audio : <span class="c-sun">direct</span> <span class="c-dim">(no Happier relay)</span>`,
+Happier Voice audio : <span class="c-sun">hosted bridge</span>
+External audio      : <span class="c-sun">provider connection</span>`,
 };
 
 const SDK_CODE = {
@@ -787,7 +788,7 @@ export default {
           label: 'Dictation & Read aloud',
           icon: 'voice',
           title: 'Dictation & Read aloud',
-          text: 'The composer mic works even with Voice conversations off: your words land in the draft and never send on their own, and a failed recording offers Retry. Read aloud plays any reply sentence by sentence, with no microphone permission, and you can opt into dictation cleanup before the text lands in your draft.',
+          text: 'The composer mic works even with Voice conversations off. Dictation can follow the conversation’s speech engine or use its own, including Happier Voice. Your words land in the draft and never send on their own. You can opt into cleanup or retry a recoverable recording. Read aloud plays replies sentence by sentence without microphone permission.',
           pic: { ...SETTINGS_DICTATION, crop: CROP_DICTATION, alt: 'Voice Dictation settings showing Hear to Write composer draft flow, speech engine choices, and independent dictation language.' },
           cap: 'Dictation has its own settings and works even with voice conversations off.',
         },
@@ -895,10 +896,11 @@ export default {
         {
           title: 'Privacy and team controls',
           claim: 'Private by default, and admins can turn it off',
-          body: 'File paths and tool arguments are never sent to a voice provider, realtime audio goes straight from your device to the provider, and admins can turn voice off for everyone.',
+          body: 'File paths and tool arguments are never sent to a voice provider. Happier Voice routes audio through its hosted bridge. Realtime providers you bring use their own connections.',
           specs: [
             ['Never shared by default', 'File paths and tool arguments'],
-            ['Realtime audio', 'Straight from your device to the provider, not through Happier'],
+            ['Happier Voice audio', 'Through the hosted bridge to speech providers'],
+            ['External realtime audio', 'Through the provider connection'],
             ['Teams', 'Admins can turn voice off on managed computers'],
             ['Your own key', 'Bring your own provider key on any plan'],
           ],
@@ -981,7 +983,7 @@ export default {
         ],
         [
           'What does Voice send to cloud speech providers?',
-          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. With a realtime provider you bring, audio goes directly from your device to the provider without crossing Happier\'s relay, and each provider shows where your voice goes in Settings. For no cloud audio at all, use fully local speech.',
+          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Happier Voice sends audio through the hosted bridge to its speech provider. Realtime providers you bring use their own connections. Voice settings show where each provider processes your audio. For no cloud audio at all, use fully local speech.',
         ],
         [
           'Can teams or admins turn Voice off, or use their own keys on any plan?',

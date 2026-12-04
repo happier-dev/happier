@@ -171,11 +171,11 @@ export function renderBundledVoiceRuntimeEntriesTs(
   lines.push(' * manifest metadata so copied or colliding external entries fail closed.');
   lines.push(' */');
   lines.push('export const BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES = Object.freeze([');
-  const elevenLabsSource = applicableSources.find(
-    (candidate) => candidate.pluginPackageId === 'elevenlabs',
+  const hostedSource = applicableSources.find(
+    (candidate) => candidate.pluginPackageId === 'openai',
   );
-  if (elevenLabsSource) {
-    lines.push(`  ...${toBundledVoiceImportPrefix(elevenLabsSource.pluginPackageId)}_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,`);
+  if (hostedSource) {
+    lines.push(`  ...${toBundledVoiceImportPrefix(hostedSource.pluginPackageId)}_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,`);
   }
   lines.push(']) satisfies readonly BundledConversationRuntimeEntry[];');
   lines.push('');

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createElevenLabsByoCredentials } from '../../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 import type { Callbacks } from '@elevenlabs/client';
@@ -204,10 +205,8 @@ describe('createElevenLabsSdkConnection', () => {
     const debugEvents: unknown[] = [];
     const effects: string[] = [];
     const connections: Array<ReturnType<typeof createElevenLabsSdkConnection>> = [];
-    const hostedConversation = {
-      start: async () => ({ allowed: true as const, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce', expiresAtMs: 1000 }),
-      abort: async () => {}, complete: async () => {},
-    };
+    const agentId = 'agent-delivery';
+    const credentials = createElevenLabsByoCredentials(agentId, { token: 'byo-delivery-token' });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const firstRoomIndex = liveKit.rooms.length;
     const controller = createVoiceConversationController({
@@ -216,10 +215,9 @@ describe('createElevenLabsSdkConnection', () => {
         turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false,
           stopSession: true, resumption: 'none', exactMessage: true },
         ...runtime.protocol,
-        prepare: (input) => runtime.protocol.prepare({ ...input, platform: 'web',
-          providerConfig: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-          credentials: { phase: 'prepare', mediated: null, raw: null },
-          providerConversation: null, hostedConversation }),
+        prepare: (input) => runtime.protocol.prepare({ ...input, platform: 'ios',
+          providerConfig: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, agentId },
+          credentials, providerConversation: null, hostedConversation: null }),
       },
       machine: {
         connecting() {}, connected() {}, ending() {}, disconnected() {},
@@ -231,7 +229,7 @@ describe('createElevenLabsSdkConnection', () => {
         });
         handle.subscribe(event => { if (event.type === 'debug') debugEvents.push(event.message); });
         const connection = createElevenLabsSdkConnection({ createSdkHandleConnection, handle,
-          startConfig: { ...session.config as Record<string, unknown>, textOnly: true, connectionType: 'webrtc' }, duckGain: 0.18 });
+          startConfig: session.config, duckGain: 0.18 });
         connections.push(connection);
         return connection;
       },
@@ -346,8 +344,11 @@ describe('createElevenLabsSdkConnection', () => {
     }
     // Only the vendor WebSocket is replaced. Preparation, handle lifecycle,
     // SDK startup and the vendor's camelCase → native wire encoder remain real.
+    const agentId = 'agent-voice-override';
+    const signedUrl = 'wss://provider.test/voice';
     let settings = ElevenLabsVoiceProviderSettingsSchema.parse({
       ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
+      agentId,
       tts: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts, voiceId, modelId: 'inherited-model',
         voiceSettings: { stability: 0.4, similarityBoost: 0.8, speed: 1.1 } },
     });
@@ -357,11 +358,8 @@ describe('createElevenLabsSdkConnection', () => {
     });
     const prepared = await preparation.prepare({
       controlSessionId: 'voice-control', requestedTargetSessionId: null, settings,
-      credentials: { phase: 'prepare', mediated: null, raw: null },
-      hostedConversation: {
-        start: async () => ({ allowed: true, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce', expiresAtMs: 1000 }),
-        abort: async () => {}, complete: async () => {},
-      },
+      credentials: createElevenLabsByoCredentials(agentId, { signedUrl }),
+      hostedConversation: null,
       signal: new AbortController().signal, platform: 'web', textOnly: true,
     });
     if (prepared.kind !== 'prepared') throw new Error('expected prepared');
@@ -369,10 +367,10 @@ describe('createElevenLabsSdkConnection', () => {
       ...settings, tts: { ...settings.tts, voiceId: 'later-voice' },
     });
     const config = preparation.buildStartConfig({ prepared: prepared.session, settings });
-    expect(config).toMatchObject({ conversationToken: 'hosted-token' });
+    expect(config).toMatchObject({ connectionType: 'websocket', signedUrl });
     const connection = createElevenLabsSdkConnection({
       createSdkHandleConnection, handle: createElevenLabsConversationHandle({ tools: [], loadConversationSdk: () => import('@elevenlabs/client') }),
-      startConfig: { ...(config as Record<string, unknown>), connectionType: 'websocket', signedUrl: 'wss://provider.test/voice' },
+      startConfig: config,
       duckGain: 0.18,
     });
     vi.stubGlobal('WebSocket', ProviderSocket);

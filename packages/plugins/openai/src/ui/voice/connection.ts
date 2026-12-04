@@ -1,4 +1,6 @@
 import { classifyVoiceProviderHttpFailure } from '@happier-dev/plugin-sdk/voice';
+import { createOpenAiRealtimeWebSocketDriver } from '@happier-dev/plugin-sdk/voice/client';
+import type { OpenAiRealtimeWebSocketDriverInput } from '@happier-dev/plugin-sdk/voice/client';
 
 const MAX_PROVIDER_SDP_RESPONSE_BYTES = 64 * 1024;
 export const OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS = 1_000;
@@ -92,5 +94,32 @@ export function createOpenAiWebRtcSignaling(input: Readonly<{
         answerSdp: await readBoundedSdp(response),
       });
     },
+  });
+}
+
+export function readOpenAiRealtimeWebSocketEndpoint(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.hash) return null;
+    if (url.protocol !== 'wss:' && url.protocol !== 'ws:') return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function createOpenAiPcmDriver(input: Omit<OpenAiRealtimeWebSocketDriverInput, 'auth' | 'diagnosticPrefix'> & Readonly<{
+  token: string;
+  expiresAtMs: number;
+}>) {
+  const { token, expiresAtMs, ...driver } = input;
+  return createOpenAiRealtimeWebSocketDriver({
+    ...driver,
+    diagnosticPrefix: 'openai',
+    auth: driver.platform === 'web'
+      ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${token}`, expiresAtMs }
+      : { kind: 'bearer_token', placement: 'authorization_header', value: token, expiresAtMs },
+    subprotocols: ['realtime'],
   });
 }

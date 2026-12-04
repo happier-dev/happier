@@ -151,6 +151,15 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
     }));
     const settings = createExternalVoiceProviderSettingsDescriptor(declaration.settings);
     const releasedCompatibility = getReleasedVoiceSettingsCompatibility(providerId, settings);
+    const parseStoredConfig = (config: unknown) => {
+      // These OpenAI V1 envelopes predate hosted billing and used the person's own account.
+      if (providerId === 'happier.voice.openai/realtime-openai' && settings.schemaVersion === 1
+        && config && typeof config === 'object' && !Array.isArray(config)
+        && !Object.hasOwn(config, 'billingMode')) {
+        return settings.parseStoredConfig({ ...config, billingMode: settings.defaultConfig.billingMode });
+      }
+      return settings.parseStoredConfig(config);
+    };
     return Object.freeze({
       providerId,
       currentSchemaVersion: settings.schemaVersion,
@@ -160,7 +169,7 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
         : settings.defaultConfig),
       legacyDefaultSelection: releasedCompatibility?.legacyDefaultSelection === true,
       parseConfig: settings.parseConfig,
-      parseStoredConfig: settings.parseStoredConfig,
+      parseStoredConfig,
       ...(releasedCompatibility?.readLegacySecret
         ? { readLegacySecret: releasedCompatibility.readLegacySecret }
         : {}),
@@ -171,12 +180,12 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
         return parsed === null ? null : Object.freeze({ ...migrated, config: parsed });
       },
       projectLegacy(config, context) {
-        const parsed = settings.parseStoredConfig(config);
+        const parsed = parseStoredConfig(config);
         return parsed === null ? null : releasedCompatibility?.projectLegacy(parsed, context) ?? null;
       },
       mergeLegacy(currentConfig, migratedConfig) {
-        const current = settings.parseStoredConfig(currentConfig);
-        const migrated = settings.parseStoredConfig(migratedConfig);
+        const current = parseStoredConfig(currentConfig);
+        const migrated = parseStoredConfig(migratedConfig);
         if (current === null || migrated === null) return null;
         const merged = releasedCompatibility?.mergeLegacy(current, migrated) ?? migrated;
         return settings.parseConfig(merged);

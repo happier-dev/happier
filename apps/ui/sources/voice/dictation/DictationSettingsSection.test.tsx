@@ -7,6 +7,7 @@ import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResou
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema,
   DaemonVoiceClientRawCredentialAuthorizationRequestV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -173,10 +174,17 @@ function findRenderedItem(tree: ReturnType<typeof create>, testID: string) {
 await import('./DictationSettingsSection');
 
 
-/** Dictation's readiness as the card shows it (the card is the one place the page reports it). */
+/**
+ * Dictation's readiness as the page reports it (lab v12): the chosen engine's row opens its readiness facts only while
+ * the engine needs the person; a ready chosen engine says Ready in its own tag and its row stays collapsed.
+ */
 function dictationCardReadiness(tree: { root: { findAll: (predicate: (node: any) => boolean) => any[] } }) {
   const card = tree.root.findAll((node) => node.props?.testID === 'settings.voice.dictation.pipeline' && node.props?.pipeline)[0];
-  return card?.props.pipeline.readiness ?? null;
+  if (card) return card.props.pipeline.readiness ?? null;
+  const list = tree.root.findAll((node) => node.props?.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
+    && Array.isArray(node.props?.options))[0];
+  const chosen = list?.props.options.find((option: { id: string }) => option.id === list.props.value);
+  return chosen?.tag === t('settingsVoice.pages.pipeline.ready') ? { status: 'ready' as const } : null;
 }
 
 function dictationRecoverActions(tree: { root: { findAll: (predicate: (node: any) => boolean) => any[] } }) {
@@ -346,7 +354,7 @@ describe('DictationSettingsSection', () => {
       registerStandardCleanupTarget(tree);
     });
 
-    expect(findRenderedItem(tree, 'settings.voice.dictation.engine.same_as_local').props.selected).toBe(true);
+    expect(findRenderedItem(tree, 'settings.voice.dictation.engine.same_as_local').props.checked).toBe(true);
     const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
     const recognitionLanguage = tree.root.findAllByType(DropdownMenu).filter(node =>
       Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === '__custom__' || item.id === 'automatic'));
@@ -444,7 +452,7 @@ describe('DictationSettingsSection', () => {
       registerStandardCleanupTarget(tree);
     });
 
-    expect(findRenderedItem(tree, 'settings.voice.dictation.engine.device').props.selected).toBe(true);
+    expect(findRenderedItem(tree, 'settings.voice.dictation.engine.device').props.checked).toBe(true);
     const { getLocalSttProviderSpec } = await import('@/voice/settings/panels/localStt/providers/registry');
     const device = getLocalSttProviderSpec('device');
     const neural = getLocalSttProviderSpec('local_neural');
@@ -463,7 +471,7 @@ describe('DictationSettingsSection', () => {
     expect(setVoice).not.toHaveBeenCalled();
   });
 
-  it('says which unselected engine needs you before it can be chosen, and stays quiet for ready ones', async () => {
+  it('says in each engine row, in one word, whether it is ready or needs setup before it can be chosen', async () => {
     const { DictationSettingsSection } = await import('./DictationSettingsSection');
     const voice = {
       ...voiceSettingsDefaults,
@@ -483,19 +491,17 @@ describe('DictationSettingsSection', () => {
       />);
       registerStandardCleanupTarget(tree);
     });
-    const needs = (id: string) => tree.root.findAll((node) => typeof node.type === 'string'
-      && node.props.testID === `settings.voice.dictation.engine.${encodeURIComponent(id)}.needs`);
-    // The OpenAI-compatible endpoint has no address yet; the same readiness owner as the card says so.
-    expect(needs('happier.voice.openai-compat/stt')).toHaveLength(1);
-    const needsText = needs('happier.voice.openai-compat/stt')[0]!
-      .findAll((node) => typeof node.props.children === 'string').map((node) => node.props.children).join(' ');
     const { t } = await import('@/text');
-    const { getLocalSttProviderSpec } = await import('@/voice/settings/panels/localStt/providers/registry');
-    const endpoint = getLocalSttProviderSpec('happier.voice.openai-compat/stt');
-    if (!endpoint) throw new Error('expected OpenAI-compatible speech engine');
-    expect(needsText).toContain(t('voice.readiness.settings_missing_required_setting', { service: endpoint.title }));
-    expect(needsText).not.toContain('voice.readiness.');
-    expect(needs('device')).toHaveLength(0);
+    const list = tree.root.findAll((node) => node.props?.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
+      && Array.isArray(node.props?.options))[0]!;
+    const tag = (id: string) => list.props.options.find((option: { id: string }) => option.id === id)?.tag;
+    // The OpenAI-compatible endpoint has no address yet: the same readiness owner as the chosen row's facts says it
+    // needs setup; what it needs and the fix open in its row once chosen (lab v12).
+    expect(tag('happier.voice.openai-compat/stt')).toBe(t('voice.readiness.short.needsSetup'));
+    expect(tag('device')).toBe(t('settingsVoice.pages.pipeline.ready'));
+    // Unchosen rows open nothing.
+    expect(list.props.options.filter((option: { detail?: unknown }) => option.detail !== undefined).every(
+      (option: { id: string }) => option.id === list.props.value)).toBe(true);
   });
 
   it('checks the exact selected native Local Neural pack when the page opens, once while the passive check is pending', async () => {
@@ -690,7 +696,7 @@ describe('DictationSettingsSection', () => {
         }}
         onRecoveryAction={onRecoveryAction}
       />, { createNodeMock: (node) => node.props && typeof node.props === 'object' && 'testID' in node.props
-        && node.props.testID === 'settings.voice.dictation.engine.device'
+        && node.props.testID === 'settings.voice.dictation.engines'
         ? { focus: providerFocus } : null });
       registerStandardCleanupTarget(tree);
     });

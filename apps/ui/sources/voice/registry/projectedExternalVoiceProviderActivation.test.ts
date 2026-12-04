@@ -6,6 +6,11 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { installBundledPluginUiArtifactsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 const network = await installSessionOpsNetworkBoundary();
 import { readFile } from 'node:fs/promises';
@@ -52,6 +57,8 @@ const { voiceSettingsParse } = await import("@/sync/domains/settings/voiceSettin
 const { storage } = await import("@/sync/domains/state/storage");
 const { createMachineFixture } = await import("@/dev/testkit/fixtures/machineFixtures");
 const { createPlainArtifactHomeFixture } = await import("@/dev/testkit/harness/artifactStoreBoundary");
+const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { createConnectedPurposeCatalogHttpBoundary } = await import("@/dev/testkit/harness/connectedAccountCatalogBoundary");
 const { answerVoiceRealtimePreparationHttpRequest } = await import("@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary");
 const { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, resolvePluginUiProjectionPlatform } = await import("@/sync/domains/plugins/ui/projection");
@@ -93,13 +100,23 @@ beforeEach(async () => {
     return await rawCredentialMachineRpc(request);
   });
   const purposes = createConnectedPurposeCatalogHttpBoundary();
+  const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+  const readSessions = createCompactSessionListFetchBoundary(async (path, init) => {
+    const url = new URL(path, 'https://projected-voice.example.test');
+    if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(url.pathname) && (init.method ?? 'GET') === 'GET') {
+      return Response.json({ messages: [], hasMore: false });
+    }
+    return sessionHttp.handle(url, init);
+  });
   account = await createPlainArtifactHomeFixture('https://projected-voice.example.test', {
     serverFeatures: createRootLayoutFeaturesResponse({ features: { machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }),
     handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init, 'artifact-account', { daemonState: pluginArtifactTransferDaemonState }) ?? await purposes.handle(new URL(path, 'https://projected-voice.example.test'), init)
+      ?? (path === '/v1/account/profile' ? Response.json(AccountProfileSchema.parse({ id: 'artifact-account' })) : null)
       ?? answerVoiceRealtimePreparationHttpRequest(new URL(path, 'https://projected-voice.example.test'), storage.getState().settings)
       ?? (path === '/v1/machines' ? Response.json([createPlainMachineRowFixture({ id: 'machine-1', accountId: 'artifact-account',
         machine: createMachineFixture({ activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
       })]) : null)
+      ?? await readSessions(new URL(path, 'https://projected-voice.example.test'), init)
       ?? createEmptyAccountBootstrapHttpResponse(path, init),
   });
   await purposes.hydrate({ serverId: account.home.id, accountId: 'artifact-account' });
@@ -885,17 +902,30 @@ describe('projected external Voice provider activation', () => {
     expect(play).toHaveBeenCalledOnce();
   });
 
-  it('prepares a normalized web Voice target through the strict executable-platform seam', async () => {
+  it.each([
+    { pluginId: 'happier.voice.openai', exactBytes: true, hosted: true },
+    { pluginId: 'happier.voice.openai', exactBytes: false, hosted: false },
+    { pluginId: 'acme.desktop-web-voice', exactBytes: true, hosted: false },
+  ])('prepares projected web Voice for $pluginId (packaged bytes: $exactBytes, hosted: $hosted)', async ({ pluginId, exactBytes, hosted }) => {
     const declaration = requireConversationDeclaration(PluginContributesV2Schema.parse({ voiceProviders: [{
-      id: 'conversation', title: 'Desktop-web Voice', kind: 'conversation',
+      id: 'realtime-openai', title: 'Desktop-web Voice', kind: 'conversation',
       roles: ['realtime_conversation'], platforms: ['web'],
       capabilities: { turn: { cancelResponse: true, bargeIn: false } },
       client: { artifactId: 'voice-runtime-web', exportName: 'activate' },
     }] }).voiceProviders[0]!);
-    const pluginId = 'acme.desktop-web-voice';
     const generation = 23;
     const entryPath = 'react-native/voice-runtime-web/entry.cjs.bundle';
-    const bytes = new TextEncoder().encode('// desktop web voice bundle');
+    const packagedBytes = new TextEncoder().encode('// app-packaged desktop web voice bundle');
+    const bytes = exactBytes ? packagedBytes : new TextEncoder().encode('// other desktop web voice bundle');
+    const packagedDigest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entryPath, bytes: packagedBytes }]);
+    onTestFinished(installBundledPluginUiArtifactsForTests([{
+      pluginId: 'happier.voice.openai',
+      artifactId: declaration.client.artifactId,
+      tier: 'reactNative',
+      digest: packagedDigest,
+      releaseVersion: '1.2.3',
+      files: [],
+    }]));
     const entryDigest = computePluginUiArtifactSha256DigestV1(bytes);
     const digest = computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entryPath, bytes }]);
     const artifactGraph = PluginUiArtifactsManifestV2Schema.parse({ version: 2, entries: [{
@@ -971,12 +1001,17 @@ describe('projected external Voice provider activation', () => {
       files: [{ relativePath: entryPath, digest: entryDigest, byteSize: bytes.byteLength, bytesBase64: encodeBase64(bytes) }],
     }));
     reactNativeArtifactDaemonTransport.fetch.mockImplementation(fetchArtifactBytes);
+    const prepare = vi.fn<ExternalVoiceProviderRuntimeRegistration['protocol']['prepare']>(async () => ({
+      kind: 'declined',
+      code: 'voice_connection_failed',
+    }));
     const hostLease = createBundledConversationRuntimeHostLease();
     const loaderBackend: PluginReactNativeLoaderBackend = Object.freeze({
       backendId: 'commonJs',
       available: true,
       loadInstalledBundle: vi.fn(async () => (api: PluginClientApi) => {
-        api.voiceProviders.register(declaration.id, createProviderLeaf());
+        const leaf = createProviderLeaf();
+        api.voiceProviders.register(declaration.id, { ...leaf, protocol: { ...leaf.protocol, prepare } });
       }),
     });
     const attempts = await reconcileAppShellProjectedClientExecutables({
@@ -998,12 +1033,32 @@ describe('projected external Voice provider activation', () => {
       hostLease.revoke();
     });
 
-    expect(fetchArtifactBytes).toHaveBeenCalledWith(expect.objectContaining({ family: 'reactNative', digest }));
     expect(attempts[0]?.result).toEqual({ ok: true });
     expect(attempts).toMatchObject([{
       result: { ok: true },
       activation: { target: { platform: 'web' } },
     }]);
+    const adapter = listExternalVoiceProviderRegistrations().find((entry) => entry.providerId === providerId)?.adapter;
+    expect(adapter).toBeTruthy();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.home.id });
+    if (!credentials) throw new Error('Missing Voice test Home credentials');
+    await restoreConnectionToActiveServer(credentials);
+    onTestFinished(disconnectActiveServerConnection);
+    const { settings, sessions } = storage.getState();
+    const target = createSessionFixture({ id: 'projected-voice-target', serverId: account.home.id, encryptionMode: 'plain' });
+    storage.getState().applySessions([target]);
+    storage.setState({ settings: { ...settings, voice: voiceSettingsParse({ providerId }) } });
+    onTestFinished(() => storage.setState({ settings, sessions }));
+    await adapter!.start({
+      sessionId: target.id,
+      requestedTargetSessionAddress: { serverId: account.home.id, sessionId: target.id },
+      initialContext: '',
+      textOnly: true,
+    });
+    expect(prepare).toHaveBeenCalledOnce();
+    const service = prepare.mock.calls[0]?.[0].hostedConversation;
+    if (hosted) expect(service).toEqual({ start: expect.any(Function), complete: expect.any(Function), abort: expect.any(Function) });
+    else expect(service).toBeNull();
   });
 
   it.each(['ios', 'android'] as const)('loads the generated universal artifact on %s through public activate(api) and unloads it', async (platform) => {

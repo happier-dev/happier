@@ -808,6 +808,9 @@ export async function initializeVoiceAgentHandle({
                 ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
                 ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
                 ...(connectedServices ? { connectedServices } : {}),
+                ...(agentCfg.sessionConfigOptionOverrides
+                    ? { sessionConfigOptionOverrides: agentCfg.sessionConfigOptionOverrides }
+                    : {}),
                 ...(providerChat
                     ? {
                         chatModelSelection: providerChat.chat,

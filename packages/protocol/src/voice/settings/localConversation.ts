@@ -12,6 +12,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { projectNativeJsonValueForTransport, type JsonValue } from '../../json/strictJsonValue.js';
+import { SessionAuthoringSelectionFieldsV1 } from '../../sessions/authoring/selectionFieldsV1.js';
 
 import { VoiceLocalSttSchema } from './localStt.js';
 import { VoiceLocalTtsSchema } from './localTts.js';
@@ -57,6 +58,9 @@ export const VoiceLocalConversationProviderChatSchema = z.discriminatedUnion('st
 // The JSON projector omits optional undefined members from the already-validated Session shape.
 export const VoiceAgentConnectedServicesSchema = z.nullable(z.pipe(ConnectedServiceBindingsV2Schema,
   z.transform(value => projectNativeJsonValueForTransport(value) as ConnectedServiceBindingsV2 & JsonValue)));
+const SessionEffortSchema = SessionAuthoringSelectionFieldsV1.sessionConfigOptionOverrides;
+export const VoiceAgentEffortSchema = z.pipe(SessionEffortSchema,
+  z.transform(value => projectNativeJsonValueForTransport(value) as z.infer<typeof SessionEffortSchema> & JsonValue));
 
 export const VoiceLocalConversationSchema = z.object({
   conversationMode: z._default(z.enum(['direct_session', 'agent']), 'direct_session'),
@@ -91,6 +95,7 @@ export const VoiceLocalConversationSchema = z.object({
       rootSessionPolicy: z._default(z.enum(['continue', 'new']), 'continue'),
       voiceHomeSubdirName: z._default(z.string(), 'voice-agent'),
       permissionIntent: z._default(z.enum(PERMISSION_INTENTS), 'default'),
+      sessionConfigOptionOverrides: z.optional(VoiceAgentEffortSchema),
       idleTtlSeconds: z._default(z.number().check(z.int(), z.positive()), 1800),
       bootstrapTimeoutMs: z._default(z.number().check(z.int(), z.positive()), 60000),
       prewarmOnConnect: z._default(z.boolean(), true),
@@ -183,7 +188,7 @@ export function normalizeLegacyLocalConversationInput(input: unknown): unknown {
   const normalizeString = (candidate: unknown): unknown => typeof candidate === 'string' ? candidate.trim() : candidate;
   const networkTimeout = Number(value.networkTimeoutMs);
   const legacyPermissionIntent = typeof agent?.permissionPolicy === 'string'
-    ? parsePermissionIntentAlias(agent.permissionPolicy)
+    ? agent.permissionPolicy === 'default' ? 'read-only' : parsePermissionIntentAlias(agent.permissionPolicy)
     : null;
   const canonicalPermissionIntent = typeof agent?.permissionIntent === 'string'
     ? parsePermissionIntentAlias(agent.permissionIntent)

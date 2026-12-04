@@ -1,3 +1,4 @@
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceAdapterEngineKind, VoiceAdapterId, VoiceSessionMode, VoiceSessionSnapshot, VoiceSessionStatus } from '@/voice/session/types';
 import type { VoiceConversationRuntimeSnapshot } from './voiceConversationRuntimeTypes';
 
@@ -191,11 +192,13 @@ export function deriveLocalVoiceSessionSnapshot(
         ...(engineKind === 'local' && snapshot.state === 'listening' ? { canCommitInput: true } : {}),
         ...(snapshot.micMuted ? { micMuted: true } : {}),
         ...(snapshot.inUseVoice && projection.sessionStatus === 'connected' ? { inUseVoice: snapshot.inUseVoice } : {}),
+        ...(snapshot.hostedLeaseWarningMinutes !== undefined && projection.sessionStatus === 'connected'
+            ? { hostedLeaseWarningMinutes: snapshot.hostedLeaseWarningMinutes } : {}),
         ...(snapshot.preparedInstructionsFor && projection.sessionStatus === 'connected' ? { preparedInstructionsFor: snapshot.preparedInstructionsFor } : {}),
         ...(snapshot.agentRuntime ? { agentRuntime: snapshot.agentRuntime } : {}),
         ...(snapshot.error
             ? {
-                errorCode: snapshot.error.kind,
+                errorCode: isHostedVoiceStopCause(snapshot.error.reason) ? snapshot.error.reason : snapshot.error.kind,
                 errorMessage: snapshot.error.reason,
                 ...(snapshot.error.failureCause ? { errorFailureCause: snapshot.error.failureCause } : {}),
                 ...(snapshot.error.effectAttempted !== undefined ? { errorEffectAttempted: snapshot.error.effectAttempted } : {}),

@@ -2982,6 +2982,29 @@ describe('declared settings owner', () => {
         } });
         expect(readLocalConversationVoiceSettings(owner.account().voice).agent).not.toHaveProperty('agentProjectionGeneration');
     });
+    it('sets Voice mode, persona and effort and keeps Dictation changes independent through Settings Actions', async () => {
+        const owner = createOwner(undefined, true);
+        const choices = [
+            ['voiceConversations.mode', 'hosted'],
+            ['voiceConversations.personaId', 'nora'],
+            ['voiceConversations.mode', 'local'],
+            ['voiceConversations.conversationMode', 'agent'],
+            ['voiceConversations.permissionIntent', 'safe-yolo'],
+            ['voiceConversations.effort', { v: 1, updatedAt: 1, overrides: { effort: { value: 'high', updatedAt: 1 } } }],
+            ['voiceDictation.sttBinding', 'same_as_local'],
+            ['voiceDictation.language', 'fr'],
+            ['voiceConversations.mode', null],
+        ] as const;
+        const conversationSttBefore = readLocalConversationVoiceSettings(owner.account().voice).stt;
+        for (const [anchor, value] of choices) {
+            expect(await owner.action({ actionId: 'settings.set', input: { anchor, value } })).toMatchObject({ anchor, value });
+            expect(await owner.action({ actionId: 'settings.get', input: { anchor } })).toMatchObject({ anchor, value });
+        }
+        const voice = owner.account().voice;
+        expect(voice.personaId).toBe('nora');
+        expect(voice.dictation).toMatchObject({ sttBinding: 'same_as_local', language: 'fr' });
+        expect(readLocalConversationVoiceSettings(voice).stt).toEqual(conversationSttBefore);
+    });
     it('discovers an admitted contribution field before selection and writes only its declared strict config', async () => {
         const pluginId = 'fixture.voice';
         const providerId = `${pluginId}/speech`;

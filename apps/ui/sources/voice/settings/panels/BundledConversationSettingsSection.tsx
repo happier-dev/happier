@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -84,8 +85,7 @@ export function BundledConversationSettingsSection(props: Readonly<{
   const { providerId, bundledUi, descriptor, owner, resolved, config, sessionChoice } = useBundledConversationProviderSettings(voice);
   const settingRef = useVoiceContributedSettingRefs(providerId ?? '');
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const billingMode = config && typeof config.billingMode === 'string' ? config.billingMode : null;
-  const byoActive = descriptor?.mode === 'byo' || billingMode === 'byo';
+  const byoActive = resolveVoiceConversationsMode(voice, providerRegistry) === 'external';
   const providerEntry = providerId ? providerRegistry.get(providerId) : null;
   const settingsActions = providerEntry?.kind === 'voice.conversation-provider.v1'
     && providerEntry.declaration?.kind === 'conversation'

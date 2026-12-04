@@ -42,7 +42,7 @@ import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScope
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { t, tLoose } from '@/text';
-import { VoiceServiceGallery, type VoiceServiceTile } from './VoiceServiceGallery';
+import type { VoiceServiceTile } from './VoiceServiceGallery';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { VoiceGlobalConnectedServicesBindingField } from './realtime/VoiceGlobalConnectedServicesBindingField';
@@ -365,10 +365,13 @@ function checkedReadinessRow(tree: ReactTestRenderer) {
         .find(node => typeof node.props.announcement === 'string' && node.props.announcement.length > 0) ?? null;
 }
 
+/** A rendered radio host: the SDK choice rows publish `role`, the segmented billing choice `accessibilityRole`. */
+const isRadioHost = (node: ReactTestInstance) => node.props.accessibilityRole === 'radio' || node.props.role === 'radio';
+
 /** Query the rendered SDK radio hosts; selection, admission and callbacks remain product-owned. */
 function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, query: Readonly<{ testID?: string; title?: string }>) {
     const root = 'root' in tree ? tree.root : tree;
-    const hosts = findAllHostTestInstances(root, node => node.props.accessibilityRole === 'radio');
+    const hosts = findAllHostTestInstances(root, isRadioHost);
     if (query.title) return hosts.find(node => node.props.accessibilityLabel === query.title
         || node.props.accessibilityLabel?.startsWith(`${query.title}, `)) ?? null;
     if (!query.testID) return null;
@@ -385,14 +388,51 @@ function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, quer
 
 function listProviderChoiceRows(tree: ReactTestRenderer | ReactTestInstance) {
     const root = 'root' in tree ? tree.root : tree;
-    return findAllHostTestInstances(root, node => node.props.accessibilityRole === 'radio'
+    return findAllHostTestInstances(root, node => isRadioHost(node)
         && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.voice.provider.')
         && !node.props.testID.startsWith('settings.voice.provider.payWith:'));
 }
 
-/** Read what assistive technology receives from the real tile footer or billing segment. */
+/** The Conversations mode row (`settings.voice.mode.{hosted,local,external,off}`) as assistive technology reaches it. */
+function findModeRow(tree: ReactTestRenderer | ReactTestInstance, mode: 'hosted' | 'local' | 'external' | 'off') {
+    const root = 'root' in tree ? tree.root : tree;
+    return findAllHostTestInstances(root, node => isRadioHost(node) && node.props.testID === `settings.voice.mode.${mode}`)[0] ?? null;
+}
+
+/**
+ * Voice settings with External Realtime chosen on a service other than `providerId`, so the External row is open
+ * and `providerId` is one of its nested, not-yet-chosen services (its own envelope stays as fresh as `base`).
+ */
+async function externalVoiceExcept(providerId: string, base: Settings['voice'] = settingsParse({ voice: { providerId: null } }).voice) {
+    const { selectVoiceProviderOption } = await import('@/voice/registry/providerSelection');
+    const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+    const other = [XAI_PROVIDER_ID, OPENAI_PROVIDER_ID].find((candidate) => candidate !== providerId)!;
+    const voice = selectVoiceProviderOption(base, createDefaultVoiceProviderRegistry(), other, 'byo');
+    if (!voice) throw new Error(`Expected ${other} as the open External Realtime service`);
+    return voice;
+}
+
+/** Everything the chosen mode row's readiness facts say, as rendered text and accessible names. */
+function pipelineCardText(tree: ReactTestRenderer): string {
+    const card = findAllHostTestInstances(tree.root, node => node.props.testID === 'settings.voice.conversations.pipeline')[0];
+    if (!card) return '';
+    return findAllHostTestInstances(card, () => true)
+        .flatMap(node => [node.props.accessibilityLabel, ...[node.props.children].flat().filter(child => typeof child === 'string')])
+        .filter(value => typeof value === 'string').join(' · ');
+}
+
+/** Whether a rendered choice host refuses activation, as it announces it. */
+function isChoiceDisabled(node: ReactTestInstance | null | undefined): boolean {
+    return node?.props.accessibilityState?.disabled === true || node?.props.disabled === true;
+}
+
+/** Read what assistive technology receives from the real choice row, tile footer or billing segment. */
 function providerChoiceDetail(node: ReactTestInstance | null | undefined): string {
     if (!node) return '';
+    // A choice row names itself and says its description (readiness or what it is) as its hint.
+    if (node.props.role === 'radio') {
+        return [node.props.accessibilityLabel, node.props.accessibilityHint].filter(value => typeof value === 'string').join(' · ');
+    }
     if (node.props.testID?.startsWith('settings.voice.provider.payWith:')) {
         let parent = node.parent;
         while (parent) {
@@ -588,19 +628,19 @@ describe('VoiceProviderSection', () => {
         if (declaration.kind !== 'conversation' || !declaration.description) throw new Error('Expected service description');
         const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
         expect(createDefaultVoiceProviderRegistry().get(ELEVENLABS_PROVIDER_ID)).toHaveProperty('description', declaration.description);
-        const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const screen = await renderScreen(<VoiceProviderSection
-            voice={settingsParse({ voice: { providerId: null } }).voice}
-            setVoice={accountFixture.replaceVoice}
-            happierVoiceSupported={true}
-            platformOs="web"
-        />);
-        const gallery = screen.tree.root.findByType(VoiceServiceGallery);
-        const tile = (gallery.props.tiles as readonly VoiceServiceTile[]).find(row => row.id === ELEVENLABS_PROVIDER_ID);
+        const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
+        // The page's service presentation (External Realtime's choices) reads the readiness model's service facts.
+        let tiles: readonly VoiceServiceTile[] = [];
+        function Probe() {
+            tiles = useVoiceConversationsReadinessModel({ voice: settingsParse({ voice: { providerId: null } }).voice,
+                setVoice: accountFixture.replaceVoice, happierVoiceSupported: true, platformOs: 'web' }).serviceTiles;
+            return null;
+        }
+        const screen = await renderScreen(<Probe />);
+        const tile = tiles.find(row => row.id === ELEVENLABS_PROVIDER_ID);
         const expected = typeof declaration.description === 'string' ? declaration.description : declaration.description.fallback;
         expect(tile?.subtitle).toBe(expected);
-        const choice = listProviderChoiceRows(screen.tree).find(row => row.props.testID?.includes(encodeURIComponent(ELEVENLABS_PROVIDER_ID)));
-        expect(providerChoiceDetail(choice)).toContain(expected);
+        await screen.unmount();
     });
     it.each([null, 'machine-1'])('settles credential-scoped consumers through Account and Home replacement and settings remount (%s)', async (machineId) => {
         const { useVoiceConversationsReadinessModel } = await import('./VoiceProviderSection');
@@ -1815,16 +1855,19 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
 
         const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
-        expect(providerChoiceDetail(row)).toContain(t('settingsVoice.pages.conversations.serviceReady'));
+        // The chosen External service: a ready service states what it is (the card above says Ready), never a need.
+        expect(row?.props.accessibilityState?.checked).toBe(true);
         expect(providerChoiceDetail(row)).not.toContain(tLoose('voice.readiness.credential_unknown'));
         expect(providerChoiceDetail(row)).not.toContain(tLoose('voice.readiness.credential_missing'));
-        expect(row?.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
 
         await act(async () => {});
-        const readiness = checkedReadinessRow(tree);
-        expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.ready'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_unknown'));
-        expect(readiness?.props.announcement).not.toContain(tLoose('voice.readiness.credential_missing'));
+        // A ready service opens no readiness facts in its row; the readiness owner still says Ready.
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).toContain(t('settingsVoice.pages.pipeline.ready'));
+        const readiness = pipelineCardText(tree);
+        expect(readiness).not.toContain(tLoose('voice.readiness.credential_unknown'));
+        expect(readiness).not.toContain(tLoose('voice.readiness.credential_missing'));
     }, 120_000);
 
     it('keeps ordinary OpenAI configurable when an orphaned purpose binding makes current source resolution unknown', async () => {
@@ -1874,16 +1917,15 @@ describe('VoiceProviderSection', () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const setVoice = vi.fn();
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            voice: await externalVoiceExcept(OPENAI_PROVIDER_ID),
             setVoice,
             happierVoiceSupported: true,
             platformOs: 'web',
         }));
         const { tree } = screen;
         const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
-
         expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_unknown'));
-        expect(row?.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
         expect(row?.props.onPress).toBeTypeOf('function');
         await act(async () => {
             row?.props.onPress?.();
@@ -1976,9 +2018,9 @@ describe('VoiceProviderSection', () => {
         async (providerId, optionId) => {
             const { VoiceProviderSection } = await import('./VoiceProviderSection');
             const setVoice = vi.fn<(next: Settings['voice']) => void>();
+            // Your own account is External Realtime: the service is a nested choice of the open External row.
             const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-                // ElevenLabs is one service whose billing option is chosen beneath it once it is selected.
-                voice: settingsParse({ voice: (providerId === ELEVENLABS_PROVIDER_ID ? { providerId } : { providerId: null }) }).voice,
+                voice: await externalVoiceExcept(providerId),
                 setVoice,
                 happierVoiceSupported: true,
                 platformOs: 'web',
@@ -1986,11 +2028,9 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
             const row = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}` });
 
-            expect(row?.props?.disabled).not.toBe(true);
+            expect(isChoiceDisabled(row)).toBe(false);
             expect(row?.props?.onPress).toBeTypeOf('function');
-            if (providerId === ELEVENLABS_PROVIDER_ID) {
-                expect(row?.props.accessibilityLabel).toBe(t('settingsVoice.mode.byo'));
-            } else {
+            if (providerId !== ELEVENLABS_PROVIDER_ID) {
                 expect(providerChoiceDetail(row)).toContain(tLoose('voice.readiness.credential_missing'));
             }
             await pressTestInstanceAsync(row);
@@ -2002,15 +2042,15 @@ describe('VoiceProviderSection', () => {
                     }),
                 }),
             }));
-            if (providerId === ELEVENLABS_PROVIDER_ID) {
-                const selected = setVoice.mock.calls[0]?.[0];
-                if (!selected) throw new Error('Expected a Voice selection from the actual billing segment');
-                await screen.update(<VoiceProviderSection voice={selected} setVoice={setVoice}
-                    happierVoiceSupported platformOs="web" />);
-                expect(providerChoiceDetail(findProviderChoiceRow(tree, {
-                    testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}`,
-                }))).toBe(t('settingsVoice.pages.conversations.payWithOwnDescription'));
-            }
+            // Once chosen, the service is External Realtime's checked choice; Pay with offers only this mode's ways to pay.
+            const selected = setVoice.mock.calls[0]?.[0];
+            if (!selected) throw new Error('Expected a Voice selection from the nested service choice');
+            await screen.update(<VoiceProviderSection voice={selected} setVoice={setVoice}
+                happierVoiceSupported platformOs="web" />);
+            expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(true);
+            expect(findProviderChoiceRow(tree, {
+                testID: `settings.voice.provider.${encodeURIComponent(providerId)}.${optionId}`,
+            })?.props.accessibilityState?.checked).toBe(true);
         },
         120_000,
     );
@@ -2103,8 +2143,8 @@ describe('VoiceProviderSection', () => {
         const pending = refreshSavedSecretCatalog(accountFixture.scope);
         await act(async () => { await reached.promise; });
         expect(checkedReadinessRow(tree)?.props.announcement).toContain(t('profiles.requirements.checking'));
-        const { VoicePipelineCard } = await import('@/voice/settings/pipeline/VoicePipelineCard');
-        expect(tree.findAllByType(VoicePipelineCard)[0]?.props.status.text).toContain(t('profiles.requirements.checking'));
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).toContain(t('profiles.requirements.checking'));
         expect(providerChoiceDetail(findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(XAI_PROVIDER_ID)}.byo` })))
             .toContain(t('profiles.requirements.checking'));
         await act(async () => { release.resolve(); await pending; });
@@ -2116,7 +2156,7 @@ describe('VoiceProviderSection', () => {
         });
         expect(checkedReadinessRow(tree)?.props.announcement).toContain(tLoose('voice.readiness.credential_unknown'));
         expect(checkedReadinessRow(tree)?.props.announcement).not.toContain(t('profiles.requirements.checking'));
-        expect(tree.findAllByType(VoicePipelineCard)[0]?.props.status.text).not.toContain(t('profiles.requirements.checking'));
+        expect(tree.findAllByType(VoicePipelineReadinessFacts)[0]?.props.status.text).not.toContain(t('profiles.requirements.checking'));
     }, 120_000);
 
     it('does not report ElevenLabs ready when its credential is approved but its BYO agent is missing', async () => {
@@ -2154,7 +2194,9 @@ describe('VoiceProviderSection', () => {
 
         await act(async () => {});
         const readiness = checkedReadinessRow(tree);
-        expect(readiness?.props.announcement).toContain(t('voice.readiness.settings_missing_required_setting', { service: 'ElevenLabs Voice' }),
+        const byoOption = entry.selectionOptions?.find(option => option.modeId === 'byo');
+        if (!byoOption) throw new Error('expected ElevenLabs own-account choice');
+        expect(readiness?.props.announcement).toContain(t('voice.readiness.settings_missing_required_setting', { service: tLoose(byoOption.titleKey) }),
         );
         expect(readiness?.props.announcement).toContain(tLoose('voice.readiness.actions.open_provider_settings'),
         );
@@ -2312,7 +2354,7 @@ describe('VoiceProviderSection', () => {
 
     it('uses the pipeline readiness for the selected Service row, including unobserved Local prerequisites', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const { VoicePipelineCard } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
         const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
         const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
         const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
@@ -2332,20 +2374,18 @@ describe('VoiceProviderSection', () => {
         const screen = await renderScreen(<VoiceProviderSection {...props} />);
         try {
             await act(async () => {});
-            const gallery = screen.tree.findAllByType(VoiceServiceGallery)[0]!;
-            const selected = (gallery.props.tiles as readonly VoiceServiceTile[]).find(tile => tile.selected)!;
-            const card = screen.tree.findAllByType(VoicePipelineCard)[0]!;
-            // A runtime fact the check could not observe reads the same on the card and its tile (B1).
+            const card = screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
+            // A runtime fact the check could not observe reads as such on the card; the chosen Your own stack row
+            // names the mode and never claims a readiness of its own (B1: one presentation, no disagreement).
             expect(card.props.status.text).toBe(t('voice.readiness.short.cantCheck'));
-            expect(selected.status?.text).toBe(card.props.status.text);
-            expect(selected.status?.tone).toBe(card.props.status.tone);
+            const localRow = findModeRow(screen.tree, 'local');
+            expect(localRow?.props.accessibilityState?.checked).toBe(true);
+            expect(providerChoiceDetail(localRow)).not.toContain(t('settingsVoice.pages.pipeline.ready'));
             await screen.update(<VoiceProviderSection {...props} localAvailability={{ ...props.localAvailability,
                 browserSpeech: { support: 'cloud_only', onDevice: 'unsupported' } }} />);
-            const readyCard = screen.tree.findAllByType(VoicePipelineCard)[0]!;
-            const readyGallery = screen.tree.findAllByType(VoiceServiceGallery)[0]!;
-            const readyService = (readyGallery.props.tiles as readonly VoiceServiceTile[]).find(tile => tile.selected)!;
+            const readyCard = screen.tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
             expect(readyCard.props.status.text).toBe(t('settingsVoice.pages.pipeline.ready'));
-            expect(readyService.status).toMatchObject({ text: readyCard.props.status.text, tone: readyCard.props.status.tone });
+            expect(providerChoiceDetail(findModeRow(screen.tree, 'local'))).not.toContain(t('voice.readiness.short.cantCheck'));
         } finally { await screen.unmount(); }
     });
 
@@ -2359,19 +2399,23 @@ describe('VoiceProviderSection', () => {
             happierVoiceSupported: true,
         }));
         const { tree } = screen;
+        // One mode chosen (External Realtime) and, inside it, every external service as one choice with one chosen.
+        const modes = (['hosted', 'local', 'external', 'off'] as const).map((mode) => findModeRow(tree, mode));
+        expect(modes.every(Boolean)).toBe(true);
+        expect(modes.filter((row) => row?.props.accessibilityState?.checked === true).map((row) => row?.props.testID))
+            .toEqual(['settings.voice.mode.external']);
         const rows = listProviderChoiceRows(tree);
         expect(rows.length).toBeGreaterThan(1);
         expect(rows.every((row) => typeof row.props.testID === 'string')).toBe(true);
         expect(rows.filter((row) => row.props.accessibilityState?.checked === true)).toHaveLength(1);
-        // One ElevenLabs service: who pays is its own choice beneath the gallery.
         expect(rows.filter((row) => row.props.testID.startsWith(`settings.voice.provider.${encodeURIComponent(ELEVENLABS_PROVIDER_ID)}.`))).toHaveLength(1);
-        const payWith = tree.findAllByType(SegmentedChoiceItem)[0];
-        expect(payWith?.props.options.map((option: { id: string }) => option.id)).toEqual(['happier', 'byo']);
+        // Pay with offers only this mode's ways to pay: ElevenLabs is your own account only, so there is no choice.
+        expect(tree.findAllByType(SegmentedChoiceItem)).toHaveLength(0);
     });
 
     it('keeps gallery tiles and Pay with to what each choice needs or means; the card owns the recovery action', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
-        const { VoicePipelineCard } = await import('@/voice/settings/pipeline/VoicePipelineCard');
+        const { VoicePipelineReadinessFacts } = await import('@/voice/settings/pipeline/VoicePipelineCard');
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
             voice: settingsParse({ voice: { providerId: ELEVENLABS_PROVIDER_ID, providers: {
                 [ELEVENLABS_PROVIDER_ID]: { schemaVersion: 2, config: elevenLabsByoConfig() },
@@ -2382,22 +2426,20 @@ describe('VoiceProviderSection', () => {
         }));
         const { tree } = screen;
         await act(async () => {});
-        const gallery = tree.findAllByType(VoiceServiceGallery)[0]!;
-        const needing = (gallery.props.tiles as readonly VoiceServiceTile[]).filter((tile) => tile.status?.tone === 'needs_setup' && !tile.disabled);
+        // Each External service says what it needs in one line; the recovery action stays on the card.
+        const card = tree.findAllByType(VoicePipelineReadinessFacts)[0]!;
+        const services = listProviderChoiceRows(tree);
+        const needing = services.filter((row) => !isChoiceDisabled(row)
+            && row.props.accessibilityState?.checked !== true && typeof row.props.accessibilityHint === 'string');
         expect(needing.length).toBeGreaterThan(0);
-        for (const tile of needing) {
-            if (tile.selected) expect(tile.status!.text).toBe(tree.findAllByType(VoicePipelineCard)[0]!.props.status.text);
-            else expect(['needsSetup', 'needsKey', 'needsApproval', 'offOnServer', 'needsComputer', 'needsAddress',
-                'needsModel', 'installing', 'notInstalled', 'unavailableHere', 'needsUpdate', 'cantCheck']
-                .map(key => tLoose(`voice.readiness.short.${key}`))).toContain(tile.status!.text);
-            const rendered = findAllHostTestInstances(tree.root, node => node.props.testID === tile.testID)[0];
-            expect(rendered).not.toBeNull();
-            expect(providerChoiceDetail(rendered)).toContain(tile.status!.detail);
-            expect(readinessRecoveryLabels.every(action => !tile.status!.detail?.includes(action))).toBe(true);
+        for (const row of [...needing, ...services.filter((candidate) => candidate.props.accessibilityState?.checked === true)]) {
+            const detail = providerChoiceDetail(row);
+            expect(detail).not.toContain('voice.readiness.');
+            expect(readinessRecoveryLabels.every(action => !detail.includes(action))).toBe(true);
         }
-        const payWith = tree.findAllByType(SegmentedChoiceItem)[0];
-        const selected = payWith.props.options.find((option: Readonly<{ id: string; description?: string }>) => option.id === payWith.props.value);
-        expect(selected.description).toBe(t('settingsVoice.pages.conversations.payWithOwnDescription'));
+        expect(card.props.status.text).toEqual(expect.any(String));
+        // Pay with offers only this mode's ways to pay; ElevenLabs is your own account only.
+        expect(tree.findAllByType(SegmentedChoiceItem)).toHaveLength(0);
     });
 
     it.each([
@@ -2443,7 +2485,7 @@ describe('VoiceProviderSection', () => {
         const { tree } = screen;
 
             const unavailableRow = findProviderChoiceRow(tree, { testID: 'settings.voice.provider.selectedUnavailable' });
-            const offRow = findProviderChoiceRow(tree, { testID: 'settings.voice.provider.off' });
+            const offRow = findModeRow(tree, 'off');
             const choices = listProviderChoiceRows(tree);
             const selectedRows = choices.filter((row) => row.props.accessibilityState?.checked === true);
             const ordinaryRowsForSelectedProvider = choices
@@ -2453,9 +2495,10 @@ describe('VoiceProviderSection', () => {
             const otherProviderRow = findProviderChoiceRow(tree, { testID: `settings.voice.provider.${encodeURIComponent(OPENAI_PROVIDER_ID)}.byo` });
 
             expect(unavailableRow).toBeTruthy();
-            expect(unavailableRow?.props.accessibilityRole).toBe('radio');
+            expect(isRadioHost(unavailableRow!)).toBe(true);
             expect(unavailableRow?.props.accessibilityState?.checked).toBe(true);
-            expect(unavailableRow?.props.disabled).toBe(true);
+            expect(isChoiceDisabled(unavailableRow)).toBe(true);
+            expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(true);
             expect(unavailableRow?.props.accessibilityLabel).toEqual(expect.any(String));
             expect(unavailableRow?.props.accessibilityLabel.length).toBeGreaterThan(0);
             expect(providerChoiceDetail(unavailableRow)).toContain(tLoose(expectedReason));
@@ -2495,12 +2538,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') })?.props.accessibilityState?.checked,
-        ).toBeTruthy();
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.byo') })?.props.accessibilityState?.checked,
-        ).toBeFalsy();
+        expect(findModeRow(tree, 'local')?.props.accessibilityState?.checked).toBe(true);
+        expect(findModeRow(tree, 'external')?.props.accessibilityState?.checked).toBe(false);
     });
 
     it('keeps hosted Happier Voice visible but disabled when the server does not support it', async () => {
@@ -2523,16 +2562,15 @@ describe('VoiceProviderSection', () => {
             }),
         );
         const { tree } = screen;
-        const hostedRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.happier') });
+        const hostedRow = findModeRow(tree, 'hosted');
 
-        expect(hostedRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(hostedRow)).toBe(true);
         expect(hostedRow?.props?.onPress).toBeTypeOf('function');
         expect(providerChoiceDetail(hostedRow)).toContain(tLoose('settingsVoice.pages.conversations.happierBillingUnavailable'));
         // The reason alone; the recovery action lives on the card, not in a Pay with option.
         expect(readinessRecoveryLabels.every(action => !providerChoiceDetail(hostedRow).includes(action))).toBe(true);
-        expect(
-            findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') }),
-        ).toBeTruthy();
+        expect(findModeRow(tree, 'local')).toBeTruthy();
+        hostedRow?.props?.onPress?.();
         expect(setVoice).not.toHaveBeenCalled();
     });
 
@@ -2560,9 +2598,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
     });
 
@@ -2586,10 +2624,10 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
         expect(localRow).toBeTruthy();
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
         localRow?.props?.onPress?.();
         expect(setVoice).not.toHaveBeenCalled();
@@ -2620,9 +2658,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(true);
         expect(localRow?.props?.onPress).toBeTypeOf('function');
     });
 
@@ -2652,9 +2690,9 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+        const localRow = findModeRow(tree, 'local');
 
-        expect(localRow?.props?.disabled).not.toBe(true);
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
             providerId: 'local_conversation',
@@ -2689,8 +2727,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
-        expect(localRow?.props?.disabled).not.toBe(true);
+        const localRow = findModeRow(tree, 'local');
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
     });
@@ -2720,8 +2758,8 @@ describe('VoiceProviderSection', () => {
         );
         const { tree } = screen;
 
-        const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
-        expect(localRow?.props?.disabled).not.toBe(true);
+        const localRow = findModeRow(tree, 'local');
+        expect(isChoiceDisabled(localRow)).toBe(false);
         localRow?.props?.onPress?.();
         expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'local_conversation' }));
     });
@@ -2856,11 +2894,12 @@ describe('VoiceProviderSection', () => {
             );
         const { tree } = screen;
 
-            const localRow = findProviderChoiceRow(tree, { title: tLoose('settingsVoice.mode.local') });
+            // The selected Your own stack's readiness is the card's (the mode row names the mode only).
+            const cardText = pipelineCardText(tree);
             if (expectedCode === null) {
-                expect(providerChoiceDetail(localRow)).not.toContain('voice.readiness');
+                expect(cardText).not.toContain('voice.readiness');
             } else {
-                expect(providerChoiceDetail(localRow)).toContain(tLoose(expectedCode));
+                expect(cardText).toContain(tLoose(expectedCode));
             }
         },
         120_000,
@@ -3393,7 +3432,8 @@ describe('VoiceProviderSection', () => {
             hostLease.revoke();
         });
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            // External Realtime open on another service, so this provider is one of its nested choices.
+            voice: await externalVoiceExcept(''),
             setVoice: vi.fn(),
             happierVoiceSupported: true,
             platformOs: 'web',
@@ -3692,7 +3732,8 @@ describe('VoiceProviderSection', () => {
         };
 
         const screen = await renderScreen(React.createElement(VoiceProviderSection, {
-            voice: settingsParse({ voice: { providerId: null } }).voice,
+            // External Realtime open on another service, so this provider is one of its nested choices.
+            voice: await externalVoiceExcept(''),
             setVoice: vi.fn(),
             happierVoiceSupported: true,
             platformOs: 'web',
@@ -3706,7 +3747,7 @@ describe('VoiceProviderSection', () => {
         // the credential is configurable once the row can be selected. A
         // bundled row in this exact state stays selectable; provenance is not
         // evidence about whether a credential can be supplied.
-        expect(row.props.disabled).not.toBe(true);
+        expect(isChoiceDisabled(row)).toBe(false);
     }, 120_000);
 
     it('keeps a dormant external SavedSecret edit standalone while Connected Account is selected', async () => {

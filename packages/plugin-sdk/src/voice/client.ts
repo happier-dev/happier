@@ -1,6 +1,7 @@
 /** @moduleRealm client */
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
     AgentSessionRealtimeAvailability,
     AgentSessionRealtimeStartInput,
@@ -306,6 +307,8 @@ export type VoiceRealtimePreparation =
         session: Readonly<{
             config: VoiceRealtimeJsonValue;
             safeMetadata: VoiceRealtimeJsonValue;
+            /** A direct-media attempt may select a different host capture transport during admission. */
+            microphoneMode?: 'host_webrtc' | 'host_pcm';
             /**
              * The startup config already carries the request's initial context.
              * The host skips its post-connect context update for this carrier;
@@ -424,6 +427,11 @@ export type VoiceHostedConversationService = Readonly<{
             leaseId: string;
             bindingNonce: string;
             expiresAtMs: number;
+            /** The endpoint selected by hosted admission when the lease uses WebSocket PCM. */
+            endpointUrl?: string;
+            purpose?: HostedVoicePurpose;
+            /** Seconds reserved by hosted admission when reported by the server. */
+            reservedSeconds?: number;
         }>
         | Readonly<{
             allowed: false;
@@ -552,7 +560,7 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
     beforeInterrupt?(): Promise<void> | void;
     forgetProviderConversation?(): Promise<void>;
     dispose?(): Promise<void> | void;
-    encodePostCancelControls?(): readonly VoiceRealtimeJsonValue[];
+    encodePostCancelControls?(playback?: Readonly<{ itemId: string; playedMs: number }>): readonly VoiceRealtimeJsonValue[];
     encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
     encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];
     /**

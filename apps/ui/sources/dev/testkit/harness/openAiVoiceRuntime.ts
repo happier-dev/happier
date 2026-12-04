@@ -1,3 +1,4 @@
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { expect, vi } from 'vitest';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
@@ -74,6 +75,8 @@ export type OpenAiMintTransport = (request: DaemonVoiceClientAccountOperationReq
 export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   credentialSource?: 'savedSecret' | 'connectedAccount';
   voice?: unknown;
+  serverFeatures?: FeaturesResponse;
+  voiceRequest?: (path: string) => Response | undefined;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
   const networkEvents = new EventTarget();
   const notifyNetwork = () => networkEvents.dispatchEvent(new Event('network'));
@@ -120,7 +123,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
   const { resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
   const { __resetVoiceTurnInterruptions } = await import('@/voice/transcript/voiceTurnInterruption');
-  const { createBundledConversationRuntimeHostLease, getCurrentBundledConversationRuntimeHost } = await import('@/voice/registry/bundledConversationRuntimeHost');
+  const { createBundledConversationRuntimeHostLease, createBundledHostedConversationService, getCurrentBundledConversationRuntimeHost } = await import('@/voice/registry/bundledConversationRuntimeHost');
   const { createExternalVoiceProviderActivationScope } = await import('@/voice/registry/externalVoiceProviderActivation.testkit');
   const { getExternalVoiceProviderRegistration } = await import('@/voice/registry/externalVoiceProviderRegistrations');
   const { createBundledConversationRuntimeEntries } = await import('@/voice/registry/bundledConversationRuntimeEntries');
@@ -390,6 +393,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       hostBindingsByLocalId: Object.freeze({
         [entry.declaration.id]: Object.freeze({
           recipientContract,
+          createInvocationHostedConversation: (signal, isCurrent) => createBundledHostedConversationService({ signal, isCurrent }),
           createInvocationAccountOperations: (
             signal: AbortSignal,
             _conversationSessionId: string | null,
@@ -528,7 +532,12 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     let nextTranscriptSeq = 0;
     homeRequest = createCompactSessionListFetchBoundary(async (input: URL | RequestInfo, init?: RequestInit) => {
       if (new URL(String(input)).pathname === '/v2/sessions/read-batch' && init?.method === 'POST') return undefined;
+      if (options.serverFeatures && ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(input)).pathname)) {
+        return Response.json(options.serverFeatures);
+      }
       const url = String(input);
+      const voiceResponse = options.voiceRequest?.(new URL(url).pathname);
+      if (voiceResponse) return voiceResponse;
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
       if (new URL(url).pathname === '/v2/account/settings') return Response.json({ version: accountSettingsVersion, content: { t: 'plain',
         v: normalizeAccountSettingsForServerStorage({ raw: persistedAccountSettings, mode: 'plain',

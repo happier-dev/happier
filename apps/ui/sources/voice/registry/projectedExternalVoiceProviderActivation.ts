@@ -3,18 +3,15 @@ import type { RecipientContractV1 } from '@happier-dev/protocol/plugins/recipien
 import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { PluginSettingsActionInput } from '@happier-dev/plugin-sdk/settings';
-import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
   type PluginUiClientExecutableDerivedScopeFactory,
 } from '@/components/plugins/reactNative/clientExecutableActivation';
-import type { PluginUiClientExecutableRegistrationScope } from '@/components/plugins/reactNative/clientExecutableContributions';
 import {
   getInstalledPluginUiExecutableModuleHost,
   type PluginUiExecutableModuleHost,
 } from '@/components/plugins/reactNative/executableModuleHost';
-import type { PluginUiProjectedClientExecutableTarget } from '@/components/plugins/reactNative/clientExecutableProjection';
 import type { PluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import {
   createAppShellPluginUiInvocationHost,
@@ -28,7 +25,10 @@ import {
 import {
   createExternalVoiceProviderActivationScope,
   type VoiceConversationProviderContribution,
+  type VoiceProviderActivationHostBinding,
 } from './externalVoiceProviderActivation';
+import { createBundledHostedConversationService } from './bundledConversationRuntimeHost';
+import { BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
 import {
   getExternalVoiceProviderRegistration,
   removeExternalVoiceProviderRegistration,
@@ -286,9 +286,7 @@ export async function withdrawProjectedExternalVoiceProviders(
   projectedVoiceProjections.delete(executableHost);
 }
 
-function createVoiceDerivedScope(input: Readonly<{
-  target: PluginUiProjectedClientExecutableTarget;
-  registrationScope: PluginUiClientExecutableRegistrationScope<PluginClientApi | PluginAccountApi>;
+function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDerivedScopeFactory>[0] & Readonly<{
   resolveContributedAction: PluginUiProjectedActionResolver;
   readNavigationBinding?: () => PluginSurfaceDestinationNavigationBinding | null | undefined;
   createInvocationUi?: typeof createAppShellPluginUiInvocationHost;
@@ -300,6 +298,15 @@ function createVoiceDerivedScope(input: Readonly<{
   const authority = input.target.authority;
   const declarations: readonly VoiceConversationProviderContribution[] = input.target.voiceProviders
     .map((provider) => provider.declaration);
+  const { artifactId, exportName, platform } = input.target.target;
+  const hostedEntry = input.appBundledExecutable
+    ? BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES.find((entry) => (
+        entry.pluginId === input.target.pluginId
+        && entry.declaration.client.artifactId === artifactId
+        && entry.declaration.client.exportName === exportName
+        && entry.declaration.platforms.includes(platform)
+    ))
+    : undefined;
   const scope = createExternalVoiceProviderActivationScope({
     pluginId: input.target.pluginId,
     occurrenceId: input.target.occurrenceId,
@@ -313,7 +320,15 @@ function createVoiceDerivedScope(input: Readonly<{
         ? [[provider.declaration.id, provider.entry.recipientContract] as const]
         : []
     )))),
-    hostPlatform: input.target.target.platform,
+    hostPlatform: platform,
+    ...(hostedEntry ? {
+      hostBindingsByLocalId: {
+        [hostedEntry.declaration.id]: {
+          descriptor: 'external',
+          createInvocationHostedConversation: (signal, isCurrent) => createBundledHostedConversationService({ signal, isCurrent }),
+        },
+      } satisfies Record<string, VoiceProviderActivationHostBinding>,
+    } : {}),
     createInvocationUi: (operation) => (input.createInvocationUi ?? createAppShellPluginUiInvocationHost)({
       ...operation,
       machineId: authority.machineId,
@@ -351,16 +366,15 @@ export function createProjectedExternalVoiceProviderDerivedScopeFactory(input: R
   });
   const resolveContributedAction = input.resolveContributedAction
     ?? createPluginUiProjectedActionResolver(input.actionProjection?.actionsById);
-  return ({ target, registrationScope }) => {
+  return (activation) => {
     // The complete-set composition can retain this exact registration
     // while AppShell replaces its catalog publication. The registration
     // owns the activation lifetime once claimed.
-    if (!registrationScope.isCurrent()) {
+    if (!activation.registrationScope.isCurrent()) {
       throw new Error('projected_external_voice_provider_scope_stale');
     }
     return createVoiceDerivedScope({
-      target,
-      registrationScope,
+      ...activation,
       resolveContributedAction,
       readNavigationBinding: input.readNavigationBinding,
       createInvocationUi: input.createInvocationUi,

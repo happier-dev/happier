@@ -137,6 +137,12 @@ export type SegmentedTab<T extends string = string> = Readonly<{
     badge?: string;
     /** This option's own test id, when its owner already names it (otherwise `${testIDPrefix}:${id}`). */
     testID?: string;
+    /**
+     * What this view is set to now, under its name (a pipeline stage's chosen engine: "Parakeet v3" · "on-device").
+     * The name becomes a quiet line with its glyph, the value leads, and its qualifier stays quieter still (lab v12
+     * Hear · Think · Speak). Announced with the name. A bar draws it when any of its tabs carries one.
+     */
+    summary?: Readonly<{ value: string; qualifier?: string }>;
 }>;
 
 export type SegmentedTabBarProps<T extends string = string> = Readonly<{
@@ -461,6 +467,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     tabSurfaceTight: {
         paddingHorizontal: HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx,
     },
+    // A summarized segment reads as two lines from its leading edge: the name, then its value (lab v12 `.hts`).
+    tabSurfaceSummary: {
+        alignItems: 'stretch',
+        paddingTop: theme.space.s6,
+        paddingBottom: theme.space.s8,
+        paddingHorizontal: theme.space.s10,
+    },
+    summaryCaption: { alignItems: 'flex-start', gap: theme.space.s2, minWidth: 0 },
+    summaryIcon: { alignItems: 'center', justifyContent: 'center' },
+    summaryName: { flexShrink: 1, color: theme.colors.text.secondary },
+    summaryNameActive: { color: theme.colors.text.primary },
+    summaryValue: { maxWidth: '100%', color: theme.colors.text.primary },
+    summaryQualifier: { maxWidth: '100%', color: theme.colors.text.tertiary },
     // A content-sized glyph segment hugs its glyph (lab `clviews`' Projects/Recent pair): two thirds of a
     // label's padding, so the pair sits beside a column title without crowding it.
     tabSurfaceIconContent: {
@@ -679,7 +698,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const equalRow = !contentSized;
     // Icons replace labels only when the whole bar is iconic; a half-iconic row reads as broken.
     // Page tabs keep both: the glyph leads its label.
-    const iconOnly = !plain && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
+    // A bar of summaries keeps each name beside its glyph, above the value it summarizes.
+    const summarized = !plain && !pills && props.tabs.some((tab) => tab.summary !== undefined);
+    const iconOnly = !plain && !summarized && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
     const overflow = props.overflow;
     const hasOverflow = overflow !== undefined;
     const preserveCounts = overflow?.preserveCounts;
@@ -922,7 +943,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     // Until the chosen segment is measured it paints itself, so the selection is visible on
                     // the first frame; the thumb then mounts at that rect and takes the surface over.
                     const showOwnActiveSurface = active && (!slidingThumb || activeRect === null);
-                    const baseName = [tab.label, tab.count, tab.shortcut, tab.badge].filter(Boolean).join(' ');
+                    const baseName = [tab.label, tab.summary?.value, tab.summary?.qualifier, tab.count, tab.shortcut, tab.badge].filter(Boolean).join(' ');
                     const tabName = active && inherited ? `${baseName}, ${t('capabilities.detail.inheritedValue')}` : baseName;
                     const unavailableReason = tab.disabled === true ? tab.unavailableReason : undefined;
                     const webKeyDownProps = Platform.OS === 'web'
@@ -988,6 +1009,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                     // A segment that shares the row (equal or label-sized) keeps the tight padding the shared
                                     // segmented choice draws when it stretches, so a cut-short name never meets its neighbour.
                                     labelSized || (!contentSized && !iconOnly) ? styles.tabSurfaceTight : null,
+                                    summarized ? styles.tabSurfaceSummary : null,
                                     showOwnActiveSurface && !pills && !plain ? (inherited ? styles.thumbOutlined : styles.tabActive) : null,
                                     plain ? styles.plainSurface : null,
                                     plain && showOwnActiveSurface ? styles.plainActive : null,
@@ -1011,6 +1033,27 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 ) : null}
                                 {plain ? (
                                     <PlainTabCaption surfaceState={surfaceStateFor(tab)} tab={tab} icon={showIcons} count={fit.counts || tab.countTone !== undefined} active={active} label={!glyphOnly} />
+                                ) : summarized ? (
+                                    <View style={styles.summaryCaption}>
+                                        <View style={styles.tabCaption}>
+                                            {tab.icon ? <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
+                                                style={styles.summaryIcon}>{tab.icon}</View> : null}
+                                            <Text variant="meta" numberOfLines={1}
+                                                style={[styles.summaryName, active ? styles.summaryNameActive : null]}>{tab.label}</Text>
+                                        </View>
+                                        {tab.summary ? (
+                                            // Real values ("This device's speech") outgrow a third of the row, on phones most of all:
+                                            // the value keeps two lines and the qualifier sits under it, so neither ellipsizes the other.
+                                            <Text variant="label" numberOfLines={2} ellipsizeMode="tail" style={styles.summaryValue}>
+                                                {tab.summary.value}
+                                            </Text>
+                                        ) : null}
+                                        {tab.summary?.qualifier ? (
+                                            <Text variant="micro" numberOfLines={1} ellipsizeMode="tail" style={styles.summaryQualifier}>
+                                                {tab.summary.qualifier}
+                                            </Text>
+                                        ) : null}
+                                    </View>
                                 ) : iconOnly ? (
                                     <View {...{ dataSet: themeSurfaceDataSet('tab-bar', 'icon', surfaceState) }}
                                         style={[styles.tabIcon, iconGlyphStyles?.icon ?? null, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'icon', state: surfaceState } : undefined)]}>{tab.icon}</View>

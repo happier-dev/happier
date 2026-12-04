@@ -231,6 +231,7 @@ describe('useVoiceProviderLocalAvailability', () => {
             unrelated: createMachineFixture({ id: 'unrelated' }),
         } })));
         await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages } })));
+        await act(async () => storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers }));
         expect(readDaemon).toHaveBeenCalledTimes(0);
         let latest = machine;
         for (let tick = 1; tick <= 3; tick += 1) {

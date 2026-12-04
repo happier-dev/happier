@@ -20,10 +20,10 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
    * the released `voice.adapters.local_direct` block is the source the
    * credential/config compatibility migration reads.
    *
-   * Current ceiling: nothing can select this provider, so its adapter,
-   * `LocalDirectSection`, and QA branch are reachable only for a settings
-   * document that already names it. Removal condition: retire this entry, its
-   * adapter, and its panel once the released-data migration canonicalizes
+   * Current ceiling: nothing can select this provider, and parsing a settings
+   * document that names it folds it into Your own stack (Talk to: The session),
+   * so its adapter and QA branch are reachable only before that parse. Removal
+   * condition: retire this entry and its adapter once the released-data migration canonicalizes
    * `providerId: 'local_direct'` away and no supported released `voiceSettings`
    * shape can still carry it. Adding `selectionOptions` here instead would
    * introduce a second "Local" picker row that no released client ever had.

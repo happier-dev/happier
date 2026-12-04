@@ -96,14 +96,26 @@ describe('projectVoiceProcessingDisclosures', () => {
     ]);
   });
 
-  it.each([
-    ['happier.voice.openai/realtime-openai', OPENAI_REALTIME_DEFAULT_SETTINGS],
-    ['happier.voice.xai/realtime-grok', XAI_REALTIME_DEFAULT_SETTINGS],
-  ] as const)('projects the complete selected %s processing boundary from the privacy owner', (providerId, config) => {
+  it('discloses audio, context and tools for both OpenAI conversation modes', () => {
+    const providerId = 'happier.voice.openai/realtime-openai';
+    const disclosures = projectVoiceProcessingDisclosures(voiceSettingsParse({
+      providerId,
+      providers: { [providerId]: { schemaVersion: 1, config: OPENAI_REALTIME_DEFAULT_SETTINGS } },
+    }));
+    const text = disclosureText(disclosures.find(entry => entry.providerIds.includes(providerId))?.disclosure);
+    expect(text).toMatch(/audio and conversation content/iu);
+    expect(text).toMatch(/bridge and its third-party speech and model providers/iu);
+    expect(text).toMatch(/end-to-end encryption/iu);
+    expect(text).toMatch(/directly to OpenAI over WebRTC/iu);
+    expect(text).toMatch(/context, tool definitions, and tool results/iu);
+  });
+
+  it('projects the complete Grok processing boundary from the privacy owner', () => {
+    const providerId = 'happier.voice.xai/realtime-grok';
     const disclosures = projectVoiceProcessingDisclosures(voiceSettingsParse({
       providerId,
       providers: {
-        [providerId]: { schemaVersion: 1, config },
+        [providerId]: { schemaVersion: 1, config: XAI_REALTIME_DEFAULT_SETTINGS },
       },
     }));
 

@@ -3,8 +3,10 @@ import type {
   VoiceAccountOperationService,
   VoiceCredentialAccess,
 } from '@happier-dev/plugin-sdk/voice';
-import type { RealtimeVoiceProviderRuntime } from '@happier-dev/plugin-sdk/voice/client';
+import type { RealtimeVoiceProviderRuntime, VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { WebSocket, WebSocketServer } from 'ws';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
@@ -66,6 +68,131 @@ afterEach(() => {
 });
 
 describe('OpenAI Realtime runtime contribution', () => {
+  it('connects hosted PCM with the admitted token and reconnects without minting again', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const endpointUrl = `ws://127.0.0.1:${address.port}/realtime`;
+    const account = createAccountOperations('public-openai-token');
+    const hostedConversation = {
+      start: vi.fn(async () => ({
+        allowed: true, token: 'hosted-token', leaseId: 'lease', bindingNonce: 'nonce',
+        endpointUrl, expiresAtMs: Date.now() + 60_000,
+      })),
+      complete: vi.fn().mockRejectedValueOnce(new Error('attestation unavailable')).mockResolvedValue(undefined),
+      abort: vi.fn(),
+    };
+    const { leaf } = registerPublicLeaf();
+    const pcm = {
+      enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: {},
+      captureOutputPlayback: () => ({ waitForDrain: async () => 'cancelled' as const }),
+    };
+    const media = {
+      createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => pcm),
+      createWebRtcConnection: vi.fn(),
+    };
+    const signal = new AbortController().signal;
+    vi.stubGlobal('WebSocket', WebSocket);
+    try {
+      for (const reason of ['initial', 'reconnect'] as const) {
+        const prepared = await leaf.protocol.prepare({
+          controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
+          providerConfig: reason === 'initial'
+            ? { ...VALID_CONFIG, billingMode: 'happier' }
+            : { ...VALID_CONFIG, endpointUrl: 'wss://changed-origin.example/realtime' },
+          credentials: createCredentialAccess('prepare', account),
+          hostedConversation, signal,
+        });
+        expect(prepared).toMatchObject({ kind: 'prepared', session: { microphoneMode: 'host_pcm' } });
+        await leaf.createConnection({ session: prepared.session, attemptId: 1, media, tools: [], execution: { kind: 'direct_media' } });
+        const { driver, onInputChunk } = media.createPcmConnection.mock.lastCall![0];
+        const ready = new Promise<Readonly<{
+          socket: WebSocket;
+          request: import('node:http').IncomingMessage;
+          sessionUpdate: Promise<unknown[]>;
+        }>>(resolve => {
+          server.once('connection', (socket, request) => resolve({ socket, request, sessionUpdate: once(socket, 'message') }));
+        });
+        const identity = vi.fn();
+        const decoded: unknown[] = [];
+        await driver.open({
+          signal, onTransport: identity, onRemoteClose: vi.fn(),
+          onControl: (event) => decoded.push(...leaf.protocol.decodeControl(event)),
+        });
+        const { socket, request, sessionUpdate } = await ready;
+        expect(JSON.parse(String((await sessionUpdate)[0]))).toMatchObject({ type: 'session.update', session: {
+          audio: { input: { format: { type: 'audio/pcm', rate: 24_000 } } },
+        } });
+        expect(request.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()))
+          .toEqual(['realtime', 'openai-insecure-api-key.hosted-token']);
+        const received = once(socket, 'message');
+        onInputChunk('AQI=');
+        expect(JSON.parse(String((await received)[0]))).toEqual({ type: 'input_audio_buffer.append', audio: 'AQI=' });
+        for (const [action, payload, expected] of [
+          ['cancel_response', undefined, { type: 'response.cancel' }],
+          ['truncate_playback', { itemId: 'item', playedMs: 125 },
+            { type: 'conversation.item.truncate', item_id: 'item', audio_end_ms: 125, content_index: 0 }],
+        ] as const) {
+          const wire = once(socket, 'message');
+          await driver.sendControl(leaf.protocol.encodeTurnControl(action, payload));
+          expect(JSON.parse(String((await wire)[0]))).toEqual(expected);
+        }
+        for (const event of [
+          { type: 'session.created', event_id: reason, session: { id: 'sess' } },
+          { type: 'response.audio.delta', event_id: `audio-${reason}`, item_id: 'item', delta: 'AQI=' },
+          { type: 'response.done', event_id: `done-${reason}`, response: { id: 'reply', status: 'completed', output: [
+            { type: 'function_call', call_id: 'first', name: 'firstTool', arguments: '{}' },
+            { type: 'function_call', call_id: 'second', name: 'secondTool', arguments: '{}' },
+          ] } },
+        ]) socket.send(JSON.stringify(event));
+        await vi.waitFor(() => {
+          expect(pcm.enqueueOutput).toHaveBeenLastCalledWith('AQI=');
+          expect(identity).toHaveBeenCalledWith({ type: 'session_identity', sessionId: 'sess' });
+          expect(decoded).toContainEqual(expect.objectContaining({ type: 'tool_calls', calls: [
+            expect.objectContaining({ callId: 'first' }), expect.objectContaining({ callId: 'second' }),
+          ] }));
+          expect(decoded).toContainEqual({ type: 'assistant_output_stopped' });
+        });
+        socket.pause();
+        const closed = driver.close({ code: 'remote_close' });
+        const closedBeforePeer = await Promise.race([
+          closed.then(() => true),
+          new Promise<false>(resolve => setImmediate(() => resolve(false))),
+        ]);
+        socket.resume();
+        expect(closedBeforePeer).toBe(false);
+        await closed;
+      }
+      expect(hostedConversation.start).toHaveBeenCalledTimes(1);
+      expect(account.request).not.toHaveBeenCalled();
+      expect(media.createWebRtcConnection).not.toHaveBeenCalled();
+      const release = () => leaf.protocol.releasePrepared({ attemptId: 1, controlSessionId: 'voice', reason: { code: 'user_stop' } });
+      await expect(release()).rejects.toThrow('attestation unavailable');
+      await release();
+      await release();
+      expect(hostedConversation.complete.mock.calls).toEqual([
+        [{ providerConversationId: 'sess' }], [{ providerConversationId: 'sess' }],
+      ]);
+    } finally {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('refuses a custom URL when only vendor-pinned credential access is available', async () => {
+    const { leaf } = registerPublicLeaf();
+    const account = createAccountOperations('public-openai-or-codex-token');
+    const raw = { materialize: vi.fn() };
+    await expect(leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason: 'initial', request: null, platform: 'web',
+      providerConfig: { ...VALID_CONFIG, endpointUrl: 'wss://custom.example/realtime' },
+      credentials: { phase: 'prepare', mediated: account, raw }, signal: new AbortController().signal,
+    })).resolves.toEqual({ kind: 'declined', code: 'credential_unavailable' });
+    expect(account.request).not.toHaveBeenCalled();
+    expect(raw.materialize).not.toHaveBeenCalled();
+  });
+
   it('mints the standalone session with the attempt prompt and provider custom instructions', async () => {
     const { leaf } = registerPublicLeaf();
     const account = createAccountOperations();

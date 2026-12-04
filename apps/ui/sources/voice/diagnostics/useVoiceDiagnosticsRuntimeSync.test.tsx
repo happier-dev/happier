@@ -215,6 +215,7 @@ describe('useVoiceDiagnosticsRuntimeSync', () => {
     readStart.mockClear();
     await act(async () => storage.setState(state => ({ machines: { ...state.machines, unrelated: createMachineFixture({ id: 'unrelated' }) } })));
     await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages } })));
+    await act(async () => storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers }));
     expect(readStart).toHaveBeenCalledTimes(0);
     const calls = configureCalls.length;
     await act(async () => storage.setState(state => ({ machines: { ...state.machines, m1: { ...machine,

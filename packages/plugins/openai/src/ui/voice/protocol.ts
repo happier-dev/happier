@@ -1,9 +1,12 @@
 /** OpenAI Realtime Voice protocol translation. */
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import {
   createVoiceTranscriptLadderMapper,
   projectVoiceRealtimeToolResultOutput,
   VoiceRealtimeJsonValueSchema,
-  VoiceRealtimeToolCallV1Schema,
+  decodeOpenAiRealtimeResponseTools,
+  encodeOpenAiRealtimeTruncate,
+  normalizeOpenAiRealtimeEventType,
   VoiceRealtimeToolResultV1Schema,
   type VoiceRealtimeJsonValue,
   type VoiceRealtimeToolResult as VoiceRealtimeToolResultV1,
@@ -36,8 +39,14 @@ const OpenAiToolParametersSchema = createVoiceRecordSchema(z.json());
 // Outbound client events below stay `.strict()`: Happier authors those payloads,
 // so an unexpected key there is our own bug and must fail loudly.
 const OpenAiSessionCreatedEventSchema = z.object({
-  type: z.literal('session.created'),
+  type: z.enum(['session.created', 'conversation.created']),
   event_id: OpenAiIdSchema,
+});
+const OpenAiOutputAudioDeltaEventSchema = z.object({
+  type: z.literal('response.output_audio.delta'),
+  event_id: OpenAiIdSchema,
+  item_id: OpenAiIdSchema,
+  delta: z.string().check(z.minLength(1)),
 });
 const OpenAiSpeechStartedEventSchema = z.object({
   type: z.literal('input_audio_buffer.speech_started'),
@@ -111,12 +120,6 @@ const OpenAiErrorEventSchema = z.object({
   error: OpenAiProviderErrorSchema,
 });
 
-const OpenAiResponseFunctionCallSchema = z.object({
-  type: z.literal('function_call'),
-  arguments: z.string(),
-  name: z.string().check(z.minLength(1)),
-  call_id: OpenAiIdSchema,
-});
 const OpenAiResponseBaseSchema = z.object({
   id: OpenAiIdSchema,
   // Completion is a semantic fact, not a shape check: only an explicitly
@@ -148,6 +151,8 @@ const MAX_OUTPUT_ITEM_RESPONSE_IDENTITIES = 4_096;
 
 const OpenAiServerEventSchemaByType = Object.freeze({
   'session.created': OpenAiSessionCreatedEventSchema,
+  'conversation.created': OpenAiSessionCreatedEventSchema,
+  'response.output_audio.delta': OpenAiOutputAudioDeltaEventSchema,
   'error': OpenAiErrorEventSchema,
   'input_audio_buffer.speech_started': OpenAiSpeechStartedEventSchema,
   'input_audio_buffer.speech_stopped': OpenAiSpeechStoppedEventSchema,
@@ -170,6 +175,7 @@ function isOpenAiServerEventType(
 }
 type OpenAiRecognizedServerEvent =
   | z.infer<typeof OpenAiSessionCreatedEventSchema>
+  | z.infer<typeof OpenAiOutputAudioDeltaEventSchema>
   | z.infer<typeof OpenAiErrorEventSchema>
   | z.infer<typeof OpenAiSpeechStartedEventSchema>
   | z.infer<typeof OpenAiSpeechStoppedEventSchema>
@@ -188,9 +194,10 @@ type OpenAiRecognizedServerEvent =
 function decodeOpenAiServerEvent(value: VoiceRealtimeJsonValue): OpenAiRecognizedServerEvent | null {
   const candidate = record(value);
   if (!candidate || typeof candidate.type !== 'string') return null;
-  if (!isOpenAiServerEventType(candidate.type)) return null;
-  const schema = OpenAiServerEventSchemaByType[candidate.type];
-  const parsed = schema.safeParse(candidate);
+  const type = normalizeOpenAiRealtimeEventType(candidate.type);
+  if (!isOpenAiServerEventType(type)) return null;
+  const schema = OpenAiServerEventSchemaByType[type];
+  const parsed = schema.safeParse(type === candidate.type ? candidate : { ...candidate, type });
   return parsed.success ? parsed.data : null;
 }
 
@@ -198,6 +205,9 @@ function projectOpenAiProviderError(
   providerCode: string | null | undefined,
   fallback: 'provider_response_invalid' | 'voice_transcription_failed' = 'provider_response_invalid',
 ): VoiceRealtimeCanonicalEvent {
+  if (isHostedVoiceStopCause(providerCode)) {
+    return { type: 'provider_error', code: providerCode, terminal: true };
+  }
   // Codes, messages and parameters are provider-native data, not diagnostics
   // authority. Only these known meanings cross the host seam; never raw text.
   if (providerCode && /(?:client_secret|auth|token).*(?:expired|invalid)|(?:expired|invalid).*(?:client_secret|auth|token)/iu.test(providerCode)) {
@@ -323,11 +333,6 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-function parseArguments(value: unknown): VoiceRealtimeJsonValue {
-  if (typeof value !== 'string') return null;
-  try { return VoiceRealtimeJsonValueSchema.parse(JSON.parse(value)); } catch { return null; }
-}
-
 export type OpenAiRealtimeClientToolDefinition = Readonly<{
   name: string;
   description: string;
@@ -356,6 +361,26 @@ export function createOpenAiToolSessionUpdate(
   });
 }
 
+export function createOpenAiPcmSessionUpdate(
+  settings: Readonly<Record<string, unknown>>,
+  tools: readonly OpenAiRealtimeClientToolDefinition[],
+): VoiceRealtimeJsonValue {
+  const toolUpdate = record(createOpenAiToolSessionUpdate(tools));
+  const audio = record(settings.audio);
+  const format = { type: 'audio/pcm', rate: 24_000 };
+  return z.json().parse({
+    type: 'session.update',
+    session: {
+      ...settings,
+      ...record(toolUpdate?.session),
+      audio: {
+        input: { ...record(audio?.input), format },
+        output: { ...record(audio?.output), format },
+      },
+    },
+  });
+}
+
 export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   preflight?: (
     params: Parameters<NonNullable<RealtimeVoiceProviderProtocol['preflight']>>[0],
@@ -365,6 +390,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   ) => Promise<VoiceRealtimePreparation>;
   refreshAuth?: (signal: AbortSignal) => Promise<boolean>;
   releasePrepared?: RealtimeVoiceProviderProtocol['releasePrepared'];
+  usesPcm?: () => boolean;
 }>): RealtimeVoiceProviderProtocol {
   const transcriptLadder = createVoiceTranscriptLadderMapper();
   const outputItemByResponseId = new Map<string, string | null>();
@@ -420,7 +446,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       if (!event) return [];
       const result: VoiceRealtimeCanonicalEvent[] = [];
       const eventId = event.event_id;
-      const startsConversation = event.type === 'session.created';
+      const startsConversation = event.type === 'session.created' || event.type === 'conversation.created';
       if (!transcriptLadder.admitProviderEvent(eventId, startsConversation)) return Object.freeze(result);
       if (startsConversation) {
         outputItemByResponseId.clear();
@@ -459,6 +485,11 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
         result.push(activeOutputItemId
           ? { type: 'assistant_output_started', itemId: activeOutputItemId }
           : { type: 'assistant_output_started' });
+      } else if (event.type === 'response.output_audio.delta') {
+        if (input.usesPcm?.() && activeOutputItemId !== event.item_id) {
+          activeOutputItemId = event.item_id;
+          result.push({ type: 'assistant_output_started', itemId: event.item_id });
+        }
       } else if (
         event.type === 'output_audio_buffer.stopped'
         || event.type === 'output_audio_buffer.cleared'
@@ -502,20 +533,7 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       ) {
         const response = event.response;
         const responseId = response.id;
-        const calls = (response.output ?? []).flatMap((rawCall, order) => {
-          const parsedCall = OpenAiResponseFunctionCallSchema.safeParse(rawCall);
-          if (!parsedCall.success) return [];
-          const call = parsedCall.data;
-          const parsed = VoiceRealtimeToolCallV1Schema.safeParse({
-            v: 1,
-            responseId,
-            callId: call.call_id,
-            toolName: call.name,
-            order,
-            arguments: parseArguments(call.arguments),
-          });
-          return parsed.success ? [parsed.data] : [];
-        });
+        const calls = decodeOpenAiRealtimeResponseTools(response.output, responseId);
         if (calls.length) {
           result.push({
             type: 'tool_calls',
@@ -527,8 +545,9 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       if (event.type === 'response.done') result.push({ type: 'response_finished', responseId: event.response.id });
       return Object.freeze(result);
     },
-    encodeTurnControl(action: VoiceTurnControlAction): VoiceRealtimeJsonValue | null {
+    encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
       if (action === 'cancel_response') return encodeOpenAiRealtimeClientEvent({ type: 'response.cancel' });
+      if (action === 'truncate_playback') return encodeOpenAiRealtimeTruncate(payload);
       if (action === 'clear_input') return encodeOpenAiRealtimeClientEvent({ type: 'input_audio_buffer.clear' });
       if (action === 'commit_input') return encodeOpenAiRealtimeClientEvent({ type: 'input_audio_buffer.commit' });
       return null;

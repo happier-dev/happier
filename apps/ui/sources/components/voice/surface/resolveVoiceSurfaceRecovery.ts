@@ -33,14 +33,23 @@ export type VoiceSurfaceRecovery = Readonly<{
 }>;
 
 /**
- * The session's one recovery action: its failure's own remedy, otherwise the runtime's admitted Retry
+ * The session's one recovery action: its failure's own remedy (including an explicit 'none'), otherwise the runtime's admitted Retry
  * throughout reconnecting, including backoff and an active try. Every placement reads this one answer.
  */
 export function resolveVoiceSnapshotRecoveryAction(
   snapshot: Pick<VoiceSessionSnapshot, 'errorRecoveryAction' | 'presentationState' | 'reconnectRetryAvailable'>,
 ): VoiceMachineRecoveryAction | null {
-  if (snapshot.errorRecoveryAction) return snapshot.errorRecoveryAction;
-  return snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable === true ? 'retry' : null;
+  return snapshot.errorRecoveryAction
+    ?? (snapshot.presentationState === 'reconnecting' && snapshot.reconnectRetryAvailable === true ? 'retry' : null);
+}
+
+/**
+ * A Happier Voice conversation that stopped at 0 minutes: the runtime's typed `voice_balance_depleted` stop, passed
+ * through unchanged. It has no machine remedy (its recovery action is 'none'); its two remedies are the person's,
+ * Add minutes or Switch to your own stack, and the live dock offers both.
+ */
+export function resolveVoiceQuotaStop(snapshot: Pick<VoiceSessionSnapshot, 'errorCode'>): boolean {
+  return snapshot.errorCode === 'voice_balance_depleted';
 }
 
 export function resolveVoiceSurfaceRecovery(

@@ -13,6 +13,11 @@ import {
 } from './voiceMachineError';
 
 describe('createVoiceMachineError', () => {
+    it.each(['voice_balance_depleted', 'voice_lease_expired'])('keeps hosted stop %s visible without a retry', reason => {
+        expect(classifyVoiceMachineError(Object.assign(new Error(reason), { code: reason }))).toMatchObject({
+            reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
+        });
+    });
     it.each(['voice_connection_failed', 'send_failed'])('retains unreachable transport in a generic %s outcome', reason => {
         const error = createVoiceMachineError({ kind: 'provider_error', reason, cause: new TypeError('Failed to fetch') });
         expect(error).toMatchObject({

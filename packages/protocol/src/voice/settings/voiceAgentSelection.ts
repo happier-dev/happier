@@ -18,7 +18,11 @@ export type VoiceAgentSettingsOwnerV1 = Readonly<{
 // The Voice profile has one fixed-Agent slot. Account defaults and saved
 // Connected Accounts live separately from this slot's explicit choices.
 function resetVoiceAgentScopedChoices(agent: VoiceLocalConversationSettings['agent']): VoiceLocalConversationSettings['agent'] {
-    const { connectedServices: _connectedServices, ...previousAgent } = agent;
+    const {
+        connectedServices: _connectedServices,
+        sessionConfigOptionOverrides: _sessionConfigOptionOverrides,
+        ...previousAgent
+    } = agent;
     return {
         ...previousAgent,
         chatModelId: 'default',

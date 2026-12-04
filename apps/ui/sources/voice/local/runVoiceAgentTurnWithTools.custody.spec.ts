@@ -435,7 +435,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     queueFinal();
     const rejected = await run('ask it to create another file', options);
     expect(rejected.toolResultBatches[0]?.[0]?.result).toMatchObject({
-      ok: false, errorCode: 'voice_conversation_target_forbidden',
+      ok: false, errorCode: bound ? 'approval_context_unavailable' : 'voice_conversation_target_forbidden',
     });
     expect(targetPendingRequests(binding.conversationSessionId)).toHaveLength(0);
 
@@ -495,9 +495,9 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     queueSend('invented-target-send', 'Reply CEDAR.', { sessionId: 'cmw8g2fvf002nmcyaoup36tyj', reply: 'none' });
     queueSend('corrected-target-send', 'Reply CEDAR.', { sessionId: 's1', reply: 'none' }); queueFinal();
     const second = await run('tell that session to reply cedar');
-    // This headless fixture has no complete mounted Session corpus, so absence
-    // cannot be claimed. The target lookup remains incomplete, not unavailable.
-    expect(second.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+    // The invented ID cannot supply an admitted approval context. The same
+    // Voice run can still send once the provider supplies the exact target.
+    expect(second.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
     expect(second.toolResultBatches[1]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
     expect(targetPendingRequests()).toHaveLength(2);
     expect(new Set(wireTurns.map(turn => turn.runId)).size).toBe(1);
@@ -508,7 +508,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const result = await run('send it');
     expect(targetPendingRequests()).toEqual([]);
     expect(result.toolResultBatches[0]?.[0]).toMatchObject({ t: 'sendSessionMessage',
-      result: { ok: false, errorCode: 'session_lookup_incomplete' } });
+      result: { ok: false, errorCode: 'approval_context_unavailable' } });
   });
 
   it('speaks only the outcome-informed follow-up when a requested send fails before dispatch', async () => {
@@ -519,7 +519,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     const result = await run('send it', { onAssistantTurn: async ({ assistantText }) => {
       // The non-streaming TTS consumer awaits this callback before continuing.
       expect(parseVoiceToolResultsFollowUp(wireTurns.at(-1)?.displayMessage)).toMatchObject({
-        toolResults: [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: false, errorCode: 'session_lookup_incomplete' }) })],
+        toolResults: [expect.objectContaining({ t: 'sendSessionMessage', result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }) })],
       });
       expect(targetPendingRequests()).toEqual([]);
       spoken.push(assistantText);

@@ -39,9 +39,15 @@ import {
   VoiceStatusLine,
 } from './VoiceStatusLine';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { applyVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { formatHappierVoiceResetDate, useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
+import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
+const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
 export type VoiceGlancePresentation = 'companion' | 'popover' | 'sheet';
 
@@ -180,6 +186,10 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       <VoiceGlanceEnded model={model} sheet={sheet} reading={reading} testID={props.testID} />
     );
   }
+  // The typed stop exists only on the failed attempt it ended, so it replaces that attempt's failure body.
+  if (model.quotaStopped) {
+    return <VoiceGlanceQuotaStop model={model} presentation={props.presentation} testID={props.testID} />;
+  }
   const showTurns =
     model.activityFeedEnabled &&
     model.expanded &&
@@ -204,6 +214,9 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
           ) : null}
         </View>
       </View>
+      {model.hostedLeaseWarningMinutes === undefined ? null : (
+        <VoiceGlanceQuotaLow minutes={model.hostedLeaseWarningMinutes} sheet={sheet} testID={props.testID} />
+      )}
       {showTurns ? <VoiceGlanceTurns turns={turns} sheet={sheet} /> : null}
       {model.activityFeedEnabled && !model.expanded && voice.canStop ? (
         <HappierPressable
@@ -446,6 +459,104 @@ const VoiceGlanceEnded = React.memo(function VoiceGlanceEnded(
   );
 });
 
+function VoiceGlanceQuotaActions(props: Readonly<{
+  canPurchaseTopUp: boolean;
+  sheet: boolean;
+  testID: string;
+  onSwitched?: () => void;
+}>) {
+  const [settings, setSettings] = useVoiceSettingsMutable();
+  const ownStack = React.useMemo(
+    () => applyVoiceConversationsMode(settings, voiceProviderRegistry, 'local'),
+    [settings],
+  );
+  const switchToOwnStack = () => {
+    if (!ownStack) return;
+    setSettings(ownStack);
+    props.onSwitched?.();
+  };
+  const size = props.sheet ? 'normal' : 'small';
+  return (
+    <View style={stylesheet.endedControls}>
+      {props.canPurchaseTopUp ? (
+        <RoundButton
+          testID={`${props.testID}-add-minutes`}
+          size={size}
+          title={t('settingsVoice.pages.minutes.addMinutes')}
+          onPress={() => showHappierVoiceMinutesSheet()}
+        />
+      ) : null}
+      {ownStack ? (
+        <RoundButton
+          testID={`${props.testID}-switch-own-stack`}
+          display="secondary"
+          size={size}
+          title={t('settingsVoice.pages.minutes.switchToOwnStack')}
+          onPress={switchToOwnStack}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
+  props: Readonly<{ minutes: number; sheet: boolean; testID: string }>,
+) {
+  const balance = useHappierVoiceMinutes(true);
+  return (
+    <View testID={`${props.testID}-quota-low`} style={props.sheet ? stylesheet.quotaLowSheet : stylesheet.quotaLow}>
+      <Text accessibilityLiveRegion="polite" style={props.sheet ? stylesheet.captionSheet : stylesheet.caption}>
+        {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
+      </Text>
+      <VoiceGlanceQuotaActions
+        canPurchaseTopUp={balance?.canPurchaseTopUp === true}
+        sheet={props.sheet}
+        testID={props.testID}
+      />
+    </View>
+  );
+});
+
+const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
+  props: Readonly<{ model: VoiceSurfaceViewModel; presentation: VoiceGlancePresentation; testID: string }>,
+) {
+  const styles = stylesheet;
+  const sheet = props.presentation === 'sheet';
+  const voice = props.model.attemptControl;
+  const minutes = useHappierVoiceMinutes(true);
+  const body = minutes && minutes.monthlyIncludedMinutes > 0 && Number.isFinite(minutes.resetsAtMs)
+    ? t('settingsVoice.pages.minutes.usedUpBody', {
+        minutes: minutes.monthlyIncludedMinutes,
+        date: formatHappierVoiceResetDate(minutes.resetsAtMs),
+      })
+    : t('settingsVoice.pages.minutes.usedUpBodyShort');
+  return (
+    <View testID={`${props.testID}-quota-stop`} style={sheet ? styles.bodySheet : styles.body}>
+      <View style={sheet ? styles.heroSheet : styles.hero}>
+        <VoiceMark voice={voice} size={sheet ? 64 : 44} />
+        <View style={styles.heroText}>
+          <Text style={styles.quotaTitle}>{t('settingsVoice.pages.minutes.usedUpTitle')}</Text>
+          <Text style={sheet ? styles.captionSheet : styles.caption}>{body}</Text>
+        </View>
+      </View>
+      <VoiceGlanceQuotaActions
+        canPurchaseTopUp={minutes?.canPurchaseTopUp === true}
+        sheet={sheet}
+        testID={props.testID}
+        onSwitched={voice.onDismissFailedAttempt}
+      />
+      <VoiceTransport
+        voice={voice}
+        size={sheet ? 'sheet' : 'glance'}
+        turn={props.model}
+        dismissInHostMenu={props.presentation === 'companion'}
+        narrow={props.presentation === 'companion'}
+        testID={`${props.testID}-transport`}
+      />
+    </View>
+  );
+});
+
 const VoiceGlanceTurns = React.memo(function VoiceGlanceTurns(
   props: Readonly<{
     turns: readonly VoiceSurfaceTranscriptEntry[];
@@ -560,6 +671,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     fontSize: 14,
     lineHeight: 19,
     color: theme.colors.text.secondary,
+  },
+  // The low-minutes warning keeps the body edge its remedies and the transport share, with room before the remedies.
+  quotaLow: { gap: theme.space.s8 },
+  quotaLowSheet: { gap: theme.space.s10 },
+  quotaTitle: {
+    ...Typography.variant('heading'),
+    color: theme.colors.text.primary,
   },
   turns: { gap: theme.space.s8 },
   turnsSheet: { gap: theme.space.s10 },

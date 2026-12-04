@@ -15498,13 +15498,8 @@ settingsSession: {
                     subtitle: "Wähl, ob lokale neuronale Sprache auf diesem Gerät oder auf deinem Rechner läuft.",
                     options: {
                         auto: 'Auto',
-                        device: 'Gerät',
-                        daemon: "Rechner",
-                    },
-                    optionSubtitles: {
-                        auto: 'Den empfohlenen Ausführungsweg für diese Plattform bevorzugen.',
-                        device: 'Lokales neuronales Voice direkt auf diesem Gerät ausführen, wo unterstützt.',
-                        daemon: "Lokale neuronale Sprache auf deinem Voice-Rechner ausführen.",
+                        device: "Dieses Gerät",
+                        daemon: "Auf einem Rechner",
                     },
                 },
                 service: {

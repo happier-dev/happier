@@ -80,6 +80,18 @@ export function resolveVoiceReadinessTone(readiness: VoiceRoleReadiness | null):
     }
 }
 
+/** A readiness tone in one short word (a card's status, an engine row's tag); unknown has no word. */
+export function resolveVoiceReadinessWord(tone: VoiceReadinessTone | null): string | null {
+    switch (tone) {
+        case 'ready': return t('settingsVoice.pages.pipeline.ready');
+        case 'needs_setup': return t('voice.readiness.short.needsSetup');
+        case 'blocked': return t('settingsVoice.pages.pipeline.needsYou');
+        case 'working': return t('settingsVoice.pages.pipeline.working');
+        case 'waiting': return t('settingsVoice.pages.pipeline.waiting');
+        default: return null;
+    }
+}
+
 export function resolveVoicePipelineWhere(step: VoiceSettingsPipelineStep): Readonly<{ text: string; icon: IconName }> {
     switch (step.placement.kind) {
         case 'machine':
@@ -181,13 +193,7 @@ export function presentVoicePipeline(
     const statusWord = activity?.checking ? activity.summary
         : couldNotCheck ? t('voice.readiness.short.cantCheck')
         : serviceFact
-        ? serviceFact.tone === 'blocked'
-            ? t('settingsVoice.pages.pipeline.needsYou')
-            : serviceFact.tone === 'needs_setup'
-                ? t('voice.readiness.short.needsSetup')
-                : serviceFact.tone === 'working'
-                    ? t('settingsVoice.pages.pipeline.working')
-                    : t('settingsVoice.pages.pipeline.waiting')
+        ? resolveVoiceReadinessWord(serviceFact.tone)!
         : needYou > 1
         ? t('settingsVoice.pages.pipeline.stepsNeedYou', { count: needYou })
         : needYou === 1

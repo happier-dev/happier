@@ -137,6 +137,7 @@ export async function createPublicPcmVoiceConversationForTest(
         encodePostInputCommitControls: () => [{ kind: 'continue' }],
       } : {}),
     },
+    encodePostCancelControls: playback => playback ? [{ kind: 'truncate', ...playback }] : [],
     async createConnection({ media }) {
       pcm = media.createPcmConnection({
         driver: {

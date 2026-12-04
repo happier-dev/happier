@@ -95,8 +95,8 @@ export function applyVoiceDictationEngineChoice(
   choice: string,
   neuralExecution: 'device' | 'daemon' = settings.dictation.stt.localNeural.execution === 'device' ? 'device' : 'daemon',
 ): VoiceSettings | null {
-  if (choice === 'same_as_local') return {
-    ...settings, dictation: { ...settings.dictation, sttBinding: 'same_as_local' },
+  if (choice === 'same_as_local' || choice === 'hosted') return {
+    ...settings, dictation: { ...settings.dictation, sttBinding: choice },
   };
   const selected = selectVoiceSpeechProvider(settings, registry, choice, 'dictation_stt');
   if (!selected) return null;
@@ -112,6 +112,33 @@ export function applyVoiceDictationEngineChoice(
       },
     },
   };
+}
+
+export const voiceConversationsModes = ['hosted', 'local', 'external'] as const;
+export type VoiceConversationsMode = typeof voiceConversationsModes[number];
+
+function classifyVoiceConversationMode(providerId: string, modeId: string | null): VoiceConversationsMode {
+  if (providerId === 'local_conversation' || providerId === 'local_direct') return 'local';
+  return modeId === 'happier' ? 'hosted' : 'external';
+}
+
+export function resolveVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry): VoiceConversationsMode | null {
+  if (!settings.providerId) return null;
+  const entry = registry.get(settings.providerId);
+  const projection = entry ? projectVoiceProviderSettings(entry, settings.providers[settings.providerId] ?? null) : null;
+  return classifyVoiceConversationMode(settings.providerId, projection?.modeId ?? null);
+}
+
+export function applyVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry, mode: VoiceConversationsMode): VoiceSettings | null {
+  if (resolveVoiceConversationsMode(settings, registry) === mode) return settings;
+  const choice = projectVoiceProviderSelectionRows(settings, registry).find(row =>
+    classifyVoiceConversationMode(row.providerId, row.modeId) === mode);
+  return choice ? selectVoiceProviderOption(settings, registry, choice.providerId, choice.optionId) : null;
+}
+
+export function resolveVoiceDictationSttSource(settings: VoiceSettings, registry: VoiceSettingsRegistry): 'hosted' | 'local' | 'explicit' {
+  if (settings.dictation.sttBinding !== 'same_as_local') return settings.dictation.sttBinding;
+  return resolveVoiceConversationsMode(settings, registry) === 'hosted' ? 'hosted' : 'local';
 }
 
 export function projectVoiceProviderSelectionRows<TEntry extends VoiceSettingsRegistryEntry>(

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createElevenLabsByoCredentials } from '../../../../test/voiceByoCredentials.js';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
@@ -71,22 +72,20 @@ describe('ElevenLabs SDK terminal session callbacks', () => {
       const inputs: string[] = [];
       const connections: Array<ReturnType<typeof createElevenLabsSdkConnection>> = [];
       const firstRoom = network.rooms.length;
-      const hostedConversation = {
-        start: async () => ({ allowed: true as const, token: 'test-network-token', leaseId: 'lease', bindingNonce: 'nonce', expiresAtMs: 1000 }),
-        abort: async () => {}, complete: async () => {},
-      };
+      const agentId = 'agent-termination';
+      const credentials = createElevenLabsByoCredentials(agentId, { token: 'test-network-token' });
       const controller = createVoiceConversationController({
         adapter: { ...runtime.protocol, id: 'elevenlabs',
           turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false,
             stopSession: true, resumption: 'none', exactMessage: true },
-          prepare: input => runtime.protocol.prepare({ ...input, platform: 'web',
-            providerConfig: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS,
-            credentials: { phase: 'prepare', mediated: null, raw: null }, providerConversation: null, hostedConversation }) },
+          prepare: input => runtime.protocol.prepare({ ...input, platform: 'ios',
+            providerConfig: { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, agentId },
+            credentials, providerConversation: null, hostedConversation: null }) },
         machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed: failure => { failures.push(failure); } },
         createConnection: async session => {
           const connection = createElevenLabsSdkConnection({ createSdkHandleConnection,
             handle: createElevenLabsConversationHandle({ tools: [], loadConversationSdk: () => import('@elevenlabs/client') }),
-            startConfig: { ...session.config as Record<string, unknown>, textOnly: true, connectionType: 'webrtc' }, duckGain: 0.18 });
+            startConfig: session.config, duckGain: 0.18 });
           connections.push(connection);
           return connection;
         },

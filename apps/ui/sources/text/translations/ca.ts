@@ -14536,13 +14536,8 @@ settingsSession: {
                     subtitle: "Tria si la veu neural local s’executa en aquest dispositiu o a la teva màquina.",
                     options: {
                         auto: 'Automàtic',
-                        device: 'Dispositiu',
-                        daemon: "Màquina",
-                    },
-                    optionSubtitles: {
-                        auto: 'Prefereix la ruta d’execució recomanada per a aquesta plataforma.',
-                        device: 'Executa la veu neural local directament en aquest dispositiu quan sigui compatible.',
-                        daemon: "Executa la veu neural local a la teva màquina de Voice.",
+                        device: "Aquest dispositiu",
+                        daemon: "En una màquina",
                     },
                 },
                 service: {

@@ -15291,12 +15291,7 @@ settingsSession: {
         execution: {
           title: "Lokalne wykonanie neuronowe",
           subtitle: "Wybierz, czy lokalny głos neuronowy działa na tym urządzeniu, czy na Twojej maszynie.",
-          options: { auto: "Automatycznie", device: "Urządzenie", daemon: "Maszyna" },
-          optionSubtitles: {
-            auto: "Preferuje zalecaną ścieżkę wykonania dla tej platformy.",
-            device: "Uruchamia lokalny głos neuronowy bezpośrednio na tym urządzeniu, gdy jest obsługiwany.",
-            daemon: "Uruchamiaj lokalny głos neuronowy na maszynie Voice.",
-          },
+          options: { auto: "Automatycznie", device: "To urządzenie", daemon: "Na maszynie" },
         },
         service: {
           title: "Usługa głosu na maszynie",

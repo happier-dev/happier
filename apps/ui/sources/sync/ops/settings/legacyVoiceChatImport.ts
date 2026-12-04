@@ -63,6 +63,7 @@ export async function importLegacyVoiceOpenAiChatProvider(
       } else {
         const importedSecrets = await importLegacySavedSecretsInContext(context, await context.resolveAccountMode(), scope, approval,
           undefined, 'maintenance', undefined, execution);
+        if (importedSecrets.status === 'pending' && importedSecrets.reason === 'approval-declined') return { status: 'cancelled' };
         if (importedSecrets.status !== 'complete') return importedSecrets.reason === 'outcome_unknown'
           ? { status: 'outcome_unknown' } : { status: 'unavailable', reason: 'saved-secret-import-pending' };
         verifiedReferences = importedSecrets.verifiedReferences;

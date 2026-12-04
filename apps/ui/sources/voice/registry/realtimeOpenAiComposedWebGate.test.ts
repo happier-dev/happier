@@ -76,7 +76,8 @@ import { createVoiceHistoryConsumer } from '@/voice/history/voiceHistoryConsumer
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
 import { VoiceSessionRuntime } from '@/voice/session/VoiceSessionRuntime';
-import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
@@ -90,7 +91,7 @@ import {
 import { getCurrentBundledConversationRuntimeHost } from './bundledConversationRuntimeHost';
 
 import { getExternalVoiceProviderRegistration, subscribeExternalVoiceProviderRegistrations } from './externalVoiceProviderRegistrations';
-import { getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionSnapshot, setVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -448,15 +449,83 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
+  const voiceRequest = vi.fn<(path: string) => Response | undefined>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
+    voiceRequest.mockReset();
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
+      voiceRequest,
     });
     ({ transcriptRequest, sessionHttp, homeRequest, allowedTranscriptMessageUrls, accountConnection, purposes } = environment);
   });
   afterEach(async () => { await environment?.dispose(); });
+
+  it('publishes the admitted hosted warning to the mounted Voice dock and retires it at End', async () => {
+    const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { refreshHostedVoiceBalance } = await import('@/sync/domains/voice/hostedVoiceBalanceResource');
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    const mintRequests = vi.fn(() => Response.json({ allowed: true, token: 'hosted-test-token',
+      leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+      endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' }));
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return mintRequests();
+      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      if (path === '/v1/voice/balance') return Response.json({ remainingSeconds: 55, monthlyIncludedSeconds: 60,
+        packRemainingSeconds: 0, resetsAt: '2027-01-01T00:00:00.000Z', planId: null, status: 'low', canPurchaseTopUp: false });
+    });
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+    } } });
+    const composed = await environment.createRuntime(browser);
+    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+    lifecycle.setConfiguredProviderId(providerId);
+    setVoiceSessionLifecycleController(lifecycle);
+    // VoiceSessionRuntime normally connects the mounted lifecycle to the public store.
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const dock = await renderScreen(React.createElement(Dock));
+    try {
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(mintRequests).toHaveBeenCalledOnce();
+      const active = getVoiceSessionSnapshot();
+      expect(active).toMatchObject({ adapterId: providerId, status: 'connected', hostedLeaseWarningMinutes: 1 });
+      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ hostedLeaseWarningMinutes: 1 });
+      expect(dock.findByTestId('voice-glance-quota-low'), dock.getTextContent()).not.toBeNull();
+      expect(dock.findByTestId('voice-glance-switch-own-stack')).not.toBeNull();
+      await act(async () => { await refreshHostedVoiceBalance(); });
+      expect(voiceRequest).toHaveBeenCalledWith('/v1/voice/balance');
+      expect(dock.findByTestId('voice-glance-add-minutes')).toBeNull();
+      expect(dock.findByTestId('voice-glance-transport-end')).not.toBeNull();
+      const controlSessionId = active.sessionId;
+      if (!controlSessionId) throw new Error('The active hosted attempt has no control session');
+      await act(async () => { await lifecycle.stop(controlSessionId); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected' });
+      expect(getVoiceSessionSnapshot()).not.toHaveProperty('hostedLeaseWarningMinutes', 1);
+      expect(dock.findByTestId('voice-glance-quota-low')).toBeNull();
+    } finally {
+      await dock.unmount();
+      unsubscribe();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('fences an Account-retired real OpenAI attempt before retained current-UI read or command tool calls can reach A or B', async () => {
     const browser = installVoiceWebRtcBrowserBoundary();

@@ -331,9 +331,11 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   }> | null;
   presentHostedLeaseNotice(input: Readonly<{
     controlSessionId: string;
+    attemptId: number;
     providerId: string;
     phase: 'started' | 'expiring' | 'expired';
     remainingMs: number;
+    reservedSeconds?: number;
   }>): void;
   presentAttemptDiagnostic(input: Readonly<{
     controlSessionId: string;
@@ -403,7 +405,7 @@ type BundledRealtimeProviderRuntimeConfigBase = Readonly<{
   beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
   playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
   beforeInterrupt?(): Promise<void> | void;
-  encodePostCancelControls?(): readonly VoiceRealtimeJsonValue[];
+  encodePostCancelControls?: import('@happier-dev/plugin-sdk/voice/client').RealtimeVoiceProviderRuntime['encodePostCancelControls'];
   encodePostBargeInControls?(): readonly VoiceRealtimeJsonValue[];
   runtimeActions?: Readonly<Record<string, () => Promise<void>>>;
   encodeContextUpdate(text: string): readonly VoiceRealtimeJsonValue[];

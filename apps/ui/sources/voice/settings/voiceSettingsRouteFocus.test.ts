@@ -38,8 +38,8 @@ describe('voice settings route focus', () => {
       VOICE_SETTINGS_PRIVACY_FOCUS_TARGET,
     );
     expect(VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET).toMatchObject({
-      pathname: '/settings/voice/conversations',
-      params: { setting: 'voiceConversations.executionMachine' },
+      pathname: '/settings/voice/advanced',
+      params: { setting: 'voiceAdvanced.executionMachine' },
     });
   });
 

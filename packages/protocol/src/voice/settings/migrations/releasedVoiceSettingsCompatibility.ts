@@ -136,10 +136,17 @@ const localDirectCompatibility: ReleasedVoiceSettingsCompatibility = Object.free
 });
 
 const localConversationCompatibility: ReleasedVoiceSettingsCompatibility = Object.freeze({
-  defaultLegacyConfig: VoiceLocalConversationSchema.parse({}),
+  defaultLegacyConfig: VoiceLocalConversationSchema.parse({ agent: { permissionIntent: 'read-only' } }),
   legacyDefaultSelection: false,
   migrateLegacy(config) {
-    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(normalizeLegacyLocalConversationInput(config));
+    const normalized = normalizeLegacyLocalConversationInput(config);
+    if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return null;
+    const agent: unknown = Reflect.get(normalized, 'agent');
+    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse({
+      ...normalized,
+      // Released 0.2 defaulted to read_only when the choice was absent.
+      agent: { permissionIntent: 'read-only', ...(agent && typeof agent === 'object' ? agent : {}) },
+    });
     if (!parsed.success) return null;
     return Object.freeze({
       config: stripLegacyLocalConversationOwnership(parsed.data),

@@ -81,6 +81,7 @@ export type VoiceConversationRuntimeSnapshot = Readonly<{
     endingBeforeConnect?: boolean;
     /** Speech application accepted by this attempt; pending preferences never write it. */
     inUseVoice?: VoiceConversationInUseVoice;
+    hostedLeaseWarningMinutes?: number;
     preparedInstructionsFor?: SessionAddress;
     agentRuntime?: VoiceAgentRuntimeProjection;
     error: VoiceMachineError | null;

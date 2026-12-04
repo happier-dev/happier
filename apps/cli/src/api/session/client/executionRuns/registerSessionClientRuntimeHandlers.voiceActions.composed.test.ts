@@ -14,6 +14,7 @@ import type { NativeAgentSessionInteractionHostBinding } from '@/agent/runtime/r
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { startHappyServer } from '@/mcp/startHappyServer';
 import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
 
@@ -29,9 +30,12 @@ vi.mock('@/daemon/controlClient', async original => ({ ...await original<typeof 
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); });
 
-it('uses the admitted Voice Run authority for Session discovery, Brief and Stop without Account credentials', async () => {
+it('uses admitted Voice Run authority for discovery, Brief and Stop without ambient CLI context or Account credentials', async () => {
   const home = await mkdtemp(join(tmpdir(), 'voice-run-actions-'));
   vi.stubEnv('HAPPIER_HOME_DIR', home);
+  // A native Voice Run owns a private MCP binding, not the CLI process's
+  // ambient context file. This is the condition observed on the loaded runner.
+  vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, join(home, 'missing-ambient-context.json'));
   reloadConfiguration();
   const sessionId = 'voice-carrier';
   const runId = 'voice-run';

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -18,7 +17,7 @@ import {
   type VoiceLocalConversationSettings,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
-import { createDeferred, flushHookEffects, pressTestInstanceAsync, renderSettingsView as renderSettingsViewWithProviders,
+import { createDeferred, flushHookEffects, renderSettingsView as renderSettingsViewWithProviders,
   standardCleanup, waitForTestEvent, type SettingsViewHarness } from '@/dev/testkit';
 import { sync } from '@/sync/sync';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
@@ -36,8 +35,6 @@ import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMac
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
@@ -56,11 +53,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover';
-import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { teamSummaryFixture } from '@/dev/testkit';
-import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
-import { readAccountAgentProviderRequirements, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import { getBundledAgentDeclaration } from '@/agents/catalog/catalog';
@@ -199,32 +194,6 @@ function renderSettingsView(element: React.ReactElement) {
     wrapper: SettingsOverlayProviders,
     createNodeMock: node => typeof node.type === 'string' ? { measureInWindow } : null,
   });
-}
-
-async function openDropdown(screen: SettingsViewHarness, title: string) {
-  const dropdown = findDropdownByItemTriggerTitle(screen, title);
-  if (!dropdown) throw new Error('Expected the real settings dropdown');
-  const triggers = dropdown.findAll(node => typeof node.type === 'string'
-    && typeof node.props.onPress === 'function' && node.props.accessibilityState?.expanded === false);
-  expect(triggers).toHaveLength(1);
-  await pressTestInstanceAsync(triggers[0]!);
-  await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
-  await waitForTestEvent(screen.subscribe, () => expect(measureInWindow).toHaveBeenCalled());
-  expect(dropdown.props.open).toBe(true);
-  return dropdown;
-}
-
-async function selectDropdownOption(screen: SettingsViewHarness, title: string, optionTestID: string) {
-  const dropdown = await openDropdown(screen, title);
-  const option = screen.findAllHostsByTestId(optionTestID)
-    .find(node => String(node.type) === 'Pressable');
-  if (!option) throw new Error('Expected the real portaled settings option');
-  let portalHost = option.parent;
-  while (portalHost && portalHost.type !== OverlayPortalHost) portalHost = portalHost.parent;
-  expect(portalHost).not.toBeNull();
-  await pressTestInstanceAsync(option);
-  await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
-  expect(dropdown.props.open).toBe(false);
 }
 
 function withProvider(voice: VoiceSettings, providerId: VoiceSettings['providerId']): VoiceSettings {
@@ -417,472 +386,105 @@ async function loadLocalConversationSection() {
   return localConversationModule.LocalConversationSection;
 }
 
+
+/** Shows one stage of Your own stack: Hear first, Think and Speak one press away. */
+async function chooseStage(screen: Pick<SettingsViewHarness, 'findAll'>, stage: 'hear' | 'think' | 'speak') {
+  const bar = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage'
+    && typeof node.props?.onSelectTab === 'function')[0];
+  if (!bar) throw new Error('Expected the Hear · Think · Speak stage bar');
+  await act(async () => bar.props.onSelectTab(stage));
+}
+
+const { ExplicitLlmTaskRunnerPicker } = await import('@/components/settings/llmTasks/LlmTaskRunnerPicker');
+const { HappierFieldRow } = await import('@happier-dev/plugin-ui/presentation');
+function findEngine(screen: SettingsViewHarness) {
+  return screen.tree.findAllByType(ExplicitLlmTaskRunnerPicker)[0] ?? null;
+}
+const agentTarget = (pluginId: string, localId: string) => ({ kind: 'agent' as const, identity: { pluginId, localId } });
+
+/** The engine picker resolves Agents against the Voice machine's catalog; wait for that catalog before choosing. */
+async function waitForAgentCatalog() {
+  await vi.waitFor(() => expect(registryDescribe).toHaveBeenCalled());
+  await flushHookEffects({ cycles: 2, turns: 6, frames: 1 });
+}
+
+async function renderThink(voice: VoiceSettings, setVoice: (next: VoiceSettings) => void = vi.fn()) {
+  const LocalConversationSection = await loadLocalConversationSection();
+  const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+  await chooseStage(screen, 'think');
+  return screen;
+}
+
 describe('LocalConversationSection', () => {
-  it('uses the shared Session model picker and keeps an exact Provider choice when its model id matches a native model', async () => {
-    serveBundledVoiceAgents();
-    const LocalConversationSection = await loadLocalConversationSection();
-    const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'agent', agentId: 'codex', chatModelSource: 'custom', chatModelId: 'm1',
-    } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    await openDropdown(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    const picker = screen.tree.findByType(SessionModelPicker);
-    const exact = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_work', modelId: 'm1' };
-    await act(async () => picker.props.onSelect(exact));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent).toMatchObject({
-      chatModelSource: 'custom', chatModelId: 'm1', chatModelSelection: exact,
-    });
-    await screen.update(<LocalConversationSection voice={setVoice.mock.lastCall![0]} setVoice={setVoice} />);
-    await openDropdown(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    const automaticPicker = screen.tree.findByType(SessionModelPicker);
-    expect(automaticPicker.props.allowAutomatic).toBe(true);
-    await act(async () => automaticPicker.props.onSelect(null));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent).toMatchObject({
-      chatModelSource: 'custom', chatModelId: 'default', chatModelSelection: null,
-    });
-  });
-  it('offers the same brokered Team model and account as Home and preserves the Team tuple for chat and commit', async () => {
-    const targetKey = 'agent:happier.agent.codex/codex';
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-    const serviceId = 'happier.agent.codex/openai-codex';
-    const definition = readAccountProviderDeclarations({ kind: 'account' }).find(row => row.definition.managedRuntime)!.definition;
-    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7,
-      agentsById: { codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, title: 'Codex',
-        providerRequirements: readAccountAgentProviderRequirements(targetKey, { kind: 'account' }),
-        connectedAccounts: [{ purpose: 'primary', service }],
-        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, functionTools: true } },
-      } }, familiesById: { providers: { family: 'providers', entriesById: {
-        'happier.provider.cliproxyapi/cliproxyapi': { id: 'happier.provider.cliproxyapi/cliproxyapi', pluginId: 'happier.provider.cliproxyapi',
-          provenance: 'external', sourceKind: 'path', definition },
-      } } } });
-    registryDescribe.mockResolvedValue({ supported: true, projection });
-    const selection = { kind: 'team_credential_provider_model', teamId: 'voice-team', resourceId: 'voice-shared',
-      expectedResourceRevision: 4, deliveryMode: 'brokered', agentTargetKey: targetKey, modelId: 'm1' } as const;
-    teamResources = [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: selection.resourceId, teamId: selection.teamId,
-      displayName: teamCredentialDisplayNameFixture('Team Muse'), resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null,
-      mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
-      sourcePresentation: { kind: 'connected_service', service },
-      connectedServiceSelections: [{ source: 'team_resource', resourceId: selection.resourceId, deliveryMode: 'brokered' }],
-      providerModels: [{ selection, descriptor: { id: 'm1', name: 'Shared Muse model' }, sourceRevision: 'source-4', availability: 'available',
-        application: { agentTargetKey: targetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
-          endpointTemplateId: 'responses', protocol: 'openai-responses' } }],
-    })];
-    providerTransport.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
-      createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [], teamCredentialResources: teamResources }));
-    const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
-    const { buildSessionModelPickerSections } = await import('@/components/sessions/modelPicker/buildSessionModelPickerSections');
-    const { NewSessionConnectedServicesSelectionContent } = await import('@/components/sessions/new/components/NewSessionConnectedServicesSelectionContent');
-    const { ModalProvider } = await import('@/modal/ModalProvider');
+  it('shows Hear first, keeps Think and Speak one press away, and says where your words go once', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'agent', agentId: 'codex', agentTargetKey: targetKey,
-      agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      chatModelSource: 'custom', chatModelId: 'm1', commitModelSource: 'custom', commitModelId: 'm1',
-    } });
-    const screen = await renderSettingsView(<InjectedAuthProvider credentials={account!.credentials}>
-      <ModalProvider><LocalConversationSection voice={voice} setVoice={setVoice} /></ModalProvider>
-    </InjectedAuthProvider>);
-    expect(teamCatalogReads).toHaveLength(0);
-    await openDropdown(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    await waitForTestEvent(screen.subscribe, () => screen.tree.findByType(SessionModelPicker).props,
-      props => props.teamCredentialResources.some((resource: TeamCredentialResourceCatalogEntryV1) => resource.providerModels.length > 0)
-        && props.teamCredentialResourceStatusByKey.get('voice-team:voice-shared')?.kind === 'current');
-    const picker = screen.tree.findByType(SessionModelPicker);
-    // React Test Renderer erases component props at its external inspection boundary.
-    const pickerProps = picker.props as React.ComponentProps<typeof SessionModelPicker>;
-    const declarationContext = pickerProps.declarationContext;
-    if (!declarationContext) throw new Error('Expected the Voice model picker declaration context');
-    const options = buildSessionModelPickerSections({ ...pickerProps, declarationContext,
-      selected: isTeamCredentialProviderModelPickerValue(pickerProps.selected) ? null : pickerProps.selected,
-      hiddenNativeModelKeys: new Set<string>() }).flatMap(section => section.options);
-    expect(options.some(option => !option.disabled && option.value?.modelId === 'm1'
-      && 'kind' in option.value && option.value.kind === 'team_credential_provider_model')).toBe(true);
-    await act(async () => picker.props.onSelectTeamCredentialModel(selection));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent.chatModelSelection).toEqual(selection);
-    openAdvancedAgent(screen);
-    await openDropdown(screen, t('settingsVoice.local.conversation.commitModelId.title'));
-    await waitForTestEvent(screen.subscribe, () => screen.tree.findByType(SessionModelPicker).props.teamCredentialResourceStatusByKey.get('voice-team:voice-shared')?.kind,
-      kind => kind === 'current');
-    await act(async () => screen.tree.findByType(SessionModelPicker).props.onSelectTeamCredentialModel(selection));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent.commitModelSelection).toEqual(selection);
-    await screen.pressByTestIdAsync('voice-realtime-connected-services-codex');
-    await waitForTestEvent(screen.subscribe, () => screen.tree.findByType(NewSessionConnectedServicesSelectionContent).props.teamCredentialResourceStatusByKey.get('voice-team:voice-shared')?.kind,
-      kind => kind === 'current');
-    const accounts = screen.tree.findByType(NewSessionConnectedServicesSelectionContent);
-    await act(async () => accounts.props.setBindingForService(serviceId, teamResources[0]!.connectedServiceSelections[0]));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent.connectedServices?.bindingsByServiceId[serviceId])
-      .toEqual(teamResources[0]!.connectedServiceSelections[0]);
-  });
-  it.each([undefined, 'read-only'] as const)('renders the Voice permission default without replacing a saved choice (%s)', async (permissionIntent) => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = settingsParse({ voiceSettingsV1: {
-      providerId: 'local_conversation',
-      providers: { local_conversation: { schemaVersion: 1, config: {
-        conversationMode: 'agent', agent: permissionIntent ? { permissionIntent } : {},
-      } } },
-    } }).voice;
-    const setVoice = vi.fn();
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    for (const intent of ['default', 'read-only']) {
-      const option = screen.findByTestId(`settings.voice.local.mediatorPermissionPolicy:${intent}`);
-      if (!option) throw new Error(`Expected the ${intent} Voice permission option`);
-      expect(option.props.accessibilityState.checked).toBe(intent === (permissionIntent ?? 'default'));
-    }
+    const screen = await renderSettingsView(<LocalConversationSection voice={createLocalConversationVoice()} setVoice={setVoice} />);
+    const bar = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage' && Array.isArray(node.props?.tabs))[0];
+    expect(bar?.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['hear', 'think', 'speak']);
+    expect(bar?.props.tabs.every((tab: { summary?: { value: string } }) => typeof tab.summary?.value === 'string' && tab.summary.value.length > 0)).toBe(true);
+    expect(bar?.props.activeTabId).toBe('hear');
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.speechRecognitionTitle'))).not.toBeNull();
+    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))).toBeNull();
+    expect(screen.findAllHostsByTestId('settings.voice.local.privacy')).toHaveLength(1);
+
+    await chooseStage(screen, 'think');
+    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))).not.toBeNull();
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.speechRecognitionTitle'))).toBeNull();
+    await chooseStage(screen, 'speak');
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.voiceEngineTitle'))).not.toBeNull();
     expect(setVoice).not.toHaveBeenCalled();
   });
 
-  it.each(['ready', 'incomplete'] as const)('uses %s exact destination facts for Voice memory resume availability', async (status) => {
-    const definition = AcpBackendDefinitionV1Schema.parse({ id: 'claude', name: 'configured-claude', title: 'Configured Claude',
-      launch: { kind: 'command' as const, command: 'review', args: [] }, capabilities: { supportsLoadSession: true }, createdAt: 1, updatedAt: 1 });
-    rowDefinitions = status === 'ready' ? [definition] : [definition, { id: 'malformed-neighbor' }];
-    const scope = { serverId: account!.serverId, accountId: 'voice-account' };
-    await refreshAcpCatalog(scope);
-    expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe(status === 'ready' ? 'ready' : 'partial');
-    const { VoiceAgentMemorySection } = await import('./VoiceAgentMemorySection');
-    const voice = createLocalConversationVoice({ agent: { agentSource: 'agent', agentId: 'claude',
-      agentTargetKey: 'backend:claude:configured:claude', transcript: { persistenceMode: 'persistent' } } });
-    expect(readLocalConversationVoiceSettings(voice).agent).toMatchObject({
-      agentSource: 'agent', agentId: 'claude', agentTargetKey: 'backend:claude:configured:claude', resumabilityMode: 'replay',
-    });
-    const screen = await renderSettingsView(<VoiceAgentMemorySection voice={voice} setVoice={vi.fn()} />);
-    const restore = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.memory.restore')[0];
-    const resume = restore?.props.options.find((option: { id: string }) => option.id === 'provider_resume');
-    expect(resume).toBeDefined();
-    if (status === 'ready') expect(resume?.unavailableReason).toBeUndefined();
-    else expect(typeof resume?.unavailableReason).toBe('string');
-  });
-
-  it('shows an unavailable selection for an abstract ACP Agent without crashing or probing a substitute', async () => {
+  it.each([
+    ['ttsProvider', 'speak'],
+    ['permissionIntent', 'think'],
+    ['silenceMs', 'hear'],
+  ] as const)('opens the stage that holds a searched %s', async (id, stage) => {
     const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'agent', agentId: 'custom-acp', agentTargetKey: null, agentIdentity: null,
-    } });
+    routeParams.value = { setting: VOICE_CONVERSATIONS_SETTINGS.settings[id].anchor };
     const setVoice = vi.fn();
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const picker = findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'));
-    expect(picker?.props.itemTrigger.subtitleFormatter()).toBe(t('settingsVoice.local.machineErrors.agent_selection_unavailable'));
-    expect(capabilitiesInvoke).not.toHaveBeenCalled();
+    const screen = await renderSettingsView(<LocalConversationSection
+      voice={createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } })} setVoice={setVoice} />);
+    await flushHookEffects({ cycles: 1, turns: 4, frames: 1 });
+    const bar = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.stage' && Array.isArray(node.props?.tabs))[0];
+    expect(bar?.props.activeTabId).toBe(stage);
+    expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${VOICE_CONVERSATIONS_SETTINGS.settings[id].anchor}`).length
+      + screen.findAllHostsByTestId('settings.voice.searchPrerequisite').length).toBeGreaterThan(0);
     expect(setVoice).not.toHaveBeenCalled();
   });
 
-  it('offers authored Agents and configured ACP destination rows through the existing Action transport', async () => {
-    registryDescribe.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({
-      v: 2, generation: 7, familiesById: {}, agentsById: Object.fromEntries(
-        ['codex', 'opencode', 'claude', 'pi', 'muse'].map(id => {
-          const declaration = getBundledAgentDeclaration(id);
-          if (!declaration) throw new Error(`Expected bundled Agent ${id}`);
-          return [id, { id, identity: declaration.identity, title: id }];
-        }),
-      ),
-    }) });
-    rowDefinitions = [AcpBackendDefinitionV1Schema.parse({ id: 'row-review', name: 'row-review', title: 'Row review',
-      launch: { kind: 'command' as const, command: 'review', args: [] }, createdAt: 1, updatedAt: 1 })];
-    await refreshAcpCatalog({ serverId: account!.serverId, accountId: 'voice-account' });
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={vi.fn()} />);
-    const picker = findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'));
-    const choices = picker?.props.items.map((item: { id: string }) => item.id);
-    for (const id of ['codex', 'opencode', 'claude', 'pi', 'muse']) {
-      expect(choices).toContain(buildAgentUniverseBackendTargetKey(id));
-    }
-    expect(choices).toContain('agent:happier.agent.custom-acp/custom-acp:definition:row-review');
-  });
-
-  it('draws the Hands-free timing rows only while Hands-free is on', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
-    const timingFields = (screen: Awaited<ReturnType<typeof renderSettingsView>>) => screen.findAll((node) => typeof node.props.fieldTestID === 'string'
-      && /handsFree\.(silenceMs|minSpeechMs)\.field$/u.test(node.props.fieldTestID));
-
-    const off = await renderSettingsView(<LocalConversationSection
-      voice={createLocalConversationVoice({ handsFree: { ...defaults.handsFree, enabled: false } })}
-      setVoice={() => {}}
-    />);
-    expect(timingFields(off)).toHaveLength(0);
-
-    const on = await renderSettingsView(<LocalConversationSection
-      voice={createLocalConversationVoice({ handsFree: { ...defaults.handsFree, enabled: true } })}
-      setVoice={() => {}}
-    />);
-    expect(timingFields(on).length).toBeGreaterThan(0);
-  });
-
-  it('shows Hear timing in seconds but saves milliseconds through the existing owner', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
-    const voice = createLocalConversationVoice({ handsFree: {
-      ...defaults.handsFree, enabled: true, endpointing: { silenceMs: 800, minSpeechMs: 300 },
-    } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const silence = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.silenceMs.field')[0]!;
-    expect(silence.props.value).toBe('0.8');
-    act(() => silence.props.onCommit('1.2'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).handsFree.endpointing).toEqual({ silenceMs: 1200, minSpeechMs: 300 });
-  });
-  it.each(['permissionIntent', 'idleTtlSeconds', 'chatModelId', 'commitModelId'] as const)(
-    'reveals the real %s row and inline editor without changing settings', async (id) => {
-      const LocalConversationSection = await loadLocalConversationSection();
-      const setVoice = vi.fn();
-      const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-        agentSource: 'agent', chatModelSource: 'custom', chatModelId: 'unlisted-chat',
-        commitModelSource: 'custom', commitModelId: 'unlisted-commit',
-      } });
-      const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
-      const screen = await renderSettingsView(render());
-      const setting = VOICE_CONVERSATIONS_SETTINGS.settings[id];
-      routeParams.value = { setting: setting.anchor };
-      await act(async () => screen.update(render()));
-      expect(screen.findAllByProps({ nativeID: `setting-${setting.anchor}` }).length).toBeGreaterThan(0);
-      expect(screen.findAllByProps({ testID: `setting-reveal.${setting.anchor}` }).length).toBeGreaterThan(0);
-      if (id === 'idleTtlSeconds' || id === 'commitModelId') {
-        expect(screen.findAll((node) => node.props.testID === 'settings.voice.local.advancedAgent'
-          && node.props.expanded === true).length).toBeGreaterThan(0);
-      }
-      if (id === 'chatModelId' || id === 'commitModelId') {
-        const field = screen.findAll((node) => node.props.fieldTestID === `settings.voice.local.${id}.custom.field`)[0];
-        expect(field?.props.value).toBe(id === 'chatModelId' ? 'unlisted-chat' : 'unlisted-commit');
-      }
-      expect(setVoice).not.toHaveBeenCalled();
-    },
-  );
-  it('refuses an unavailable Agent choice, preserves it, and allows leaving or enabling it', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({ conversationMode: 'direct_session' });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const choice = () => findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'));
-    const unavailableAgent = choice()?.props.options.find((option: { id: string }) => option.id === 'agent');
-    expect(unavailableAgent.unavailableReason ?? unavailableAgent.disabled).toBeTruthy();
-    act(() => choice()?.props.onChange('agent'));
-    expect(setVoice).not.toHaveBeenCalled();
-    const stored = createLocalConversationVoice({ conversationMode: 'agent' });
-    await act(async () => screen.update(<LocalConversationSection voice={stored} setVoice={setVoice} />));
-    expect(choice()?.props.value).toBe('agent');
-    act(() => choice()?.props.onChange('direct_session'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).conversationMode).toBe('direct_session');
-    setVoice.mockClear();
-    await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': true, 'execution.runs': true } }));
-    await act(async () => screen.update(<LocalConversationSection voice={voice} setVoice={setVoice} />));
-    expect(choice()?.props.options.find((option: { id: string }) => option.id === 'agent').unavailableReason).toBeUndefined();
-    act(() => choice()?.props.onChange('agent'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).conversationMode).toBe('agent');
-  });
-  it('says once why a Voice agent is unavailable, beside the action that turns it on', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={createLocalConversationVoice({ conversationMode: 'direct_session' })} setVoice={vi.fn()} />);
-    expect(screen.findByTestId('settings.voice.local.turnOnVoiceAgent')).toBeTruthy();
-    const reason = screen.findAll((node) => node.props?.title === t('settingsFeatures.expVoiceAgent') && typeof node.props?.subtitle === 'string')[0]?.props.subtitle as string;
-    expect(reason).toBeTruthy();
-    const reasonTexts = screen.tree.findAll((node) => typeof node.type === 'string'
-      && node.children.some((child) => typeof child === 'string' && child.includes(reason)));
-    expect(reasonTexts).toHaveLength(1);
-    const agentOption = findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))
-      ?.props.options.find((option: { id: string }) => option.id === 'agent');
-    expect(agentOption?.disabled).toBe(true);    // The fix lives in Features: the prerequisite row leads there (a destination, not an operation).
-    act(() => screen.pressByTestId('settings.voice.local.turnOnVoiceAgent'));
-    expect(routerSpies.value?.push).toHaveBeenCalledWith('/settings/features');
-  });
-  it('collapses every Voice agent row behind the one prerequisite row while the capability is off', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={vi.fn()} />);
-    expect(screen.findByTestId('settings.voice.local.turnOnVoiceAgent')).toBeTruthy();
-    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'))).toBeNull();
-    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'))).toBeNull();
+  it('shows only Talk to while The session answers', async () => {
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'direct_session' }));
+    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))?.props.value).toBe('direct_session');
+    expect(findEngine(screen)).toBeNull();
+    expect(screen.findAll((node) => node.props?.testID === 'settings.voice.executionMachine.field')).toHaveLength(0);
     expect(findSegmentedChoiceByTitle(screen, t(VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent.titleKey))).toBeNull();
   });
-  it('answers which agent and model in one select each, with the session as one of the answers', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const following = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'session', agentId: 'codex', chatModelSource: 'session',
-    } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={following} setVoice={setVoice} />);
-    const agent = () => findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'));
-    const model = () => findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.local.mediatorAgentSource'))).toBeNull();
-    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.local.mediatorChatModelSource'))).toBeNull();
-    const sessionId = agent()?.props.selectedId as string;
-    expect(agent()?.props.items[0]).toMatchObject({ id: sessionId, title: t('settingsVoice.pages.conversations.agentSameAsSession') });
-    expect(model()?.props.selectedId).toBe(sessionId);
 
-    const codexId = agent()?.props.items.find((item: { id: string }) => item.id !== sessionId && item.id !== '__custom__')?.id as string;
-    act(() => agent()?.props.onSelect(codexId));
-    const fixed = readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent;
-    expect(fixed.agentSource).toBe('agent');
-
-    setVoice.mockClear();
-    act(() => model()?.props.onSelect('m-chosen'));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent).toMatchObject({ chatModelSource: 'custom', chatModelId: 'm-chosen' });
-
-    const chosen = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'agent', agentId: 'codex', chatModelSource: 'custom', chatModelId: 'm-chosen',
-    } });
-    await act(async () => screen.update(<LocalConversationSection voice={chosen} setVoice={setVoice} />));
-    setVoice.mockClear();
-    act(() => model()?.props.onSelect(sessionId));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent.chatModelSource).toBe('session');
-    setVoice.mockClear();
-    act(() => agent()?.props.onSelect(sessionId));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent.agentSource).toBe('session');
-  });
-  it.each(['sticky', 'replacement', 'unavailable'] as const)('keeps the %s execution target for Agent identities and models', async (kind) => {
-    const LocalConversationSection = await loadLocalConversationSection();
+  it('pairs Talk to with Runs on and authors the Voice agent engine on the Voice machine', async () => {
+    serveBundledVoiceAgents();
     const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
-      agentSource: 'agent', agentId: 'com.a.voice.agent', chatModelSource: 'custom',
-      ...(kind === 'replacement' ? { machineTargetMode: 'fixed', machineTargetId: 'old-a' }
-        : { autoTargetMachineId: 'a' }),
+      agentSource: 'agent', agentId: 'codex', agentTargetKey: 'agent:happier.agent.codex/codex',
+      machineTargetMode: 'fixed', machineTargetId: 'machine-1',
     } });
-    storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice }, storage.getState().settings));
-    if (kind !== 'replacement') useVoiceTargetStore.getState().rememberAutoTargetMachine(storage.getState().settingsScope!, 'a');
-    expect(storage.getState().settings.voice.executionMachine).toEqual(voice.executionMachine);
-    storage.setState({ machines: {
-      a: createMachineFixture({ id: 'a', active: kind !== 'unavailable', activeAt: kind === 'unavailable' ? 1 : Date.now() }),
-      b: createMachineFixture({ id: 'b', activeAt: Date.now() }),
-      ...(kind === 'replacement' ? { 'old-a': createMachineFixture({ id: 'old-a', active: false, replacedByMachineId: 'a' }) } : {}),
-    } });
-    await publishMachineCensus();
-    storage.getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: 'b', path: '/recent' }] });
-    registryDescribe.mockImplementation(async (machineId) => ({ supported: true, projection: PluginProjectionV2Schema.parse({
-      v: 2, generation: machineId === 'a' ? 10 : 20, familiesById: {},
-      agentsById: { [`com.${machineId}.voice.agent`]: { id: `com.${machineId}.voice.agent`,
-        identity: { pluginId: `com.${machineId}.voice`, localId: 'agent' }, title: `Agent ${machineId}`,
-        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, functionTools: true } },
-      } },
-    }) }));
-    capabilitiesInvoke.mockImplementation(async (machineId) => ({ supported: true, response: { ok: true, result: {
-      availableModels: [{ id: `model-${machineId}`, name: `Model ${machineId}` }], supportsFreeform: true,
-    } } }));
-    const setVoice = vi.fn();
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const picker = findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'));
-    const models = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    if (kind === 'unavailable') {
-      expect(picker?.props.selectedId).toBe('com.a.voice.agent');
-      expect(picker?.props.items.some((item: { id: string }) => item.id === 'com.b.voice.agent')).toBe(false);
-      expect(capabilitiesInvoke).not.toHaveBeenCalled();
-      expect(setVoice).not.toHaveBeenCalled();
-    } else {
-      await waitForTestEvent(screen.subscribe, () => picker?.props.items, items => items?.some((item: { id: string }) => item.id === 'agent:com.a.voice/agent') === true);
-      expect(picker?.props.items.map((item: { id: string }) => item.id)).toContain('agent:com.a.voice/agent');
-      await waitForTestEvent(screen.subscribe, () => models?.props.items, items => items?.some((item: { id: string }) => item.id === 'model-a') === true);
-      expect(models?.props.items.map((item: { id: string }) => item.id)).toContain('model-a');
-      act(() => picker?.props.onSelect('agent:com.a.voice/agent'));
-      expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).agent).toMatchObject({
-        agentIdentity: { pluginId: 'com.a.voice', localId: 'agent' },
-      });
-    }
-  });
-  it('reveals the requested custom Agent editor without changing the selected Agent', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'com.acme.voice.agent',
-        agentTargetKey: 'agent:com.acme.voice/agent',
-        agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
-      },
-    });
-    const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
-    const screen = await renderSettingsView(render());
-    expect(screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.agentId.custom.field')).toHaveLength(0);
-
-    routeParams.value = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.customAgent.anchor };
-    await act(async () => screen.update(render()));
-
-    const field = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.agentId.custom.field')[0];
-    expect(field).toBeDefined();
-    expect(field?.props.value).toBe('com.acme.voice.agent');
-    expect(screen.findAllByProps({ nativeID: `setting-${VOICE_CONVERSATIONS_SETTINGS.settings.customAgent.anchor}` }).length).toBeGreaterThan(0);
-    expect(setVoice).not.toHaveBeenCalled();
+    const screen = await renderThink(voice);
+    const pair = screen.tree.findAllByType(HappierFieldRow).find((row) => row.findAll((node) => node.props?.testIDPrefix === 'settings.voice.local.conversationMode').length > 0);
+    expect(pair?.findAll((node) => node.props?.testID === 'settings.voice.executionMachine.field').length).toBeGreaterThan(0);
+    const engine = findEngine(screen);
+    expect(engine?.props.machineId).toBe('machine-1');
+    expect(engine?.props.value.agentTarget).toEqual(agentTarget('happier.agent.codex', 'codex'));
   });
 
-  it('does not select a fixed Agent to reveal a custom Agent request', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    routeParams.value = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.customAgent.anchor };
+  it('fixes the Voice agent the profile names when Talk to becomes A Voice agent', async () => {
     const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'session' } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    expect(screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.agentId.custom.field')).toHaveLength(0);
-    expect(setVoice).not.toHaveBeenCalled();
-  });
-
-  it('offers the current machine external Agent with its exact projected identity', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const agentPicker = findDropdownByItemTriggerTitle(
-      screen,
-      t('settingsVoice.pages.conversations.agentTitle'),
-    );
-    const findExternalEntry = () => agentPicker?.props.items.find(
-      (item: DropdownMenuItem) => item.id === 'agent:com.acme.voice/agent',
-    );
-    await waitForTestEvent(screen.subscribe, findExternalEntry, entry => entry !== undefined);
-    expect(findExternalEntry()).toMatchObject({
-      id: 'agent:com.acme.voice/agent',
-      title: 'Acme Voice',
-      subtitle: 'External conversation Agent',
-    });
-    const externalEntry = findExternalEntry();
-    expect(externalEntry.icon.props.entry).toMatchObject({
-      qualifiedId: 'com.acme.voice.agent',
-      identity: { pluginId: 'com.acme.voice', localId: 'agent' },
-      projectionGeneration: 7,
-      isBuiltIn: false,
-    });
-
-    expect(agentPicker?.props.items.map((item: DropdownMenuItem) => item.id)).toContain('__custom__');
-
-    act(() => {
-      agentPicker?.props.onSelect('agent:com.acme.voice/agent');
-    });
-
-    const nextVoice = setVoice.mock.calls[0]?.[0] as VoiceSettings;
-    expect(readLocalConversationVoiceSettings(nextVoice).agent.agentId).toBe('com.acme.voice.agent');
-    expect(readLocalConversationVoiceSettings(nextVoice).agent).toMatchObject({
-      agentTargetKey: 'agent:com.acme.voice/agent',
-      agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
-    });
-    await expect(resolveVoiceConfiguredAgentTarget({
-      machineId: 'machine-1',
-      selection: readLocalConversationVoiceSettings(nextVoice).agent,
-    })).resolves.toMatchObject({
-      ok: true,
-      agentId: 'com.acme.voice.agent',
-      backendTarget: { kind: 'backend', backendId: 'com.acme.voice.agent' },
-      targetKey: 'agent:com.acme.voice/agent',
-    });
-
-    clearDaemonMergedProjectionCacheForTests();
-    registryDescribe.mockResolvedValue({ supported: false, reason: 'not-supported' });
-    await expect(resolveVoiceConfiguredAgentTarget({
-      machineId: 'machine-1',
-      selection: readLocalConversationVoiceSettings(nextVoice).agent,
-    })).resolves.toMatchObject({ ok: false, errorCode: 'voice_agent_selection_unavailable' });
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'direct_session', agent: { agentSource: 'session' } }), setVoice);
+    act(() => findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))?.props.onChange('agent'));
+    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0])).toMatchObject({ conversationMode: 'agent', agent: { agentSource: 'agent' } });
   });
 
   it('switches Voice Agents without taking the outgoing Team model or connected account along', async () => {
     serveBundledVoiceAgents(['claude', 'codex']);
-    const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();
     const modelId = 'muse-spark-1.3-contributor';
     const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
@@ -894,166 +496,90 @@ describe('LocalConversationSection', () => {
         'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'voice-account', deliveryMode: 'brokered' },
       } },
     } });
-    const render = (current: VoiceSettings) => <LocalConversationSection voice={current} setVoice={setVoice} />;
-    const screen = await renderSettingsView(render(voice));
-    const title = t('settingsVoice.pages.conversations.agentTitle');
-    await waitForTestEvent(screen.subscribe, () => {
-      const items: DropdownMenuItem[] = findDropdownByItemTriggerTitle(screen, title)?.props.items ?? [];
-      return ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex']
-        .every(key => items.some(item => item.id === key));
-    }, available => available === true);
-    await selectDropdownOption(screen, title, 'dropdown-option-agent_happier_agent_claude_claude');
-    const switched = setVoice.mock.lastCall![0] as VoiceSettings;
-    const claude = readLocalConversationVoiceSettings(switched).agent;
-    expect(claude).toMatchObject({ agentId: 'claude', chatModelId: 'default', chatModelSelection: null });
+    const screen = await renderThink(voice, setVoice);
+    expect(findEngine(screen)?.props.value.modelSelection).toMatchObject({ v: 2, ref: { source: 'team_resource', resourceId: 'voice-model' } });
+    await waitForAgentCatalog();
+    await act(async () => findEngine(screen)!.props.onChange({ agentTarget: agentTarget('happier.agent.claude', 'claude') }));
+    const claude = readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent;
+    expect(claude).toMatchObject({ agentId: 'claude', agentTargetKey: 'agent:happier.agent.claude/claude', chatModelId: 'default', chatModelSelection: null });
     expect(claude.connectedServices).toBeUndefined();
+  });
 
-    await screen.update(render(switched));
-    await selectDropdownOption(screen, title, 'dropdown-option-agent_happier_agent_codex_codex');
+  it('persists the exact catalog facts of a bundled or external Agent choice', async () => {
+    const setVoice = vi.fn();
+    serveBundledVoiceAgents(['codex']);
+    const external = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } });
+    registryDescribe.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({
+      v: 2, generation: 7, familiesById: {}, agentsById: {
+        codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, title: 'Codex',
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, functionTools: true } } },
+        'com.acme.voice.agent': { id: 'com.acme.voice.agent', identity: { pluginId: 'com.acme.voice', localId: 'agent' }, title: 'Acme Voice',
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, functionTools: true } } },
+      },
+    }) });
+    const screen = await renderThink(external, setVoice);
+    await waitForAgentCatalog();
+    await act(async () => findEngine(screen)!.props.onChange({ agentTarget: agentTarget('com.acme.voice', 'agent') }));
+    const acme = readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent;
+    expect(acme).toMatchObject({ agentSource: 'agent', agentId: 'com.acme.voice.agent', agentTargetKey: 'agent:com.acme.voice/agent',
+      agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' } });
+    await expect(resolveVoiceConfiguredAgentTarget({ machineId: 'machine-1', selection: acme })).resolves.toMatchObject({
+      ok: true, agentId: 'com.acme.voice.agent', targetKey: 'agent:com.acme.voice/agent',
+    });
+
+    const LocalConversationSection = await loadLocalConversationSection();
+    await screen.update(<LocalConversationSection voice={setVoice.mock.lastCall![0]} setVoice={setVoice} />);
+    await act(async () => findEngine(screen)!.props.onChange({ agentTarget: agentTarget('happier.agent.codex', 'codex') }));
     const codex = readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent;
-    expect(codex).toMatchObject({ agentId: 'codex', chatModelId: 'default', chatModelSelection: null });
-    expect(codex.connectedServices).toBeUndefined();
+    expect(codex).toMatchObject({ agentId: 'codex', agentTargetKey: 'agent:happier.agent.codex/codex', agentIdentity: null });
+    await expect(resolveVoiceConfiguredAgentTarget({ machineId: 'machine-1', selection: codex })).resolves.toMatchObject({
+      ok: true, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+    });
   });
 
-  it('persists the exact backend target key of a bundled Agent selection', async () => {
-    serveBundledVoiceAgents();
-    const LocalConversationSection = await loadLocalConversationSection();
+  it('refuses an Agent the Voice machine does not offer and leaves the profile unchanged', async () => {
+    serveBundledVoiceAgents(['codex']);
     const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'com.acme.voice.agent',
-        agentTargetKey: 'agent:com.acme.voice/agent',
-        agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const agentPicker = () => findDropdownByItemTriggerTitle(
-      screen,
-      t('settingsVoice.pages.conversations.agentTitle'),
-    );
-    const bundledTargetKey = 'agent:happier.agent.codex/codex';
-    await waitForTestEvent(screen.subscribe, () => agentPicker()?.props.items.some(
-      (item: DropdownMenuItem) => item.id === bundledTargetKey,
-    ), available => available === true);
-
-    act(() => {
-      agentPicker()?.props.onSelect(bundledTargetKey);
-    });
-
-    const nextVoice = setVoice.mock.calls[0]?.[0] as VoiceSettings;
-    expect(readLocalConversationVoiceSettings(nextVoice).agent).toMatchObject({
-      agentId: 'codex',
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      agentIdentity: null,
-    });
-    await expect(resolveVoiceConfiguredAgentTarget({
-      machineId: 'machine-1',
-      selection: readLocalConversationVoiceSettings(nextVoice).agent,
-    })).resolves.toMatchObject({
-      ok: true,
-      agentId: 'codex',
-      backendTarget: { kind: 'backend', backendId: 'codex' },
-    });
-  });
-
-  it.each(['claude', 'codex'])('clears the previous catalog identity when committing custom Agent %s', async (agentId) => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'com.acme.voice.agent',
-        agentTargetKey: 'agent:com.acme.voice/agent',
-        agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
-      },
-    });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    act(() => {
-      findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'))?.props.onSelect('__custom__');
-    });
-    const field = screen.findAll((node) => node.props?.fieldTestID === 'settings.voice.local.agentId.custom.field')[0];
-    expect(field).toBeDefined();
-    act(() => { field.props.onCommit(agentId); });
-
-    const selection = readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).agent;
-    expect(selection).toMatchObject({
-      agentId,
-      agentTargetKey: null,
-      agentIdentity: null,
-    });
-    await expect(resolveVoiceConfiguredAgentTarget({ machineId: 'machine-1', selection })).resolves.toMatchObject({
-      ok: true,
-      agentId,
-      backendTarget: { kind: 'backend', backendId: agentId },
-    });
-  });
-
-  it('does not offer an external Agent from a retained non-current projection', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: { agentSource: 'agent' },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-    const refresh = createDeferred<Awaited<ReturnType<typeof registryDescribe>>>();
-    registryDescribe.mockImplementationOnce(() => refresh.promise);
-    await act(async () => {
-      publishMachineContributionRegistryProjectionInvalidation({
-        machineId: 'machine-1', serverId: getActiveServerSnapshot().serverId,
-      }, 'authority');
-    });
-    const agentPicker = findDropdownByItemTriggerTitle(
-      screen,
-      t('settingsVoice.pages.conversations.agentTitle'),
-    );
-
-    expect(agentPicker?.props.items).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'com.acme.voice.agent' }),
-    ]));
-    await act(async () => { refresh.resolve({ supported: false, reason: 'not-supported' }); });
-  });
-
-  it('preserves exact catalog facts when a custom commit leaves the normalized Agent id unchanged', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'com.acme.voice.agent',
-        agentTargetKey: 'agent:com.acme.voice/agent',
-        agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
-      },
-    });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    act(() => {
-      findDropdownByItemTriggerTitle(screen, t('settingsVoice.pages.conversations.agentTitle'))?.props.onSelect('__custom__');
-    });
-    const field = screen.findAll((node) => node.props?.fieldTestID === 'settings.voice.local.agentId.custom.field')[0];
-    act(() => { field.props.onCommit('  com.acme.voice.agent  '); });
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } }), setVoice);
+    await waitForAgentCatalog();
+    await act(async () => findEngine(screen)!.props.onChange({ agentTarget: agentTarget('com.unknown', 'agent') }));
     expect(setVoice).not.toHaveBeenCalled();
-    expect(readLocalConversationVoiceSettings(voice).agent).toMatchObject({
-      agentId: 'com.acme.voice.agent',
-      agentTargetKey: 'agent:com.acme.voice/agent',
-      agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
+  });
+
+  it('keeps a model, its effort and its sign-in together in one write', async () => {
+    serveBundledVoiceAgents();
+    const setVoice = vi.fn();
+    const targetKey = 'agent:happier.agent.codex/codex';
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: {
+      agentSource: 'agent', agentId: 'codex', agentTargetKey: targetKey,
+    } }), setVoice);
+    const exact = { agentTargetKey: targetKey, providerConnectionId: 'pc_work', modelId: 'm1' };
+    await act(async () => findEngine(screen)!.props.onChange({
+      modelSelection: { v: 1, updatedAt: 1, ref: exact },
+      sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } } },
+      connectedServices: null,
+    }));
+    expect(setVoice).toHaveBeenCalledTimes(1);
+    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent).toMatchObject({
+      chatModelSource: 'custom', chatModelId: 'm1', chatModelSelection: exact, connectedServices: null,
+      sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } },
     });
   });
 
-  it('does not expose the retired Voice-owned Chat endpoint or credential controls', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-    const ItemComponent = Reflect.get(Item, 'type') ?? Item;
-    expect(screen.findAll((node) => node.type === ItemComponent && node.props?.title === t('settingsVoice.local.chatBaseUrl'))).toHaveLength(0);
-    expect(screen.findAll((node) => node.type === ItemComponent && node.props?.title === t('settingsVoice.local.chatApiKey'))).toHaveLength(0);
+  it.each([undefined, 'read-only'] as const)('offers three permission levels and keeps the saved one (%s)', async (permissionIntent) => {
+    const voice = settingsParse({ voiceSettingsV1: {
+      providerId: 'local_conversation',
+      providers: { local_conversation: { schemaVersion: 1, config: {
+        conversationMode: 'agent', agent: permissionIntent ? { permissionIntent } : {},
+      } } },
+    } }).voice;
+    const setVoice = vi.fn();
+    const screen = await renderThink(voice, setVoice);
+    const choice = findSegmentedChoiceByTitle(screen, t(VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent.titleKey));
+    expect(choice?.props.options.map((option: { id: string }) => option.id)).toEqual(['read-only', 'safe-yolo', 'yolo']);
+    // A fresh local Voice agent stays confirmation-gated ('default', Gate #1); 'safe-yolo' is reviewed separately.
+    expect(choice?.props.value).toBe(permissionIntent ?? 'default');
+    expect(setVoice).not.toHaveBeenCalled();
   });
 
   it.each([{ agentId: 'opencode', confirmed: true, askPolicy: false }, { agentId: 'muse', confirmed: true, askPolicy: true },
@@ -1115,18 +641,13 @@ describe('LocalConversationSection', () => {
     const screen = await renderSettingsView(<InjectedAuthProvider credentials={account!.credentials}>
       <ModalProvider><LocalConversationSection voice={voice} setVoice={setVoice} /></ModalProvider>
     </InjectedAuthProvider>);
-    const prompts = screen.findAll((node) => (
-      node.type === DropdownMenu
-      && node.props?.itemTrigger?.title === t('settingsVoice.local.mediatorAgentId')
-      && node.props?.selectedId === ''
-    ));
-    expect(prompts).toHaveLength(1);
+    await chooseStage(screen, 'think');
+    // The imported chat waits on an Agent: the engine has none chosen until the person picks one.
+    expect(findEngine(screen)?.props.value.agentTarget).toBeUndefined();
     expect(setVoice).not.toHaveBeenCalled();
-    const prompt = () => findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorAgentId'));
-    await waitForTestEvent(screen.subscribe, () => prompt()?.props.items.some(
-      (item: DropdownMenuItem) => item.id === agentTargetKey), ready => ready === true);
+    await waitForAgentCatalog();
     await act(async () => {
-      prompt()!.props.onSelect(agentTargetKey);
+      findEngine(screen)!.props.onChange({ agentTarget: { kind: 'agent', identity: declaration.identity } });
     });
     await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
     expect(alert.mock.calls[0]?.[2]).toHaveLength(2);
@@ -1156,102 +677,152 @@ describe('LocalConversationSection', () => {
     expect(setVoice).not.toHaveBeenCalled();
     const nextVoice = persistedSettings.voice;
     expect(readLocalConversationVoiceSettings(nextVoice).agent).toMatchObject({
-      agentSource: 'agent',
-      agentId,
-      agentTargetKey,
-      agentIdentity: null,
+      agentSource: 'agent', agentId, agentTargetKey, agentIdentity: null,
       providerChat: {
         status: 'configured',
-        chat: {
-          agentTargetKey,
-          providerConnectionId: 'voice-openai-compatible-chat',
-          modelId: 'qwen-chat',
-        },
-        commit: {
-          agentTargetKey,
-          providerConnectionId: 'voice-openai-compatible-chat',
-          modelId: 'qwen-commit',
-        },
+        chat: { agentTargetKey, providerConnectionId: 'voice-openai-compatible-chat', modelId: 'qwen-chat' },
+        commit: { agentTargetKey, providerConnectionId: 'voice-openai-compatible-chat', modelId: 'qwen-commit' },
       },
     });
-    await screen.update(<LocalConversationSection voice={nextVoice} setVoice={setVoice} />);
-    expect(screen.findAll((node) => (
-      node.type === DropdownMenu
-      && node.props?.itemTrigger?.title === t('settingsVoice.local.mediatorAgentId')
-      && node.props?.selectedId === ''
-    ))).toHaveLength(0);
+    await screen.update(<InjectedAuthProvider credentials={account!.credentials}>
+      <ModalProvider><LocalConversationSection voice={nextVoice} setVoice={setVoice} /></ModalProvider>
+    </InjectedAuthProvider>);
+    // The imported chat is now the engine the picker shows.
+    expect(findEngine(screen)?.props.value).toMatchObject({ agentTarget: { kind: 'agent', identity: declaration.identity },
+      modelSelection: { ref: { agentTargetKey, providerConnectionId: 'voice-openai-compatible-chat', modelId: 'qwen-chat' } } });
   });
 
-  it('hides competing Agent and model selectors for configured Provider Chat while retaining shared controls', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'opencode',
-        chatModelSource: 'custom',
-        chatModelId: 'ignored-chat-model',
-        commitModelSource: 'custom',
-        commitModelId: 'ignored-commit-model',
-        providerChat: {
-          status: 'configured',
-          chat: {
-            agentTargetKey: 'agent:happier.agent.opencode/opencode',
-            providerConnectionId: ProviderConnectionIdSchema.parse('voice-openai-compatible-chat'),
-            modelId: 'provider-chat-model',
-          },
-          commit: {
-            agentTargetKey: 'agent:happier.agent.opencode/opencode',
-            providerConnectionId: ProviderConnectionIdSchema.parse('voice-openai-compatible-chat'),
-            modelId: 'provider-commit-model',
-          },
-        },
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
+  it('shows a configured Provider chat as the engine and keeps the shared Voice agent controls', async () => {
+    const chat = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: ProviderConnectionIdSchema.parse('voice-openai-compatible-chat'), modelId: 'provider-chat-model' };
+    const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
+      agentSource: 'agent', agentId: 'opencode', chatModelSource: 'custom', chatModelId: 'ignored-chat-model',
+      providerChat: { status: 'configured', chat, commit: { ...chat, modelId: 'provider-commit-model' } },
+    } });
+    const screen = await renderThink(voice);
+    expect(findEngine(screen)?.props.value).toMatchObject({ agentTarget: agentTarget('happier.agent.opencode', 'opencode'),
+      modelSelection: { ref: chat } });
+    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.itMayTitle'))).not.toBeNull();
     openAdvancedAgent(screen);
-    for (const title of [
-      t('settingsVoice.local.mediatorAgentSource'),
-      t('settingsVoice.pages.conversations.agentTitle'),
-      t('settingsVoice.local.mediatorChatModelSource'),
-      t('settingsVoice.local.conversation.chatModelId.title'),
-      t('settingsVoice.local.mediatorCommitModelSource'),
-      t('settingsVoice.local.conversation.commitModelId.title'),
-    ]) {
-      expect(findChoiceByTitle(screen, title)).toBeNull();
-    }
-
-    expect(findSegmentedChoiceByTitle(
-      screen,
-      t('settingsVoice.pages.conversations.itMayTitle'),
-    )).not.toBeNull();
     expect(screen.findRowByTitle(t('settingsVoice.local.conversation.commitIsolation.title'))).toBeTruthy();
     expect(screen.findRowByTitle(t('settingsVoice.local.mediatorIdleTtl'))).toBeTruthy();
-    expect(capabilitiesInvoke).not.toHaveBeenCalled();
+  });
 
-    for (const id of ['agentSource', 'agent', 'customAgent', 'chatModelSource', 'chatModelId', 'commitModelSource', 'commitModelId'] as const) {
+  it('does not probe a substitute Agent for a Voice agent that still follows the session', async () => {
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: {
+      agentSource: 'session', agentId: 'codex', machineTargetMode: 'fixed', machineTargetId: 'machine-1',
+      chatModelSource: 'custom', chatModelId: 'saved-model', commitModelSource: 'custom', commitModelId: 'saved-commit',
+    } }));
+    await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
+    expect(findEngine(screen)?.props.value.agentTarget).toBeUndefined();
+    expect(capabilitiesInvoke.mock.calls.filter(([, request]) => request.method === 'probeModels')).toEqual([]);
+    openAdvancedAgent(screen);
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.commitModelId.title'))?.props.selectedId)
+      .toBe('saved-commit');
+  });
+
+  it('preflights the custom commit model on the fixed Voice machine', async () => {
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: {
+      agentSource: 'agent', agentId: 'codex', machineTargetMode: 'fixed', machineTargetId: 'machine-1',
+      commitModelSource: 'custom', commitModelId: 'codex-dynamic-1',
+    } }));
+    openAdvancedAgent(screen);
+    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.commitModelId.title'))).not.toBeNull();
+    await capabilitiesCompleted.promise;
+    expect(capabilitiesInvoke.mock.calls.map(([machineId]) => machineId)).toEqual(['machine-1']);
+  });
+
+  it.each(['ready', 'incomplete'] as const)('uses %s exact destination facts for Voice memory resume availability', async (status) => {
+    const definition = AcpBackendDefinitionV1Schema.parse({ id: 'claude', name: 'configured-claude', title: 'Configured Claude',
+      launch: { kind: 'command' as const, command: 'review', args: [] }, capabilities: { supportsLoadSession: true }, createdAt: 1, updatedAt: 1 });
+    rowDefinitions = status === 'ready' ? [definition] : [definition, { id: 'malformed-neighbor' }];
+    const scope = { serverId: account!.serverId, accountId: 'voice-account' };
+    await refreshAcpCatalog(scope);
+    expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe(status === 'ready' ? 'ready' : 'partial');
+    const { VoiceAgentMemorySection } = await import('./VoiceAgentMemorySection');
+    const voice = createLocalConversationVoice({ agent: { agentSource: 'agent', agentId: 'claude',
+      agentTargetKey: 'backend:claude:configured:claude', transcript: { persistenceMode: 'persistent' } } });
+    expect(readLocalConversationVoiceSettings(voice).agent).toMatchObject({
+      agentSource: 'agent', agentId: 'claude', agentTargetKey: 'backend:claude:configured:claude', resumabilityMode: 'replay',
+    });
+    const screen = await renderSettingsView(<VoiceAgentMemorySection voice={voice} setVoice={vi.fn()} />);
+    const restore = screen.findAll((node) => node.props?.testIDPrefix === 'settings.voice.memory.restore')[0];
+    const resume = restore?.props.options.find((option: { id: string }) => option.id === 'provider_resume');
+    expect(resume).toBeDefined();
+    if (status === 'ready') expect(resume?.unavailableReason).toBeUndefined();
+    else expect(typeof resume?.unavailableReason).toBe('string');
+  });
+
+  it('draws the Hands-free timing rows only while Hands-free is on', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const timingFields = (screen: Awaited<ReturnType<typeof renderSettingsView>>) => screen.findAll((node) => typeof node.props.fieldTestID === 'string'
+      && /handsFree\.(silenceMs|minSpeechMs)\.field$/u.test(node.props.fieldTestID));
+    const off = await renderSettingsView(<LocalConversationSection
+      voice={createLocalConversationVoice({ handsFree: { ...defaults.handsFree, enabled: false } })} setVoice={() => {}} />);
+    expect(timingFields(off)).toHaveLength(0);
+    const on = await renderSettingsView(<LocalConversationSection
+      voice={createLocalConversationVoice({ handsFree: { ...defaults.handsFree, enabled: true } })} setVoice={() => {}} />);
+    expect(timingFields(on).length).toBeGreaterThan(0);
+  });
+
+  it('shows Hear timing in seconds but saves milliseconds through the existing owner', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const setVoice = vi.fn();
+    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const voice = createLocalConversationVoice({ handsFree: {
+      ...defaults.handsFree, enabled: true, endpointing: { silenceMs: 800, minSpeechMs: 300 },
+    } });
+    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const silence = screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.handsFree.silenceMs.field')[0]!;
+    expect(silence.props.value).toBe('0.8');
+    act(() => silence.props.onCommit('1.2'));
+    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).handsFree.endpointing).toEqual({ silenceMs: 1200, minSpeechMs: 300 });
+  });
+
+  it('offers hands-free for every endpoint-driven recognizer and keeps it visible, locked, for a batch recognizer', async () => {
+    const LocalConversationSection = await loadLocalConversationSection();
+    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
+    const handsFreeTitle = t('settingsVoice.local.conversation.handsFree.enableTitle');
+    const neural = await renderSettingsView(<LocalConversationSection
+      voice={createLocalConversationVoice({ stt: { ...defaults.stt, provider: 'local_neural' } })} setVoice={() => {}} />);
+    expect(neural.findRowByTitle(handsFreeTitle)?.props.rightElement?.props.disabled).not.toBe(true);
+    const batch = await renderSettingsView(<LocalConversationSection
+      voice={createLocalConversationVoice({ stt: { ...defaults.stt, provider: 'happier.voice.openai-compat/stt' } })} setVoice={() => {}} />);
+    const batchRow = batch.findRowByTitle(handsFreeTitle);
+    expect(batchRow?.props.rightElement?.props.disabled).toBe(true);
+    expect(typeof batchRow?.props.subtitle).toBe('string');
+  });
+
+  it.each(['permissionIntent', 'idleTtlSeconds', 'commitModelId'] as const)(
+    'reveals the real %s row without changing settings', async (id) => {
+      const LocalConversationSection = await loadLocalConversationSection();
+      const setVoice = vi.fn();
+      const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
+        agentSource: 'agent', commitModelSource: 'custom', commitModelId: 'unlisted-commit',
+      } });
+      const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+      const screen = await renderSettingsView(render());
       const setting = VOICE_CONVERSATIONS_SETTINGS.settings[id];
       routeParams.value = { setting: setting.anchor };
-      await screen.update(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-      const prerequisite = screen.findAllHostsByTestId('settings.voice.searchPrerequisite');
-      expect(prerequisite, `Search must explain the absent ${id} row`).toHaveLength(1);
-      expect(screen.findRowByTitle(t(setting.titleKey))?.props.subtitle).toEqual(expect.any(String));
-      expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${setting.anchor}`)).toHaveLength(1);
-    }
-
-    const cfg = readLocalConversationVoiceSettings(voice);
-    const withoutProviderChat = writeLocalConversationVoiceSettings(voice, { ...cfg, agent: { ...cfg.agent, providerChat: null } });
-    routeParams.value = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.chatModelId.anchor };
-    await screen.update(<LocalConversationSection voice={withoutProviderChat} setVoice={() => {}} />);
-    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'))).not.toBeNull();
-    expect(screen.findAllHostsByTestId('settings.voice.searchPrerequisite')).toHaveLength(0);
-  });
+      await act(async () => screen.update(render()));
+      await flushHookEffects({ cycles: 1, turns: 4, frames: 1 });
+      expect(screen.findAllByProps({ nativeID: `setting-${setting.anchor}` }).length).toBeGreaterThan(0);
+      expect(screen.findAllByProps({ testID: `setting-reveal.${setting.anchor}` }).length).toBeGreaterThan(0);
+      if (id !== 'permissionIntent') {
+        expect(screen.findAll((node) => node.props.testID === 'settings.voice.local.advancedAgent'
+          && node.props.expanded === true).length).toBeGreaterThan(0);
+      }
+      if (id === 'commitModelId') {
+        expect(screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.commitModelId.custom.field')[0]?.props.value).toBe('unlisted-commit');
+      }
+      expect(setVoice).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { id: 'agentSource', overrides: { conversationMode: 'direct_session' } },
-    { id: 'customAgent', overrides: { conversationMode: 'agent', agent: { agentSource: 'session' } } },
-    { id: 'commitModelId', overrides: { conversationMode: 'agent', agent: { commitModelSource: 'chat' } } },
+    { id: 'commitModelId', overrides: { conversationMode: 'agent', agent: { agentSource: 'agent', commitModelSource: 'chat' } } },
     { id: 'silenceMs', overrides: { handsFree: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).handsFree, enabled: false } } },
     { id: 'sttLanguage', overrides: { stt: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).stt, provider: 'device' } } },
     { id: 'ttsVoiceId', overrides: { tts: { ...readLocalConversationVoiceSettings(voiceSettingsDefaults).tts, provider: 'device' } } },
@@ -1261,432 +832,148 @@ describe('LocalConversationSection', () => {
       const setting = VOICE_CONVERSATIONS_SETTINGS.settings[id];
       routeParams.value = { setting: setting.anchor };
       const screen = await renderSettingsView(<LocalConversationSection voice={createLocalConversationVoice(overrides)} setVoice={() => {}} />);
-      const prerequisite = screen.findAllHostsByTestId('settings.voice.searchPrerequisite');
-      expect(prerequisite).toHaveLength(1);
+      await flushHookEffects({ cycles: 1, turns: 4, frames: 1 });
+      expect(screen.findAllHostsByTestId('settings.voice.searchPrerequisite')).toHaveLength(1);
       expect(screen.findRowByTitle(t(setting.titleKey))?.props.subtitle).toEqual(expect.any(String));
       expect(screen.findAll((node) => typeof node.type === 'string' && node.props.nativeID === `setting-${setting.anchor}`)).toHaveLength(1);
     },
   );
 
-  it('does not probe a substitute Agent for The session when no Session target is admitted', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'session',
-        agentId: 'codex',
-        machineTargetMode: 'fixed',
-        machineTargetId: 'machine-1',
-        chatModelSource: 'custom',
-        chatModelId: 'saved-model',
-        commitModelSource: 'custom',
-        commitModelId: 'saved-commit',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-    const chatModel = findDropdownByItemTriggerTitle(
-      screen,
-      t('settingsVoice.local.mediatorChatModelSource'),
-    );
-
-    await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
-    expect(capabilitiesInvoke.mock.calls.filter(([, request]) => request.method === 'probeModels')).toEqual([]);
-    expect(chatModel?.props.items).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'm1' })]));
-    expect(chatModel?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: '__custom__' })]));
-    expect(chatModel?.props.selectedId).toBe('saved-model');
-    openAdvancedAgent(screen);
-    expect(findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.commitModelId.title'))?.props.selectedId)
-      .toBe('saved-commit');
-  });
-
-  it('does not crash when providerId toggles away from local_conversation', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = () => {};
-    const initialVoice = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } });
-    const nextVoice = withProvider(voiceSettingsDefaults, 'off');
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={initialVoice} setVoice={setVoice} />);
-
-    await openDropdown(screen, t('settingsVoice.pages.conversations.agentTitle'));
-    await expect(screen.update(<LocalConversationSection voice={nextVoice} setVoice={setVoice} />)).resolves.toBeUndefined();
-    expect(screen.findAllByType(DropdownMenu)).toHaveLength(0);
-    expect(screen.findAll(node => typeof node.type === 'string'
-      && typeof node.props.testID === 'string' && node.props.testID.startsWith('dropdown-option-'))).toHaveLength(0);
-  });
-
-  it('renders the local section on web only when local remains the stored provider', async () => {
-    platformOsMock.value = 'web';
-    const LocalConversationSection = await loadLocalConversationSection();
-    const localVoice = createLocalConversationVoice();
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={localVoice} setVoice={() => {}} />);
-
-    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))).toBeTruthy();
-
-    await screen.update(
-        <LocalConversationSection
-          voice={withProvider(localVoice, 'happier.voice.elevenlabs/realtime-elevenlabs')}
-          setVoice={() => {}}
-        />,
-      );
-
-    expect(findChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))).toBeFalsy();
-  });
-
-  it('renders the fixed Agent dropdown when agentSource=agent', async () => {
-    serveBundledVoiceAgents();
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        chatModelSource: 'custom',
-        chatModelId: 'm1',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    await waitForTestEvent(screen.subscribe, () => findDropdownByItemTriggerTitle(
-      screen, t('settingsVoice.pages.conversations.agentTitle'),
-    )?.props.selectedId, selectedId => selectedId === 'agent:happier.agent.codex/codex');
-  });
-
-  it('offers only the selected Voice Agent services and saves its qualified pool choice', async () => {
-    registryDescribe.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({
-      v: 2, generation: 7, familiesById: {}, agentsById: {
-        'com.acme.voice.agent': {
-          id: 'com.acme.voice.agent', identity: { pluginId: 'com.acme.voice', localId: 'agent' },
-          title: 'Acme Voice', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, functionTools: true } },
-          connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
-        },
-      },
-    }) });
+  it('reveals the requested custom Agent editor without changing the selected Agent, and commits exact facts', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();
     const voice = createLocalConversationVoice({ conversationMode: 'agent', agent: {
       agentSource: 'agent', agentId: 'com.acme.voice.agent', agentTargetKey: 'agent:com.acme.voice/agent',
       agentIdentity: { pluginId: 'com.acme.voice', localId: 'agent' },
     } });
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const { VoiceGlobalConnectedServicesBindingField } = await import('./realtime/VoiceGlobalConnectedServicesBindingField');
-    await waitForTestEvent(screen.subscribe,
-      () => screen.tree.findByType(VoiceGlobalConnectedServicesBindingField).props.serviceIds,
-      serviceIds => serviceIds.length === 1);
-    const accounts = screen.tree.findByType(VoiceGlobalConnectedServicesBindingField);
-    expect(accounts.props.serviceIds).toEqual(['happier.agent.codex/openai-codex']);
-    expect(accounts.props.bindingVersion).toBe(2);
-    const connectedServices = { v: 2, bindingsByServiceId: {
-      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'voice-pool' },
-    } };
-    await act(async () => accounts.props.onChange(connectedServices, null));
-    expect(readLocalConversationVoiceSettings(setVoice.mock.lastCall![0]).agent.connectedServices).toEqual(connectedServices);
+    const render = () => <LocalConversationSection voice={voice} setVoice={setVoice} />;
+    const screen = await renderSettingsView(render());
+    expect(screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.agentId.custom.field')).toHaveLength(0);
+    routeParams.value = { setting: VOICE_CONVERSATIONS_SETTINGS.settings.customAgent.anchor };
+    await act(async () => screen.update(render()));
+    await flushHookEffects({ cycles: 1, turns: 4, frames: 1 });
+    const field = () => screen.findAll((node) => node.props.fieldTestID === 'settings.voice.local.agentId.custom.field')[0];
+    expect(field()?.props.value).toBe('com.acme.voice.agent');
+    expect(setVoice).not.toHaveBeenCalled();
+    // The same id again changes nothing; a new id drops the catalog identity it no longer names.
+    act(() => { field()!.props.onCommit('  com.acme.voice.agent  '); });
+    expect(setVoice).not.toHaveBeenCalled();
+    act(() => { field()!.props.onCommit('codex'); });
+    const selection = readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).agent;
+    expect(selection).toMatchObject({ agentId: 'codex', agentTargetKey: null, agentIdentity: null });
+    await expect(resolveVoiceConfiguredAgentTarget({ machineId: 'machine-1', selection })).resolves.toMatchObject({
+      ok: true, agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+    });
   });
 
-  it('renders a chat model dropdown for the voice agent when chatModelSource=custom', async () => {
+  it('refuses an unavailable Agent choice, preserves it, and allows leaving or enabling it', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
+    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
     const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        chatModelSource: 'custom',
-        chatModelId: 'm1',
-        commitModelSource: 'session',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const modelDropdown = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    expect(modelDropdown?.props.selectedId).toBe('m1');
+    const voice = createLocalConversationVoice({ conversationMode: 'direct_session' });
+    const screen = await renderThink(voice, setVoice);
+    const choice = () => findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'));
+    const unavailableAgent = choice()?.props.options.find((option: { id: string }) => option.id === 'agent');
+    expect(unavailableAgent.unavailableReason ?? unavailableAgent.disabled).toBeTruthy();
+    act(() => choice()?.props.onChange('agent'));
+    expect(setVoice).not.toHaveBeenCalled();
+    const stored = createLocalConversationVoice({ conversationMode: 'agent' });
+    await act(async () => screen.update(<LocalConversationSection voice={stored} setVoice={setVoice} />));
+    expect(choice()?.props.value).toBe('agent');
+    act(() => choice()?.props.onChange('direct_session'));
+    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).conversationMode).toBe('direct_session');
+    setVoice.mockClear();
+    await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': true, 'execution.runs': true } }));
+    await act(async () => screen.update(<LocalConversationSection voice={voice} setVoice={setVoice} />));
+    expect(choice()?.props.options.find((option: { id: string }) => option.id === 'agent').unavailableReason).toBeUndefined();
+    act(() => choice()?.props.onChange('agent'));
+    expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]?.[0]).conversationMode).toBe('agent');
   });
 
-  it('wraps chat model dropdown icons instead of exposing raw icon nodes to item rows', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        chatModelSource: 'custom',
-        chatModelId: 'm1',
-        commitModelSource: 'session',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-    const modelDropdown = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    if (!modelDropdown) throw new Error('Expected voice agent chat model dropdown to be rendered');
-
-    const iconTypesById = Object.fromEntries(
-      (modelDropdown.props.items ?? [])
-        .filter((item: DropdownMenuItem) => ['__refresh_models__', 'm1', '__custom__'].includes(String(item?.id)))
-        .map((item: DropdownMenuItem) => [String(item.id), React.isValidElement(item.icon) ? item.icon.type : null]),
-    );
-
-    expect(Object.values(iconTypesById)).not.toContain('Ionicons');
-  });
-
-  it('renders a commit model dropdown for the voice agent when commitModelSource=custom', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        chatModelSource: 'session',
-        commitModelSource: 'custom',
-        commitModelId: 'm1',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    openAdvancedAgent(screen);
-    const modelDropdown = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.commitModelId.title'));
-    expect(modelDropdown?.props.selectedId).toBe('m1');
-  });
-
-  it('surfaces dynamic preflight models for the selected backend in the chat model dropdown', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        chatModelSource: 'custom',
-        chatModelId: 'codex-dynamic-1',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const modelDropdown = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.mediatorChatModelSource'));
-    expect(modelDropdown?.props.selectedId).toBe('codex-dynamic-1');
-  });
-
-  it('preflights models against an externally installed Agent rather than the default Agent', async () => {
-    // A configured voice Agent may legitimately be an installed non-bundled Agent. Narrowing the
-    // selection to the bundled ids made the model preflight fall back to the default Agent, so the
-    // dropdown offered another Agent's model catalog for it.
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'acme-agent',
-        machineTargetMode: 'fixed',
-        machineTargetId: 'machine-1',
-        chatModelSource: 'custom',
-      },
-    });
-
-    await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-
-    await capabilitiesCompleted.promise;
-    expect(capabilitiesInvoke).toHaveBeenCalledWith('machine-1', expect.objectContaining({
-      params: expect.objectContaining({ backendTarget: { kind: 'backend', backendId: 'acme-agent', sourceKind: 'built_in' } }),
-    }));
-  });
-
-  it('uses the fixed voice agent machine id when preflighting models', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        machineTargetMode: 'fixed',
-        machineTargetId: 'machine-1',
-        chatModelSource: 'custom',
-        chatModelId: 'codex-dynamic-1',
-      },
-    });
-
-    await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-
-    await capabilitiesCompleted.promise;
-    expect(capabilitiesInvoke.mock.calls.map(([machineId]) => machineId)).toEqual(['machine-1']);
-  });
-
-  it('uses the resolved auto machine id when preflighting models', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        machineTargetMode: 'auto',
-        machineTargetId: null,
-        chatModelSource: 'custom',
-        chatModelId: 'codex-dynamic-1',
-      },
-    });
-
-    await renderSettingsView(<LocalConversationSection voice={voice} setVoice={() => {}} />);
-
-    await capabilitiesCompleted.promise;
-    expect(capabilitiesInvoke.mock.calls.map(([machineId]) => machineId)).toEqual(['machine-1']);
-  });
-
-  it('does not render a second agent-only execution-machine owner', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-        machineTargetMode: 'auto',
-        machineTargetId: null,
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    const machineDropdown = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.agentMachine.title'));
-    expect(machineDropdown).toBeFalsy();
+  it('says once why a Voice agent is unavailable, beside the action that turns it on, and hides its rows', async () => {
+    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } }));
+    expect(screen.findByTestId('settings.voice.local.turnOnVoiceAgent')).toBeTruthy();
+    const reason = screen.findAll((node) => node.props?.title === t('settingsFeatures.expVoiceAgent') && typeof node.props?.subtitle === 'string')[0]?.props.subtitle as string;
+    expect(reason).toBeTruthy();
+    expect(screen.tree.findAll((node) => typeof node.type === 'string'
+      && node.children.some((child) => typeof child === 'string' && child.includes(reason)))).toHaveLength(1);
+    expect(findSegmentedChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))
+      ?.props.options.find((option: { id: string }) => option.id === 'agent')?.disabled).toBe(true);
+    expect(findEngine(screen)).toBeNull();
+    expect(findSegmentedChoiceByTitle(screen, t(VOICE_CONVERSATIONS_SETTINGS.settings.permissionIntent.titleKey))).toBeNull();
+    expect(screen.findAll((node) => node.props?.testID === 'settings.voice.local.advancedAgent')).toHaveLength(0);
+    // The fix lives in Features: the prerequisite row leads there (a destination, not an operation).
+    act(() => screen.pressByTestId('settings.voice.local.turnOnVoiceAgent'));
+    expect(routerSpies.value?.push).toHaveBeenCalledWith('/settings/features');
   });
 
   it('names every rendered switch and isolates actionable row controls from row activation', async () => {
     const LocalConversationSection = await loadLocalConversationSection();
     const setVoice = vi.fn();
     const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      stt: {
-        ...defaults.stt,
-        provider: 'device',
-      },
-      agent: {
-        resumabilityMode: 'provider_resume',
-        transcript: {
-          ...defaults.agent.transcript,
-          persistenceMode: 'persistent',
-        },
-        stayInVoiceHome: true,
-        teleportEnabled: false,
-        commitIsolation: true,
-      },
-    });
-
+    const voice = createLocalConversationVoice({ conversationMode: 'agent', stt: { ...defaults.stt, provider: 'device' },
+      agent: { agentSource: 'agent', stayInVoiceHome: true, teleportEnabled: false, commitIsolation: true } });
     const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const handsFree = t('settingsVoice.local.conversation.handsFree.enableTitle');
+    expect(screen.findRowByTitle(handsFree)?.props.rightElement?.props?.accessibilityLabel).toBe(handsFree);
+    await chooseStage(screen, 'think');
     openAdvancedAgent(screen);
-    const switchTitles = [
-      t('settingsVoice.local.conversation.handsFree.enableTitle'),
+    for (const title of [
       t('settingsVoice.local.conversation.prewarm.title'),
       t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeTitle'),
       t('settingsVoice.local.conversation.agentMachine.allowTeleportTitle'),
       t('settingsVoice.local.conversation.commitIsolation.title'),
       t('settingsVoice.local.conversation.streaming.enableTitle'),
       t('settingsVoice.local.conversation.streaming.enableTtsTitle'),
-    ];
-
-    for (const title of switchTitles) {
-      const row = screen.findRowByTitle(title);
-      if (!row) throw new Error(`Expected switch row "${title}"`);
-      expect(row.props.rightElement?.props?.accessibilityLabel).toBe(title);
+    ]) {
+      expect(screen.findRowByTitle(title)?.props.rightElement?.props?.accessibilityLabel, title).toBe(title);
     }
-
-    const actionableTitles = [
+    for (const title of [
       t('settingsVoice.local.conversation.agentMachine.stayInVoiceHomeTitle'),
       t('settingsVoice.local.conversation.agentMachine.allowTeleportTitle'),
       t('settingsVoice.local.conversation.commitIsolation.title'),
-    ];
-    for (const title of actionableTitles) {
+    ]) {
       const row = screen.findRowByTitle(title);
       if (!row) throw new Error(`Expected actionable switch row "${title}"`);
       expect(row.props.rightElementOutsidePressable).toBe(true);
-
       setVoice.mockClear();
       act(() => row.props.onPress());
       expect(setVoice).toHaveBeenCalledTimes(1);
-
       setVoice.mockClear();
-      act(() => row.props.rightElement.props.onValueChange(
-        !row.props.rightElement.props.value,
-      ));
+      act(() => row.props.rightElement.props.onValueChange(!row.props.rightElement.props.value));
       expect(setVoice).toHaveBeenCalledTimes(1);
     }
   });
 
-  it('offers the conversation lifetime choice beside the Voice agent, outside Advanced, and saves the picked one', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
+  it('offers the conversation lifetime choice beside Replies, outside Advanced, and saves the picked one', async () => {
     const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        rootSessionPolicy: 'continue',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', rootSessionPolicy: 'continue' } }), setVoice);
     const policy = findDropdownByItemTriggerTitle(screen, t('settingsVoice.local.conversation.rootSessionPolicy.title'));
     expect(policy?.props.selectedId).toBe('continue');
     expect(policy?.props.items.map((item: DropdownMenuItem) => item.id)).toEqual(['continue', 'new']);
-
     act(() => policy?.props.onSelect('new'));
     expect(setVoice).toHaveBeenCalledTimes(1);
     expect(readLocalConversationVoiceSettings(setVoice.mock.calls[0]![0]).agent.rootSessionPolicy).toBe('new');
   });
 
-  it('hides Agent-only commit isolation when voice.agent is disabled', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    storage.getState().applySettingsLocal({ featureToggles: { 'voice.agent': false, 'execution.runs': true } });
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    // The whole Voice agent block waits behind its prerequisite, advanced rows included.
-    expect(screen.findAll((node) => node.props?.testID === 'settings.voice.local.advancedAgent')).toHaveLength(0);
-    expect(screen.findRowByTitle(t('settingsVoice.local.conversation.commitIsolation.title'))).toBeFalsy();
+  it('does not expose the retired Voice-owned Chat endpoint or credential controls', async () => {
+    const screen = await renderThink(createLocalConversationVoice({ conversationMode: 'agent' }));
+    const ItemComponent = Reflect.get(Item, 'type') ?? Item;
+    expect(screen.findAll((node) => node.type === ItemComponent && node.props?.title === t('settingsVoice.local.chatBaseUrl'))).toHaveLength(0);
+    expect(screen.findAll((node) => node.type === ItemComponent && node.props?.title === t('settingsVoice.local.chatApiKey'))).toHaveLength(0);
   });
 
-  it('shows Agent-only commit isolation when voice.agent is enabled', async () => {
+  it('renders only while Your own stack is the stored service and survives leaving it', async () => {
+    platformOsMock.value = 'web';
     const LocalConversationSection = await loadLocalConversationSection();
-    const setVoice = vi.fn();
-    const voice = createLocalConversationVoice({
-      conversationMode: 'agent',
-      agent: {
-        agentSource: 'agent',
-        agentId: 'codex',
-      },
-    });
-
-    const screen = await renderSettingsView(<LocalConversationSection voice={voice} setVoice={setVoice} />);
-    openAdvancedAgent(screen);
-    expect(screen.findRowByTitle(t('settingsVoice.local.conversation.commitIsolation.title'))).toBeTruthy();
+    const localVoice = createLocalConversationVoice({ conversationMode: 'agent', agent: { agentSource: 'agent', agentId: 'codex' } });
+    const screen = await renderSettingsView(<LocalConversationSection voice={localVoice} setVoice={() => {}} />);
+    expect(screen.findAllHostsByTestId('settings.voice.local.stack')).toHaveLength(1);
+    await chooseStage(screen, 'think');
+    await expect(screen.update(<LocalConversationSection voice={withProvider(localVoice, 'happier.voice.elevenlabs/realtime-elevenlabs')}
+      setVoice={() => {}} />)).resolves.toBeUndefined();
+    expect(screen.findAllHostsByTestId('settings.voice.local.stack')).toHaveLength(0);
+    expect(findChoiceByTitle(screen, t('settingsVoice.pages.conversations.talkToTitle'))).toBeFalsy();
   });
-  it('offers hands-free for every endpoint-driven recognizer and keeps it visible, locked, for a batch recognizer', async () => {
-    const LocalConversationSection = await loadLocalConversationSection();
-    const defaults = readLocalConversationVoiceSettings(voiceSettingsDefaults);
-    const handsFreeTitle = t('settingsVoice.local.conversation.handsFree.enableTitle');
-
-    const neural = await renderSettingsView(<LocalConversationSection
-      voice={createLocalConversationVoice({ stt: { ...defaults.stt, provider: 'local_neural' } })}
-      setVoice={() => {}}
-    />);
-    const neuralRow = neural.findRowByTitle(handsFreeTitle);
-    expect(neuralRow).toBeTruthy();
-    expect(neuralRow?.props.rightElement?.props.disabled).not.toBe(true);
-
-    const batch = await renderSettingsView(<LocalConversationSection
-      voice={createLocalConversationVoice({ stt: { ...defaults.stt, provider: 'happier.voice.openai-compat/stt' } })}
-      setVoice={() => {}}
-    />);
-    const batchRow = batch.findRowByTitle(handsFreeTitle);
-    expect(batchRow).toBeTruthy();
-    expect(batchRow?.props.rightElement?.props.disabled).toBe(true);
-    expect(typeof batchRow?.props.subtitle).toBe('string');
-  });
-
 });

@@ -15335,12 +15335,7 @@ settingsSession: {
         execution: {
           title: "Exécution du neural local",
           subtitle: "Choisis si la voix neurale locale s’exécute sur cet appareil ou sur ta machine.",
-          options: { auto: "Automatique", device: "Appareil", daemon: "Machine" },
-          optionSubtitles: {
-            auto: "Préférer le chemin d’exécution recommandé pour cette plateforme.",
-            device: "Exécuter la voix neural locale directement sur cet appareil quand c’est pris en charge.",
-            daemon: "Exécute la voix neurale locale sur ta machine Voice.",
-          },
+          options: { auto: "Automatique", device: "Cet appareil", daemon: "Sur une machine" },
         },
         service: {
           title: "Service vocal de la machine",

@@ -121,6 +121,24 @@ labels on `conversation_turn.v1` turns.
 The label carries no identity, routing or authorization meaning. Channel and
 modality provenance, turn identities and wire epochs are unchanged.
 
+
+## Hosted Voice lease and balance (unreleased 0.3)
+
+Home accepts optional `personaId` and `purpose` on both Voice mint routes,
+defaulting to `clara` and `conversation`. A client requesting hosted dictation
+requires the mint response to confirm `purpose: "dictation"` before opening the
+socket. The bridge verifies those fields in the signed token and applies the same
+defaults to older tokens. `GET /v1/voice/balance` is an additive Account-authenticated
+read. Its monthly balance includes pending reservations and excludes expired,
+unattested time.
+
+Deploy matching Home and bridge builds after applying the three-dialect additive
+lease attestation migration. The bridge sends claim, heartbeat and close reports
+to Home. Home uses the current socket ID to admit one connection at a time and
+to reject stale reports. An already finalized lease can replay its settlement.
+An unfinished lease with no durable bridge attestation expires without charging
+its reservation. Bridge replicas consume the same Home lease state.
+
 ## Triage Start link receipt (unreleased 0.3)
 
 The closed Triage start result optionally carries the corpus writer’s
@@ -3201,6 +3219,12 @@ checkout reads only `voice`, so a client rolled back to 0.2 shows Voice defaults
 for such an Account, while `voiceSettingsV1` survives as a preserved unknown root.
 A CLI Settings mutation is sparse and cannot remove the root; the next whole-document
 UI write does.
+
+For imported 0.2 Voice Agents, an absent policy plus the `default`, `read_only`,
+and `no_tools` aliases resolve to `read-only`. A fresh 0.3 Voice Agent uses
+`safe-yolo`. An active 0.2 `local_direct` adapter becomes
+`local_conversation` in `direct_session` mode, carrying forward the active speech,
+hands-free, and timeout settings and retaining the inactive Agent configuration.
 
 ## Contributed target teardown detach (unreleased 0.3)
 

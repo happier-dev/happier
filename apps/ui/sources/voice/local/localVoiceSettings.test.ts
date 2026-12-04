@@ -66,8 +66,8 @@ describe('localVoiceSettings', () => {
         },
       }),
     ).toMatchObject({
-      adapterId: 'local_direct',
-      config: { networkTimeoutMs: 12_345 },
+      adapterId: 'local_conversation',
+      config: { conversationMode: 'direct_session', networkTimeoutMs: 12_345 },
     });
   });
 

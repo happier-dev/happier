@@ -83,11 +83,11 @@ export const ELEVENLABS_PLUGIN = definePlugin({
                 type: 'string',
                 enum: ['happier', 'byo'],
               },
-              default: 'happier',
+              default: 'byo',
               presentation: {
                 control: 'select',
                 options: [
-                  { value: 'happier', title: 'Happier hosted' },
+                  { value: 'happier', title: 'Legacy Happier hosted' },
                   { value: 'byo', title: 'Bring your own ElevenLabs account' },
                 ],
               },

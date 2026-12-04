@@ -8,7 +8,7 @@ import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/plugins/claude/src/agent/transcripts/projection';
 import { SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
-import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -31,7 +31,6 @@ import { ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadRe
     ExecutionRunUserTranscriptCommitRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -418,6 +417,11 @@ export async function readLocalVoiceMachinePrerequisites() {
 async function createVoiceConversationSessionFixture(raw: unknown) {
     const args = SessionSpawnNewInputV2Schema.parse(raw);
     const { machineId, serverId } = args.executionTarget;
+    const startup = args.agentSessionStartupInstructionsV1;
+    const birthMetadata = buildVoiceConversationBirthMetadataV1({
+        initialVoiceConversation: args.initialVoiceConversation,
+        agentSessionStartupInstructionsMarkerV1: startup && { v: startup.v, id: startup.id, revision: startup.revision },
+    });
     // The daemon owns managed directory materialization; this Socket fixture
     // publishes its resolved location as ordinary Session metadata.
     const directory = args.directory.kind === 'path' ? args.directory.path : '/daemon/managed/carrier';
@@ -436,7 +440,7 @@ async function createVoiceConversationSessionFixture(raw: unknown) {
                     active: true,
                     updatedAt: Date.now(),
                     metadata: {
-                        ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),
+                        ...birthMetadata,
                         flavor: spawnedAgentId,
                         permissionMode: args.permissionMode,
                         ...(args.connectedServices ? { connectedServices: args.connectedServices } : {}),

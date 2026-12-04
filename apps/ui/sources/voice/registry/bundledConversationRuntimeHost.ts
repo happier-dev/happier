@@ -10,6 +10,7 @@ import type {
   BundledRetiringDirectMediaTranscriptDrain,
 } from './bundledConversationRuntimeContract';
 import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol/voice/realtime/agentSession';
+import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -175,14 +176,16 @@ function hostedConversationUnavailable(code: string): Error {
 /**
  * Narrow public projection of the existing hosted Voice authority.
  *
- * The caller must already have been admitted by the generated bundled
- * contribution owner. This factory adds attempt cancellation and current Voice
+ * The caller must already hold the host's first-party Voice grant.
+ * This factory adds attempt cancellation and current Voice
  * generation fencing, while the existing token/completion APIs remain the only
  * lease, quota, subscription, verification, usage, and billing owners.
  */
 export function createBundledHostedConversationService(input: Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
+  purpose?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['purpose'];
+  personaId?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['personaId'];
 }>): VoiceHostedConversationService {
   const controller = new AbortController();
   let state: 'idle' | 'starting' | 'started' | 'terminal' = 'idle';
@@ -238,6 +241,24 @@ export function createBundledHostedConversationService(input: Readonly<{
     await settlementPromise;
   };
 
+  const abort: VoiceHostedConversationService['abort'] = async () => {
+    if (state === 'terminal') return;
+    if (providerConversationId) return await complete({ providerConversationId });
+    const releasingLeaseId = leaseId;
+    controller.abort();
+    detachUpstreamAbort();
+    if (!releasingLeaseId) {
+      state = 'terminal';
+      return;
+    }
+    if (settlementPromise) return await settlementPromise;
+    if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
+    settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
+      .then(() => { state = 'terminal'; leaseId = null; })
+      .finally(() => { settlementPromise = null; });
+    await settlementPromise;
+  };
+
   return Object.freeze({
     async start(request) {
       assertCurrent();
@@ -272,8 +293,12 @@ export function createBundledHostedConversationService(input: Readonly<{
         if (controller.signal.aborted) {
           throw hostedConversationUnavailable('hosted_conversation_attempt_aborted');
         }
+        const personaId = input.purpose === 'dictation' ? undefined
+          : input.personaId ?? storage.getState().settings.voice.personaId;
         const response = await fetchHappierVoiceToken(credentials, {
           sessionId: request.sessionId,
+          ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+          ...(personaId && personaId !== defaultHappierVoicePersonaId ? { personaId } : {}),
           signal: controller.signal,
           request: admittedRequest!,
         });
@@ -289,36 +314,30 @@ export function createBundledHostedConversationService(input: Readonly<{
           state = 'idle';
           return response;
         }
+        if (input.purpose === 'dictation' && response.purpose !== 'dictation') {
+          throw hostedConversationUnavailable('provider_response_invalid');
+        }
         return Object.freeze({
           allowed: true as const,
           token: response.token,
           leaseId: response.leaseId,
           bindingNonce: response.bindingNonce,
           expiresAtMs: response.expiresAtMs,
+          ...(response.endpointUrl === undefined ? {} : { endpointUrl: response.endpointUrl }),
+          ...(response.purpose === undefined ? {} : { purpose: response.purpose }),
+          ...(response.reservedSeconds === undefined ? {} : { reservedSeconds: response.reservedSeconds }),
         });
       } catch (error) {
+        if (leaseId) {
+          await abort()
+            .catch(() => undefined);
+        }
         if (state === 'starting') state = 'idle';
         throw error;
       }
     },
     complete,
-    async abort() {
-      if (state === 'terminal') return;
-      if (providerConversationId) return await complete({ providerConversationId });
-      const releasingLeaseId = leaseId;
-      controller.abort();
-      detachUpstreamAbort();
-      if (!releasingLeaseId) {
-        state = 'terminal';
-        return;
-      }
-      if (settlementPromise) return await settlementPromise;
-      if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
-      settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
-        .then(() => { state = 'terminal'; leaseId = null; })
-        .finally(() => { settlementPromise = null; });
-      await settlementPromise;
-    },
+    abort,
   });
 }
 
@@ -1386,18 +1405,30 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     },
     presentHostedLeaseNotice(input: Readonly<{
       controlSessionId: string;
+      attemptId: number;
       providerId: string;
       phase: 'started' | 'expiring' | 'expired';
       remainingMs: number;
+      reservedSeconds?: number;
     }>) {
       generation.runIfCurrent(() => {
+        if (input.phase === 'expiring' && input.remainingMs > 0) {
+          voiceConversationRuntimeMachine.setHostedLeaseWarning({
+            controlSessionId: input.controlSessionId,
+            adapterId: input.providerId,
+            attemptId: input.attemptId,
+            minutes: Math.ceil(input.remainingMs / 60_000),
+          });
+        }
         const conversationSessionId = voiceConversationBindingResolver.resolveByControlSessionId({
           controlSessionId: input.controlSessionId,
           adapterId: input.providerId,
         })?.conversationSessionId ?? null;
         if (!conversationSessionId) return;
         const text = input.phase === 'started'
-          ? t('errors.voiceSessionLimitStarted', { duration: formatHostedLeaseDuration(input.remainingMs) })
+          ? t('errors.voiceSessionLimitStarted', { duration: formatHostedLeaseDuration(
+              input.reservedSeconds === undefined ? input.remainingMs : input.reservedSeconds * 1_000,
+            ) })
           : input.phase === 'expiring'
             ? t('errors.voiceSessionLimitExpiring', { duration: formatHostedLeaseDuration(input.remainingMs) })
             : t('errors.voiceSessionLimitExpired');

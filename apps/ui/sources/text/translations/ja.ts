@@ -15746,12 +15746,7 @@ settingsSession: {
         execution: {
           title: "ローカルニューラル実行",
           subtitle: "ローカルニューラル音声を、この端末で実行するか、お使いのマシンで実行するかを選びます。",
-          options: { auto: "自動", device: "デバイス", daemon: "マシン" },
-          optionSubtitles: {
-            auto: "このプラットフォームの推奨実行パスを優先します。",
-            device: "対応している場合、このデバイス上でローカルニューラル音声を直接実行します。",
-            daemon: "ローカルニューラル音声を Voice マシンで実行します。",
-          },
+          options: { auto: "自動", device: "このデバイス", daemon: "マシン上" },
         },
         service: {
           title: "マシン音声サービス",

@@ -14978,12 +14978,7 @@ settingsSession: {
         execution: {
           title: "本地神经执行",
           subtitle: "选择本地神经语音在此设备上运行，还是在你的机器上运行。",
-          options: { auto: "自动", device: "设备", daemon: "机器" },
-          optionSubtitles: {
-            auto: "优先使用此平台推荐的执行路径。",
-            device: "在支持时直接在此设备上运行本地神经语音。",
-            daemon: "在你的 Voice 机器上运行本地神经语音。",
-          },
+          options: { auto: "自动", device: "此设备", daemon: "在机器上" },
         },
         service: {
           title: "机器语音服务",

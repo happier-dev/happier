@@ -1,0 +1,115 @@
+import * as React from 'react';
+
+import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
+import { fetchHostedVoiceBalance, HostedVoiceBalanceRequestError } from '@/sync/api/voice/apiVoice';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import { createServerFetchForActiveServer } from '@/sync/http/client';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+
+export type HostedVoiceBalanceEntry = Readonly<{
+    data: HostedVoiceBalance | null;
+    status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
+}>;
+
+const IDLE: HostedVoiceBalanceEntry = Object.freeze({ data: null, status: 'idle' });
+const UNAVAILABLE: HostedVoiceBalanceEntry = Object.freeze({ data: null, status: 'unavailable' });
+
+type ActiveBalance = {
+    account: ActiveServerAccountScopeLifetime;
+    controller: AbortController;
+    entry: HostedVoiceBalanceEntry;
+    demand: number;
+    inFlight: Promise<void> | null;
+    invalidated: boolean;
+};
+
+let activeBalance: ActiveBalance | null = null;
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+}
+
+function publish(balance: ActiveBalance, entry: HostedVoiceBalanceEntry): void {
+    const next = retainShallow(balance.entry, entry);
+    if (next === balance.entry) return;
+    balance.entry = next;
+    for (const listener of listeners) listener();
+}
+
+function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
+    if (balance.inFlight) {
+        if (forceFresh) balance.invalidated = true;
+        return balance.inFlight;
+    }
+    const request = createServerFetchForActiveServer(getAppliedActiveServerSnapshot());
+    const signal = balance.controller.signal;
+    const inFlight = Promise.resolve().then(async () => {
+        if (balance.entry.status === 'idle') publish(balance, { data: null, status: 'loading' });
+        while (balance.demand > 0 && balance.account.isCurrent()) {
+            balance.invalidated = false;
+            let entry: HostedVoiceBalanceEntry;
+            try {
+                const data = await fetchHostedVoiceBalance(undefined, { signal, request });
+                entry = { data: retainShallow(balance.entry.data ?? undefined, data), status: 'ready' };
+            } catch (error) {
+                entry = error instanceof HostedVoiceBalanceRequestError && (error.status === 401 || error.status === 404)
+                    ? UNAVAILABLE : { data: balance.entry.data, status: 'error' };
+            }
+            if (!balance.account.isCurrent()) return;
+            // A settlement or checkout may have happened after the in-flight response was produced.
+            if (balance.invalidated) continue;
+            publish(balance, entry);
+            return;
+        }
+    }).finally(() => { balance.inFlight = null; });
+    balance.inFlight = inFlight;
+    return inFlight;
+}
+
+function retain(account: ActiveServerAccountScopeLifetime): () => void {
+    if (!account.isCurrent()) return () => {};
+    if (activeBalance?.account !== account) {
+        const balance: ActiveBalance = {
+            account, controller: new AbortController(), entry: IDLE, demand: 0, inFlight: null, invalidated: false,
+        };
+        activeBalance = balance;
+        account.onRetire(() => {
+            if (activeBalance === balance) activeBalance = null;
+            balance.controller.abort();
+        });
+    }
+    const balance = activeBalance;
+    balance.demand += 1;
+    if (balance.demand === 1) void load(balance);
+    return () => { balance.demand -= 1; };
+}
+
+/** Re-read after a checkout or on Retry. Coalesces invalidations during an older read. */
+export function refreshHostedVoiceBalance(account?: ActiveServerAccountScopeLifetime | null): Promise<void> {
+    const balance = activeBalance;
+    if (!balance?.demand || (account !== undefined && balance.account !== account) || !balance.account.isCurrent()) {
+        return Promise.resolve();
+    }
+    return load(balance, true);
+}
+
+/** Settlement callers can pass the Account lifetime they captured when starting Voice. */
+export function invalidateHostedVoiceBalance(account?: ActiveServerAccountScopeLifetime | null): void {
+    void refreshHostedVoiceBalance(account);
+}
+
+const unsubscribe = () => () => {};
+
+/** Only presented Voice surfaces retain the shared read. A selector should return a stable value. */
+export function useHostedVoiceBalance<T>(select: (entry: HostedVoiceBalanceEntry) => T, enabled = true): T {
+    const account = useActiveServerAccountScopeLifetime(enabled);
+    React.useEffect(() => account ? retain(account) : undefined, [account]);
+    const getSnapshot = React.useCallback(() => select(account
+        ? (activeBalance?.account === account ? activeBalance.entry : IDLE)
+        : (enabled ? UNAVAILABLE : IDLE)), [account, enabled, select]);
+    return React.useSyncExternalStore(account ? subscribe : unsubscribe, getSnapshot, getSnapshot);
+}

@@ -15681,12 +15681,7 @@ settingsSession: {
         execution: {
           title: "Esecuzione neurale locale",
           subtitle: "Scegli se la voce neurale locale gira su questo dispositivo o sulla tua macchina.",
-          options: { auto: "Automatico", device: "Dispositivo", daemon: "Macchina" },
-          optionSubtitles: {
-            auto: "Preferisce il percorso di esecuzione consigliato per questa piattaforma.",
-            device: "Esegue la voce neurale locale direttamente su questo dispositivo quando supportato.",
-            daemon: "Esegui la voce neurale locale sulla tua macchina Voice.",
-          },
+          options: { auto: "Automatico", device: "Questo dispositivo", daemon: "Su una macchina" },
         },
         service: {
           title: "Servizio vocale della macchina",

@@ -53,7 +53,10 @@ describe('public SDK PCM interruption conformance', () => {
     conversation.emit({ kind: 'final', role: 'user', item: 'user-n', text: 'please stop and answer this question' });
     await waitForInterrupted(conversation, entryId);
     expect(conversation.isVoiceTurnInterrupted(entryId)).toBe(true);
-    expect(conversation.sent).toContainEqual({ kind: 'cancel' });
+    await conversation.sdk.controlSent('truncate');
+    expect(conversation.sent).toEqual(expect.arrayContaining([
+      { kind: 'cancel' }, { kind: 'truncate', itemId: 'turn-n', playedMs: 450 },
+    ]));
     expect(conversation.readMessages()).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'agent-text', text: 'current response' }),
     ]));

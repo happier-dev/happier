@@ -65,6 +65,8 @@ export function readPortableCatalogAccountSettingBindingV1<T extends CatalogAcco
             case 'voiceLocalConversationBinding':
                 if (typeof argument === 'string') binding = bindings.voiceLocalConversationBinding(argument as Parameters<typeof bindings.voiceLocalConversationBinding>[0]);
                 break;
+            case 'voiceConversationsModeBinding': binding = bindings.voiceConversationsModeBinding; break;
+            case 'voiceAgentEffortBinding': binding = bindings.voiceAgentEffortBinding; break;
             case 'voiceGreetingBinding': binding = bindings.voiceGreetingBinding; break;
             case 'voiceExecutionMachineBinding': binding = bindings.voiceExecutionMachineBinding; break;
             case 'voiceAgentSelectionBinding': binding = bindings.voiceAgentSelectionBinding; break;

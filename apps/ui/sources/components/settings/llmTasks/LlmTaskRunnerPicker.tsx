@@ -16,7 +16,7 @@ import {
     type LlmTaskIdV1,
     type LlmTaskRunnerResolutionWireV1,
 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
-import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
@@ -107,6 +107,32 @@ function EngineOpenDemand({ setOpen }: Readonly<{ setOpen: (open: boolean) => vo
 
 const AUTO_FIELDS: readonly SessionAuthoringFieldId[] = ['agentTarget'];
 const EXPLICIT_FIELDS: readonly SessionAuthoringFieldId[] = ['agentTarget', 'connectedServices'];
+
+export type ExplicitLlmTaskRunnerPickerProps = Pick<LlmTaskRunnerPickerProps,
+    'machineId' | 'serverId' | 'primaryTeamId' | 'presentation' | 'engineFieldTitle' | 'engineFieldDescription' | 'disabled' | 'testIDPrefix'
+> & Readonly<{
+    value: WorkflowStepExecutionSelection;
+    /** Apply this patch atomically so a model, its effort, and its credential stay together. */
+    onChange: (patch: Partial<WorkflowStepExecutionSelection>) => void;
+}>;
+
+/** Author the Engine and its model and authentication on the exact Machine that will run it. */
+export function ExplicitLlmTaskRunnerPicker({
+    value, onChange, machineId, serverId, primaryTeamId, ...presentation
+}: ExplicitLlmTaskRunnerPickerProps): React.ReactElement {
+    const [engineOpen, setEngineOpen] = React.useState(false);
+    const facts = useSessionAuthoringControlFacts({
+        machineId, serverId, catalogDemanded: engineOpen || value.agentTarget != null, profilesDemanded: false,
+    });
+    const scopedFacts = React.useMemo(() => ({ ...facts, teamCredentialUsePrimaryTeamId: primaryTeamId ?? null }), [facts, primaryTeamId]);
+    const onChangeField = React.useCallback((field: SessionAuthoringFieldId, next: WorkflowSessionAuthoringSelection[SessionAuthoringFieldId]) => {
+        onChange({ [field]: next });
+    }, [onChange]);
+    return <SessionAuthoringControls {...presentation} presentation={presentation.presentation ?? 'fields'}
+        fields={EXPLICIT_FIELDS} values={value} facts={scopedFacts}
+        engineOpenDemand={<EngineOpenDemand setOpen={setEngineOpen} />}
+        onChangeFields={onChange} onChangeField={onChangeField} />;
+}
 
 function formatRunner(resolution: LlmTaskRunnerResolutionWireV1 | null | undefined, facts: SessionAuthoringControlFacts): string | null {
     if (!resolution?.ok) return null;

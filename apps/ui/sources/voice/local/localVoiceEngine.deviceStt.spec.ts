@@ -180,12 +180,14 @@ describe('local voice engine device STT (experimental)', () => {
         if (!engine.toggleLocalVoiceTurn) throw new Error('Expected local voice turn control');
         const transcriptDetail = await renderHook(() => useSessionRealtimeTranscriptConsumer('s1', localVoiceHomeId));
         const adapter = createLocalDirectVoiceAdapter();
+        const subscribe = adapter.subscribe;
+        if (!subscribe) throw new Error('Expected the local adapter status subscription');
         const statuses: string[] = [];
         let unsubscribe = () => {};
         try {
             await engine.toggleLocalVoiceTurn('s1');
             expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
-            unsubscribe = adapter.subscribe(() => statuses.push(adapter.getSnapshot().status));
+            unsubscribe = subscribe(() => statuses.push(adapter.getSnapshot().status));
             const utterances = ['explain the forecast', 'describe the wind speed', 'tell me about the rainfall'];
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: utterances[0], confidence: 0.9 }] });
             for (let turn = 0; turn < utterances.length; turn++) {
@@ -198,7 +200,7 @@ describe('local voice engine device STT (experimental)', () => {
                 const nextUtterance = utterances[turn + 1] ?? 'thank you for the explanation';
                 emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: nextUtterance, confidence: 0.9 }] });
                 playbackCompletions[turn]!();
-                await waitForTestEvent(adapter.subscribe, adapter.getSnapshot,
+                await waitForTestEvent(subscribe, adapter.getSnapshot,
                     snapshot => snapshot.mode === 'listening' && snapshot.canCommitInput === true);
                 expect(speechRecStart).toHaveBeenCalledTimes(captureStarts);
                 expect(speechRecStop).toHaveBeenCalledTimes(captureStops);
