@@ -2298,11 +2298,11 @@ describe('VoiceProviderSection', () => {
         const countDetects = () => machineRequests.filter(request =>
             request.method === `machine-1:${RPC_METHODS.CAPABILITIES_DETECT}`).length;
         const initialDetects = countDetects();
-        // The legacy full inventory response lacks an authStatus projection. The
-        // selected readiness demand settles once and is shared across both panels.
+        // This one-Agent full inventory already requested the same readiness facts.
+        // A legacy response without authStatus does not require the same probe again.
         await screen.update(<ColdHome open="provider" />);
         await screen.update(<ColdHome />);
-        expect(countDetects() - initialDetects).toBe(1);
+        expect(countDetects() - initialDetects).toBe(0);
         const afterFirstOpen = countDetects();
         for (const open of ['localAgent', 'provider'] as const) {
             await screen.update(<ColdHome open={open} />);

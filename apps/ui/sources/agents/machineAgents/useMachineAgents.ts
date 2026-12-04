@@ -227,7 +227,10 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
             // Installation and authentication settle independently of optional vendor release lookups.
             if (requestedAgents.length || admittedDefinitions?.definitions?.length && !admittedDefinitions.definitionCatalog) {
                 await refreshCapabilities(buildMachineAgentsDetectRequest({
-                    agents: requestedAgents, refresh: input.force, includeLatestVersion: false,
+                    // A selected native Agent's acquisition can serve a concurrent Check again.
+                    // The client freshness budget still governs when passive demand starts it.
+                    agents: requestedAgents, refresh: input.force || Boolean(input.target && selectedAgent && !definitionId),
+                    includeLatestVersion: false,
                     ...(admittedDefinitions?.definitions?.length ? admittedDefinitions : {}),
                 }));
             }

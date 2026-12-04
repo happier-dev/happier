@@ -19,6 +19,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui';
 import type { CapabilityDetectResult } from '@happier-dev/protocol/capabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { VoiceSettingsPipeline } from '../../projectVoiceSettingsPipeline';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -474,6 +475,10 @@ describe('useDaemonVoiceModelCatalogState', () => {
         } finally {
             await screen.unmount();
         }
+        expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))
+            .map(request => request.params)).toEqual([
+            { bypassCache: true, requests: [{ id: 'cli.codex', params: { includeLoginStatus: true } }] },
+        ]);
 
         codexResult = codex;
         const ready = await inspect();
@@ -482,8 +487,8 @@ describe('useDaemonVoiceModelCatalogState', () => {
             selectedAgent: { title: 'Codex', needsSignIn: false },
         } } } } });
         expect(requests.filter(request => request.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`))).toMatchObject([
-            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { requests: [{ id: 'cli.codex' }] } },
-            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { requests: [{ id: 'cli.codex' }] } },
+            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
+            { method: `machine-a:${RPC_METHODS.CAPABILITIES_DETECT}`, params: { bypassCache: true, requests: [{ id: 'cli.codex' }] } },
         ]);
 
         codexResult = signedOut;
@@ -1030,6 +1035,38 @@ describe('useDaemonVoiceModelCatalogState', () => {
             });
         } finally {
             vi.unstubAllGlobals();
+        }
+    });
+
+    it('releases install progress reads while its retained layout is hidden', async () => {
+        vi.useFakeTimers();
+        let current = status(STT_PACK, { installState: 'installing' });
+        respond = request => answerVoiceModelCatalogRpcRequest(request, [current]);
+        const catalog = <TestHarness refreshKey="machine-a" />;
+        const layout = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={presented}>
+                {catalog}
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(layout(true));
+        try {
+            await settle();
+            expect(state(screen.tree).installState).toBe('installing');
+            await act(async () => screen.tree.update(layout(false)));
+            const hiddenStart = requests.length;
+            await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+            await settle();
+            expect.soft(requests.length - hiddenStart).toBe(0);
+
+            current = status(STT_PACK, { installState: 'installed' });
+            await act(async () => screen.tree.update(layout(true)));
+            const visibleStart = requests.length;
+            await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+            await settle();
+            expect(requests.slice(visibleStart).map(request => request.params)).toEqual([{ packIds: [STT_PACK] }]);
+            expect(state(screen.tree).installState).toBe('installed');
+        } finally {
+            await screen.unmount();
         }
     });
 
