@@ -46,7 +46,7 @@ describe('cleanupAndShutdown', () => {
             connectedServiceQuotasLoopHandle: null, publicProfileRefreshHandle: handle,
             apiMachine: null, machineConnectionStateCleanup: null,
             closeDaemonMutationCustody: async () => { transportRetired.push(drained); },
-            automationWorker: null, memoryWorker: null, voiceInferenceWorker: null, trackedSessionCount: 0,
+            automationWorker: null, roleActivations: null, trackedSessionCount: 0,
             stopDirectPeerServer: async () => {}, stopTailscaleTransferServeLifecycle: async () => {},
             stopControlServer: async () => {}, stopKeepAwake: async () => {}, daemonLockHandle: null,
             releaseDaemonLock: async () => {},
@@ -119,7 +119,7 @@ describe('cleanupAndShutdown', () => {
                     source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
                     restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
                     connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
-                    automationWorker: null, memoryWorker: null, voiceInferenceWorker: null, trackedSessionCount: 0,
+                    automationWorker: null, roleActivations: null, trackedSessionCount: 0,
                     stopDirectPeerServer: async () => {}, stopTailscaleTransferServeLifecycle: async () => {},
                     stopControlServer: async () => {}, stopKeepAwake: async () => {}, daemonLockHandle: null, releaseDaemonLock: async () => {},
                     async beforeShutdown() {
@@ -187,8 +187,12 @@ describe('cleanupAndShutdown', () => {
                 apiMachine: null,
                 machineConnectionStateCleanup: null,
                 automationWorker: null,
-                memoryWorker: null,
-                voiceInferenceWorker: null,
+                roleActivations: {
+                    stop: async () => {
+                        await Promise.resolve();
+                        calls.push('roleActivationsStop');
+                    },
+                },
                 trackedSessionCount: 0,
                 stopDirectPeerServer: async () => {
                     calls.push('directPeerStop');
@@ -225,6 +229,7 @@ describe('cleanupAndShutdown', () => {
                 'quotaLoopStopDone',
                 'directPeerStop',
                 'tailscaleStop',
+                'roleActivationsStop',
                 'sshTunnelsStop',
                 'controlServerStop',
                 'keepAwakeStop',
@@ -267,8 +272,7 @@ describe('cleanupAndShutdown', () => {
                 } as never,
                 machineConnectionStateCleanup: null,
                 automationWorker: null,
-                memoryWorker: null,
-                voiceInferenceWorker: null,
+                roleActivations: null,
                 trackedSessionCount: 0,
                 stopDirectPeerServer: async () => {
                     calls.push('directPeerStop');
@@ -320,7 +324,7 @@ describe('cleanupAndShutdown', () => {
                 source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
                 restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
                 connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
-                automationWorker: null, memoryWorker: null, voiceInferenceWorker: null, trackedSessionCount: 0,
+                automationWorker: null, roleActivations: null, trackedSessionCount: 0,
                 stopDirectPeerServer: async () => {}, stopTailscaleTransferServeLifecycle: async () => {},
                 // Hold only the control-transport IO boundary; real cleanup,
                 // publication ownership and lifecycle lock release stay active.
@@ -386,8 +390,7 @@ describe('cleanupAndShutdown', () => {
                 apiMachine: null,
                 machineConnectionStateCleanup: null,
                 automationWorker: null,
-                memoryWorker: null,
-                voiceInferenceWorker: null,
+                roleActivations: null,
                 trackedSessionCount: 0,
                 stopDirectPeerServer: async () => {},
                 stopTailscaleTransferServeLifecycle: async () => {},

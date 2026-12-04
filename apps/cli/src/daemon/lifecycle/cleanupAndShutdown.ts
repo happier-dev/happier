@@ -8,8 +8,7 @@ import {
 import { logger } from '@/ui/logger';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
-import type { MemoryWorkerHandle } from '../memory/memoryWorker';
-import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
+import type { MachineRoleActivationRuntime } from '../roles/machineRoleActivation';
 import { getDaemonShutdownExitCode, getDaemonShutdownWatchdogTimeoutMs } from '../shutdownPolicy';
 import { publishShutdownStateBestEffort } from './publishShutdownState';
 import type { DaemonShutdownSource } from './shutdown';
@@ -34,8 +33,8 @@ export type CleanupAndShutdownParams = Readonly<{
     closeDaemonMutationCustody?: () => Promise<void>;
     machineConnectionStateCleanup: (() => void) | null;
     automationWorker: AutomationWorkerHandle | null;
-    memoryWorker: MemoryWorkerHandle | null;
-    voiceInferenceWorker: VoiceInferenceWorkerHandle | null;
+    /** Split Machine roles (memory, voice): stops their workers and unregisters their RPC families. */
+    roleActivations: Pick<MachineRoleActivationRuntime, 'stop'> | null;
     trackedSessionCount: number;
     stopDirectPeerServer: () => Promise<void>;
     stopTailscaleTransferServeLifecycle: () => Promise<void>;
@@ -151,11 +150,8 @@ export async function cleanupAndShutdown(params: CleanupAndShutdownParams): Prom
     if (params.automationWorker) {
         await params.automationWorker.stop();
     }
-    if (params.memoryWorker) {
-        await params.memoryWorker.stop();
-    }
-    if (params.voiceInferenceWorker) {
-        await params.voiceInferenceWorker.stop();
+    if (params.roleActivations) {
+        await params.roleActivations.stop();
     }
 
     await params.stopSshTunnelsOnShutdown?.();
