@@ -432,12 +432,14 @@ it('trims oldest complete turns before sending the bounded context', async () =>
   expect(f.requests[2]?.messages.length).toBeLessThan(5);
 });
 
-it('bounds re-sent history by estimated tokens throughout a long budgeted conversation', async () => {
+it('retains complete earlier turns until the context or lease budget requires trimming', async () => {
   const maxLlmOutputTokens = 256;
+  const maxContextBytes = 2100;
   const maxTokens = 6000;
-  const f = await fixture(15_000, false, { maxLlmOutputTokens }, false, { maxTokens }, undefined, false, true);
+  const f = await fixture(15_000, false, { maxLlmOutputTokens, maxContextBytes }, false, { maxTokens }, undefined, false, true);
   const client = f.connect();
   await client.event('session.created');
+  const firstTurn = { role: 'user', content: `Turn 0: ${'context '.repeat(34)}` };
 
   for (let turn = 0; turn < 12; turn++) {
     const text = `Turn ${turn}: ${'context '.repeat(34)}`;
@@ -448,9 +450,10 @@ it('bounds re-sent history by estimated tokens throughout a long budgeted conver
       && !client.events.some(item => item.type === 'response.done' && item.response.id === event.response_id));
     const messages = f.requests[turn]!.messages;
     expect(messages.at(-1)).toEqual({ role: 'user', content: text });
-    const historyTokens = Math.ceil(Buffer.byteLength(JSON.stringify(messages.slice(0, -1))) / 4);
-    expect(historyTokens).toBeLessThanOrEqual(maxLlmOutputTokens);
-    if (turn === 1) expect(messages).toContainEqual({ role: 'user', content: `Turn 0: ${'context '.repeat(34)}` });
+    const contextBytes = Buffer.byteLength(JSON.stringify({ messages, tools: f.requests[turn]!.tools ?? [] }));
+    expect(contextBytes).toBeLessThanOrEqual(maxContextBytes);
+    if (turn === 3) expect(messages).toContainEqual(firstTurn);
+    if (turn === 11) expect(messages).not.toContainEqual(firstTurn);
     f.release();
     await vi.waitFor(() => expect(client.events.filter(event =>
       event.type === 'response.done' && event.response.status === 'completed')).toHaveLength(turn + 1));

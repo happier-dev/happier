@@ -94,11 +94,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     for (;;) {
       messages = requestMessages();
       inputTokens = estimateTokens(messages) + toolTokens;
-      let latestTurn = history.length - 1;
-      while (latestTurn > 0 && history[latestTurn]?.role !== 'user') latestTurn--;
-      const historyTokens = estimateTokens(history.slice(0, latestTurn).filter(hasContext));
-      const fitsContext = historyTokens <= limits.maxLlmOutputTokens
-        && Buffer.byteLength(JSON.stringify({ messages, tools: session.tools })) <= limits.maxContextBytes;
+      const fitsContext = Buffer.byteLength(JSON.stringify({ messages, tools: session.tools })) <= limits.maxContextBytes;
       if (fitsContext && inputTokens < remainingTokens) break;
       const nextTurn = history.findIndex((item, index) => index > 0 && item.role === 'user');
       if (nextTurn < 0) return stopForLimit(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
