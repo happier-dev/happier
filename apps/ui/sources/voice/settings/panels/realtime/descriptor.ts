@@ -15,6 +15,7 @@ export type RealtimeSettingsFieldDescriptor = Readonly<Record<string, unknown> &
   pathSegments: readonly string[];
   titleKey?: unknown;
   subtitleKey?: unknown;
+  providerProtocol?: string;
 }>;
 
 export type RealtimeSettingsDescriptor = Readonly<{
@@ -49,12 +50,16 @@ export type RealtimeProviderSettingsOwner = Readonly<{
   migrateLegacy?(value: unknown): Readonly<{ config: Readonly<Record<string, unknown>>; root?: unknown }> | null;
 }>;
 
-/** Billing only hides BYO controls; search consumes the same visibility as the rendered form. */
+/** Search consumes the same controls as the selected mode in the rendered form. */
 export function resolveVisibleRealtimeSettingsDescriptor(
   descriptor: RealtimeSettingsDescriptor,
   config: Readonly<Record<string, unknown>> | null,
 ): RealtimeSettingsDescriptor {
-  if (descriptor.mode === 'byo' || config?.billingMode === 'byo' || !descriptor.modes.includes('byo')) return descriptor;
+  if (config?.billingMode === 'custom') return descriptor;
+  if (descriptor.mode === 'byo' || config?.billingMode === 'byo' || !descriptor.modes.includes('byo')
+    || !descriptor.modes.includes('happier')) {
+    return { ...descriptor, fields: descriptor.fields.filter((field) => field.kind !== 'provider_connection') };
+  }
   return { ...descriptor, fields: descriptor.fields.filter((field) => field.kind === 'welcome') };
 }
 

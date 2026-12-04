@@ -1752,17 +1752,34 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                   {
                     "title": "Happier hosted",
                     "value": "happier"
+                  },
+                  {
+                    "title": "Custom endpoint",
+                    "value": "custom"
                   }
                 ]
               },
               "schema": {
                 "enum": [
                   "byo",
-                  "happier"
+                  "happier",
+                  "custom"
                 ],
                 "type": "string"
               },
               "title": "Billing mode"
+            },
+            {
+              "default": "",
+              "id": "providerConnectionId",
+              "presentation": {
+                "control": "text"
+              },
+              "schema": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "title": "Provider connection"
             },
             {
               "default": {
@@ -1893,6 +1910,13 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             },
             "fields": [
               {
+                "kind": "provider_connection",
+                "path": "providerConnectionId",
+                "providerProtocol": "openai-realtime",
+                "subtitleKey": "settingsVoice.mode.openaiRealtimeConnectionHint",
+                "titleKey": "settingsVoice.mode.openaiRealtimeConnection"
+              },
+              {
                 "customIdAllowed": true,
                 "kind": "model",
                 "movingAliasRequiresOptIn": true,
@@ -2012,16 +2036,17 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
               "privacy": "https://openai.com/policies/privacy-policy/"
             },
             "modes": [
-              "byo"
+              "byo",
+              "custom"
             ],
             "titleKey": "settingsVoice.realtimeProviders.setup.title"
           },
           "privacyDisclosure": {
-            "fallback": "Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. Either mode may share enabled Voice context, tool definitions, and tool results with the processors.",
+            "fallback": "Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.",
             "key": "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure"
           },
           "privacyFacts": {
-            "audioDestination": "OpenAI or the Happier voice bridge",
+            "audioDestination": "OpenAI, the Happier voice bridge, or the selected custom Provider connection",
             "processor": "OpenAI or the hosted speech and model providers",
             "retention": {
               "fallback": "Follows your service account settings and terms.",

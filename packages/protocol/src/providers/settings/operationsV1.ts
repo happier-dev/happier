@@ -7,6 +7,7 @@ import {
 import { readOwnRecordValue } from '../ownRecordValue.js';
 import { selectProviderSecurityFingerprintProjectionV1 } from '../fingerprints.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
+import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 import {
   ModelVisibilityRefV1Schema,
   deserializeModelVisibilityRefV1,
@@ -261,15 +262,31 @@ export type ProviderGrantResolutionV1 =
         | 'provider_machine_grant_stale';
     }>;
 
+type ProviderGrantFingerprintProjectionV1 = Readonly<{
+  connectionSecurityFingerprint: string;
+  endpointSetFingerprint: string;
+  legacyGrantFingerprints?: Readonly<{ connectionSecurityFingerprint: string; endpointSetFingerprint: string }>;
+}>;
+
+export function resolveProviderAccountGrantV1(
+  grant: ProviderAccountGrantV1 | undefined,
+  input: ProviderGrantFingerprintProjectionV1 | null,
+): ProviderGrantResolutionV1 {
+  if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_connection_disabled' };
+  if (!input) return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
+  const expected = selectProviderSecurityFingerprintProjectionV1(grant.connectionSecurityFingerprint, input);
+  if (grant.connectionSecurityFingerprint !== expected.connectionSecurityFingerprint) {
+    return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
+  }
+  return { state: 'valid', authorized: true, grantKind: 'account' };
+}
+
 export function resolveProviderGrantV1(
   settings: ProviderSettingsV1,
-  input: Readonly<{
+  input: ProviderGrantFingerprintProjectionV1 & Readonly<{
     scope: 'account' | 'machine';
     connectionId: string;
     machineId: string;
-    connectionSecurityFingerprint: string;
-    endpointSetFingerprint: string;
-    legacyGrantFingerprints?: Readonly<{ connectionSecurityFingerprint: string; endpointSetFingerprint: string }>;
   }>,
 ): ProviderGrantResolutionV1 {
   const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
@@ -277,13 +294,7 @@ export function resolveProviderGrantV1(
     return { state: 'absent', authorized: false, errorCode: 'provider_connection_not_found' };
   }
   if (input.scope === 'account') {
-    const grant = settings.accountGrants.find((candidate) => candidate.connectionId === connectionId);
-    if (!grant) return { state: 'absent', authorized: false, errorCode: 'provider_connection_disabled' };
-    const expected = selectProviderSecurityFingerprintProjectionV1(grant.connectionSecurityFingerprint, input);
-    if (grant.connectionSecurityFingerprint !== expected.connectionSecurityFingerprint) {
-      return { state: 'stale', authorized: false, errorCode: 'provider_account_grant_stale' };
-    }
-    return { state: 'valid', authorized: true, grantKind: 'account' };
+    return resolveProviderAccountGrantV1(settings.accountGrants.find(candidate => candidate.connectionId === connectionId), input);
   }
   const machineId = ProviderMachineIdSchema.parse(input.machineId);
   const grant = settings.machineGrants.find((candidate) =>

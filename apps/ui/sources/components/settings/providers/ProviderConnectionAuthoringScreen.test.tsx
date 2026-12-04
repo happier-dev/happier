@@ -1347,6 +1347,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             'settingsProviders.authoring.protocol.openai-responses.title',
             'settingsProviders.authoring.protocol.openai-chat.title',
             'settingsProviders.authoring.protocol.anthropic.title',
+            'settingsProviders.authoring.protocol.openai-realtime.title',
             'settingsProviders.authoring.catalogTitle',
         ]));
         const advancedSwitchRows = screen.findAllByType(Item).filter((item) => (
@@ -1361,6 +1362,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
                 'settingsProviders.authoring.protocol.openai-responses.title, settingsProviders.authoring.endpointEnabled',
                 'settingsProviders.authoring.protocol.openai-chat.title, settingsProviders.authoring.endpointEnabled',
                 'settingsProviders.authoring.protocol.anthropic.title, settingsProviders.authoring.endpointEnabled',
+                'settingsProviders.authoring.protocol.openai-realtime.title, settingsProviders.authoring.endpointEnabled',
             ]);
     });
 

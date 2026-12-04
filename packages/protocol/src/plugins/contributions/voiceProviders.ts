@@ -34,6 +34,7 @@ import {
 } from './settings.js';
 import { RecipientOperationV1Schema } from '../recipientContractV1.js';
 import type { VoiceProviderSettingsJsonValueV1 } from '../../voice/realtime/providerSettings.js';
+import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { normalizeProviderEndpointUrlSyntax } from '../../providers/safety/url.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import {
@@ -495,6 +496,7 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
     'number',
     'model',
     'voice_catalog',
+    'provider_connection',
     'instructions',
     'segmented',
     'range',
@@ -515,6 +517,7 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
   options: z.optional(z.array(VoiceProviderSettingsPresentationOptionSchema).check(z.maxLength(64))),
   supportedModelIds: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(512))).check(z.maxLength(64))),
   catalog: z.optional(z.literal('voices')),
+  providerProtocol: z.optional(ProviderWireProtocolSchema),
   valueShape: z.optional(z.enum(['string', 'selection'])),
   customIdAllowed: z.optional(z.boolean()),
   movingAliasRequiresOptIn: z.optional(z.boolean()),
@@ -541,6 +544,9 @@ export const VoiceProviderSettingsPresentationFieldSchema = lazyZodSchema(() => 
   requiresOptIn: z.optional(z.boolean()),
   subfields: z.optional(z.array(VoiceProviderSettingsPresentationSubfieldSchema).check(z.minLength(1), z.maxLength(16))),
 }).check(z.superRefine((field, context) => {
+  if ((field.kind === 'provider_connection') !== (field.providerProtocol !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['providerProtocol'], message: 'A Provider connection field declares the endpoint protocol it accepts.' });
+  }
   if (field.numericControl !== undefined && (field.kind !== 'number' || field.step === undefined)) {
     context.addIssue({ code: 'custom', path: ['numericControl'], message: 'Voice steppers require a numeric field and an explicit positive step.' });
   }
@@ -581,7 +587,7 @@ export function resolveVoiceProviderLanguagePreference(preference: string | null
 
 export const VoiceProviderSettingsPresentationSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('voice.provider-settings.v1'),
-  modes: uniqueBoundedArray(z.enum(['byo', 'happier']), 1, 2, 'Voice settings presentation modes'),
+  modes: uniqueBoundedArray(z.enum(['byo', 'happier', 'custom']), 1, 3, 'Voice settings presentation modes'),
   titleKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
   footerKey: z.optional(VoiceProviderSettingsPresentationTextSchema),
   language: z.optional(z.discriminatedUnion('kind', [

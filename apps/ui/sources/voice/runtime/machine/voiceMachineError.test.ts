@@ -18,6 +18,14 @@ describe('createVoiceMachineError', () => {
             reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
         });
     });
+    it('keeps a hosted conversation budget stop visible without a balance or retry action', () => {
+        const reason = 'voice_provider_token_limit';
+        const error = createVoiceMachineError({ kind: 'provider_error', reason });
+        expect(error).toMatchObject({
+            reason, presentation: 'error', retryPolicy: 'never', recoveryAction: 'none', recoverable: false,
+        });
+        expect(resolveVoiceMachineErrorTranslationKey(error.kind, error.reason)).toBe('settingsVoice.local.machineErrors.provider_error');
+    });
     it.each(['voice_connection_failed', 'send_failed'])('retains unreachable transport in a generic %s outcome', reason => {
         const error = createVoiceMachineError({ kind: 'provider_error', reason, cause: new TypeError('Failed to fetch') });
         expect(error).toMatchObject({

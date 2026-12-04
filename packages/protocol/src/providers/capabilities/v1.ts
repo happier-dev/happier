@@ -4,6 +4,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderAgentTargetKeySchema, ProviderLocalIdSchema } from '../ids.js';
 
+export const OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 = 'openai-realtime';
+
 /**
  * The wire protocols Happier bundles a Provider or Agent implementation for.
  * This list answers only "does the host ship a plugin that already speaks this

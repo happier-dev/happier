@@ -6,7 +6,11 @@ import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
-import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
+import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, listAccountCustomProviderBearerConnectionsV1,
+  resolveAccountCustomProviderBearerV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
+import { normalizeCustomProviderTemplateV1 } from './normalizeCustomTemplateV1.js';
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js';
+import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { getProviderExperimentalConfirmationCatalogSourceKeyV1, parseProviderSettingsV1Narrow } from '../settings/v1.js';
@@ -56,6 +60,28 @@ function accountRow(catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CON
 }
 
 describe('shared Provider Account Action producer', () => {
+  it.each([
+    ['https://voice.example.test/v1/realtime', true],
+    ['http://127.0.0.1:8000/v1/realtime', true],
+    ['http://voice.example.test/v1/realtime', false],
+    ['http://192.168.1.3:8000/v1/realtime', false],
+  ])('classifies direct custom bearer destination %s before opening its secret', async (baseUrl, allowed) => {
+    const protocol = OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1;
+    const connectionId = 'pc_voice';
+    const savedSecretId = formatSharedSavedSecretRefV1('voice-secret');
+    const row = accountRow();
+    const template = normalizeCustomProviderTemplateV1({ name: 'Voice', protocol, baseUrl,
+      credentialStyle: 'bearer', catalog: 'manual' });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.create_custom', {
+      action: 'createCustom', connectionId, template, savedSecretId, enable: true,
+    }), {})).toMatchObject({ ok: true });
+    expect(resolveAccountCustomProviderBearerV1(row.catalog, connectionId, protocol)).toEqual(allowed
+      ? { kind: 'ready', baseUrl, savedSecretId }
+      : { kind: 'declined', code: 'provider_endpoint_unavailable' });
+    expect(listAccountCustomProviderBearerConnectionsV1(row.catalog, protocol)).toEqual(allowed
+      ? [{ id: connectionId, displayName: 'Voice' }] : []);
+  });
+
   it('removes only the selected Machine grant without reaching the Machine', async () => {
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway', source: { kind: 'contribution',
       contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named', displayName: 'Gateway',

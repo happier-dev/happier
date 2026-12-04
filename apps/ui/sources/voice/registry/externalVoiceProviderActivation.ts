@@ -16,6 +16,8 @@ import { buildVoiceRealtimeAttemptPolicy } from '@happier-dev/agents/voice';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { resolveUiVoicePromptStackPreparation } from '@/voice/agent/resolveUiVoicePromptStackBlocks';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveAccountProviderBearer } from '@/providers/connection/resolveAccountProviderBearer';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui';
@@ -563,6 +565,7 @@ export function createExternalProtocol(
     targetSessionAddress: SessionAddress | null;
     sessionMetadata: ReturnType<typeof readVoiceSessionOwnerMetadataFromState>;
     voiceHomeServerId: string | null;
+    voiceHomeScope: ServerAccountScope | null;
     isCurrent(): boolean;
   }>>();
   const providerConversationFactory = supportsProviderConversation
@@ -570,7 +573,8 @@ export function createExternalProtocol(
     : null;
   const readProviderConfig = async (request: VoiceRealtimeJsonValue, signal: AbortSignal) => {
     const accountLifetime = captureActiveServerAccountScopeCurrentness();
-    const voiceHomeServerId = getActiveServerAccountScope()?.serverId ?? null;
+    const voiceHomeScope = getActiveServerAccountScope();
+    const voiceHomeServerId = voiceHomeScope?.serverId ?? null;
     const projection = host.projectVoiceSettings(host.getSettings(), providerId);
     if (!projection || projection.providerId !== providerId) return { kind: 'declined' as const, code: 'invalid_provider_settings' };
     const parsed = VoiceRealtimeJsonValueSchema.safeParse(projection.providerConfig);
@@ -600,7 +604,7 @@ export function createExternalProtocol(
       providerConfig: config, preference, catalog });
     if (resolved.kind === 'unavailable') return { kind: 'declined' as const, code: resolved.reason };
     return { kind: 'ready' as const, snapshot: Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
-      targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId,
+      targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
       isCurrent: () => accountLifetime.isCurrent()
         && (!target || readVoiceSessionOwnerMetadataFromState(storage.getState(), target) !== null) }) };
   };
@@ -719,6 +723,7 @@ export function createExternalProtocol(
             }) === true,
           );
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
+          const voiceHomeScope = snapshot.voiceHomeScope;
           const prepared = await leaf.prepare(Object.freeze({
             ...prepareInput,
             platform,
@@ -736,6 +741,11 @@ export function createExternalProtocol(
               } : {}),
               raw: createInvocationRawCredentials?.('prepare', signal) ?? null,
             }),
+            ...(voiceHomeScope ? { providerConnections: Object.freeze({
+              resolveBearer: (connection: Readonly<{ connectionId: string; protocol: string }>) => resolveAccountProviderBearer({
+                ...connection, scope: voiceHomeScope, signal,
+              }),
+            }) } : {}),
             providerConversation: conversationSessionId
               && providerConversationFactory
               && providerConversationPersistenceAvailable

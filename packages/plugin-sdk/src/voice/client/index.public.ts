@@ -51,6 +51,7 @@ export { createVoiceTranscriptLadderMapper } from '../client.js';
 export { createOpenAiRealtimeWebSocketDriver } from './openAiRealtimeWebSocket.js';
 export type { OpenAiRealtimeWebSocketDriverInput } from './openAiRealtimeWebSocket.js';
 export {
+  createOpenAiRealtimeTurnMapper,
   decodeOpenAiRealtimeResponseTools,
   decodeOpenAiRealtimeToolCall,
   encodeOpenAiRealtimeTruncate,

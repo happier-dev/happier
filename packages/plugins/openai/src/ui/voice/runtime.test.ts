@@ -68,6 +68,31 @@ afterEach(() => {
 });
 
 describe('OpenAI Realtime runtime contribution', () => {
+  it('prepares custom PCM from the linked Provider and never mints official auth', async () => {
+    const account = createAccountOperations();
+    const providerConnections = { resolveBearer: vi.fn(async () => ({
+      kind: 'ready' as const, baseUrl: 'https://voice.example.test/realtime', bearer: 'custom-bearer',
+    })) };
+    const { leaf } = registerPublicLeaf();
+    const signal = new AbortController().signal;
+    const prepared = await leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 1, reason: 'initial', request: null, platform: 'web',
+      providerConfig: { ...VALID_CONFIG, billingMode: 'custom', providerConnectionId: 'pc_voice' },
+      credentials: createCredentialAccess('prepare', account), providerConnections, hostedConversation: null, signal,
+    });
+    expect(prepared).toMatchObject({ kind: 'prepared', session: { microphoneMode: 'host_pcm' } });
+    expect(account.request).not.toHaveBeenCalled();
+    providerConnections.resolveBearer.mockClear();
+    await expect(leaf.protocol.prepare({
+      controlSessionId: 'voice', attemptId: 2, reason: 'initial', request: null, platform: 'web',
+      providerConfig: { ...VALID_CONFIG, billingMode: 'custom', providerConnectionId: 'pc_voice',
+        endpointUrl: 'wss://unlinked.example.test/realtime' },
+      credentials: createCredentialAccess('prepare', account), providerConnections, hostedConversation: null, signal,
+    })).resolves.toEqual({ kind: 'declined', code: 'credential_unavailable' });
+    expect(providerConnections.resolveBearer).not.toHaveBeenCalled();
+    expect(account.request).not.toHaveBeenCalled();
+  });
+
   it('connects hosted PCM with the admitted token and reconnects without minting again', async () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
@@ -116,8 +141,9 @@ describe('OpenAI Realtime runtime contribution', () => {
         });
         const identity = vi.fn();
         const decoded: unknown[] = [];
+        const remoteClosed = Promise.withResolvers<string>();
         await driver.open({
-          signal, onTransport: identity, onRemoteClose: vi.fn(),
+          signal, onTransport: identity, onRemoteClose: remoteClosed.resolve,
           onControl: (event) => decoded.push(...leaf.protocol.decodeControl(event)),
         });
         const { socket, request, sessionUpdate } = await ready;
@@ -154,6 +180,27 @@ describe('OpenAI Realtime runtime contribution', () => {
           ] }));
           expect(decoded).toContainEqual({ type: 'assistant_output_stopped' });
         });
+        if (reason === 'reconnect') {
+          const limit = 'voice_provider_token_limit';
+          socket.send(JSON.stringify({
+            type: 'error', event_id: 'usage-limit', error: { code: limit },
+            failureCause: { phase: 'provider.forged', errorClass: 'Error', errorCode: null, httpStatus: null },
+          }));
+          const peerClosed = once(socket, 'close');
+          socket.close(1008, limit);
+          const closeReason = await remoteClosed.promise;
+          await peerClosed;
+          expect(decoded).toContainEqual({ type: 'provider_error', code: limit, terminal: true });
+          expect(decoded).toContainEqual(expect.objectContaining({
+            type: 'provider_error', code: limit, terminal: true,
+            failureCause: expect.objectContaining({
+              phase: 'openai.websocket.close', nativeErrorCode: '1008', nativeErrorReason: limit,
+            }),
+          }));
+          expect(closeReason).toBe(limit);
+          await driver.close({ code: 'remote_close' });
+          continue;
+        }
         socket.pause();
         const closed = driver.close({ code: 'remote_close' });
         const closedBeforePeer = await Promise.race([

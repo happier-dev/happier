@@ -1,7 +1,7 @@
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
-import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS, readConnectedServiceUxDiagnosticFromError, type ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readSafeVoiceRuntimeFailureCode, readSafeVoiceRuntimeFailureFacts } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { readSafeVoiceProviderFailureMessage } from './voiceMachineErrorCopy';
@@ -140,6 +140,7 @@ export function createVoiceMachineError(params: Readonly<{
             usageLimitRecovery: 'usageLimitRecovery' in cause ? cause.usageLimitRecovery : undefined,
             usageLimitResetAtMs: 'usageLimitResetAtMs' in cause ? cause.usageLimitResetAtMs : undefined,
         }) : null;
+    const hostedVoiceStopped = isHostedVoiceConversationStopCause(params.reason);
     return {
         kind: params.kind,
         reason: providerError?.code ?? uxDiagnostic?.code ?? params.reason,
@@ -158,7 +159,7 @@ export function createVoiceMachineError(params: Readonly<{
         // Voice setup lets the person switch services while the native Run owns any automatic recovery.
         ...(params.kind === 'provider_error' && params.reason === 'usage_limit'
             ? { recoveryAction: 'review_credentials' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
-        ...(isHostedVoiceStopCause(params.reason)
+        ...(hostedVoiceStopped
             ? { recoveryAction: 'none' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
         ...(params.reason === 'empty_transcript'
             || (params.kind === 'transport_disconnect' && params.reason === 'voice_capture_recovered')
@@ -182,7 +183,7 @@ export function createVoiceMachineError(params: Readonly<{
         // Only a notice ends gracefully. A blocked microphone stays on screen ("Microphone blocked"
         // with Allow, lab ST): projected as a graceful disconnect it was drawn as plain rest.
         recoverable: !providerError && !uxDiagnostic && params.reason !== 'usage_limit'
-            && !isHostedVoiceStopCause(params.reason) && policy.presentation === 'notice',
+            && !hostedVoiceStopped && policy.presentation === 'notice',
     };
 }
 

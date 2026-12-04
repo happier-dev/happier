@@ -1,4 +1,6 @@
 /** @moduleRealm client */
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import { decodeVoiceToolJsonArguments } from '@happier-dev/protocol/voice/realtime/toolArguments';
 import {
   VoiceRealtimeJsonValueSchema,
@@ -6,6 +8,9 @@ import {
   type VoiceRealtimeJsonValue,
   type VoiceRealtimeToolCallV1,
 } from '@happier-dev/protocol/voice/realtime/events';
+import { z } from 'zod/mini';
+import { ActionFailureCauseV1Schema } from '../../errors.js';
+import type { VoiceRealtimeCanonicalEvent, VoiceTurnControlAction } from '../client.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -63,4 +68,118 @@ export function decodeOpenAiRealtimeResponseTools(
     const call = decodeOpenAiRealtimeToolCall(value, responseId, order, wrappedArguments);
     return call ? [call] : [];
   });
+}
+
+const providerErrorCodeSchema = z.object({ code: z.optional(z.nullable(z.string())) });
+const responseMetadataSchema = z.object({
+  status: z.optional(z.string()),
+  status_details: z.optional(z.nullable(z.object({ error: z.optional(providerErrorCodeSchema) }))),
+});
+const responseOutputSchema = z.array(VoiceRealtimeJsonValueSchema);
+
+type OpenAiRealtimeTurnMapperOptions = Readonly<{
+  admitEvent?: (eventId: string) => boolean;
+  stopOutput: (trigger: 'provider' | 'speech_started') => boolean;
+  hasSdkSocket?: () => boolean;
+  // xAI can signal completion without a status and streams tool calls before response.done.
+  xai?: Readonly<{ takeToolCalls: (responseId: string) => ReadonlyMap<string, VoiceRealtimeToolCallV1> | undefined }>;
+}>;
+
+/** Projects the shared Realtime turn wire. The leaf keeps its own media and transcript state. */
+export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapperOptions) {
+  const { xai } = options;
+  const admit = options.admitEvent ?? (() => true);
+  const readId = (value: unknown) => typeof value === 'string' && (xai ? value.trim() : value) ? value : null;
+
+  function projectError(
+    code: string | null | undefined,
+    fallback: 'provider_response_invalid' | 'voice_transcription_failed' = 'provider_response_invalid',
+    cause?: unknown,
+  ): VoiceRealtimeCanonicalEvent {
+    const failureCause = cause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(cause);
+    const facts = failureCause?.success ? { failureCause: failureCause.data } : {};
+    if (isHostedVoiceConversationStopCause(code)) {
+      return { type: 'provider_error', code, terminal: true, ...facts };
+    }
+    if (code && /(?:client_secret|auth|token).*(?:expired|invalid)|(?:expired|invalid).*(?:client_secret|auth|token)/iu.test(code)) {
+      return { type: 'auth_expired' };
+    }
+    if (!xai && code === 'session_expired') {
+      return { type: 'provider_error', code: 'voice_session_expired', terminal: true, ...facts };
+    }
+    const providerCode = xai ? normalizeVoiceFailureCode(code) : null;
+    return {
+      type: 'provider_error', code: code === 'rate_limit_exceeded' ? 'rate_limited' : fallback,
+      terminal: Boolean(xai), ...(providerCode ? { providerCode } : {}), ...facts,
+    };
+  }
+
+  function decodeControl(event: Readonly<Record<string, unknown>>, eventId: string): readonly VoiceRealtimeCanonicalEvent[] | null {
+    switch (event.type) {
+      case 'conversation.item.input_audio_transcription.failed':
+      case 'error': {
+        const transcriptionFailed = event.type !== 'error';
+        if (transcriptionFailed && (xai || !readId(event.item_id))) return [];
+        const error = providerErrorCodeSchema.safeParse(event.error);
+        if ((!error.success && !xai) || !admit(eventId)) return [];
+        const cause = !transcriptionFailed && (xai || options.hasSdkSocket?.()) ? event.failureCause : undefined;
+        return [projectError(error.data?.code, transcriptionFailed ? 'voice_transcription_failed' : undefined, cause)];
+      }
+      case 'input_audio_buffer.speech_started':
+        if (!admit(eventId)) return [];
+        return options.stopOutput('speech_started')
+          ? [{ type: 'assistant_output_stopped' }, { type: 'input_speech_started' }]
+          : [{ type: 'input_speech_started' }];
+      case 'input_audio_buffer.speech_stopped':
+        return admit(eventId) ? [{ type: 'input_speech_stopped' }] : [];
+      case 'input_audio_buffer.committed': {
+        const itemId = readId(event.item_id);
+        return itemId && admit(eventId) ? [{ type: 'input_audio_committed', itemId }] : [];
+      }
+      case 'response.created': {
+        const responseId = readId(record(event.response)?.id);
+        return responseId && admit(eventId) ? [{ type: 'response_created', responseId }] : [];
+      }
+      case 'output_audio_buffer.cleared':
+      case 'output_audio_buffer.stopped':
+        // The WebRTC buffer reports a separate cleared edge.
+        if (xai && event.type === 'output_audio_buffer.cleared') return [];
+        return admit(eventId) && options.stopOutput('provider') ? [{ type: 'assistant_output_stopped' }] : [];
+      case 'response.done': {
+        const response = record(event.response);
+        const responseId = readId(response?.id) ?? (xai ? readId(event.response_id) : null);
+        if (!responseId) return [];
+        const events: VoiceRealtimeCanonicalEvent[] = [];
+        const status = response?.status;
+        if (!xai) {
+          // Validate the entire OpenAI output before permitting effects from any sibling call.
+          const metadata = responseMetadataSchema.safeParse(response);
+          if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) return [];
+          if (!admit(eventId)) return [];
+          if (status === 'failed') events.push(projectError(metadata.data.status_details?.error?.code));
+          if (status === 'incomplete') events.push({ type: 'provider_error', code: 'voice_response_incomplete', terminal: false });
+        } else if (!admit(eventId)) return [];
+        const pending = xai?.takeToolCalls(responseId);
+        if (status === 'completed' || (xai && status === undefined)) {
+          const calls = pending?.size
+            ? [...pending.values()].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId))
+            : decodeOpenAiRealtimeResponseTools(response?.output, responseId, Boolean(xai));
+          if (calls.length) events.push({ type: 'tool_calls', responseId, calls: Object.freeze(calls) });
+        }
+        events.push({ type: 'response_finished', responseId });
+        return events;
+      }
+      default:
+        return null;
+    }
+  }
+
+  function encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
+    if (action === 'cancel_response') return { type: 'response.cancel' };
+    if (action === 'truncate_playback') return encodeOpenAiRealtimeTruncate(payload);
+    if (action === 'clear_input') return { type: 'input_audio_buffer.clear' };
+    return null;
+  }
+
+  return { decodeControl, encodeTurnControl };
 }

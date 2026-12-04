@@ -181,15 +181,22 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         fields: [{
           id: 'billingMode',
           title: 'Billing mode',
-          schema: { type: 'string', enum: ['byo', 'happier'] },
+          schema: { type: 'string', enum: ['byo', 'happier', 'custom'] },
           default: 'byo',
           presentation: {
             control: 'select',
             options: [
               { value: 'byo', title: 'My OpenAI account' },
               { value: 'happier', title: 'Happier hosted' },
+              { value: 'custom', title: 'Custom endpoint' },
             ],
           },
+        }, {
+          id: 'providerConnectionId',
+          title: 'Provider connection',
+          schema: { type: 'string', maxLength: 256 },
+          default: '',
+          presentation: { control: 'text' },
         }, {
           id: 'model',
           title: 'Model',
@@ -249,10 +256,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         }],
         privacyDisclosure: {
           key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
-          fallback: 'Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. Either mode may share enabled Voice context, tool definitions, and tool results with the processors.',
+          fallback: 'Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.',
         },
         privacyFacts: {
-          audioDestination: 'OpenAI or the Happier voice bridge',
+          audioDestination: 'OpenAI, the Happier voice bridge, or the selected custom Provider connection',
           processor: 'OpenAI or the hosted speech and model providers',
           retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
         },

@@ -54,7 +54,7 @@ The provider list is built from what is installed, so it grows when a plugin con
 | **Happier Voice** | Realtime voice through the configured hosted bridge, billed against your Account's voice allowance. | Development only, where the server advertises it |
 | **My ElevenLabs account** | ElevenLabs voice billed to your own account and agent. | Shipped |
 | **Local voice** | A configurable speech pipeline: device, self-hosted, Google, or on-device neural speech. | Shipped; **Agent** mode needs the Voice agent feature |
-| **OpenAI Realtime** | WebRTC voice against the OpenAI Realtime API, authenticated by a saved key or a Connected Service. | Development only |
+| **OpenAI Realtime** | Voice over WebRTC with OpenAI or over WebSocket with a compatible provider connection. | Development only |
 | **Grok Voice · BYOK** | xAI's realtime voice through Happier's shared PCM conversation host. | Development only |
 | **Codex Realtime (Experimental)** | A realtime conversation attached to a Codex agent session. Settings and privacy copy call this feature **Codex Live**. | Experimental, development only |
 
@@ -75,7 +75,7 @@ If you only need one rule of thumb:
 - in a development build, choose **Happier Voice** to use the hosted bridge on a server that offers it
 - choose **ElevenLabs Voice** with **Pay with → My ElevenLabs account** if you want full control over your own ElevenLabs account and agent
 - choose **Local voice** if you want device speech, self-hosted endpoints, or on-device neural speech
-- in a development build, choose **OpenAI Realtime** for OpenAI WebRTC voice with an explicit saved-secret or Connected Service authentication source
+- in a development build, choose **OpenAI Realtime** for OpenAI WebRTC voice or a compatible realtime endpoint with its own API key
 - in a development build, choose **Grok Voice · BYOK** for xAI's realtime conversation with host-owned microphone capture and playback
 - in a development build, choose **Codex Realtime (Experimental)** when you want a realtime conversation attached to an existing or global hidden Codex session
 
@@ -440,7 +440,7 @@ This is the easiest way to keep your ElevenLabs agent aligned with Happier’s c
 
 ## OpenAI Realtime
 
-**OpenAI Realtime** sends the live audio and conversation from your device to OpenAI over WebRTC. Choose exactly one authentication source:
+**OpenAI Realtime** sends live audio and conversation from your device directly to the selected provider. With OpenAI over WebRTC, choose one of the following authentication sources.
 
 This mode is development-only on web, iOS, and Android and is not yet available in released Happier builds.
 
@@ -449,6 +449,8 @@ This mode is development-only on web, iOS, and Android and is not yet available 
 - **OpenAI Codex OAuth (experimental)**: uses the exact selected Codex OAuth profile or account group through the selected machine and its connected daemon.
 
 Happier does not fall back from one source, key, account, or provider to another. If the selected source is unavailable, the conversation fails with a setup or authentication error so you can fix that source explicitly.
+
+For a compatible WebSocket service, use **Add custom provider** in [Providers](/agents/provider-integrations) and choose **OpenAI Realtime compatible**. Enter the endpoint’s full HTTPS URL or a loopback HTTP URL. Bind an API key to the connection and enable the provider for your Account. In OpenAI Realtime voice settings, choose **Custom Realtime endpoint** and select that **Provider connection**. Happier uses the bound key at that endpoint when the conversation starts.
 
 ## Codex Realtime
 

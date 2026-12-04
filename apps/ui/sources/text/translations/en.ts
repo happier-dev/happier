@@ -7349,6 +7349,10 @@ const enSettingsProviders = {
         title: 'OpenAI Chat compatible',
         description: 'For gateways that implement Chat Completions',
       },
+      'openai-realtime': {
+        title: 'OpenAI Realtime compatible',
+        description: 'For Voice endpoints that accept OpenAI Realtime WebSocket connections',
+      },
       anthropic: {
         title: 'Anthropic compatible',
         description: 'For gateways that implement the Messages API',
@@ -16898,6 +16902,10 @@ const enSettingsVoice = {
     byoSubtitle: 'Use your own ElevenLabs API key and agent',
     openaiRealtime: 'OpenAI Realtime',
     openaiRealtimeSubtitle: 'Uses your OpenAI account or API key',
+    openaiRealtimeCustom: 'Custom Realtime endpoint',
+    openaiRealtimeCustomSubtitle: 'Uses an OpenAI Realtime compatible Provider connection you linked',
+    openaiRealtimeConnection: 'Provider connection',
+    openaiRealtimeConnectionHint: 'Add and enable an OpenAI Realtime connection with its own API key in Settings → Providers.',
     grokRealtime: 'Grok Voice',
     grokRealtimeSubtitle: 'Uses your xAI API key',
   },

@@ -1,4 +1,9 @@
-import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema, type HostedVoiceProviderUsage } from '@happier-dev/protocol/voice/hostedVoice';
+import {
+  emptyHostedVoiceProviderUsage,
+  hostedVoiceProviderUsageSchema,
+  type HostedVoiceConversationStopCause,
+  type HostedVoiceProviderUsage,
+} from '@happier-dev/protocol/voice/hostedVoice';
 
 export type VoiceProviderUsage = HostedVoiceProviderUsage;
 
@@ -41,7 +46,9 @@ export function usedProviderTokens(usage: VoiceProviderUsage): number {
   return usage.inputTokens + usage.outputTokens + (usage.interruptedInputTokens ?? 0) + (usage.interruptedOutputTokens ?? 0);
 }
 
-export function providerBudgetRefusal(usage: VoiceProviderUsage, budget: VoiceProviderBudget, extraTtsCharacters = 0): string | undefined {
+export function providerBudgetRefusal(
+  usage: VoiceProviderUsage, budget: VoiceProviderBudget, extraTtsCharacters = 0,
+): HostedVoiceConversationStopCause | undefined {
   if (usage.llmUsageIncomplete) return 'voice_provider_usage_unavailable';
   if (budget.maxTokens !== undefined && usedProviderTokens(usage) >= budget.maxTokens) {
     return 'voice_provider_token_limit';

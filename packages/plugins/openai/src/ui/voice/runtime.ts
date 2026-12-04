@@ -7,6 +7,7 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
@@ -37,45 +38,50 @@ function createOpenAiRealtimeProviderRuntime(
     endpoint: string;
     platform: VoiceRuntimePlatform;
     sessionSettings: Readonly<Record<string, unknown>>;
-    hostedConversation: VoiceHostedConversationService;
-    reservedSeconds?: number;
-    identity: { providerSessionId: string | null };
   }>;
+  type Admission = Readonly<
+    | { kind: 'official'; auth: VoiceClientAuthArtifact }
+    | { kind: 'custom'; bearer: string; pcm: PcmAdmission }
+    | { kind: 'hosted'; auth: VoiceClientAuthArtifact; pcm: PcmAdmission; hostedConversation: VoiceHostedConversationService;
+      reservedSeconds?: number; identity: { providerSessionId: string | null } }
+  >;
   type PcmMedia = ReturnType<VoiceConnectionMediaHost['createPcmConnection']>;
   const preparedAuthByAttemptId = new Map<number, Readonly<{
     attemptId: number;
     preparationId: number;
-    auth: VoiceClientAuthArtifact;
+    admission: Admission;
     model: string;
     availableForConnection: boolean;
     greetOnOpen: boolean;
     inputCommitRequired: boolean;
-    pcm?: PcmAdmission;
   }>>();
   let activePcmAttemptId: number | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
+  const hasExpired = (admission: Admission) => admission.kind !== 'custom'
+    && admission.auth.expiresAtMs <= Date.now() + (admission.kind === 'official' ? OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS : 0);
 
   const preparedSession = (
     preparation: Readonly<{
       preparationId: number;
-      auth: VoiceClientAuthArtifact;
+      admission: Admission;
       model: string;
       inputCommitRequired: boolean;
-      pcm?: PcmAdmission;
     }>,
   ) => Object.freeze({
     inputCommitRequired: preparation.inputCommitRequired,
-    ...(preparation.pcm ? { microphoneMode: 'host_pcm' as const } : {}),
+    ...(preparation.admission.kind !== 'official' ? { microphoneMode: 'host_pcm' as const } : {}),
     config: Object.freeze({
       preparationId: preparation.preparationId,
       model: preparation.model,
     }),
     safeMetadata: Object.freeze({
       model: preparation.model,
-      authExpiresAtMs: preparation.auth.expiresAtMs,
-      ...(preparation.pcm ? { billingMode: 'happier', expiresAtMs: preparation.auth.expiresAtMs } : {}),
-      ...(preparation.pcm?.reservedSeconds === undefined ? {} : { reservedSeconds: preparation.pcm.reservedSeconds }),
+      ...(preparation.admission.kind === 'custom' ? {} : { authExpiresAtMs: preparation.admission.auth.expiresAtMs }),
+      ...(preparation.admission.kind !== 'hosted' ? {} : {
+        billingMode: 'happier', expiresAtMs: preparation.admission.auth.expiresAtMs,
+        ...(preparation.admission.reservedSeconds === undefined ? {} : { reservedSeconds: preparation.admission.reservedSeconds }),
+      }),
     }),
   });
 
@@ -88,22 +94,18 @@ function createOpenAiRealtimeProviderRuntime(
       if (signal.aborted) return { kind: 'aborted' };
       return { kind: 'ready' };
     },
-    async prepare({ attemptId, reason, request, platform, providerConfig, credentials, hostedConversation, attemptPolicy, signal }) {
+    async prepare({ attemptId, reason, request, platform, providerConfig, credentials, providerConnections, hostedConversation, attemptPolicy, signal }) {
       if (signal.aborted) return { kind: 'aborted' };
       const admitted = preparedAuthByAttemptId.get(attemptId);
       if (reason !== 'initial') {
-        // The successful mint is the credential boundary for this exact Voice
-        // attempt. Reconnect may reuse only that short-lived authority; it must
-        // never consult a newly selected long-lived source. An upstream auth-
-        // expired fact cannot be repaired faithfully without rematerializing
-        // the original source, so that attempt fails closed and a new Start
-        // performs normal source selection.
+        // Reconnect reuses this attempt's admitted authority, including its endpoint.
+        // A new Start is the boundary for changes to a selected connection or credential.
         if (
           !admitted
           || reason === 'auth_refresh'
-          || admitted.auth.expiresAtMs <= Date.now() + (admitted.pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)
+          || hasExpired(admitted.admission)
         ) {
-          if (admitted?.pcm) {
+          if (admitted?.admission.kind === 'hosted') {
             preparedAuthByAttemptId.set(attemptId, { ...admitted, availableForConnection: false });
           } else {
             preparedAuthByAttemptId.delete(attemptId);
@@ -139,8 +141,7 @@ function createOpenAiRealtimeProviderRuntime(
         turnDetection: settings.turnDetection,
         inputTranscriptionModel: settings.inputTranscriptionModel,
       };
-      let auth: VoiceClientAuthArtifact;
-      let pcm: PcmAdmission | undefined;
+      let preparedAdmission: Admission;
       if (settings.billingMode === 'happier') {
         if (!hostedConversation) return { kind: 'declined', code: 'hosted_conversation_unavailable' };
         const target = record(record(request)?.requestedTargetSessionAddress);
@@ -155,19 +156,30 @@ function createOpenAiRealtimeProviderRuntime(
           await hostedConversation.abort();
           return outcome;
         }
-        auth = { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs };
-        pcm = { endpoint, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings),
+        preparedAdmission = { kind: 'hosted',
+          auth: { kind: 'bearer_token', placement: 'authorization_header', value: admission.token, expiresAtMs: admission.expiresAtMs },
+          pcm: { endpoint, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings) },
           hostedConversation, reservedSeconds: admission.reservedSeconds, identity: { providerSessionId: null } };
+      } else if (settings.billingMode === 'custom') {
+        if (!settings.providerConnectionId || !providerConnections) return { kind: 'declined', code: 'provider_connection_not_found' };
+        const connection = await providerConnections.resolveBearer({ connectionId: settings.providerConnectionId,
+          protocol: OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 });
+        if (connection.kind === 'declined') return connection;
+        const endpoint = new URL(connection.baseUrl);
+        endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
+        preparedAdmission = { kind: 'custom', bearer: connection.bearer,
+          pcm: { endpoint: endpoint.href, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings) } };
       } else {
         if (!credentials.mediated) {
           throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
         }
-        auth = await credentialOperations.mintClientAuthWithAccountOperations({
+        const auth = await credentialOperations.mintClientAuthWithAccountOperations({
           accountOperations: credentials.mediated, audience: JSON.stringify(sessionSettings), signal,
         });
+        preparedAdmission = { kind: 'official', auth };
       }
       if (signal.aborted) return { kind: 'aborted' };
-      if (auth.expiresAtMs <= Date.now() + (pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)) {
+      if (hasExpired(preparedAdmission)) {
         return { kind: 'declined', code: 'voice_auth_expired' };
       }
       const preparationId = ++nextPreparationId;
@@ -176,34 +188,34 @@ function createOpenAiRealtimeProviderRuntime(
         Object.freeze({
           attemptId,
           preparationId,
-          auth,
+          admission: preparedAdmission,
           model: settings.model.id,
           availableForConnection: true,
           greetOnOpen: attemptPolicy?.welcome.enabled === true && attemptPolicy.welcome.mode === 'immediate',
           inputCommitRequired: settings.turnDetection === 'manual',
-          ...(pcm ? { pcm } : {}),
         }),
       );
       return {
         kind: 'prepared',
         session: preparedSession({
           preparationId,
-          auth,
+          admission: preparedAdmission,
           model: settings.model.id,
           inputCommitRequired: settings.turnDetection === 'manual',
-          ...(pcm ? { pcm } : {}),
         }),
       };
     },
     refreshAuth: async () => false,
     async releasePrepared({ attemptId }) {
       const prepared = preparedAuthByAttemptId.get(attemptId);
-      const pcm = prepared?.pcm;
+      const admission = prepared?.admission;
       if (activePcmAttemptId === attemptId) activePcmAttemptId = null;
-      if (pcm?.identity.providerSessionId) {
-        await pcm.hostedConversation.complete({ providerConversationId: pcm.identity.providerSessionId });
-      } else {
-        await pcm?.hostedConversation.abort();
+      if (admission?.kind === 'hosted') {
+        if (admission.identity.providerSessionId) {
+          await admission.hostedConversation.complete({ providerConversationId: admission.identity.providerSessionId });
+        } else {
+          await admission.hostedConversation.abort();
+        }
       }
       if (preparedAuthByAttemptId.get(attemptId) === prepared) preparedAuthByAttemptId.delete(attemptId);
     },
@@ -231,10 +243,8 @@ function createOpenAiRealtimeProviderRuntime(
       ) {
         throw new Error('voice_webrtc_preparation_invalid');
       }
-      if (
-        activePreparedAuth.auth.expiresAtMs
-        <= Date.now() + (activePreparedAuth.pcm ? 0 : OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS)
-      ) {
+      const { admission } = activePreparedAuth;
+      if (hasExpired(admission)) {
         throw Object.assign(new Error('voice_auth_expired'), {
           code: 'voice_auth_expired',
         });
@@ -243,14 +253,13 @@ function createOpenAiRealtimeProviderRuntime(
         ...activePreparedAuth,
         availableForConnection: false,
       }));
-      const pcm = activePreparedAuth.pcm;
-      if (pcm) {
+      if (admission.kind !== 'official') {
+        const { pcm } = admission;
         let output: PcmMedia | null = null;
         const driver = createOpenAiPcmDriver({
           endpoint: pcm.endpoint,
           platform: pcm.platform,
-          token: activePreparedAuth.auth.value,
-          expiresAtMs: activePreparedAuth.auth.expiresAtMs,
+          token: admission.kind === 'custom' ? admission.bearer : admission.auth.value,
           model: activePreparedAuth.model,
           conversationId: null,
           sessionUpdate: createOpenAiPcmSessionUpdate(pcm.sessionSettings, toOpenAiToolDefinitions(tools)),
@@ -265,7 +274,7 @@ function createOpenAiRealtimeProviderRuntime(
             open: handlers => driver.open({
               ...handlers,
               onTransport(event) {
-                if (event.type === 'session_identity') pcm.identity.providerSessionId = event.sessionId;
+                if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
                 handlers.onTransport(event);
               },
             }),
@@ -280,8 +289,8 @@ function createOpenAiRealtimeProviderRuntime(
       const sessionUpdate = createOpenAiToolSessionUpdate(toOpenAiToolDefinitions(tools));
       return media.createWebRtcConnection({
         signaling: createOpenAiWebRtcSignaling({
-          ephemeralToken: activePreparedAuth.auth.value,
-          expiresAtMs: activePreparedAuth.auth.expiresAtMs,
+          ephemeralToken: admission.auth.value,
+          expiresAtMs: admission.auth.expiresAtMs,
           fetch: openAiProviderFetch,
         }),
         control: {

@@ -85,7 +85,6 @@ export function BundledConversationSettingsSection(props: Readonly<{
   const { providerId, bundledUi, descriptor, owner, resolved, config, sessionChoice } = useBundledConversationProviderSettings(voice);
   const settingRef = useVoiceContributedSettingRefs(providerId ?? '');
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
-  const byoActive = resolveVoiceConversationsMode(voice, providerRegistry) === 'external';
   const providerEntry = providerId ? providerRegistry.get(providerId) : null;
   const settingsActions = providerEntry?.kind === 'voice.conversation-provider.v1'
     && providerEntry.declaration?.kind === 'conversation'
@@ -111,6 +110,8 @@ export function BundledConversationSettingsSection(props: Readonly<{
   const visibleDescriptor = React.useMemo<RealtimeSettingsDescriptor | null>(() => {
     return descriptor ? resolveVisibleRealtimeSettingsDescriptor(descriptor, config) : null;
   }, [config, descriptor]);
+  const providerConnectionActive = visibleDescriptor?.fields.some(field => field.kind === 'provider_connection') === true;
+  const byoActive = !providerConnectionActive && resolveVoiceConversationsMode(voice, providerRegistry) === 'external';
   const credentialTargetKey = providerId ?? '';
   const [credentialState, setCredentialState] = React.useState<Readonly<{
     targetKey: string;
@@ -149,7 +150,7 @@ export function BundledConversationSettingsSection(props: Readonly<{
     ? readDeclaredVoiceSettingsCatalog(sessionChoice.declaration) : null, [sessionChoice?.declaration]);
   const { catalog, requestCatalog, resetCatalog } = useRealtimeVoiceCatalog({
     providerId,
-    catalogAvailable: sessionChoice?.catalogAvailable === true, credentialUsable, targetKey: sessionChoice?.targetKey ?? credentialTargetKey,
+    catalogAvailable: !providerConnectionActive && sessionChoice?.catalogAvailable === true, credentialUsable, targetKey: sessionChoice?.targetKey ?? credentialTargetKey,
     declaredRows,
   });
 

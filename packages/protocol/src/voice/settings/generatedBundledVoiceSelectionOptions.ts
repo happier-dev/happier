@@ -45,6 +45,16 @@ export const BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: Readonly<Record<string
       "order": 21,
       "subtitleKey": "settingsVoice.mode.openaiRealtimeSubtitle",
       "titleKey": "settingsVoice.mode.openaiRealtime"
+    },
+    {
+      "configPatch": {
+        "billingMode": "custom"
+      },
+      "id": "custom",
+      "modeId": "custom",
+      "order": 23,
+      "subtitleKey": "settingsVoice.mode.openaiRealtimeCustomSubtitle",
+      "titleKey": "settingsVoice.mode.openaiRealtimeCustom"
     }
   ],
   "happier.voice.xai/realtime-grok": [

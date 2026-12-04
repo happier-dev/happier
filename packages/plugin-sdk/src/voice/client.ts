@@ -339,7 +339,7 @@ export type VoiceRealtimeCanonicalEvent =
             | 'rate_limited'
             | 'provider_response_invalid'
             | 'voice_session_expired'
-            | import('@happier-dev/protocol/voice/hostedVoice').HostedVoiceStopCause
+            | import('@happier-dev/protocol/voice/hostedVoice').HostedVoiceConversationStopCause
             | 'voice_transcription_failed'
             | 'voice_tool_result_delivery_unrecoverable'
             | 'voice_service_unavailable'
@@ -485,6 +485,12 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         platform: VoiceRuntimePlatform;
         providerConfig: VoiceRealtimeJsonValue;
         credentials: VoiceCredentialAccess<'prepare'>;
+        /** Resolves a selected custom Provider connection in the current Account. Preparation owns any admitted result. */
+        providerConnections?: Readonly<{
+            resolveBearer(input: Readonly<{ connectionId: string; protocol: string }>): Promise<Readonly<
+                { kind: 'ready'; baseUrl: string; bearer: string } | { kind: 'declined'; code: string }
+            >>;
+        }>;
         /** Host-composed standalone policy. Attached Agent sessions own their native prompt. */
         attemptPolicy?: VoiceRealtimeAttemptPolicy;
         providerConversation: VoiceProviderConversationService | null;

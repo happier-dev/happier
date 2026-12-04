@@ -48,6 +48,24 @@ export function isHostedVoiceStopCause(value: unknown): value is HostedVoiceStop
     return value === "voice_balance_depleted" || value === "voice_lease_expired";
 }
 
+const hostedVoiceConversationLimitSchema = z.enum([
+    "voice_context_limit",
+    "voice_provider_usage_unavailable",
+    "voice_provider_token_limit",
+    "voice_provider_dollar_limit",
+    "voice_turn_limit",
+    "voice_tool_result_limit",
+    "voice_user_message_limit",
+    "voice_message_rate_limit",
+    "voice_audio_rate_limit",
+    "voice_audio_buffer_limit",
+]);
+export type HostedVoiceConversationStopCause = HostedVoiceStopCause | z.infer<typeof hostedVoiceConversationLimitSchema>;
+
+export function isHostedVoiceConversationStopCause(value: unknown): value is HostedVoiceConversationStopCause {
+    return isHostedVoiceStopCause(value) || hostedVoiceConversationLimitSchema.safeParse(value).success;
+}
+
 const seconds = z.number().check(z.int(), z.minimum(0));
 const hostedVoicePackOfferSchema = z.object({
     minutes: z.int().check(z.positive()),

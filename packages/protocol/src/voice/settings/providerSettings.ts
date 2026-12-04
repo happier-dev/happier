@@ -152,11 +152,20 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
     const settings = createExternalVoiceProviderSettingsDescriptor(declaration.settings);
     const releasedCompatibility = getReleasedVoiceSettingsCompatibility(providerId, settings);
     const parseStoredConfig = (config: unknown) => {
-      // These OpenAI V1 envelopes predate hosted billing and used the person's own account.
+      // Older OpenAI V1 envelopes predate either hosted billing or the custom Provider reference.
+      // Project only those later defaults so invalid values and other missing fields still fail.
       if (providerId === 'happier.voice.openai/realtime-openai' && settings.schemaVersion === 1
-        && config && typeof config === 'object' && !Array.isArray(config)
-        && !Object.hasOwn(config, 'billingMode')) {
-        return settings.parseStoredConfig({ ...config, billingMode: settings.defaultConfig.billingMode });
+        && config && typeof config === 'object' && !Array.isArray(config)) {
+        const { billingMode, providerConnectionId } = settings.defaultConfig;
+        const missingBillingMode = billingMode !== undefined && !Object.hasOwn(config, 'billingMode');
+        const missingProviderConnection = providerConnectionId !== undefined && !Object.hasOwn(config, 'providerConnectionId');
+        if (missingBillingMode || missingProviderConnection) {
+          return settings.parseStoredConfig({
+            ...(missingBillingMode ? { billingMode } : {}),
+            ...(missingProviderConnection ? { providerConnectionId } : {}),
+            ...config,
+          });
+        }
       }
       return settings.parseStoredConfig(config);
     };

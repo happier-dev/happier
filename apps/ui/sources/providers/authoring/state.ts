@@ -3,6 +3,7 @@ import { isBundledProviderCatalogParserV1, type BundledProviderCatalogParserV1 }
 import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 export type CustomProviderPreset = CustomProviderSimpleFormV1['protocol'];
 
@@ -44,9 +45,10 @@ const CUSTOM_PROTOCOL_DISPLAY_RANK = {
     'openai-responses': 0,
     'openai-chat': 1,
     anthropic: 2,
+    [OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1]: 3,
 } as const satisfies Record<CustomProviderPreset, number>;
 
-const CUSTOM_PROTOCOLS: readonly CustomProviderPreset[] = [...CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1]
+export const CUSTOM_PROTOCOLS: readonly CustomProviderPreset[] = [...CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1]
     .sort((left, right) => CUSTOM_PROTOCOL_DISPLAY_RANK[left] - CUSTOM_PROTOCOL_DISPLAY_RANK[right]);
 
 function endpointDraft(protocol: CustomProviderPreset, enabled: boolean, baseUrl = ''): CustomProviderAdvancedEndpointDraft {
@@ -75,6 +77,9 @@ function protocolDefaults(protocol: CustomProviderPreset): Pick<
             catalog: 'probe',
             modelsPath: '/v1/models?limit=1000',
         };
+    }
+    if (protocol === OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1) {
+        return { protocol, credentialStyle: 'bearer', catalog: 'manual', modelsPath: '' };
     }
     return { protocol, credentialStyle: 'bearer', catalog: 'probe', modelsPath: '/v1/models' };
 }

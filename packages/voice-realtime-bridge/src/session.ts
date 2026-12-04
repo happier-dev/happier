@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
-import type { HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
 import { createIngressBudget, type VoiceBridgeLimits } from './limits.js';
 import { record, string, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type Tts } from './adapters.js';
@@ -39,7 +39,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
-  function stopForLimit(code: string) {
+  function stopForLimit(code: HostedVoiceConversationStopCause) {
     send('error', { error: { code } });
     dispose();
     socket.close(1008, code);

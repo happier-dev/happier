@@ -111,15 +111,14 @@ export function readOpenAiRealtimeWebSocketEndpoint(value: string | undefined): 
 
 export function createOpenAiPcmDriver(input: Omit<OpenAiRealtimeWebSocketDriverInput, 'auth' | 'diagnosticPrefix'> & Readonly<{
   token: string;
-  expiresAtMs: number;
 }>) {
-  const { token, expiresAtMs, ...driver } = input;
+  const { token, ...driver } = input;
   return createOpenAiRealtimeWebSocketDriver({
     ...driver,
     diagnosticPrefix: 'openai',
     auth: driver.platform === 'web'
-      ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${token}`, expiresAtMs }
-      : { kind: 'bearer_token', placement: 'authorization_header', value: token, expiresAtMs },
+      ? { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: `openai-insecure-api-key.${token}` }
+      : { kind: 'bearer_token', placement: 'authorization_header', value: token },
     subprotocols: ['realtime'],
   });
 }

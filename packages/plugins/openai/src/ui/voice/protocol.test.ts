@@ -99,6 +99,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     const events = adapter.decodeControl({
       type: 'error', event_id: 'provider-error',
       error: { code: providerCode, message: 'Bearer private-secret', param: 'private-input' },
+      failureCause: { phase: 'provider.forged', errorClass: 'Error', errorCode: null, httpStatus: null },
     });
     expect(events).toEqual([{ type: 'provider_error', code, terminal }]);
     expect(JSON.stringify(events)).not.toMatch(/private-secret|private-input/);

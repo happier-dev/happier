@@ -22,6 +22,7 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import {
     buildCustomProviderTemplate,
+    CUSTOM_PROTOCOLS,
     createCustomProviderDraft,
     createCustomProviderDraftFromTemplate,
     type CustomProviderDraft,
@@ -59,7 +60,6 @@ import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
-const PRESETS: readonly CustomProviderPreset[] = ['openai-responses', 'openai-chat', 'anthropic'];
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
 
 /** Form values; placement/helper settings become top-level fields of the existing Create Action. */
@@ -739,7 +739,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         tag: 'ProviderConnectionAuthoringScreen.beforeRemove',
     });
 
-    const presets = React.useMemo<readonly DropdownMenuItem[]>(() => PRESETS.map((id) => ({
+    const presets = React.useMemo<readonly DropdownMenuItem[]>(() => CUSTOM_PROTOCOLS.map((id) => ({
         id,
         title: t(`settingsProviders.authoring.protocol.${id}.title`),
         subtitle: t(`settingsProviders.authoring.protocol.${id}.description`),
@@ -926,7 +926,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                 },
                 onPresetSelect: (preset) => {
                     if (!accountStillCurrent()) return;
-                    if (PRESETS.includes(preset as CustomProviderPreset)) {
+                    if (CUSTOM_PROTOCOLS.includes(preset as CustomProviderPreset)) {
                         setDraft((current) => updateCustomProviderDraftPreset(current, preset as CustomProviderPreset));
                     }
                 },

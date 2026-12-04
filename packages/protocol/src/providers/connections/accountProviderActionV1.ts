@@ -12,7 +12,7 @@ import { createProviderConnectionSecurityFingerprintV1, createProviderConnection
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
-  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderGrantV1 } from '../settings/operationsV1.js';
+  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1 } from '../settings/operationsV1.js';
 import type { ProviderSettingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
@@ -20,13 +20,16 @@ import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnec
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
 import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1 } from './sourceFactsV1.js';
-import { normalizeProviderEndpointUrlSyntax } from '../safety/url.js';
+import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
 import { readAccountProviderDeclarationDemandV1 } from './declarationDemandV1.js';
 import { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
 import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
+import type { ProviderWireProtocol } from '../capabilities/v1.js';
+import { readOwnRecordValue } from '../ownRecordValue.js';
+import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 
 function refuse(code: ProviderErrorCodeV1, connectionId?: string): never {
   throw createProviderErrorV1(code, connectionId ? { connectionId } : {});
@@ -87,6 +90,65 @@ function accountEndpointsAreReady(connection: ProviderConnectionV1, source: NonN
     || endpoints.some(endpoint => endpoint.endpointTemplateId === template.id && endpoint.ready));
 }
 
+function resolveAccountConnectionGrant(connection: ProviderConnectionV1,
+  source: ReturnType<typeof sourceFor>, accountGrant: ProviderAccountGrantV1 | undefined) {
+  if (!accountGrant || !source || (connection.deployment.kind !== 'managedLocal' && !accountEndpointsAreReady(connection, source))) {
+    return resolveProviderAccountGrantV1(accountGrant, null);
+  }
+  return resolveProviderAccountGrantV1(accountGrant, {
+    connectionSecurityFingerprint: securityFingerprint(connection, source), endpointSetFingerprint: '',
+    ...(!isProviderDestinationGrantFingerprintV2(accountGrant.connectionSecurityFingerprint)
+      ? { legacyGrantFingerprints: { connectionSecurityFingerprint: securityFingerprint(connection, source, undefined, true), endpointSetFingerprint: '' } } : {}),
+  });
+}
+
+function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
+  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol):
+  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string } | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
+  if (connection.source.kind !== 'custom' || connection.deployment.kind !== 'external') {
+    return { kind: 'declined', code: 'provider_connection_invalid' };
+  }
+  const template = connection.source.template;
+  const source = { definition: template, provenance: 'custom' as const };
+  const grant = resolveAccountConnectionGrant(connection, source, accountGrant);
+  if (!grant.authorized) return { kind: 'declined', code: grant.errorCode };
+  const endpoint = accountEndpoints(connection, source).find(candidate => candidate.protocol === protocol && candidate.ready);
+  if (!endpoint?.baseUrl) return { kind: 'declined', code: 'provider_endpoint_unavailable' };
+  try {
+    assessProviderEndpoint(endpoint.baseUrl, { purpose: 'configuration' });
+  } catch (error) {
+    if (!(error instanceof ProviderEndpointSafetyError)) throw error;
+    return { kind: 'declined', code: 'provider_endpoint_unavailable' };
+  }
+  const credential = template.credential;
+  if (!credential) return { kind: 'declined', code: 'provider_credential_transport_unavailable' };
+  const transport = credential.transports.find(candidate => candidate.protocols.includes(protocol) && candidate.uses.includes('runtime'));
+  if (!transport || transport.destination.kind !== 'httpHeader' || transport.destination.name !== 'authorization'
+    || transport.destination.format !== 'bearer' || transport.additionalCredentials?.length || Object.keys(endpoint.publicHeaders).length > 0) {
+    return { kind: 'declined', code: 'provider_credential_transport_unavailable' };
+  }
+  const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
+  const savedSecretId = readOwnRecordValue(slots?.account, credential.slotId);
+  return savedSecretId ? { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId }
+    : { kind: 'declined', code: 'provider_secret_missing' };
+}
+
+/** Projects the admitted endpoint and its own Account credential reference for a direct custom runtime. */
+export function resolveAccountCustomProviderBearerV1(catalog: ProviderConnectionsCatalogV1,
+  connectionId: string, protocol: ProviderWireProtocol): ReturnType<typeof resolveCustomBearer> {
+  const connection = catalog.connections.find(candidate => candidate.id === connectionId);
+  if (!connection) return { kind: 'declined', code: 'provider_connection_not_found' };
+  const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connectionId);
+  return resolveCustomBearer(catalog, connection, accountGrant, protocol);
+}
+
+/** Display the direct custom connections that pass the same admission used at Start. */
+export function listAccountCustomProviderBearerConnectionsV1(catalog: ProviderConnectionsCatalogV1, protocol: ProviderWireProtocol) {
+  const grants = new Map(catalog.accountGrants.map(grant => [grant.connectionId, grant]));
+  return catalog.connections.flatMap(connection => resolveCustomBearer(catalog, connection, grants.get(connection.id), protocol).kind === 'ready'
+    ? [{ id: connection.id, displayName: connection.displayName }] : []);
+}
+
 export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1, connection: ProviderConnectionV1,
   definitions: readonly AccountProviderDeclarationV1[],
   options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable' }> = {}): DaemonProviderConnectionViewV1 {
@@ -95,13 +157,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
   const credential = source?.definition.credential;
   const bindings = settings.secretBindingsByConnectionId[connection.id];
   const accountGrant = settings.accountGrants.find(grant => grant.connectionId === connection.id);
-  const completeEndpoints = source && (connection.deployment.kind === 'managedLocal' || accountEndpointsAreReady(connection, source));
-  const accountState = !accountGrant ? 'absent' : source && completeEndpoints
-    ? resolveProviderGrantV1(settings, { scope: 'account', connectionId: connection.id, machineId: '',
-      connectionSecurityFingerprint: securityFingerprint(connection, source), endpointSetFingerprint: '',
-      ...(!isProviderDestinationGrantFingerprintV2(accountGrant.connectionSecurityFingerprint)
-        ? { legacyGrantFingerprints: { connectionSecurityFingerprint: securityFingerprint(connection, source, undefined, true), endpointSetFingerprint: '' } } : {}),
-    }).state : 'stale';
+  const accountState = resolveAccountConnectionGrant(connection, source, accountGrant).state;
   const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
   const managed = contribution?.managedRuntime && identity ? resolveProviderManagedRuntimeFromContributionV1({
     implementationIdentity: identity, definition: { ...contribution, managedRuntime: contribution.managedRuntime },

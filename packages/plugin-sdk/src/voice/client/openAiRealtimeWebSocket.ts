@@ -1,5 +1,5 @@
 /** @moduleRealm client */
-import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { projectActionFailureCauseV1 } from '../../errors.js';
 import type {
   VoiceClientAuthArtifact,
@@ -44,7 +44,6 @@ function record(value: unknown): Record<string, unknown> | null {
 // Close reasons are remote prose, unlike the error envelope's diagnostic code.
 // Retain only public provider codes; code-shaped text can still be a credential.
 function readPublicCloseReason(value: unknown): string | null {
-  if (isHostedVoiceStopCause(value)) return value;
   switch (value) {
     case 'rate_limit_exceeded': case 'invalid_request_error': case 'server_error': case 'invalid_token':
       return value;
@@ -72,7 +71,7 @@ function createPlatformWebSocket(
 }
 
 export type OpenAiRealtimeWebSocketDriverInput = Readonly<{
-  auth: VoiceClientAuthArtifact;
+  auth: Pick<VoiceClientAuthArtifact, 'kind' | 'placement' | 'value'>;
   model: string | null;
   conversationId: string | null;
   sessionUpdate: VoiceRealtimeJsonValue;
@@ -172,8 +171,8 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
         listen(ws, 'close', (raw) => {
           const event = record(raw);
           if (closing) return;
-          const nativeErrorReason = readPublicCloseReason(event?.reason);
-          const stopCause = isHostedVoiceStopCause(nativeErrorReason) ? nativeErrorReason : null;
+          const stopCause = isHostedVoiceConversationStopCause(event?.reason) ? event.reason : null;
+          const nativeErrorReason = stopCause ?? readPublicCloseReason(event?.reason);
           const code = stopCause ?? 'provider_response_invalid';
           const error = Object.assign(new Error(code), { code });
           const failureCause = { ...projectActionFailureCauseV1(error, `${input.diagnosticPrefix}.websocket.close`, { allowUnknownErrorCode: false }),
@@ -194,6 +193,8 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           try { event = JSON.parse(data); } catch { return; }
           const parsed = record(event);
           if (!parsed || typeof parsed.type !== 'string') return;
+          // The local close handler authors failure causes. Remote frames cannot supply them.
+          if (parsed.type === 'error') delete parsed.failureCause;
           handlers.onControl(event);
           const identity = readOpenAiRealtimeIdentity(parsed);
           if (identity) {

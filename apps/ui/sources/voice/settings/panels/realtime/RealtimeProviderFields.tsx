@@ -5,7 +5,7 @@ import type { VoiceWelcomeSelection } from '@/voice/settings/welcome';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuItem, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Slider } from '@/components/ui/forms/Slider';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -34,6 +34,9 @@ import { useVoiceContributedSettingRefs } from '@/voice/settings/useVoiceContrib
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { isVoiceWelcomeLanguageSupported } from '@/voice/agent/voiceWelcomeText';
+import { listAccountCustomProviderBearerConnectionsV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 export type { RealtimeCatalogState } from './realtimeVoiceCatalogMenu';
 
@@ -129,6 +132,42 @@ function detail(value: unknown): string {
   return String(value);
 }
 
+/** Show the linked Account records by name while persisting only the selected reference. */
+const selectProviderCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data;
+
+function ProviderConnectionField(props: Readonly<{
+  field: RealtimeSettingsFieldDescriptor;
+  current: string;
+  onSelect: (id: string) => Promise<boolean>;
+  popoverBoundaryRef?: DropdownMenuProps['popoverBoundaryRef'];
+}>) {
+  const { field } = props;
+  const catalog = useProviderCatalogSelection(selectProviderCatalogData);
+  const protocol = field.providerProtocol;
+  const items = React.useMemo<readonly DropdownMenuItem[]>(() => {
+    if (!catalog || !protocol) return [];
+    return listAccountCustomProviderBearerConnectionsV1(catalog, protocol)
+      .map(connection => ({ id: connection.id, title: connection.displayName }));
+  }, [catalog, protocol]);
+  const [open, setOpen] = React.useState(false);
+  const selection = items.find(item => item.id === props.current);
+  return <DropdownMenu
+    open={open}
+    onOpenChange={setOpen}
+    testID={fieldTestId(field)}
+    selectedId={props.current}
+    variant="selectable"
+    matchTriggerWidth
+    connectToTrigger
+    rowKind="item"
+    popoverBoundaryRef={props.popoverBoundaryRef}
+    itemTrigger={{ title: translate(field.titleKey), subtitle: translate(field.subtitleKey),
+      detailFormatter: () => selection?.title ?? (props.current ? t('common.unavailable') : t('common.none')) }}
+    items={items}
+    onSelect={async id => { if (await props.onSelect(id)) setOpen(false); }}
+  />;
+}
+
 export function RealtimeProviderFields(props: Readonly<{
   providerId: string;
   descriptor: RealtimeSettingsDescriptor;
@@ -137,7 +176,7 @@ export function RealtimeProviderFields(props: Readonly<{
   credentialStatus: AccountVoiceCredentialUseStatus;
   catalog: RealtimeCatalogState;
   onRequestCatalog: () => void;
-  popoverBoundaryRef?: React.RefObject<any> | null;
+  popoverBoundaryRef?: DropdownMenuProps['popoverBoundaryRef'];
   welcomeSelection?: string;
   assistantLanguage?: string | null;
   renderAfterField?: (field: RealtimeSettingsFieldDescriptor) => React.ReactNode;
@@ -384,6 +423,11 @@ export function RealtimeProviderFields(props: Readonly<{
 
       if (field.kind === 'number' || field.kind === 'range') {
         return renderNumberField(field, value, key, field.titleKey, field.subtitleKey);
+      }
+
+      if (field.kind === 'provider_connection') {
+        return <ProviderConnectionField key={key} field={field} current={textValue(value)}
+          popoverBoundaryRef={props.popoverBoundaryRef} onSelect={id => write(field, id, props.providerId)} />;
       }
 
       if (field.kind === 'text' || field.kind === 'instructions') {
