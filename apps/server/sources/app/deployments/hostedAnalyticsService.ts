@@ -13,6 +13,7 @@ import { releaseHostedUsageBucketInTx, reserveHostedUsageBucketInTx,
     settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { getRedisClient } from '@/storage/redis/redis';
 import { log } from '@/utils/logging/log';
 import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentForReadInTx } from './deploymentEnvironmentService';
@@ -22,6 +23,14 @@ import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
 const usageTx = { isolationLevel: 'Serializable', transactionClass: 'hostedAnalyticsUsage' } as const;
+const REDIS_INFLIGHT_TTL_MS = 15_000;
+const REDIS_INFLIGHT_WAIT_MS = 25;
+const REDIS_INFLIGHT_MAX_WAIT_MS = 2_000;
+
+export type HostedAnalyticsRedisLockClient = Readonly<{
+    set(key: string, value: string, pxMode: 'PX', ttlMs: number, nxMode: 'NX'): Promise<string | null>;
+    del(...keys: string[]): Promise<number>;
+}>;
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
@@ -69,7 +78,10 @@ const funnelInput: Schema<FunnelInput> = {
 };
 
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
-export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
+export function createHostedAnalyticsService(
+    env: NodeJS.ProcessEnv,
+    options?: Readonly<{ redis?: HostedAnalyticsRedisLockClient }>,
+) {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     const store = url ? createClickHouseAnalyticsStore({
         url, retentionDays: resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS),
@@ -77,6 +89,32 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const normalizeEvents = createAnalyticsEventNormalizer();
     const inFlightEvents = new Map<string, Promise<void>>();
+    const redisLockClient: HostedAnalyticsRedisLockClient | undefined = options?.redis
+        ?? (env.REDIS_URL?.trim() ? getRedisClient() : undefined);
+
+    async function acquireCrossReplicaLocks(keys: readonly string[]): Promise<string[]> {
+        if (!redisLockClient || !keys.length) return [];
+        const lockKeys = [...keys].sort().map(k => `hosted:analytics:inflight:${k}`);
+        const acquired: string[] = [];
+        const deadline = Date.now() + REDIS_INFLIGHT_MAX_WAIT_MS;
+        try {
+            for (const lockKey of lockKeys) {
+                for (;;) {
+                    const ok = await redisLockClient.set(lockKey, '1', 'PX', REDIS_INFLIGHT_TTL_MS, 'NX');
+                    if (ok !== null) {
+                        acquired.push(lockKey);
+                        break;
+                    }
+                    if (Date.now() >= deadline) break;
+                    await new Promise<void>(resolve => setTimeout(resolve, REDIS_INFLIGHT_WAIT_MS));
+                }
+            }
+            return acquired;
+        } catch {
+            if (acquired.length) await redisLockClient.del(...acquired).catch(() => {});
+            return [];
+        }
+    }
 
     async function admitPublic(input: PublicRequest) {
         const supplied = input.authorization === undefined ? input.key : /^Bearer (\S+)$/iu.exec(input.authorization)?.[1];
@@ -157,7 +195,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         let releaseInFlight!: () => void;
         const gate = new Promise<void>(resolve => { releaseInFlight = resolve; });
         for (const k of inflightKeys) inFlightEvents.set(k, gate);
+        let crossReplicaLocks: string[] = [];
         try {
+            crossReplicaLocks = await acquireCrossReplicaLocks(inflightKeys);
             let existing: ReadonlySet<string>;
             try {
                 existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
@@ -216,6 +256,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             }
             return { status: 200, body: { ok: true, accepted } };
         } finally {
+            if (crossReplicaLocks.length && redisLockClient) {
+                await redisLockClient.del(...crossReplicaLocks).catch(() => {});
+            }
             for (const k of inflightKeys) inFlightEvents.delete(k);
             releaseInFlight();
         }

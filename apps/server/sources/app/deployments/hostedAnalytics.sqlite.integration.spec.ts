@@ -339,6 +339,53 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
     });
 
+    it('coalesces concurrent same-ID retries across two separate service instances via Redis SET NX PX', async () => {
+        const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
+        const lockMap = new Map<string, string>();
+        const sharedRedis = {
+            async set(key: string, value: string, _px: 'PX', _ttlMs: number, _nx: 'NX') {
+                if (lockMap.has(key)) return null;
+                lockMap.set(key, value);
+                return 'OK';
+            },
+            async del(...keys: string[]) {
+                let count = 0;
+                for (const key of keys) if (lockMap.delete(key)) count++;
+                return count;
+            },
+        };
+        const replicaA = createHostedAnalyticsService(process.env, { redis: sharedRedis });
+        const replicaB = createHostedAnalyticsService(process.env, { redis: sharedRedis });
+        const f = await fixture();
+        let releaseInsert!: () => void;
+        const insertStarted = new Promise<void>(resolve => {
+            onInsert = async () => {
+                resolve();
+                await new Promise<void>(done => { releaseInsert = done; });
+            };
+        });
+        const req = {
+            key: f.key,
+            origin,
+            ip: '127.0.0.1',
+            batchId: 'cross-replica-retry',
+            body: { events: [{ name: 'purchase', actorId }] },
+            privacyOptOut: false,
+        };
+        const first = replicaA.ingestHostedAnalyticsEvents(req);
+        await insertStarted;
+        const second = replicaB.ingestHostedAnalyticsEvents(req);
+        // Yield briefly so replicaB hits the Redis lock while replicaA is still inserting.
+        await new Promise(resolve => setTimeout(resolve, 40));
+        releaseInsert();
+        const [r1, r2] = await Promise.all([first, second]);
+        expect(r1.status).toBe(200);
+        expect(r2.status).toBe(200);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        expect(lockMap.size).toBe(0);
+    });
+
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
         await start();
         const f = await fixture();
