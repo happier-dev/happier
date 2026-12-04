@@ -8,6 +8,7 @@ packages:
   - apps/website
   - apps/docs
   - packages/agents
+  - packages/analytics
   - packages/cli-common
   - packages/connection-supervisor
   - packages/sync-client

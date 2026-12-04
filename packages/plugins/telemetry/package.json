@@ -16,11 +16,6 @@
       "types": "./dist/analytics.d.ts",
       "default": "./dist/analytics.js"
     },
-    "./analytics/campaign": {
-      "happier-source": "./src/analytics/campaign.ts",
-      "types": "./dist/analytics/campaign.d.ts",
-      "default": "./dist/analytics/campaign.js"
-    },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
@@ -55,6 +50,7 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@happier-dev/analytics": "0.1.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/databases": "0.0.0",
     "@happier-dev/database-protocol": "0.0.0",

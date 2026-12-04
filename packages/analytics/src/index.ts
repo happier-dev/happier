@@ -1,4 +1,13 @@
-import { browserReferrerHost, campaignKeys, campaignLabel, pageviewPath } from './attribution.js';
+import {
+  ANALYTICS_CAMPAIGN_KEYS,
+  browserReferrerHost,
+  campaignKeys,
+  campaignLabel,
+  pageviewPath,
+  sanitizeAnalyticsCampaignLabel,
+} from './attribution.js';
+
+export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalyticsCampaignLabel };
 
 export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;

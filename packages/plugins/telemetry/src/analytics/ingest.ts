@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
-import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, sanitizeAnalyticsCampaignLabel as campaignLabel } from './campaign.js';
+import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, sanitizeAnalyticsCampaignLabel as campaignLabel } from '@happier-dev/analytics/attribution';
 import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from './uaAndPrivacy.js';
 import type { AnalyticsEventV1 } from './types.js';
 import { pageview, referrerHost } from './attribution.js';

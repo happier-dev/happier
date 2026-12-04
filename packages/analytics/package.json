@@ -2,7 +2,9 @@
   "name": "@happier-dev/analytics",
   "version": "0.1.0",
   "description": "Zero-dependency, non-blocking product analytics client for Happier Analytics (Web, React Native, Desktop, Node, CLI).",
-  "private": true,
+  "publishConfig": {
+    "access": "public"
+  },
   "license": "MIT",
   "repository": "happier-dev/happier",
   "type": "module",
@@ -14,6 +16,11 @@
       "happier-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./attribution": {
+      "happier-source": "./src/attribution.ts",
+      "types": "./dist/attribution.d.ts",
+      "default": "./dist/attribution.js"
     }
   },
   "files": [
