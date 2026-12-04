@@ -380,6 +380,8 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_flow' && style === 'agentRiver' ? { includeSeries: false, includeModelTimeline: false, includeActivity: true } : {}),
       ...(widgetId === 'usage_rhythm' ? {
         includeInsights: style === 'heatmap' || style === 'weekdayHour',
+        ...(style === 'sky' && rhythmMetric === 'cost' && _colourBy === 'leadingAgent'
+          ? { granularity: 'day', includeModelTimeline: true } : {}),
         includeSessionEvidence: rhythmMetric !== 'tokens' && rhythmMetric !== 'cost',
         includeTranscriptEvidence: rhythmMetric === 'steering',
       } : {}),

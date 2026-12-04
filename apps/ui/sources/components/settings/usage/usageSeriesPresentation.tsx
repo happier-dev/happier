@@ -4,7 +4,7 @@ import { describeHappierSeriesBucket, type HappierSeries, type HappierSeriesBuck
 
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { addUsageMeasurements, mergeUsageSelectedCosts, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
-import { projectUsageCostBucket, projectUsageSelectedCostBucket, resolveUsageCostForSelection,
+import { projectUsageSelectedCostBucket,
     resolveUsagePageCostSelectionMode, selectUsageCostBucket, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse, type UsageAnalyticsSourceContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
@@ -22,7 +22,8 @@ import { withUsageAccentAlpha } from './usageAccent';
 import { ScrubLens, type ScrubLensContent, type ScrubLensRow } from './UsageScrubLens';
 import { formatUsageCalendarDate, usageMissingBucketValue, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageSourceTitle } from './widgets/usageBodyKit';
-import { usageCostBucketLabel, usageHasRecordedUnpricedCost } from './usageCostPresentation';
+import { usageCostBucketLabel } from './usageCostPresentation';
+import { projectUsageTimelineCosts } from './usageTimelineCosts';
 export type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 
 type UsageCalendarTrendPoint = Readonly<{ timestamp: number; tokens: number | null; cost: number | null; reportCount: number | null }>;
@@ -221,43 +222,40 @@ export function usageSourceTimelineSeries(input: Readonly<{
         entry.values.set(startMs, addUsageMeasurements(entry.values.get(startMs) ?? null, value));
         return value;
     };
-    for (const bucket of timeline) for (const leader of bucket.leaders) {
-        const key = input.dimensionKey(leader.key);
-        const entry = parts.get(key) ?? { key, label: input.label(key, leader.key === key ? leader.label : undefined),
-            values: new Map<number, number | null>(), details: {} };
-        // A whole-call report can price the Agent/day without attributing money
-        // to its individual capture sources. The query owner selects the leader's
-        // money; source partitions are details, never another summation policy.
-        if (input.metric === 'cost') {
-            const cost = leader.cost;
-            if (cost && bucketFacts) {
-                const reading = projectUsageCostBucket(cost, input.costSelection);
-                appendMeasurement(entry, bucket.bucketStartMs, reading.amountUsd, reading.partial);
-                if (usageHasRecordedUnpricedCost(leader.eventCount, reading.unavailableReason)) {
-                    bucketFacts.unpricedBucketStarts.add(bucket.bucketStartMs);
-                }
-            } else {
-                appendMeasurement(entry, bucket.bucketStartMs, cost ? resolveUsageCostForSelection(cost, input.costSelection) : null);
+    for (const bucket of timeline) {
+        const costs = input.metric === 'cost'
+            ? projectUsageTimelineCosts(bucket, costSelection, input.dimensionKey, input.collectBucketFacts) : null;
+        if (costs?.incomplete) bucketFacts?.incompleteBucketStarts.add(bucket.bucketStartMs);
+        if (costs?.unpriced) bucketFacts?.unpricedBucketStarts.add(bucket.bucketStartMs);
+        for (const leader of bucket.leaders) {
+            const key = input.dimensionKey(leader.key);
+            const entry = parts.get(key) ?? { key, label: input.label(key, leader.key === key ? leader.label : undefined),
+                values: new Map<number, number | null>(), details: {} };
+            // A whole-call report can price the Agent/day without attributing money
+            // to its individual capture sources. The query owner selects the leader's
+            // money; source partitions are details, never another summation policy.
+            if (costs) {
+                entry.values.set(bucket.bucketStartMs, costs.amounts.get(key) ?? null);
+            } else if (!leader.sources?.length) {
+                const tokens = leader.tokens ? resolveUsageMeasuredTokens(leader.tokens) : null;
+                appendMeasurement(entry, bucket.bucketStartMs, tokens?.total ?? null, tokens?.fromParts);
             }
-        } else if (!leader.sources?.length) {
-            const tokens = leader.tokens ? resolveUsageMeasuredTokens(leader.tokens) : null;
-            appendMeasurement(entry, bucket.bucketStartMs, tokens?.total ?? null, tokens?.fromParts);
+            for (const part of leader.sources ?? []) {
+                const tokens = input.metric === 'tokens' ? resolveUsageMeasuredTokens(part.tokens) : null;
+                const value = tokens ? appendMeasurement(entry, bucket.bucketStartMs, tokens.total, tokens.fromParts) : null;
+                const details = entry.details[String(bucket.bucketStartMs)] ?? new Map<string, SourceDetail>();
+                // Engine leaders collapse into one dimension: their matching source partitions must
+                // collapse too. Raw identity keeps equal translated titles and other Agents distinct.
+                const id = JSON.stringify([key, part.source, part.path, part.execution]);
+                const previous = details.get(id);
+                const selected = costSelection ? selectUsageCostBucket(part.cost, costSelection) : undefined;
+                details.set(id, { id, source: part.source, path: part.path, execution: part.execution,
+                    value: addUsageMeasurements(previous?.value ?? null, value),
+                    selected: previous?.selected && selected ? mergeUsageSelectedCosts(previous.selected, selected, costMode) : selected });
+                entry.details[String(bucket.bucketStartMs)] = details;
+            }
+            parts.set(key, entry);
         }
-        for (const part of leader.sources ?? []) {
-            const tokens = input.metric === 'tokens' ? resolveUsageMeasuredTokens(part.tokens) : null;
-            const value = tokens ? appendMeasurement(entry, bucket.bucketStartMs, tokens.total, tokens.fromParts) : null;
-            const details = entry.details[String(bucket.bucketStartMs)] ?? new Map<string, SourceDetail>();
-            // Engine leaders collapse into one dimension: their matching source partitions must
-            // collapse too. Raw identity keeps equal translated titles and other Agents distinct.
-            const id = JSON.stringify([key, part.source, part.path, part.execution]);
-            const previous = details.get(id);
-            const selected = costSelection ? selectUsageCostBucket(part.cost, costSelection) : undefined;
-            details.set(id, { id, source: part.source, path: part.path, execution: part.execution,
-                value: addUsageMeasurements(previous?.value ?? null, value),
-                selected: previous?.selected && selected ? mergeUsageSelectedCosts(previous.selected, selected, costMode) : selected });
-            entry.details[String(bucket.bucketStartMs)] = details;
-        }
-        parts.set(key, entry);
     }
     const recorded = timeline.map(bucket => bucket.bucketStartMs);
     const starts = input.range ? walkUsageCalendar(input.range, recorded) ?? recorded : recorded;

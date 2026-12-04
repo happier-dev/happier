@@ -890,6 +890,19 @@ describe('Usage chart models', () => {
     ]);
   });
 
+  it('colours a day by the same selected Agent costs as Daily usage when calendar attribution is unavailable', () => {
+    const dated = bucket(0, { cost: { amountUsd: 15, currency: 'USD', kind: 'reported', source: 'provider_reported' } });
+    const selection = { kind: 'reported', mode: 'auto', currency: 'USD' } as const;
+    const timeline = [{ bucketStartMs: START, bucketEndMs: START + DAY, leaders: [
+      { key: 'codex:subprocess', eventCount: 2, cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD' } },
+      { key: 'codex:native', eventCount: 7, cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD' } },
+      { key: 'claude', eventCount: 5, cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD' } },
+    ] }];
+    const model = projectUsageSkyModel(calendar({ days: [dated] }), 'cost', 'leadingAgent', START + DAY,
+      { startMs: START, endMs: START + DAY }, { timeline, selection });
+    expect(model.days[0]?.leader).toEqual({ kind: 'agent', agentId: 'codex' });
+  });
+
   it('marks only the day still running as partial on Sky of days', () => {
     const days = [bucket(3, { tokens: 900, eventCount: 3 }), bucket(4, { tokens: 10, eventCount: 1 })];
     const running = projectUsageSkyModel(calendar({ days }), 'tokens', 'intensity', START + 4 * DAY + 11 * HOUR, { relative: '7days' });

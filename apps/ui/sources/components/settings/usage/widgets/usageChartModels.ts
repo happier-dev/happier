@@ -13,6 +13,10 @@ import type { UsageChartMetric } from './usageChartHost';
 import type { UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { countUsageChartCalendarDates, projectUsageRiverWeekRange } from '@happier-dev/plugin-ui/components';
 import { projectUsageCalendarArtModel } from '@happier-dev/plugin-ui/components';
+import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { agentIdFromEngineKey } from '@happier-dev/protocol/usage/usageFilterOptions';
+import { projectUsageTimelineCosts } from '../usageTimelineCosts';
 import { type UsageCalendarArtModel, type UsageMoonsModel, type UsageProjectsModel, type UsageAtmosphereModel, type UsageGalaxyModel } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -99,16 +103,33 @@ function runningUsageBucketStart(range: UsageCalendarRange, referenceMs: number,
   return last.bucketStartMs === current.bucketStartMs ? current.bucketStartMs : null;
 }
 
+/** Use the priced portion when it identifies a leader, just as the Daily amount uses that portion. */
+function projectUsageSkyCostLeader(costs: ReadonlyMap<string, number | null> | undefined): UsageSkyDay['leader'] {
+  if (!costs?.size) return null;
+  const maximum = Math.max(0, ...[...costs.values()].map(amount => amount ?? 0));
+  if (maximum === 0) return null;
+  const winners = [...costs].flatMap(([key, amount]) => amount === maximum ? [key] : []);
+  const [first, second, ...rest] = winners.filter(key => key !== 'unknown');
+  if (first && second) return { kind: 'tie', agentIds: [first, second, ...rest] };
+  return first && winners.length === 1 ? { kind: 'agent', agentId: first } : { kind: 'unknown' };
+}
+
 export function projectUsageSkyModel(
   calendar: UsageAgentCalendar,
   metric: UsageChartMetric,
   colourBy: 'intensity' | 'leadingAgent',
   referenceMs: number,
   period: UsageQuery['period'],
+  costTimeline?: Readonly<{ timeline: UsageAnalyticsQueryResponse['engineTimeline']; selection: UsagePageCostSelection | null }>,
 ): UsageSkyModel {
   const byDate = new Map(calendar.days.map((bucket) => [bucket.date, bucket]));
   const dates = periodDates(calendar);
   const field = METRIC_FIELDS[metric];
+  const costByDate = metric === 'cost' && colourBy === 'leadingAgent' && costTimeline
+    ? new Map(costTimeline.timeline?.map(bucket => [
+      resolveUsageCalendarInstant(bucket.bucketStartMs, calendar.timeZoneOffsetMinutes).date,
+      projectUsageTimelineCosts(bucket, costTimeline.selection, agentIdFromEngineKey).amounts,
+    ] as const)) : null;
   const runningStart = runningUsageBucketStart({
     ...calendar.period, granularity: 'day', timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes,
   }, referenceMs, period);
@@ -122,9 +143,10 @@ export function projectUsageSkyModel(
     if (value <= 0) return incomplete ? { date, state: 'unknown' } : { date, state: 'inactive', value: 0 };
     const leader = bucket.leaders[field];
     return { date, state: 'active', value, ...(incomplete ? { incomplete: true } : {}), ...(date === running ? { partial: true } : {}),
-      leader: leader.status === 'leading' && leader.agentIds[0] ? { kind: 'agent', agentId: leader.agentIds[0] }
-        : leader.status === 'tied' && leader.agentIds.length >= 2 ? { kind: 'tie', agentIds: [leader.agentIds[0]!, leader.agentIds[1]!, ...leader.agentIds.slice(2)] }
-        : leader.status === 'unattributed' || (leader.status === 'tied' && leader.agentIds.length < 2) ? { kind: 'unknown' } : null };
+      leader: costByDate ? projectUsageSkyCostLeader(costByDate.get(date))
+        : leader.status === 'leading' && leader.agentIds[0] ? { kind: 'agent', agentId: leader.agentIds[0] }
+          : leader.status === 'tied' && leader.agentIds.length >= 2 ? { kind: 'tie', agentIds: [leader.agentIds[0]!, leader.agentIds[1]!, ...leader.agentIds.slice(2)] }
+          : leader.status === 'unattributed' || (leader.status === 'tied' && leader.agentIds.length < 2) ? { kind: 'unknown' } : null };
   });
   // Streak lengths come from the shared day-streak owner; their positions are the matching runs of active days. Both
   // read the days as drawn, so a bracket never spans a day the sky draws as not recorded (USAGE-DESIGN-PASS-57 #15).

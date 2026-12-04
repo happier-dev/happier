@@ -357,8 +357,9 @@ export function usageMachinePlace(ids: readonly string[], machineNames: Readonly
 export function useUsageAnalyticsView(
   slice: UsageQueryResultSlice,
   query: UsageQuery,
+  enabled = true,
 ): UsageBodyAnalyticsView | null {
-  const accounting = useUsageAnalyticsAccounting(slice.accounting, query.timeZoneOffsetMinutes ?? 0);
+  const accounting = useUsageAnalyticsAccounting(enabled ? slice.accounting : undefined, query.timeZoneOffsetMinutes ?? 0);
   const language = getPreferredLanguage();
   const key = `${query.metric}\u0000${query.costBasis}\u0000${query.timeZoneOffsetMinutes ?? 0}\u0000${language}`;
   const view = React.useMemo(() => {

@@ -17,7 +17,7 @@ import {
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import {
   UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, type UsageBodyProps,
-  joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
+  joinUsageCaption, useUsageCardCaptionFacts, useUsageAnalyticsView, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
 } from './usageBodyKit';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
@@ -124,8 +124,11 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const metric = resolveUsageChartMetric(props.query.metric, 'busy');
   const colourBy = props.presentation?.colourBy === 'leadingAgent' ? 'leadingAgent' : 'intensity';
   const period = props.query.period;
-  const model = React.useMemo(() => calendar ? projectUsageSkyModel(calendar, metric, colourBy, Date.now(), period) : null,
-    [calendar, metric, colourBy, period]);
+  const readsCostLeaders = metric === 'cost' && colourBy === 'leadingAgent';
+  const pageCost = useUsageAnalyticsView(props.slice, props.query, readsCostLeaders)?.pageCost;
+  const model = React.useMemo(() => calendar ? projectUsageSkyModel(calendar, metric, colourBy, Date.now(), period,
+    readsCostLeaders ? { timeline: pageCost?.accounting.engineTimeline, selection: pageCost?.selection ?? null } : undefined) : null,
+    [calendar, metric, colourBy, period, pageCost, readsCostLeaders]);
   const agents = React.useMemo(() => {
     const ids = new Set<string>();
     for (const day of model?.days ?? []) {
