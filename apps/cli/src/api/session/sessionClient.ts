@@ -266,6 +266,7 @@ import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMeta
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { holdSessionProjectAccountRows, isProjectAccountRowsAccountWake, type SessionProjectAccountRowsHold } from '@/workspaces/projectAccountRows';
 import { createCredentialAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead,
+    registerConnectedAccountEncryptionCurrentness,
     type CredentialAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { MetadataEnvelopeTupleInvalidation } from './sessionStateUpdateHandling';
 import { holdSessionNotificationFacts, isNotificationFactsAccountWake,
@@ -620,6 +621,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly readAccountEncryptionCurrentnessForRead: () => Promise<AccountEncryptionCurrentnessResponse>;
     /** Owner Account currentness held on this client's Account update socket (read-only reuse). */
     private heldAccountEncryptionCurrentness: CredentialAccountEncryptionCurrentness | null = null;
+    private unregisterConnectedAccountEncryptionCurrentness: (() => void) | null = null;
     private inFlightTupleCommitDepth = 0;
     private deferredTupleInvalidation: { metadataVersion?: number; agentStateVersion?: number; force?: boolean } | null = null;
     private notificationFactsHold: SessionNotificationFactsHold | null = null;
@@ -2266,6 +2268,10 @@ export class ApiSessionClient extends EventEmitter {
         userSocket.on('update', (data: Update) => { held.update(data); });
         if (userSocket.connected) held.connected({ refresh: false });
         this.heldAccountEncryptionCurrentness = held;
+        this.unregisterConnectedAccountEncryptionCurrentness?.();
+        this.unregisterConnectedAccountEncryptionCurrentness = registerConnectedAccountEncryptionCurrentness({
+            accountId, token: this.token, serverBaseUrl,
+        }, held);
         this.holdNotificationFacts(userSocket);
         this.holdProjectAccountRows(userSocket, serverBaseUrl, accountId);
     }
@@ -5293,6 +5299,8 @@ export class ApiSessionClient extends EventEmitter {
         this.presenceStopped = true;
         if (this.presenceTimer !== null) clearTimeout(this.presenceTimer);
         this.presenceTimer = null;
+        this.unregisterConnectedAccountEncryptionCurrentness?.();
+        this.unregisterConnectedAccountEncryptionCurrentness = null;
         this.heldAccountEncryptionCurrentness?.dispose();
         this.notificationFactsHold?.release();
         this.notificationFactsHold = null;

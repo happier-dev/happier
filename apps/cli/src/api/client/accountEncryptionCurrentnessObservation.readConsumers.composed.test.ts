@@ -161,7 +161,7 @@ it('publishes catalog reads with held identity while source preparation retains 
                 await expect(read()).resolves.toMatchObject({ status: 'ready' });
                 counts[catalog] = fixture.modeReads().currentness - before;
             }
-            expect(counts).toEqual({ acp: 0, mcp: 2, notifications: 4, providers: 0, profiles: 1 });
+            expect(counts).toEqual({ acp: 0, mcp: 1, notifications: 3, providers: 0, profiles: 1 });
         });
     } finally {
         resetActiveAccountSettingsSnapshotForTests();

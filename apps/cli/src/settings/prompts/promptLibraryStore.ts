@@ -19,10 +19,7 @@ import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbac
 import { retainLegacyRoleArtifactsV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { randomBytes } from 'node:crypto';
+import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
@@ -129,7 +126,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
         }),
       },
       ...(onReady ? { onReadyBeforeCleanup: async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {
-        const admitted = await readStorageContext();
+        const admitted = await readStorageContext('identity');
         assertCurrent();
         if (admitted.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
         await onReady(catalog);
@@ -165,29 +162,13 @@ export function createCliPromptLibraryStore(input: Readonly<{
           assertCurrent();
           return receipts;
         }))(),
-        normalizeHistory: value => (() => normalizeAccountSettingsHistoryClientV1({ destinationAuthority: value, ports: {
-          request: (path, value) => requestResponse(path, value.body),
-          readCurrentness: () => fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token, serverBaseUrl: base,
-            authorizationHeaders: headers, signal: input.signal }),
+        normalizeHistory: value => normalizeCliAccountSettingsHistoryAfterTransfer({
+          credentials: input.credentials,
+          serverBaseUrl: base,
           isCurrent: async () => { try { await assertCredentialCurrent(); return true; } catch { return false; } },
-          resolveTransferMaterial: async mode => {
-            const current = await readStorageContext();
-            if (current.mode !== mode) throw new Error('Account history mode changed');
-            return current.material;
-          },
-          openSnapshot: async content => (await parseSettingsFromContent({ content, credentials: input.credentials,
-            emptyEnvelopeKind: content.t === 'plain' ? 'plain' : 'encrypted' })).raw,
-          resealSnapshot: (raw, recorded) => {
-            if (recorded.t === 'plain') return { t: 'plain', v: raw };
-            const encryption = input.credentials.encryption;
-            if (!encryption) throw new Error('Account history encryption material unavailable');
-            const material = encryption.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-              : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
-              payload: raw, randomBytes: length => new Uint8Array(randomBytes(length)) }) };
-          },
-          unavailable: (_status, message) => { throw new Error(message); },
-        } }))(),
+          ...(input.signal ? { signal: input.signal } : {}),
+          destinationAuthority: value,
+        }),
       } });
     return { context, catalog };
   };
@@ -195,7 +176,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     // Only reads share requester evidence. Every transfer/migration callback
     // above that can publish or mutate leaves preparation before its fences.
     const { context, catalog } = await (() => preparePromptLibraryCatalog(...args))();
-    const admitted = await readStorageContext();
+    const admitted = await readStorageContext('identity');
     assertCurrent();
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };

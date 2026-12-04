@@ -10,13 +10,12 @@ import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV
   sealNotificationChannelCatalogContentV1, type NotificationChannelCatalogSnapshotV1,
 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
+import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -221,51 +220,36 @@ export function createCliNotificationChannelStore(input: Readonly<{
               return [];
             });
           await reobserveMode();
-          return normalizeAccountSettingsHistoryClientV1({ destinationAuthority: value, savedSecretRecovery: {
-            accountId, source: { raw: source.raw, version: source.version }, resources,
-            resolveResourceValue: async resourceId => {
-              await reobserveMode();
-              const captured = resources.find(resource => resource.resourceId === resourceId);
-              if (!captured) return null;
-              try {
-                const snapshot = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
-                  refreshCatalog: true, signal: input.signal, operationContext: operation,
-                  references: [{ ref: formatSharedSavedSecretRefV1(resourceId), revision: captured.revision }] }));
-                await reobserveMode();
-                const resource = snapshot.savedSecretResources?.find(resource => resource.resourceId === resourceId);
-                if (resource?.ownerAccountId !== accountId || resource.materialStatus !== 'ready' || resource.revision !== captured.revision) return null;
-                const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: operation });
-                const opened = materializer.resolve(formatSharedSavedSecretRefV1(resourceId));
-                await assertCurrent();
-                return opened.status === 'ready' ? opened.value : null;
-              } catch {
-                await assertCurrent();
-                return null;
-              }
-            },
-          }, ports: {
-            request: (path, value) => requestResponse(path, value.body),
-            readCurrentness: () => fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token, serverBaseUrl: base,
-              authorizationHeaders: headers, signal: input.signal }),
+          return normalizeCliAccountSettingsHistoryAfterTransfer({
+            credentials: input.credentials,
+            serverBaseUrl: base,
             isCurrent,
-            resolveTransferMaterial: async mode => {
-              const current = await reobserveMode();
-              if (current.mode !== mode) throw new Error('Account history mode changed');
-              return current.material;
+            ...(input.signal ? { signal: input.signal } : {}),
+            destinationAuthority: value,
+            savedSecretRecovery: {
+              accountId, source: { raw: source.raw, version: source.version }, resources,
+              resolveResourceValue: async resourceId => {
+                await reobserveMode();
+                const captured = resources.find(resource => resource.resourceId === resourceId);
+                if (!captured) return null;
+                try {
+                  const snapshot = await runWithServerHttpBaseUrl(base, () => readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
+                    refreshCatalog: true, signal: input.signal, operationContext: operation,
+                    references: [{ ref: formatSharedSavedSecretRefV1(resourceId), revision: captured.revision }] }));
+                  await reobserveMode();
+                  const resource = snapshot.savedSecretResources?.find(resource => resource.resourceId === resourceId);
+                  if (resource?.ownerAccountId !== accountId || resource.materialStatus !== 'ready' || resource.revision !== captured.revision) return null;
+                  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext: operation });
+                  const opened = materializer.resolve(formatSharedSavedSecretRefV1(resourceId));
+                  await assertCurrent();
+                  return opened.status === 'ready' ? opened.value : null;
+                } catch {
+                  await assertCurrent();
+                  return null;
+                }
+              },
             },
-            openSnapshot: async content => (await parseSettingsFromContent({ content, credentials: input.credentials,
-              emptyEnvelopeKind: content.t === 'plain' ? 'plain' : 'encrypted' })).raw,
-            resealSnapshot: (raw, recorded) => {
-              if (recorded.t === 'plain') return { t: 'plain', v: raw };
-              const encryption = input.credentials.encryption;
-              if (!encryption) throw new Error('Account history material unavailable');
-              const material = encryption.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-                : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-              return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
-                payload: raw, randomBytes: length => new Uint8Array(randomBytes(length)) }) };
-            },
-            unavailable: (_status, message) => { throw new Error(message); },
-          } });
+          });
         },
       } : undefined });
     await reobserveReadMode();

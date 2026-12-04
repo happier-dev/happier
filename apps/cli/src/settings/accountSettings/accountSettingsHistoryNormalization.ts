@@ -7,6 +7,7 @@ import { normalizeAccountSettingsHistoryClientV1,
 import type { AccountSettingsHistoryDestinationAuthorityV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
 import { parseSettingsFromContent, sealAccountSettingsV2RawContent } from './updateAccountSettingsV2WithRetry';
@@ -84,6 +85,19 @@ export async function normalizeCliAccountSettingsHistoryAfterTransfer(input: Rea
     readCurrentness: () => fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token,
       serverBaseUrl, authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
       ...(input.signal ? { signal: input.signal } : {}) }),
+    ...(!input.authorizeRequest ? {
+      readObservedCurrentness: () => readObservedAccountEncryptionCurrentnessWitness({
+        token: input.credentials.token,
+        serverBaseUrl,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }) ?? fetchAccountEncryptionCurrentness({
+        credentials: input.credentials,
+        token: input.credentials.token,
+        serverBaseUrl,
+        authorizationHeaders: headersFor({ method: 'GET', path: '/v1/account/encryption/currentness' }),
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    } : {}),
     resolveTransferMaterial: async mode => {
       if (mode === 'plain') return null;
       if (!await isCurrent()) unavailable(0, 'Captured Account Settings scope retired');
