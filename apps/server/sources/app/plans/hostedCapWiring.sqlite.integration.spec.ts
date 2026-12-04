@@ -12,6 +12,11 @@ import {
     createMachineWithInstallationIdentityInTx,
     MachineRegistrationLimitError,
 } from "@/app/machines/machineMutations";
+import {
+    admitAutomationConcurrentRunInTx,
+    admitConcurrentInteractiveRunInTx,
+    admitRegisteredPersistentMachineInTx,
+} from "@/app/plans/accountPlanEntitlement";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -405,5 +410,136 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
             );
             expect(refused).toEqual({ kind: "ineligible", reason: "concurrentRunLimitReached" });
         }
+
+        // Malformed HAPPIER_PLANS__CONFIG returns planConfigUnavailable (never masked as concurrentRunLimitReached)
+        const brokenAccount = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain", plan: null },
+            select: { id: true },
+        });
+        const brokenMachine = await db.machine.create({
+            data: { id: `m-b-${randomUUID().slice(0, 6)}`, accountId: brokenAccount.id, kind: "persistent", metadata: "{}" },
+            select: { id: true },
+        });
+        const brokenAutomation = await db.automation.create({
+            data: {
+                accountId: brokenAccount.id,
+                name: "Auto broken config",
+                enabled: true,
+                targetType: "new_session",
+                templateCiphertext: JSON.stringify({ kind: "happier_automation_template_plain_v1", payload: { prompt: "ping" } }),
+                templateVersion: 1,
+                assignments: { create: { machineId: brokenMachine.id, enabled: true, priority: 0 } },
+            },
+            select: { id: true },
+        });
+        process.env.HAPPIER_PLANS__CONFIG = "{broken";
+        const misconfigured = await inTx((tx) =>
+            admitAutomationRunTx({
+                tx,
+                accountId: brokenAccount.id,
+                automationId: brokenAutomation.id,
+                now,
+                cause: { kind: "manual", invokedAt: now.getTime() },
+                manualIdempotencyKey: `broken-${randomUUID()}`,
+            }),
+        );
+        expect(misconfigured).toEqual({ kind: "ineligible", reason: "planConfigUnavailable" });
+    });
+
+    it("honors operator rollout mode (off -> shadow -> warn -> enforce) on machine and concurrent-run caps", async () => {
+        const now = new Date();
+        const account = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain", plan: null },
+            select: { id: true },
+        });
+        const baseEnv: NodeJS.ProcessEnv = {
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+        };
+        // Seed 15 persistent machines (at Free cap)
+        await db.machine.createMany({
+            data: Array.from({ length: 15 }, (_, i) => ({
+                id: `rollout-m-${i}`,
+                accountId: account.id,
+                kind: "persistent",
+                metadata: "{}",
+            })),
+        });
+
+        const offRes = await inTx((tx) =>
+            admitRegisteredPersistentMachineInTx(tx, {
+                accountId: account.id,
+                env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "off" },
+                now,
+            }),
+        );
+        expect(offRes).toEqual({ ok: true, allowance: { kind: "unlimited" } });
+
+        const shadowRes = await inTx((tx) =>
+            admitRegisteredPersistentMachineInTx(tx, {
+                accountId: account.id,
+                env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "shadow" },
+                now,
+            }),
+        );
+        expect(shadowRes).toMatchObject({ ok: true, rolloutShadowExceeded: true });
+
+        const warnRes = await inTx((tx) =>
+            admitRegisteredPersistentMachineInTx(tx, {
+                accountId: account.id,
+                env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "warn" },
+                now,
+            }),
+        );
+        expect(warnRes).toMatchObject({
+            ok: true,
+            rolloutWarning: { error: "registered_persistent_machines_limit", limit: 15, current: 15 },
+        });
+
+        const enforceRes = await inTx((tx) =>
+            admitRegisteredPersistentMachineInTx(tx, {
+                accountId: account.id,
+                env: { ...baseEnv, HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE: "enforce" },
+                now,
+            }),
+        );
+        expect(enforceRes).toEqual({
+            ok: false,
+            error: "registered_persistent_machines_limit",
+            limit: 15,
+            current: 15,
+        });
+
+        // Also verify shadow/warn on concurrentInteractiveRuns and automationConcurrentRuns
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: `s-ro-${randomUUID().slice(0, 6)}`, metadata: "{}" },
+            select: { id: true },
+        });
+        await db.sessionTurn.createMany({
+            data: Array.from({ length: 30 }, (_, i) => ({
+                sessionId: session.id,
+                turnId: `ro-t-${i}`,
+                status: "in_progress",
+                workDepth: 0,
+                startedAt: BigInt(now.getTime() + i),
+                updatedAt: BigInt(now.getTime() + i),
+            })),
+        });
+        expect(
+            await inTx((tx) =>
+                admitConcurrentInteractiveRunInTx(tx, {
+                    accountId: account.id,
+                    env: { ...baseEnv, HAPPIER_PLANS__INTERACTIVE_RUNS_ROLLOUT_MODE: "warn" },
+                    now,
+                }),
+            ),
+        ).toMatchObject({
+            ok: true,
+            rolloutWarning: { error: "concurrent_interactive_runs_limit", limit: 30, current: 30 },
+        });
+        expect(
+            await inTx((tx) =>
+                admitAutomationConcurrentRunInTx(tx, account.id, { ...baseEnv, HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE: "off" }, now),
+            ),
+        ).toEqual({ ok: true, allowance: { kind: "unlimited" } });
     });
 });

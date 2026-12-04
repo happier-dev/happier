@@ -85,7 +85,6 @@ export function resolveAccountAllowances(
         "hostedIngressEventsPerMonth",
         "webhookDeliveriesPerMonth",
         "hostedHomesMax",
-        "hostedAnalyticsCrawlPagesPerMonth",
         "hostedAnalyticsEventsPerMonth",
     ];
     const resolved = {} as Record<keyof AccountLimitsV1, ResolvedAllowance>;

@@ -12,7 +12,11 @@ import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissio
 import type { PermissionMode } from '@/api/types';
 import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
-import { isReadOnlyWorkspaceShellCommand, isWorkspaceWriteDeniedByRole } from '@/agent/permissions/workspaceWritePolicy';
+import {
+  isOutwardOrDestructiveShellCommand,
+  isReadOnlyWorkspaceShellCommand,
+  isWorkspaceWriteDeniedByRole,
+} from '@/agent/permissions/workspaceWritePolicy';
 import { applyAllowedToolsToAllowlist } from '@/agent/permissions/applyPermissionAllowlistUpdates';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -176,6 +180,17 @@ function resolveExecutionRunImmediateDecision(args: Readonly<{
   }
 
   if (effectiveMode === 'safe-yolo') {
+    const normalizedToolName = String(args.toolName ?? '').trim().toLowerCase();
+    if (
+      normalizedToolName === 'bash'
+      || normalizedToolName === 'shell'
+      || normalizedToolName === 'execute'
+    ) {
+      const command = extractShellCommand(args.input);
+      if (!command || isOutwardOrDestructiveShellCommand(command)) {
+        return null;
+      }
+    }
     return { decision: 'approved_for_session' };
   }
 

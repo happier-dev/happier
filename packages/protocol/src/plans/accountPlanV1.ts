@@ -44,7 +44,6 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   /** Legacy alias kept optional for backwards-compatible operator configs; prefer `hostedIngressEventsPerMonth`. */
   webhookDeliveriesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   hostedHomesMax: z.optional(z.nullable(z.int().check(z.minimum(0)))),
-  hostedAnalyticsCrawlPagesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   hostedAnalyticsEventsPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
 }));
 export type AccountLimitsV1 = z.infer<typeof AccountLimitsV1Schema>;
@@ -64,7 +63,6 @@ export const SPEND_BEARING_HOSTED_LIMIT_KEYS_V1 = [
   'hostedIngressEventsPerMonth',
   'webhookDeliveriesPerMonth',
   'hostedHomesMax',
-  'hostedAnalyticsCrawlPagesPerMonth',
   'hostedAnalyticsEventsPerMonth',
 ] as const satisfies readonly (keyof AccountLimitsV1)[];
 export type SpendBearingHostedLimitKeyV1 = (typeof SPEND_BEARING_HOSTED_LIMIT_KEYS_V1)[number];

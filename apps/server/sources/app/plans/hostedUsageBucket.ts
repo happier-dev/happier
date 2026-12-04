@@ -6,7 +6,6 @@ export const MAX_HOSTED_USAGE_BUCKET_UNITS = 2_147_483_647;
 export type HostedUsageBucketMetric =
     | 'hosted_ingress_events'
     | 'server_monitor_probes'
-    | 'analytics_crawl_pages'
     | 'growth_crawl_pages'
     | 'growth_gsc_syncs'
     | 'growth_social_jobs'

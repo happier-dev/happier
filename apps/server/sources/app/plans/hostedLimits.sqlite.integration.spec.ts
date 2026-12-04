@@ -20,7 +20,6 @@ import {
     accountTierWhere,
     admitAutomationConcurrentRunInTx,
     admitConcurrentInteractiveRunInTx,
-    admitHostedAnalyticsCrawlInTx,
     admitHostedAnalyticsEventsInTx,
     admitHostedHomeCreationInTx,
     admitHostedIngressEventInTx,
@@ -72,7 +71,6 @@ const PRO = {
         automationConcurrentRuns: 2,
         webhookDeliveriesPerMonth: 2,
         hostedHomesMax: 1,
-        hostedAnalyticsCrawlPagesPerMonth: 1_000,
         hostedAnalyticsEventsPerMonth: 100_000,
     },
     prices: [{ interval: "month", amountMinor: 1900, currency: "usd" }],
@@ -245,7 +243,6 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             hostedHomesMax: "workspace_base",
             webhookDeliveriesPerMonth: "workspace_base",
             serverMonitorProbesPerMonth: "workspace_base",
-            hostedAnalyticsCrawlPagesPerMonth: "workspace_base",
             hostedAnalyticsEventsPerMonth: "workspace_base",
             includedManagedServers: "purchased_slot",
             includedServerMonitors: "purchased_slot",
@@ -441,14 +438,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             current: 1,
         });
 
-        // 5. Hosted analytics crawl pages & event caps (Pro = 1_000 pages, 100_000 events)
-        expect((await inTx((tx) => admitHostedAnalyticsCrawlInTx(tx, proAccount.id, 900, 100, CLOUD_ENV, now))).ok).toBe(true);
-        expect(await inTx((tx) => admitHostedAnalyticsCrawlInTx(tx, proAccount.id, 950, 100, CLOUD_ENV, now))).toEqual({
-            ok: false,
-            error: "hosted_analytics_crawl_limit",
-            limit: 1_000,
-            current: 950,
-        });
+        // 5. Hosted analytics event caps (Pro = 100_000 events)
         expect((await inTx((tx) => admitHostedAnalyticsEventsInTx(tx, proAccount.id, 99_500, 500, CLOUD_ENV, now))).ok).toBe(true);
         expect(await inTx((tx) => admitHostedAnalyticsEventsInTx(tx, proAccount.id, 99_500, 501, CLOUD_ENV, now))).toEqual({
             ok: false,

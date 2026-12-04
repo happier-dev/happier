@@ -3342,9 +3342,12 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
     // turn mutations at Session instead of making annotations join that audience.
     const annotationOnly = params.turnMutation.action === "attach_agent_turn_id"
         || params.turnMutation.action === "append_transcript_anchors";
+    const createsTopLevelTurn = params.turnMutation.action === "begin"
+        && (params.turnMutation.workDepth ?? 0) === 0;
     if (!annotationOnly) {
         await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], {
             includeLifecyclePublications: producesAutomationSessionLifecycleOccurrence(params.turnMutation.action),
+            ...(createsTopLevelTurn ? { intent: "exclusive" as const } : {}),
         });
     }
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));

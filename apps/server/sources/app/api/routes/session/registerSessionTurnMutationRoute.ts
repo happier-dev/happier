@@ -35,7 +35,17 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
                     z.object({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                 ]),
                 404: z.object({ error: z.literal("Session not found") }),
+                429: z.object({
+                    error: z.literal("concurrent_interactive_runs_limit"),
+                    code: z.literal("concurrent_interactive_runs_limit"),
+                    limit: z.optional(z.int()),
+                    current: z.optional(z.int()),
+                }),
                 500: z.object({ error: z.literal("Failed to update session") }),
+                503: z.object({
+                    error: z.literal("plan_config_unavailable"),
+                    code: z.literal("plan_config_unavailable"),
+                }),
             },
         },
     }, async (request, reply) => {

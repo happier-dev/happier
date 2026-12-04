@@ -5,6 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
+import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
 import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
@@ -56,7 +57,6 @@ export const TEAM_LIMIT_SCALING_DIMENSION: Readonly<Record<keyof AccountLimitsV1
     hostedHomesMax: 'workspace_base',
     webhookDeliveriesPerMonth: 'workspace_base',
     serverMonitorProbesPerMonth: 'workspace_base',
-    hostedAnalyticsCrawlPagesPerMonth: 'workspace_base',
     hostedAnalyticsEventsPerMonth: 'workspace_base',
     includedManagedServers: 'purchased_slot',
     includedServerMonitors: 'purchased_slot',
@@ -440,8 +440,33 @@ export async function readHostedTeamLimitsInTx(
     return { ok: true, value: resolved };
 }
 
+export type HostedCapRolloutMode = 'off' | 'shadow' | 'warn' | 'enforce';
+
+/**
+ * Operator rollout mode for new capacity caps (`off -> shadow -> warn -> enforce`).
+ * Defaults to `'enforce'` unless an operator explicitly configures `HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE`
+ * or a per-cap override.
+ */
+export function readHostedCapRolloutMode(
+    env: NodeJS.ProcessEnv,
+    overrideEnvKey?: string,
+): HostedCapRolloutMode {
+    const raw = (overrideEnvKey ? env[overrideEnvKey] : undefined)
+        ?? env.HAPPIER_PLANS__CAPACITY_ROLLOUT_MODE;
+    const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (normalized === 'off' || normalized === 'shadow' || normalized === 'warn' || normalized === 'enforce') {
+        return normalized;
+    }
+    return 'enforce';
+}
+
 export type HostedCapAdmissionResult =
-    | Readonly<{ ok: true; allowance: ResolvedAllowance }>
+    | Readonly<{
+        ok: true;
+        allowance: ResolvedAllowance;
+        rolloutShadowExceeded?: true;
+        rolloutWarning?: Readonly<{ error: string; limit: number; current: number }>;
+    }>
     | Readonly<{
         ok: false;
         error:
@@ -455,11 +480,36 @@ export type HostedCapAdmissionResult =
             | 'webhook_deliveries_limit'
             | 'server_monitor_probe_limit'
             | 'hosted_homes_limit'
-            | 'hosted_analytics_crawl_limit'
             | 'hosted_analytics_events_limit';
         limit?: number;
         current?: number;
     }>;
+
+function applyHostedCapRolloutMode(
+    admission: HostedCapAdmissionResult,
+    allowance: ResolvedAllowance,
+    mode: HostedCapRolloutMode,
+    context: Readonly<{ cap: string; accountId: string }>,
+): HostedCapAdmissionResult {
+    if (admission.ok || mode === 'enforce') return admission;
+    if (admission.error === 'plan_config_unavailable' || admission.error === 'account_not_found' || admission.error === 'team_not_found') {
+        return admission;
+    }
+    const limit = admission.limit ?? 0;
+    const current = admission.current ?? 0;
+    if (mode === 'shadow') {
+        log(
+            { module: 'plans', event: 'hosted_cap_rollout_shadow', cap: context.cap, accountId: context.accountId, current, limit },
+            `Hosted cap shadow exceeded for ${context.cap} (${current}/${limit})`,
+        );
+        return { ok: true, allowance, rolloutShadowExceeded: true };
+    }
+    warn(
+        { module: 'plans', event: 'hosted_cap_rollout_warn', cap: context.cap, accountId: context.accountId, current, limit },
+        `Hosted cap warning for ${context.cap} (${current}/${limit})`,
+    );
+    return { ok: true, allowance, rolloutWarning: { error: admission.error, limit, current } };
+}
 
 function checkFiniteAllowance(
     allowance: ResolvedAllowance,
@@ -492,6 +542,8 @@ export async function admitRegisteredPersistentMachineInTx(
         now?: Date;
     }>,
 ): Promise<HostedCapAdmissionResult> {
+    const rolloutMode = readHostedCapRolloutMode(input.env, 'HAPPIER_PLANS__MACHINES_ROLLOUT_MODE');
+    if (rolloutMode === 'off') return { ok: true, allowance: { kind: 'unlimited' } };
     const table = resolveLimitTable(input.env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     if (table.plans.size === 0 && table.base.registeredPersistentMachinesMax === undefined) {
@@ -503,7 +555,10 @@ export async function admitRegisteredPersistentMachineInTx(
     const allowance = hosted.allowances.registeredPersistentMachinesMax;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
     if (allowance.kind === 'disabled') {
-        return { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 };
+        return applyHostedCapRolloutMode(
+            { ok: false, error: 'registered_persistent_machines_limit', limit: 0, current: 0 },
+            allowance, rolloutMode, { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
+        );
     }
     const replacesExisting = input.replacesMachineId
         ? (await tx.machine.count({
@@ -527,7 +582,10 @@ export async function admitRegisteredPersistentMachineInTx(
             replacedByMachineId: null,
         },
     });
-    return checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit');
+    return applyHostedCapRolloutMode(
+        checkFiniteAllowance(allowance, activePersistentMachines, 1, 'registered_persistent_machines_limit'),
+        allowance, rolloutMode, { cap: 'registeredPersistentMachinesMax', accountId: input.accountId },
+    );
 }
 
 /**
@@ -545,6 +603,8 @@ export async function admitConcurrentInteractiveRunInTx(
         now?: Date;
     }>,
 ): Promise<HostedCapAdmissionResult> {
+    const rolloutMode = readHostedCapRolloutMode(input.env, 'HAPPIER_PLANS__INTERACTIVE_RUNS_ROLLOUT_MODE');
+    if (rolloutMode === 'off') return { ok: true, allowance: { kind: 'unlimited' } };
     const table = resolveLimitTable(input.env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     if (table.plans.size === 0 && table.base.concurrentInteractiveRuns === undefined) {
@@ -556,7 +616,10 @@ export async function admitConcurrentInteractiveRunInTx(
     const allowance = hosted.allowances.concurrentInteractiveRuns;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
     if (allowance.kind === 'disabled') {
-        return { ok: false, error: 'concurrent_interactive_runs_limit', limit: 0, current: 0 };
+        return applyHostedCapRolloutMode(
+            { ok: false, error: 'concurrent_interactive_runs_limit', limit: 0, current: 0 },
+            allowance, rolloutMode, { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
+        );
     }
     const activeTopLevelTurns = await tx.sessionTurn.count({
         where: {
@@ -565,7 +628,10 @@ export async function admitConcurrentInteractiveRunInTx(
             session: { accountId: input.accountId },
         },
     });
-    return checkFiniteAllowance(allowance, activeTopLevelTurns, 1, 'concurrent_interactive_runs_limit');
+    return applyHostedCapRolloutMode(
+        checkFiniteAllowance(allowance, activeTopLevelTurns, 1, 'concurrent_interactive_runs_limit'),
+        allowance, rolloutMode, { cap: 'concurrentInteractiveRuns', accountId: input.accountId },
+    );
 }
 
 /** Enforces `automationConcurrentRuns` against live active `AutomationRun` rows (0 queries when self-hosted). */
@@ -575,6 +641,8 @@ export async function admitAutomationConcurrentRunInTx(
     env: NodeJS.ProcessEnv,
     now = new Date(),
 ): Promise<HostedCapAdmissionResult> {
+    const rolloutMode = readHostedCapRolloutMode(env, 'HAPPIER_PLANS__AUTOMATION_RUNS_ROLLOUT_MODE');
+    if (rolloutMode === 'off') return { ok: true, allowance: { kind: 'unlimited' } };
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     if (table.plans.size === 0 && table.base.automationConcurrentRuns === undefined) {
@@ -584,11 +652,19 @@ export async function admitAutomationConcurrentRunInTx(
     if (!hosted.ok) return hosted;
     const allowance = hosted.allowances.automationConcurrentRuns;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
-    if (allowance.kind === 'disabled') return { ok: false, error: 'automation_concurrent_runs_limit', limit: 0, current: 0 };
+    if (allowance.kind === 'disabled') {
+        return applyHostedCapRolloutMode(
+            { ok: false, error: 'automation_concurrent_runs_limit', limit: 0, current: 0 },
+            allowance, rolloutMode, { cap: 'automationConcurrentRuns', accountId },
+        );
+    }
     const activeRuns = await tx.automationRun.count({
         where: { accountId, state: { in: ['queued', 'claimed', 'running'] } },
     });
-    return checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit');
+    return applyHostedCapRolloutMode(
+        checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit'),
+        allowance, rolloutMode, { cap: 'automationConcurrentRuns', accountId },
+    );
 }
 
 /**
@@ -718,35 +794,6 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     const owner = hosted.team ? { ownerKind: 'team', ownerId: hosted.team.id } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
     return reserveHostedUsageBucketInTx(tx, { ...owner, metric: input.metric, delta: input.units, limit, now: input.now });
-}
-
-/** Canonical `hostedAnalyticsCrawlPagesPerMonth` admission owner. */
-export async function admitHostedAnalyticsCrawlInTx(
-    tx: Tx,
-    accountId: string,
-    currentMonthPages: number,
-    requestedPages: number,
-    env: NodeJS.ProcessEnv,
-    now = new Date(),
-): Promise<HostedCapAdmissionResult> {
-    const table = resolveLimitTable(env);
-    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
-    const budget = await readHostedAnalyticsCrawlBudgetInTx(tx, accountId, env, now);
-    if (!budget.ok) return budget;
-    return checkFiniteAllowance(budget.allowance, currentMonthPages, Math.max(1, requestedPages), 'hosted_analytics_crawl_limit');
-}
-
-/** Resolves the billing owner and allowance for the hosted crawl page meter. */
-export async function readHostedAnalyticsCrawlBudgetInTx(
-    tx: Tx,
-    accountId: string,
-    env: NodeJS.ProcessEnv,
-    now: Date,
-) {
-    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
-    if (!hosted.ok) return hosted;
-    return { ok: true, team: hosted.team, allowance: hosted.allowances.hostedAnalyticsCrawlPagesPerMonth } as const;
 }
 
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */

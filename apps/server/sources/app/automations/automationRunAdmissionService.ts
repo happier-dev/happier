@@ -77,7 +77,8 @@ export type AutomationRunAdmissionIneligibleReason =
     | "featureDisabled"
     | "definitionInvalid"
     | "observationOnly"
-    | "concurrentRunLimitReached";
+    | "concurrentRunLimitReached"
+    | "planConfigUnavailable";
 
 export type AutomationRunAdmissionResult =
     | Readonly<{ kind: "admitted"; run: AutomationRunItem }>
@@ -626,7 +627,12 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             request.now,
         );
         if (!concurrentAdmission.ok) {
-            return { kind: "ineligible", reason: "concurrentRunLimitReached" };
+            return {
+                kind: "ineligible",
+                reason: concurrentAdmission.error === "plan_config_unavailable"
+                    ? "planConfigUnavailable"
+                    : "concurrentRunLimitReached",
+            };
         }
     }
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
@@ -829,7 +835,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             accountId: params.accountId, triggerId: { in: [...ids] }, state: 'queued',
             automation: { scopeSessionId: { not: null } },
         })) } : {}),
-    });
+    }, { intent: "exclusive" });
     // The same trigger row also serializes claims. Lock before mutable reads
     // so concurrent admissions observe the incumbent pending reservation.
     const scopedLockCandidates = [...new Set(parsedAdmissions.flatMap(({ request, cause }) => {

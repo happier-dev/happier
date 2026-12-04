@@ -104,7 +104,6 @@ describe('Polar checkout product configuration', () => {
       automationConcurrentRuns: 10,
       webhookDeliveriesPerMonth: 50_000,
       hostedHomesMax: 1,
-      hostedAnalyticsCrawlPagesPerMonth: 1_000,
       hostedAnalyticsEventsPerMonth: 100_000,
     };
     const config = PlansConfigV1Schema.parse({
@@ -131,7 +130,6 @@ describe('Polar checkout product configuration', () => {
       'voiceConcurrentSessions',
       'serverMonitorProbesPerMonth',
       'webhookDeliveriesPerMonth',
-      'hostedAnalyticsCrawlPagesPerMonth',
       'hostedAnalyticsEventsPerMonth',
     ] as const) {
       expect(PlansConfigV1Schema.safeParse({

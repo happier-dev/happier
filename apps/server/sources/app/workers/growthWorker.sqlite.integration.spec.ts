@@ -15,14 +15,11 @@ import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJo
 import * as execution from './growthWorker';
 
 const env = {
-    HAPPIER_PLANS__GROWTH_LIMITS: JSON.stringify({ pro: {
-        growth_crawl_pages: 3,
-    } }),
     HAPPIER_PLANS__CONFIG: JSON.stringify({
     v: 1, graceDays: 30, supporter: null,
     plans: [{ id: 'pro', name: 'Pro', limits: {
         sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
-        pinnedSessions: null, artifactStorageBytes: null, hostedAnalyticsCrawlPagesPerMonth: 0,
+        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3,
     }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
     teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
 }) };
@@ -101,7 +98,6 @@ describe('Growth worker SQLite execution', () => {
             id: crawlId, kind: 'crawl', value: { summary: { pagesTotal: 1 } },
         }]);
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
-        expect(await usage(owner.id, 'analytics_crawl_pages')).toBeNull();
         const calls = network.mock.calls.length;
         expect(await execution.runHostedGrowthSeoCrawl(job)).toMatchObject({ ok: false, error: 'bucket_limit_exceeded' });
         expect(network).toHaveBeenCalledTimes(calls);
