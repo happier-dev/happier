@@ -324,6 +324,7 @@ import {
 import { applyCrashReportsOptOut, captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
 import { hydrateSessionMetadataForHome } from './engine/sessions/sessionRealtimeMetadataHydration';
 import { RevenueCat } from './domains/purchases';
 import {
@@ -2180,6 +2181,7 @@ class Sync {
           const socketStayedConnected = this.socketKeptWhileAway && this.socketStatus === 'connected';
           this.socketKeptWhileAway = false;
           this.isForeground = true;
+          retireNativeRuntimeFetchConnections();
           this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
           setServerReachabilityNetworkAllowed(true);
           this.pauseController.resume();

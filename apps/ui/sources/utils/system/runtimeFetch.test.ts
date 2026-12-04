@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 
 import { answerDesktopHttpFetch, createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
 
 const TAURI_INTERNALS_KEY = '__TAURI_INTERNALS__';
 
@@ -24,6 +26,46 @@ afterEach(() => {
 });
 
 describe('runtimeFetch', () => {
+    it('admits reads after native pool retirement without reissuing an outstanding write', async () => {
+        vi.doMock('react-native', async () => (
+            await import('@/dev/testkit/mocks/reactNative')
+        ).createReactNativeNativeMock({ platformOS: 'ios' }));
+        const retirement = createDeferred<void>();
+        const outstandingWrite = createDeferred<Response>();
+        const operations: string[] = [];
+        const nativeFetch = vi.fn((_url: string, init?: RequestInit) => {
+            operations.push(init?.method ?? 'GET');
+            return init?.method === 'POST' ? outstandingWrite.promise : Promise.resolve(new Response('fresh'));
+        });
+        vi.doMock('expo/fetch', () => ({ fetch: nativeFetch }));
+        const uninstall = installOptionalNativeModuleForTests('ExpoFetchModule', {
+            retireConnections: () => { operations.push('retire'); return retirement.promise; },
+        });
+        try {
+            const { runtimeFetch, retireNativeRuntimeFetchConnections } = await import('./runtimeFetch');
+            const write = runtimeFetch('https://home.example.test/write', { method: 'POST' });
+            await vi.waitFor(() => expect(operations).toEqual(['POST']));
+            retireNativeRuntimeFetchConnections();
+            retireNativeRuntimeFetchConnections();
+            const read = runtimeFetch('https://home.example.test/read');
+            const controller = new AbortController();
+            const cancelled = runtimeFetch('https://home.example.test/cancelled', { signal: controller.signal });
+            const settled = expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+            await vi.waitFor(() => expect(operations).toEqual(['POST', 'retire']));
+            controller.abort();
+            await settled;
+            outstandingWrite.resolve(new Response(null, { status: 201 }));
+            expect((await write).status).toBe(201);
+            retirement.resolve();
+            expect(await (await read).text()).toBe('fresh');
+            expect(operations).toEqual(['POST', 'retire', 'GET']);
+        } finally {
+            retirement.resolve();
+            outstandingWrite.resolve(new Response(null, { status: 201 }));
+            uninstall();
+        }
+    });
+
     describe('override cleanup', () => {
         let retainedFetch: typeof import('./runtimeFetch').runtimeFetch;
 

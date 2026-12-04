@@ -4,6 +4,34 @@ import { resolveTauriRuntimeFetch } from '@/utils/platform/tauri/transferFetch';
 
 export type RuntimeFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
+type ExpoFetchPool = Readonly<{ retireConnections?(): Promise<void> }>;
+let nativeFetchRetirement: Promise<void> | null = null;
+
+/** A foreground transition can leave idle connections pointing at a dead peer. */
+export function retireNativeRuntimeFetchConnections(): void {
+    if ((Platform.OS !== 'ios' && Platform.OS !== 'android') || nativeFetchRetirement) return;
+    nativeFetchRetirement = import('expo-modules-core').then(({ requireOptionalNativeModule }) => (
+        requireOptionalNativeModule<ExpoFetchPool>('ExpoFetchModule')?.retireConnections?.()
+    )).catch(() => {
+        console.warn('[runtimeFetch] Could not retire native idle HTTP connections');
+    }).finally(() => { nativeFetchRetirement = null; });
+}
+
+async function waitForNativeFetchRetirement(retirement: Promise<void>, signal?: AbortSignal | null): Promise<void> {
+    throwIfAborted(signal);
+    if (!signal) return retirement;
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+        abort = () => {
+            try { throwIfAborted(signal); }
+            catch (error) { reject(error); }
+        };
+        signal.addEventListener('abort', abort, { once: true });
+    });
+    try { await Promise.race([retirement, cancelled]); }
+    finally { signal.removeEventListener('abort', abort); }
+}
+
 /** Credentialed HTTP uses the same manual-redirect adapter; reading it never makes a request. */
 export async function readRuntimeFetchHost(input: RequestInfo | URL): Promise<'browser' | 'native'> {
     return (await resolveDefaultRuntimeFetch(input)).host;
@@ -55,6 +83,7 @@ const defaultRuntimeFetch = async (input: RequestInfo | URL, init?: RequestInit,
         : ({ credentials: 'same-origin' } satisfies RequestInit);
     // Platform adapters retain their required receiver, even when passed as ports.
     const { fetch: resolvedFetch } = await resolveDefaultRuntimeFetch(input);
+    if (nativeFetchRetirement) await waitForNativeFetchRetirement(nativeFetchRetirement, init?.signal);
     throwIfAborted(init?.signal ?? undefined);
     onIssued?.();
     return resolvedFetch(input, mergedInit);
