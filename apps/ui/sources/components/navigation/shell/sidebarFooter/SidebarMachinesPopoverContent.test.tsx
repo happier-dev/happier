@@ -51,10 +51,14 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: { push: routerPush, navigate: routerPush } }).module;
 });
-vi.mock('@/text', async () => {
+vi.mock('@/text', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@/text')>();
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) => params && 'count' in params ? `${key}:${params.count}`
-        : params && 'team' in params ? `${key}:${params.team}` : key });
+    return createTextModuleMock({ translate: (key, params) => {
+        // The real catalog's contract: a parameterized entry called without its params throws in production.
+        if (!params && typeof real.getTranslationValue(key) === 'function') (real.t as (key: string) => string)(key);
+        return params && 'count' in params ? `${key}:${params.count}` : params && 'team' in params ? `${key}:${params.team}` : key;
+    } });
 });
 vi.mock('@/components/settings/machines/machinesSettingsViewModel', () => ({
     useMachinesSettingsViewModel: () => ({
@@ -231,6 +235,20 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.edge`)).toBeTruthy();
         await removeCollectionFilterCondition(screen.root, trigger, 'status');
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
+    });
+
+    it('opens search and its status filter while a machine is offline', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('mine'), machine('away', { active: false, activeAt: 1 }),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeTruthy();
+        await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.away`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
     });
 
     it('keeps the recovery row accessible after the last active creation moves to Archive', async () => {

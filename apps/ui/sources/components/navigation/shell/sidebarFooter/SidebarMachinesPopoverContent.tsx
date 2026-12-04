@@ -141,7 +141,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 label: value === 'managed' ? t('machines.destinations.created') : t('settings.machines') })) },
         status: { label: t('storeInstalled.status'), icon: 'pulse' as const,
             valueOptions: [...new Set(searching ? livePresenceRows.flatMap(row => row.status === 'unknown' ? [] : [row.status]) : [])]
-                .map(value => ({ value, label: value === 'online' ? t('settingsOverview.machineOnline') : t('settingsOverview.machineOffline') })) },
+                .map(value => ({ value, label: value === 'online' ? t('systemStatus.machine.online') : t('systemStatus.machine.offline') })) },
     } }), [livePresenceRows, searching]);
     const filter = useCollectionConditionHeader({ testIDPrefix: 'sidebar-machines', registry: POPOVER_FILTER_REGISTRY,
         bindings: filterBindings, filters, setFilters, baseFilter: EMPTY_MACHINE_FILTER, readHeldFacts });
