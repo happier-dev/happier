@@ -118,7 +118,7 @@ describe('deployment scoped read transport', () => {
             await lease.refresh();
             expect(lease.getSnapshot().value).toMatchObject({ items: [], totalCount: 0 });
             expect(homes.requests.slice(before).map(request => new URL(request.path, 'https://home.invalid').pathname).sort())
-                .toEqual(['/v1/account/encryption', '/v1/auth/ping', '/v1/deployments/environments', '/v2/account/settings']);
+                .toEqual(['/v1/account/encryption/currentness', '/v1/deployments/environments', '/v2/account/settings']);
         } finally { lease.release(); controller.retire(); }
     });
 
