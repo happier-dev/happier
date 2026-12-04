@@ -1363,7 +1363,7 @@ describe('Database Insights surfaces', () => {
       mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-project-details' },
         container: 'detailsTab' },
       target: { kind: 'project', installationId: scope.installationId, projectKey: scope.projectKey,
-        checkout: { id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: scope.workspace.machineId,
+        checkout: { id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: descriptor.placement.machineId,
           rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null } },
     });
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
