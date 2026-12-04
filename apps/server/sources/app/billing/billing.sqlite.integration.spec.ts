@@ -87,7 +87,7 @@ function createFakePolar() {
 
 function subscription(ref: string, kind: string, overrides: Record<string, unknown> = {}): FakeItem {
     return {
-        id: `sub_${randomUUID()}`, status: "active", customer_id: `cus_${ref.slice(0, 6)}`,
+        id: `sub_${randomUUID()}`, status: "active", recurring_interval: "month", customer_id: `cus_${ref.slice(0, 6)}`,
         current_period_end: new Date(Date.now() + 30 * DAY_MS).toISOString(), cancel_at_period_end: false,
         started_at: new Date(Date.now() - DAY_MS).toISOString(), ended_at: null,
         metadata: { reference_id: ref }, product: { metadata: { happier_kind: kind } },
@@ -363,9 +363,9 @@ describe("Polar billing end to end on a real database", () => {
         const listSubscriptionsForRef = vi.fn<PolarClient["listSubscriptionsForRef"]>()
             .mockImplementationOnce(async () => {
                 await held;
-                return [{ id: "old", status: "active", product: { metadata: { happier_kind: "lite" } } }];
+                return [{ id: "old", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "lite" } } }];
             })
-            .mockResolvedValue([{ id: "new", status: "active", product: { metadata: { happier_kind: "plus" } } }]);
+            .mockResolvedValue([{ id: "new", status: "active", recurring_interval: "month", product: { metadata: { happier_kind: "plus" } } }]);
         const polar: PolarClient = { listSubscriptionsForRef, listOrdersForRef: async () => [] };
         const deps = { polar, env: CLOUD_ENV };
         const first = reconcileBillingForRef(accountId, deps);
