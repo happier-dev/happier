@@ -18,6 +18,7 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { qualifyUsageRecapTotal } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { UsageAgentMark } from '../usageBodyKit';
 import type { UsageStatCardMixGroup, UsageStatCardModel } from './usageStatCardModel';
@@ -196,8 +197,8 @@ function foldMixTail(group: UsageStatCardMixGroup, limit: number | null): UsageS
 
 function mixCaption(group: UsageStatCardMixGroup): string {
   const name = t(group.kind === 'agentMix' ? 'usage.board.recap.field_agentMix' : 'usage.board.recap.field_modelMix');
-  return group.totalTokens === null ? name : [name, `${formatTokenCount(group.totalTokens)} ${t('usage.board.recap.tokensUnit')}`,
-    group.tokensFromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+  if (group.totalTokens === null) return name;
+  return `${name} · ${qualifyUsageRecapTotal(formatTokenCount(group.totalTokens), group.totalQualifier)} ${t('usage.board.recap.tokensUnit')}`;
 }
 
 function describeCard(model: UsageStatCardModel): string {

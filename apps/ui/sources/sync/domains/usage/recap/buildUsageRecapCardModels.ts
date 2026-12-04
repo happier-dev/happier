@@ -66,19 +66,25 @@ function isKnownUsageLabel(label: string | null | undefined): label is string {
     return normalized != null && normalized.length > 0 && normalized !== 'unknown';
 }
 
+export function readUsageRecapTotalQualifier(
+    coverage: Parameters<typeof readUsageCoverageTotalBound>[0],
+    measure: 'tokens' | 'cost',
+    amount: number | null,
+): string | undefined {
+    return amount !== null && readUsageCoverageTotalBound(coverage, measure) === 'at_least'
+        ? t('usage.board.page.atLeast') : undefined;
+}
+
 export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
     const coverage = view.pageCost?.accounting.coverage;
     const tokens = view.hero.totalTokens;
     const cost = view.pageCost ? view.pageCost.amountUsd
         : view.costPresentation.source === 'none' ? null : view.costPresentation.effectiveUsd;
     const currency = view.pageCost?.selection?.currency ?? view.costPresentation.currency;
-    const qualifier = (measure: 'tokens' | 'cost', amount: number | null) =>
-        amount !== null && readUsageCoverageTotalBound(coverage, measure) === 'at_least'
-            ? t('usage.board.page.atLeast') : undefined;
     return {
         tokens, cost, currency,
-        tokensQualifier: qualifier('tokens', tokens),
-        costQualifier: qualifier('cost', cost),
+        tokensQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', tokens),
+        costQualifier: readUsageRecapTotalQualifier(coverage, 'cost', cost),
     };
 }
 

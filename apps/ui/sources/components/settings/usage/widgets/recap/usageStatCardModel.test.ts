@@ -80,6 +80,17 @@ describe('private stat card model', () => {
     expect.soft(model.mixGroups[0]).toMatchObject({ totalTokens: 1713, tokensFromParts: true });
     expect(model.stats.find(stat => stat.id === 'observedPeak')?.label).toContain(t('usage.board.page.tokensFromParts'));
   });
+  it('uses the Recap coverage bound on the share total without repeating parts copy', async () => {
+    const { buildUsageStatCardModel } = await import('./usageStatCardModel');
+    const { t } = await import('@/text');
+    const recap = composed(['tokens', 'agentMix'], { tokens,
+      agentMix: [{ agentId: 'codex', tokens: tokens.total, tokensFromParts: true, events: 1 }] });
+    const model = buildUsageStatCardModel({ ...recap, coverage: { ...recap.coverage,
+      accounting: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
+        range: { complete: false }, ranked: [] } } });
+    expect(model.headline?.value).toContain(t('usage.board.page.atLeast'));
+    expect(model.headline?.unit).toBe(t('usage.board.recap.tokensUnit'));
+  });
   it('shows measured token parts and their provenance without inventing a cache share', async () => {
     const { buildUsageStatCardModel } = await import('./usageStatCardModel');
     const { formatTokenCount } = await import('@/utils/format/usageNumbers');

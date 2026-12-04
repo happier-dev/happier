@@ -6,6 +6,7 @@ import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregati
 import { t } from '@/text';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
+import { qualifyUsageRecapTotal, readUsageRecapTotalQualifier } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 
@@ -56,6 +57,7 @@ export type UsageStatCardMixGroup = Readonly<{
   rows: readonly UsageStatCardMixRow[];
   totalTokens: number | null;
   tokensFromParts?: boolean;
+  totalQualifier?: string;
 }>;
 
 /**
@@ -160,6 +162,7 @@ export function buildUsageStatCardModel(
       period: result.period, periodLabel: formatUsageRecapPeriod(result.period), asOfMs: result.asOfMs };
   }
   const { facts } = result;
+  const coverage = result.coverage.accounting ?? undefined;
   const tokens = facts.tokens ? resolveUsageMeasuredTokens(facts.tokens) : null;
   const selected = new Set(result.selectedFields);
   const stats: UsageStatCardStat[] = [];
@@ -228,7 +231,9 @@ export function buildUsageStatCardModel(
   if (facts.dollars) {
     const money = facts.dollars.selected;
     // An unknown selected total is absent, never a bare dash: the comparisons below then lead on their own.
-    if (money) moneyStats.push({ id: 'dollars', tier: 'lead', value: formatUsageCost(money.amountUsd, money.currency),
+    if (money) moneyStats.push({ id: 'dollars', tier: 'lead',
+      value: qualifyUsageRecapTotal(formatUsageCost(money.amountUsd, money.currency),
+        readUsageRecapTotalQualifier(coverage, 'cost', money.amountUsd)),
       label: `${moneyLabel(money.kind)} · ${money.currency}` });
     // Raw whole reports cannot establish scoped spend. Only the selected owner
     // supplies reported money; other kinds are separate comparison populations.
@@ -253,7 +258,9 @@ export function buildUsageStatCardModel(
   }
   const mixGroups = (['agentMix', 'modelMix'] as const).flatMap((kind) => {
     const rows = facts[kind];
-    return rows ? [mixGroup(kind, rows, selected.has('names'))] : [];
+    if (!rows) return [];
+    const group = mixGroup(kind, rows, selected.has('names'));
+    return [{ ...group, totalQualifier: readUsageRecapTotalQualifier(coverage, 'tokens', group.totalTokens) }];
   });
   const days = facts.rhythm?.calendarDays.map((day) => day.eventCount) ?? [];
   return {
@@ -263,8 +270,12 @@ export function buildUsageStatCardModel(
     unavailable: result.unavailableFields,
     headline: tokens
       ? {
-          value: formatTokenCount(tokens.total),
-          unit: [t('usage.board.recap.tokensUnit'), tokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · '),
+          value: qualifyUsageRecapTotal(formatTokenCount(tokens.total),
+            readUsageRecapTotalQualifier(coverage, 'tokens', tokens.total)),
+          // Older compositions without coverage still carry their measured-parts disclosure.
+          unit: !coverage && tokens.fromParts
+            ? `${t('usage.board.recap.tokensUnit')} · ${t('usage.board.page.tokensFromParts')}`
+            : t('usage.board.recap.tokensUnit'),
         }
       : null,
     mixGroups,
