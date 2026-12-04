@@ -99,9 +99,10 @@ it('gives Run-length one exact-values keyboard entry regardless of distribution 
 });
 
 it('keeps a phone Run length readable: long names cut to their column, crowded tick labels left to their rules', () => {
-  // USAGE-ACCEPT 1121 #17: "Custom ACP Agen" ran into the plot and the "1 h" and "4 h" ticks read "1 h4 h".
+  // USAGE-ACCEPT 1121 #17: "Custom ACP Agen" ran into the plot and the "1 h" and "4 h" ticks read "1 h4 h". A row states
+  // its median alone since 82B, so the plot is wider at a given width; the narrowest phone column keeps the crowding case.
   const chart = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderDatum}>
-    <UsageRunLength {...common} width={358} agents={[{ id: 'custom-acp', name: 'Custom ACP Agent', color: '#888' }]} label="Run-length"
+    <UsageRunLength {...common} width={280} agents={[{ id: 'custom-acp', name: 'Custom ACP Agent', color: '#888' }]} label="Run-length"
       model={{ openCount: 0, croppedCount: 0, rows: [{ agentId: 'custom-acp', samples: 3, medianMs: 60000, p90Ms: 120000, durationsMs: [30000, 60000, 120000] }] }}
       labels={{ duration: ms => `${ms / 1000} s`, unknownAgent: 'Unknown', detail: (ms, n) => `p90 ${ms / 60000} min · ${n}`,
         ticks: { minute: '1 min', tenMinutes: '10 min', hour: '1 h', fourHours: '4 h' }, caption: 'Closed turns',
@@ -133,7 +134,7 @@ it('keeps both outer Run length labels where they fit and drops the first when t
   const roomy = draw(358);
   expect(roomy).toContain('1 min');
   expect(roomy).toContain('4 h');
-  const tight = draw(260);
+  const tight = draw(140);
   expect(tight).toContain('4 h');
   expect(tight).not.toContain('1 min');
 });

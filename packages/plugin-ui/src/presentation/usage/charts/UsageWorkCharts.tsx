@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { Circle, G, Path, Rect } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMark, type ChartMarkBounds } from '../../data/ChartDatum.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMark, type ChartMarkBounds } from '../../data/ChartDatum.js';
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
@@ -63,9 +63,12 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
     <View style={{ flex: phone ? undefined : 1, minWidth: 0 }}>
       {rows.map((row, index) => <View key={row.key} style={{ flexDirection: 'row', gap: 16, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
         <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, width: 48 }}>{row.name}</HappierText>
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <HappierText tabularNumbers style={text.strong}>{row.value}</HappierText>
-          <HappierText style={text.caption}>{row.note}</HappierText>
+        {/* What each figure grows the planet by opens from the figure (82B #8): the rows read as figures, not prose. */}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <ChartDatum datum={{ label: row.name, value: row.value, subtitle: row.note, color: props.paint.accent }}
+            testID={props.testID ? `${props.testID}-${row.key}` : undefined}>
+            <HappierText tabularNumbers style={text.strong}>{row.value}</HappierText>
+          </ChartDatum>
         </View>
       </View>)}
     </View>
@@ -76,7 +79,8 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
 
 export type UsageRecordsModel = readonly Readonly<{ id: string; title: string; detail: string; value: string }>[];
 
-export function UsagePersonalRecords(props: UsageChartBaseProps & Readonly<{ model: UsageRecordsModel; caption: string }>) {
+/** `caption` is for a reader without the period beside the list (a public profile); the card's own caption already says it. */
+export function UsagePersonalRecords(props: UsageChartBaseProps & Readonly<{ model: UsageRecordsModel; caption?: string }>) {
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
   return <UsageChartColumn testID={props.testID}>
@@ -89,7 +93,7 @@ export function UsagePersonalRecords(props: UsageChartBaseProps & Readonly<{ mod
         <HappierText tabularNumbers style={text.strong}>{record.value}</HappierText>
       </View>)}
     </View>
-    <UsageChartCaption theme={props.theme}>{props.caption}</UsageChartCaption>
+    {props.caption ? <UsageChartCaption theme={props.theme}>{props.caption}</UsageChartCaption> : null}
   </UsageChartColumn>;
 }
 
@@ -298,7 +302,9 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   const textWidth = (value: string, size: number | undefined, factor = 0.56) => value.length * (size ?? 13) * factor;
   const nameWidth = Math.ceil(Math.max(0, ...rows.map((row) => textWidth(name(row.agentId), svgText.styles.body.fontSize, 0.62))) + 12);
   const label = width === null ? 92 : narrow ? Math.min(Math.round(width / 3), Math.max(56, nameWidth)) : Math.max(92, Math.min(Math.round(width / 4), nameWidth));
-  const right = narrow ? Math.min(150, Math.max(84, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.detail(row.p90Ms, row.samples), svgText.fontSize))) + 10))) : 150;
+  // Each row states its median alone (82B): its p90 and closed-turn count open from the median mark, so the right column
+  // only needs the median's width.
+  const right = Math.min(narrow ? 84 : 96, Math.max(48, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize))) + 10)));
   const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
   const exactDuration = (ms: number) => formatHappierDataValueWithPrecision(`${formatHappierDataValue(ms, svgText.styles.locale)} ms`, props.labels.duration(ms));
   const table = rows.map((row) => [agentOf(props.agents, row.agentId)?.name ?? name(row.agentId), exactDuration(row.medianMs), exactDuration(row.p90Ms),
@@ -330,7 +336,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
         }
         // A name wider than its column is cut to it, so it never runs into the distribution; the values keep it whole.
         const fitName = (value: string) => usageChartFitText(value, label - 8, svgText.styles.body.fontSize);
-        const targets: { key: string; bounds: ChartMarkBounds; ms: number; agentId: string | null; title?: string }[] = [];
+        const targets: { key: string; bounds: ChartMarkBounds; ms: number; agentId: string | null; title?: string; detail?: string }[] = [];
         return <><Svg width={width} height={height}>
           {ticks.map(([ms, text], at) => <G key={ms}>
             <Path d={`M${r1(x(ms))},4V${height - 20}`} stroke={ink.grid} strokeWidth={1} />
@@ -349,6 +355,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
             });
             for (const [kind, ms, title, h] of [['median', row.medianMs, props.labels.values.medianColumn, 20], ['p90', row.p90Ms, props.labels.values.p90Column, 14]] as const) {
               targets.push({ key: `${kind}-${index}`, ms, title, agentId: row.agentId,
+                ...(kind === 'median' ? { detail: props.labels.detail(row.p90Ms, row.samples) } : {}),
                 bounds: { x: r1(x(ms)) - 2, y: cy - h / 2, width: 4, height: h } });
             }
             return <G key={row.agentId ?? 'unknown'}>
@@ -356,18 +363,18 @@ export function UsageRunLength(props: UsageRunLengthProps) {
               <Path d={`M${r1(x(row.medianMs))},${cy - 10}V${cy + 10}`} stroke={ink.text} strokeWidth={2} />
               <Path d={`M${r1(x(row.p90Ms))},${cy - 7}V${cy + 7}`} stroke={ink.text} strokeOpacity={0.45} strokeWidth={1.2} />
               {svgText.draw({ x: 0, y: cy + 4, tone: 'strong', size: 'body', text: fitName(name(row.agentId)) }, 'n')}
-              {svgText.draw({ x: width, y: cy - 1, anchor: 'end', tone: 'strong', size: 'body', text: props.labels.duration(row.medianMs) }, 'm')}
-              {svgText.draw({ x: width, y: cy + 12, anchor: 'end', text: props.labels.detail(row.p90Ms, row.samples) }, 'd')}
+              {svgText.draw({ x: width, y: cy + 4, anchor: 'end', tone: 'strong', size: 'body', text: props.labels.duration(row.medianMs) }, 'm')}
             </G>;
           })}
         </Svg><ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
           hitAt={(x, y) => {
             const picked = findTopChartMark(targets, x, y);
             if (!picked) return undefined;
-            const { key, bounds, ms, agentId, title } = picked;
+            const { key, bounds, ms, agentId, title, detail } = picked;
             return { key, bounds, testID: props.testID ? `${props.testID}-${key}` : undefined,
               datum: { keyboard: false, label: title ? `${props.label} · ${name(agentId)} · ${title}` : `${props.label} · ${name(agentId)}`,
-                value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`, subtitle: props.labels.duration(ms), color: colour(agentId) } };
+                value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`,
+                subtitle: detail ? `${props.labels.duration(ms)} · ${detail}` : props.labels.duration(ms), color: colour(agentId) } };
           }} /></>;
       })()}
     </ChartDrawing>

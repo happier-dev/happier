@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
@@ -87,6 +87,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
+    const { theme } = useUnistyles();
     const {
         children,
         title,
@@ -196,6 +197,8 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
                 // opens below it like a menu instead of over that figure (82 #15); both flip when their side is short.
                 placement={props.renderTrigger ? 'bottom' : 'top'}
                 gap={8}
+                // A detail opened near a phone's edge keeps the page's side gutter rather than touching the screen (82B #15).
+                edgePadding={{ horizontal: theme.space.s16 }}
                 portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'center' }}
                 maxWidthCap={260}
                 maxHeightCap={180}

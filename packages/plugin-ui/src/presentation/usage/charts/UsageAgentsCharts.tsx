@@ -371,9 +371,22 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
                 const top = r1(mid - high[start]!), bottom = r1(mid - low[start]!);
                 segments.push(`M${bounds.left},${top}H${bounds.right}V${bottom}H${bounds.left}Z`);
               } else {
-                const top = high.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const);
-                const bottom = low.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const).reverse();
-                segments.push(`${usageSmoothPath(top)}L${bounds.right},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`);
+                // A band that enters or leaves beside an unrecorded week tapers to its floor over half a step, as the
+                // flow chart's layers do, instead of standing as a vertical wall (82B N-A).
+                const step = (x(1) - x(0)) / 2;
+                const enters = start > 0, leaves = end < weeks.length;
+                const top = [
+                  ...(enters ? [[x(start) - step, mid - low[start]!] as const] : []),
+                  ...high.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const),
+                  ...(leaves ? [[x(end - 1) + step, mid - low[end - 1]!] as const] : []),
+                ];
+                const bottom = [
+                  ...(enters ? [[x(start) - step, mid - low[start]!] as const] : []),
+                  ...low.slice(start, end).map((value, offset) => [x(start + offset), mid - value] as const),
+                  ...(leaves ? [[x(end - 1) + step, mid - low[end - 1]!] as const] : []),
+                ].reverse();
+                const right = top[top.length - 1]![0];
+                segments.push(`${usageSmoothPath(top)}L${r1(right)},${r1(bottom[0]![1])}${usageSmoothPath(bottom).replace(/^M[^C]*/u, '')}Z`);
               }
             }
             start = end + 1;
