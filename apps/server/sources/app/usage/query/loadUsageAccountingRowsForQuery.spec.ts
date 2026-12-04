@@ -1,6 +1,10 @@
+import { PGlite } from '@electric-sql/pglite';
+import type { Prisma } from '@prisma/client';
+import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { Tx } from '@/storage/inTx';
 import { expect, it, vi } from 'vitest';
 
-import { decodePackedUsageAccountingRows } from './loadUsageAccountingRowsForQuery';
+import { decodePackedUsageAccountingRows, readPackedUsageAccountingRows } from './loadUsageAccountingRowsForQuery';
 import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 
 it('reuses packed row layouts across body, evidence and report rows', () => {
@@ -43,3 +47,58 @@ it('reuses packed row layouts across body, evidence and report rows', () => {
         { captureKind: 'report', reportKey: 'report-key', reportUpdatedAt: now },
     ]);
 });
+
+it('retains exact imported accounting operands in one read without transferring ingestion keys', async () => {
+    const postgres = new PGlite();
+    const eventCount = 128;
+    const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
+    try {
+        await postgres.exec('BEGIN READ ONLY');
+        const capture = async (externalKeyWidth: number) => {
+            let statements = 0;
+            const tx = {
+                $queryRaw: async (sql: Prisma.Sql) => {
+                    statements++;
+                    // Define the stored fixture as a read-only relation. Exercise the
+                    // production PostgreSQL statement and packed decoder unchanged.
+                    const eventFields = new Set([...Object.keys(usageEventSelect), 'externalKey']);
+                    const columns = [...eventFields].map(field => {
+                        const value = ({
+                            id: "'native-' || n", agentId: "'codex'", source: "'codex-native-accounting'",
+                            observedAt: "TIMESTAMP '1970-01-01 00:00:00.150'",
+                            createdAt: "TIMESTAMP '1970-01-01 00:00:00.151'",
+                            externalKey: "repeat('a', " + externalKeyWidth + ") || n",
+                            requestCount: '1', totalTokens: '7', scope: "'session_cumulative'",
+                            isCumulative: 'true', currency: "'USD'",
+                            metadata: "jsonb_build_object('usageAccounting', jsonb_build_object('path', 'native', 'nativeSessionKey', 'source-' || n))",
+                        } as Record<string, string>)[field] ?? 'NULL::text';
+                        return `${value} AS "${field}"`;
+                    });
+                    const fixture = `"UsageEvent" AS (
+                        SELECT 'fixture-account'::text AS "accountId", ${columns.join(', ')}
+                        FROM generate_series(1, ${eventCount}) n
+                    ), "UsageReport" AS (
+                        SELECT NULL::text AS "id", NULL::text AS "accountId", NULL::text AS "sessionId",
+                            NULL::text AS "key", NULL::jsonb AS "data", NULL::timestamp AS "createdAt",
+                            NULL::timestamp AS "updatedAt" WHERE false
+                    )`;
+                    return (await postgres.query(sql.text.replace(/^\s*WITH /, `WITH ${fixture}, `), sql.values)).rows;
+                },
+            } as unknown as Tx;
+            const packed = await readPackedUsageAccountingRows(tx, 'fixture-account', [request]);
+            const decoded = decodePackedUsageAccountingRows(packed, Infinity).next();
+            if (!decoded.done) throw new Error('Expected the unsliced accounting result');
+            return { rows: decoded.value, statements, bytes: packed.reduce((sum, row) => sum + Buffer.byteLength(row.payload), 0) };
+        };
+        const shortKey = await capture(16);
+        const longKey = await capture(128);
+        expect(longKey.statements).toBe(1);
+        expect(shortKey.statements).toBe(1);
+        expect(longKey.rows).toHaveLength(eventCount);
+        expect(longKey.rows.every(row => row.captureKind === 'body' && row.totalTokens === 7)).toBe(true);
+        expect(longKey.bytes).toBe(shortKey.bytes);
+        expect(longKey.rows).toEqual(shortKey.rows);
+    } finally {
+        await postgres.close();
+    }
+}, 30_000);

@@ -108,7 +108,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
                 { dateRange: { startMs: 300, endMs: 400 } },
             ].map(query => UsageAnalyticsQueryRequestSchema.parse(query));
             const rows = await inReadSnapshot(tx => loadUsageAccountingRowsForQuery(tx, account.id, queries));
-            expect(rows.filter(row => row.captureKind === 'body').map(row => row.externalKey).sort()).toEqual([
+            expect(rows.filter(row => row.captureKind === 'body').map(row => row.id.slice(prefix.length + 1)).sort()).toEqual([
                 'native-history', 'native-window', 'producer-history', 'producer-window', 'report-history',
                 'second-start', 'session-gap', 'session-history', 'start',
             ]);

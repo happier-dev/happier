@@ -23,7 +23,6 @@ export const usageEventSelect = {
     scope: true,
     isCumulative: true,
     turnId: true,
-    externalKey: true,
     metadata: true,
     requestCount: true,
     teamCredentialResourceId: true,
