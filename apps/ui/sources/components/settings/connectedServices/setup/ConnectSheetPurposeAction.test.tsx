@@ -112,34 +112,32 @@ it.each([390, 1440])('changes an Account purpose through the plugin Host produce
     await act(async () => root.render(<ModalProvider><InjectedAuthProvider credentials={null}>
         <ModalProvider active><React.Fragment /></ModalProvider>
     </InjectedAuthProvider></ModalProvider>));
-    const chooser = `connected-account-purpose:${service.pluginId}/${service.localId}`;
+    // The purpose's saved accounts are the sheet's one choice list; its footer primary uses the chosen one
+    // (owner-approved lab saved-*).
     async function openPicker(capturedScope = scope) {
         let result!: ReturnType<typeof openPluginConnectedAccountSheet>;
         await act(async () => { result = openPluginConnectedAccountSheet({ scope: capturedScope, request: { service, purpose },
             machineId: 'unavailable-selected-machine', serverId: capturedScope.serverId }); });
-        await vi.waitFor(() => {
-            const trigger = document.querySelector<HTMLElement>(`[data-testid="${chooser}"]`);
-            expect(trigger).not.toBeNull();
-            expect(trigger?.getAttribute('aria-disabled')).not.toBe('true');
-        });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid^="connect-sheet:saved:"]')).not.toBeNull());
         let settled = false;
         void result.then(() => { settled = true; });
-        await act(async () => document.querySelector<HTMLElement>(`[data-testid="${chooser}"]`)!.click());
-        expect(settled, 'Opening a nested purpose picker must keep its Account sheet alive').toBe(false);
+        expect(settled, 'The purpose sheet stays open until a choice is used').toBe(false);
         return { result };
     }
     async function choose(accountId: string) {
-        const choice = await vi.waitFor(() => {
-            const found = Array.from(document.querySelectorAll<HTMLElement>('[data-testid]')).find(node =>
-                node.dataset.testid?.startsWith(`${chooser}:choice:`) && node.dataset.testid.includes(accountId));
-            expect(found).toBeDefined();
+        const row = await vi.waitFor(() => {
+            const found = document.querySelector<HTMLElement>(`[data-testid="connect-sheet:saved:${accountId}"]`);
+            expect(found).not.toBeNull();
+            return found!;
+        });
+        await act(async () => { row.click(); });
+        const use = await vi.waitFor(() => {
+            const found = document.querySelector<HTMLElement>('[data-testid="connect-sheet:use"]');
+            expect(found).not.toBeNull();
             expect(found?.getAttribute('aria-disabled')).not.toBe('true');
             return found!;
         });
-        await act(async () => {
-            choice!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-            choice!.click();
-        });
+        await act(async () => { use.click(); });
     }
     const { result } = await openPicker();
     expect(writes).toBe(0);

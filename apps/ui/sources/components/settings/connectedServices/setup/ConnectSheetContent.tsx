@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierRadioChoiceList, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
@@ -10,22 +10,22 @@ import {
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { SelectableRow } from '@/components/ui/lists/SelectableRow';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { useHappierSegmentedChoiceColors } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useProfile } from '@/sync/store/hooks';
+import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
-import { formatConnectedAccountNameInline, presentConnectedAccountName, presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
 import { ConnectedAccountPurposeTargetChooser } from '../account/ConnectedAccountPurposeTargetChooser';
-import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
 import { ConnectKeySheetBody } from './ConnectKeySheetBody';
 import { ConnectedServiceSetupFooterSlot, type ConnectedServiceSetupFooter } from './ConnectedServiceSetupFlowBody';
 import {
@@ -144,6 +144,7 @@ function ConnectAccountSheetLeaf(
     Readonly<{ request: ConnectSheetAccountRequest }>,
 ) {
   const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
   const model = useConnectAccountSheetModel(props.request, props.onResult);
   const target = model.target;
   const selectedEntry =
@@ -161,17 +162,23 @@ function ConnectAccountSheetLeaf(
     machineRequired: model.machineRequired,
   });
 
-  // A purpose request (a configurator's account row) chooses through the existing purpose chooser and
-  // its reconnect rows, the same composition the setup page leads with; the selection resolves the sheet.
+  // A purpose request (a configurator's account row) chooses from the same one list of saved accounts; the purpose
+  // chooser stays only for what that list cannot hold, a group of accounts, when the purpose's services have one.
   const { purposeSetup } = model;
   const purposeRequest = props.request.purposeRequest;
   const { present } = useConnectedAccountIdentityPrivacy();
   const labelsByKey = useConnectedMetadataCatalog(props.request.scope, selectConnectedMetadataLabels, {
     enabled: model.savedAccounts.length > 0 || purposeSetup.reconnectAccounts.length > 0,
   });
+  const purposeGroupServices = useProfile((profile) => purposeRequest && purposeSetup.declaration
+    ? purposeSetup.declaration.serviceRefs.filter((service) =>
+        connectedAccountPurposeServiceTargets([], profile.connectedAccountGroupsV4 ?? [], service).groups.length > 0)
+        .map((service) => `${service.pluginId}/${service.localId}`).join('\u0000')
+    : '', ['connectedAccountGroupsV4']);
   const purposeChoosers =
-    purposeRequest && purposeSetup.declaration
-      ? purposeSetup.selectableServices.map((service) => (
+    purposeRequest && purposeSetup.declaration && purposeGroupServices
+      ? purposeSetup.selectableServices.filter((service) => purposeGroupServices.split('\u0000')
+          .includes(`${service.pluginId}/${service.localId}`)).map((service) => (
           <ConnectedAccountPurposeTargetChooser
             key={`${service.pluginId}/${service.localId}`}
             testID={`connected-account-purpose:${service.pluginId}/${service.localId}`}
@@ -191,37 +198,12 @@ function ConnectAccountSheetLeaf(
           />
         ))
       : [];
-  const purposeReconnectRows = purposeRequest
-    ? purposeSetup.reconnectAccounts.map((account) => {
-        const serviceKey = buildQualifiedPluginContributionKey(account.ref.service);
-        const name = presentConnectedAccountName({
-          serviceTitle: model.catalog.find(entry => entry.serviceKey === serviceKey)?.label
-            ?? t('connectedServices.fallbackName'),
-          userLabel: resolveQualifiedConnectedAccountLabel({ ...account.ref, labelsByKey }),
-          providerDisplayName: account.displayName,
-          email: account.providerIdentity?.email,
-          providerAccountId: account.providerIdentity?.accountId,
-          accountId: account.ref.accountId,
-          presentIdentity: present,
-        });
-        return (
-          <Item
-            key={`${serviceKey}:${account.ref.accountId}`}
-            testID={`connected-account-purpose-reconnect:${serviceKey}:${account.ref.accountId}`}
-            title={t('connectedServices.detail.actions.reconnect')}
-            subtitle={formatConnectedAccountNameInline(name)}
-            onPress={() => model.setTarget({ kind: 'reconnect', serviceKey, accountId: account.ref.accountId })}
-          />
-        );
-      })
-    : [];
-
   // A repair names its account and runs its sign-in; linking offers the accounts already here first, adding only the form.
   const repair = target.kind === 'reconnect';
   const canPick =
     !repair &&
     (purposeRequest
-      ? purposeChoosers.length + purposeReconnectRows.length > 0
+      ? model.savedAccounts.length + purposeChoosers.length > 0
       : target.kind !== 'catalog' && model.offerSaved);
   const [chosenMode, setChosenMode] = React.useState<SheetMode | null>(null);
   const mode: SheetMode = canPick ? (chosenMode ?? model.initialMode) : 'new';
@@ -276,22 +258,38 @@ function ConnectAccountSheetLeaf(
   // step's one primary on the trailing edge. The flow hands its actions here.
   const hosted = props.setChrome !== undefined;
   const [flowFooter, setFlowFooter] = React.useState<ConnectedServiceSetupFooter | null>(null);
-  const savedMode = mode === 'saved' && !purposeRequest;
+  const savedMode = mode === 'saved';
   // One footer element per change of what it shows: a host that re-renders its content on chrome must not loop.
   const chosenId = chosen?.ref.accountId ?? null;
-  const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : true;
+  const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : false;
   const chosenLabel = chosen ? names.get(chosen.ref.accountId)?.primaryLabel ?? serviceTitle : null;
   const onSelectChosen = model.onSelected;
+  const setTarget = model.setTarget;
+  // The saved list's one primary names its result: use a connected account, or sign a signed-out one in again through
+  // the existing reconnect target (owner-approved lab saved-*).
+  const usePrimary = React.useCallback(() => {
+    const picked = model.savedAccounts.find((profile) => profile.ref.accountId === chosenId);
+    if (!picked) return;
+    if (isConnectedAccountSignedOut(picked.status)) {
+      setTarget({ kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(picked.ref.service), accountId: picked.ref.accountId });
+    } else onSelectChosen(picked.ref);
+  }, [chosenId, model.savedAccounts, onSelectChosen, setTarget]);
+  const renderSavedPrimary = () => (
+    <RoundButton
+      testID={chosenSignedOut ? 'connect-sheet:reconnect' : 'connect-sheet:use'}
+      title={!chosenLabel ? t('connectedServicesSetup.accountSaved')
+        : chosenSignedOut ? t('connectedServicesSetup.savedReconnect', { name: chosenLabel })
+        : t('connectedServicesSetup.keyUse', { name: chosenLabel })}
+      // A purpose's choice waits for its catalog, as the purpose chooser does.
+      disabled={chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
+      onPress={usePrimary}
+    />
+  );
   const footer = React.useMemo(() => {
   const sheetCancel = { onPress: model.close, testID: 'connect-sheet:cancel' };
   return savedMode ? (
-    <ModalCardFooterActions cancel={sheetCancel}>
-      <RoundButton
-        testID="connect-sheet:use"
-        title={chosenLabel ? t('connectedServicesSetup.keyUse', { name: chosenLabel }) : t('connectedServicesSetup.accountSaved')}
-        disabled={chosenSignedOut}
-        onPress={() => { const picked = model.savedAccounts.find((profile) => profile.ref.accountId === chosenId); if (picked) onSelectChosen(picked.ref); }}
-      />
+    <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel}>
+      {renderSavedPrimary()}
     </ModalCardFooterActions>
   ) : mode === 'new' && flowFooter ? (
     <ModalCardFooterActions lead={<ConnectSheetTrustLine />}
@@ -310,7 +308,7 @@ function ConnectAccountSheetLeaf(
     </ModalCardFooterActions>
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
-  }, [savedMode, mode, flowFooter, model.close, model.savedAccounts, onSelectChosen, chosenId, chosenSignedOut, chosenLabel, theme]);
+  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
   useConnectSheetHeading(props, {
     title,
     subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
@@ -390,51 +388,31 @@ function ConnectAccountSheetLeaf(
           methodOrder={props.request.methodOrder}
         />
         </ConnectedServiceSetupFooterSlot.Provider>
-      ) : purposeRequest ? (
-        <View style={styles.rows} testID="connect-sheet:purpose">
-          {purposeReconnectRows.length > 0 ? (
-            <ItemGroup>{purposeReconnectRows}</ItemGroup>
-          ) : null}
-          {purposeChoosers.length > 0 ? (
-            <ItemGroup>{purposeChoosers}</ItemGroup>
-          ) : null}
-        </View>
       ) : (
         <>
-          <View
-            accessibilityRole="radiogroup"
-            style={styles.rows}
-            testID="connect-sheet:saved"
-          >
-            {model.savedAccounts.map((profile) => {
+          <HappierRadioChoiceList<string>
+            presentation="rows"
+            theme={pluginTheme}
+            testIDPrefix="connect-sheet:saved"
+            accessibilityLabel={t('connectedServicesSetup.accountSaved')}
+            options={model.savedAccounts.map((profile) => {
               const name = names.get(profile.ref.accountId);
               const signedOut = isConnectedAccountSignedOut(profile.status);
-              return (
-                <SelectableRow
-                  key={profile.ref.accountId}
-                  testID={`connect-sheet:saved:${profile.ref.accountId}`}
-                  presentation="menu"
-                  accessibilityRole="radio"
-                  selected={profile.ref.accountId === selectedAccountId}
-                  disabled={signedOut}
-                  left={
-                    <ConnectedServiceMark
-                      legacyServiceId={selectedEntry?.legacyServiceId ?? null}
-                      service={selectedEntry?.service}
-                      size="row"
-                    />
-                  }
-                  title={name?.primaryLabel ?? serviceTitle}
-                  subtitle={
-                    signedOut
-                      ? resolveConnectedAccountCredentialStatusLabel(profile.status, profile.statusReason)
-                      : (name?.identityLabel ?? undefined)
-                  }
-                  onPress={() => setChosenAccountId(profile.ref.accountId)}
-                />
-              );
+              const entry = model.catalog.find((candidate) => candidate.service.pluginId === profile.ref.service.pluginId
+                && candidate.service.localId === profile.ref.service.localId) ?? selectedEntry;
+              return {
+                id: profile.ref.accountId,
+                title: name?.primaryLabel ?? entry?.label ?? serviceTitle,
+                leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="row" />,
+                trailing: signedOut ? t('connectedServicesSettings.signedOut') : t('connectedServicesSetup.savedConnected'),
+                ...(signedOut ? { description: t('connectedServicesSetup.savedSignInAgain') }
+                  : name?.identityLabel ? { description: name.identityLabel } : {}),
+              };
             })}
-          </View>
+            value={selectedAccountId}
+            onChange={setChosenAccountId}
+          />
+          {purposeChoosers.length > 0 ? <ItemGroup>{purposeChoosers}</ItemGroup> : null}
           {hosted ? null : <RoundButtonSizeScope size="normal" presentation="uniform">
             <View style={styles.actions}>
               <RoundButton
@@ -443,22 +421,7 @@ function ConnectAccountSheetLeaf(
                 title={t('common.cancel')}
                 onPress={model.close}
               />
-              <RoundButton
-                testID="connect-sheet:use"
-                title={
-                  chosen
-                    ? t('connectedServicesSetup.keyUse', {
-                        name:
-                          names.get(chosen.ref.accountId)?.primaryLabel ??
-                          serviceTitle,
-                      })
-                    : t('connectedServicesSetup.accountSaved')
-                }
-                disabled={!chosen || isConnectedAccountSignedOut(chosen.status)}
-                onPress={() => {
-                  if (chosen) model.onSelected(chosen.ref);
-                }}
-              />
+              {renderSavedPrimary()}
             </View>
           </RoundButtonSizeScope>}
         </>

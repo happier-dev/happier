@@ -35,6 +35,9 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     /** The Connect sheet's Machine chip: where the sign-in runs (the account itself works on every machine). */
     signInOn: string;
     importFrom: string;
+    savedConnected: string;
+    savedSignInAgain: string;
+    savedReconnect: (params: Readonly<{ name: string }>) => string;
     accountNew: string;
     accountSaved: string;
     keyTitle: string;
@@ -81,6 +84,9 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         keySearch: 'Search keys',
         signInOn: 'Sign in on',
         importFrom: 'Import from',
+        savedConnected: 'Connected',
+        savedSignInAgain: 'Sign in again to use it',
+        savedReconnect: ({ name }) => `Reconnect ${name}`,
         accountNew: 'Add account',
         accountSaved: 'Your accounts',
         keyTitle: 'Add a key',

@@ -383,9 +383,10 @@ it.each(['own', 'foreign', 'missing-purpose'] as const)('opens the E2EE GitHub s
     </ModalProvider></AppShellPluginUiProjectionProvider></InjectedAuthProvider>);
     try {
         if (ownership === 'own') {
-            await vi.waitFor(() => expect(screen.findByTestId('connect-sheet:purpose')).not.toBeNull());
+            // The purpose's saved accounts are the sheet's one choice list (owner-approved lab saved-*).
+            const row = `connect-sheet:saved:${GITHUB_TEST_ACCOUNT.accountId}`;
+            await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
             expect(screen.findByTestId('connect-sheet:unavailable')).toBeNull();
-            expect(screen.findByTestId(`connected-account-purpose:${GITHUB_TEST_ACCOUNT.service.pluginId}/${GITHUB_TEST_ACCOUNT.service.localId}`)).not.toBeNull();
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             const { createUiConnectedServiceAction } = await import('@/sync/ops/actions/connectedServiceActionDeps');
             const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
@@ -393,15 +394,10 @@ it.each(['own', 'foreign', 'missing-purpose'] as const)('opens the E2EE GitHub s
             const purpose = { consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances },
                 purpose: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.purpose };
             const target = { kind: 'account' as const, account: GITHUB_TEST_ACCOUNT };
-            const { connectedAccountPurposeTargetChoiceId } = await import('@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices');
             await vi.waitFor(() => expect(getConnectedAccountCatalogValue(lifetime.scope, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
-            const pickerId = `connected-account-purpose:${GITHUB_TEST_ACCOUNT.service.pluginId}/${GITHUB_TEST_ACCOUNT.service.localId}`;
-            await vi.waitFor(() => expect(screen.findByTestId(pickerId)?.props.disabled).not.toBe(true));
-            await screen.pressByTestIdAsync(pickerId);
-            expect(Modal.show).toHaveBeenCalled();
-            await vi.waitFor(() => expect(screen.findByTestId(`${pickerId}:choice:${connectedAccountPurposeTargetChoiceId(target)}`)).not.toBeNull());
-            expect(screen.findByTestId(`${pickerId}:choice:${connectedAccountPurposeTargetChoiceId(target)}`)?.props).toMatchObject({ disabled: false });
-            await screen.pressByTestIdAsync(`${pickerId}:choice:${connectedAccountPurposeTargetChoiceId(target)}`);
+            await screen.pressByTestIdAsync(row);
+            await vi.waitFor(() => expect(screen.findByTestId('connect-sheet:use')?.props.disabled).not.toBe(true));
+            await screen.pressByTestIdAsync('connect-sheet:use');
             await vi.waitFor(() => expect({ settled: settled.mock.calls.length, purposeWrites,
                 alerts: vi.mocked(Modal.alert).mock.calls.map(args => args.slice(0, 2)) }).toEqual({ settled: 1, purposeWrites: 2, alerts: [] }));
             expect(purposeWrites).toBe(2); // Empty catalog initialization, then the person's selection.

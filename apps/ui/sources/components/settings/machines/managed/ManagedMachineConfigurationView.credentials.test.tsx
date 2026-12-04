@@ -545,8 +545,8 @@ describe('managed provisioner credential purposes', () => {
                 machineId: controller.machineId, purpose: cloudPurpose,
             } });
         });
-        await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:purpose'), screen.getTextContent()).not.toBeNull());
-        expect(screen.findByTestId(`connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`)).not.toBeNull();
+        // The purpose's saved accounts are the sheet's one choice list (owner-approved lab saved-*).
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`connect-sheet:saved:${cloud.accountId}`), screen.getTextContent()).not.toBeNull());
         await dismissConnectSheet();
         await expect(result).resolves.toEqual({ kind: 'dismissed' });
         expect(harness.requestsFor('/v1/actions/connectedServices.purposes.default.set')).toHaveLength(0);
@@ -585,8 +585,7 @@ describe('managed provisioner credential purposes', () => {
         if (surface === 'setup') await act(async () => { void presentConnectSheet({ intent: 'link', purposeRequest: {
             scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
             machineId: controller.machineId, purpose: cloudPurpose }, purpose: cloudPurpose }); });
-        const chooser = `connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`;
-        await waitForHomeGovernance(() => expect(screen.findByTestId(chooser)).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`connect-sheet:saved:${cloud.accountId}`)).not.toBeNull());
         await flushHookEffects();
         expect(selections).toContain('connectedAccountAdmission');
         expect(screen.findByTestId('connected-account-purpose-unavailable')).toBeNull();
@@ -643,13 +642,11 @@ describe('managed provisioner credential purposes', () => {
             expect(screen.findByTestId('connect-sheet:account')).not.toBeNull();
         }
         await waitForHomeGovernance(() => expect(screen.findByTestId('connected-account-purpose-unavailable')).toBeNull());
-        await screen.pressByTestIdAsync(`connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`);
-        const { connectedAccountPurposeTargetChoiceId } = await import('@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices');
-        const cloudChoice = `connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}:choice:${connectedAccountPurposeTargetChoiceId({ kind: 'account', account: cloud }, null)}`;
-        // The chooser's menu opens on the next frame after its row's press.
-        await waitForHomeGovernance(() => expect(screen.findByTestId(cloudChoice)).not.toBeNull());
-        await screen.pressByTestIdAsync(cloudChoice);
-        // The menu commits its pressed row on the next frame; the connect sheet then closes.
+        // The saved account is chosen in the sheet's list and used through its footer primary; the sheet then closes.
+        await screen.pressByTestIdAsync(`connect-sheet:saved:${cloud.accountId}`);
+        // The footer primary names the chosen account once the sheet republishes its footer.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:use')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('connect-sheet:use');
         await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:account')).toBeNull());
         expect(vi.mocked(Modal.alert).mock.calls).toEqual([]);
         expect(screen.tree.findByType(ManagedMachineConfigurator)).toBe(configurator);
@@ -779,9 +776,11 @@ describe('managed provisioner credential purposes', () => {
         await waitForHomeGovernance(() => expect(credentialControl(screen, 'cloud-account')).toBeDefined());
         await pressCredentialOption(screen, 'computer-access', 'Computer access');
         await screen.pressByTestIdAsync('managed-config.connect:cloud-account');
-        const reconnect = `connected-account-purpose-reconnect:${buildQualifiedPluginContributionKey(cloud.service)}:${cloud.accountId}`;
-        await waitForHomeGovernance(() => expect(screen.findByTestId(reconnect)).not.toBeNull());
-        await screen.pressByTestIdAsync(reconnect);
+        // The signed-out account is a row of the sheet's list; its footer primary reconnects it.
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`connect-sheet:saved:${cloud.accountId}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`connect-sheet:saved:${cloud.accountId}`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:reconnect')).not.toBeNull());
+        await screen.pressByTestIdAsync('connect-sheet:reconnect');
         const { ConnectedServiceSetupPanel } = await import('../../connectedServices/setup/ConnectedServiceSetupPanel');
         expect(screen.tree.findByType(ConnectedServiceSetupPanel).props).toMatchObject({ target: {
             kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(cloud.service), accountId: cloud.accountId,
@@ -806,13 +805,10 @@ describe('managed provisioner credential purposes', () => {
         const setup = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
         expect(setup?.props?.request).toMatchObject({ account: cloud, purpose: cloudPurpose });
         expect(credentialField(screen, 'cloud-account').props.value).toEqual(cloud);
-        const chooserTestID = `connected-account-purpose:${buildQualifiedPluginContributionKey(cloud.service)}`;
-        await screen.pressByTestIdAsync(chooserTestID);
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-        const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${chooserTestID}:menu` && node.props.open === true);
-        await waitForHomeGovernance(() => expect(picker()).toBeDefined());
-        // Dismissing the chooser's menu chooses nothing.
-        await act(async () => { picker()!.props.onOpenChange(false); });
+        // The current account is the list's preselected row; dismissing the sheet chooses nothing.
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        await waitForHomeGovernance(() => expect(screen.findAllByType(HappierRadioChoiceList)
+            .find(node => node.props.testIDPrefix === 'connect-sheet:saved')?.props.value).toBe(cloud.accountId));
         await act(async () => { setup?.onRequestClose?.(); });
         await flushHookEffects();
         expect(credentialField(screen, 'cloud-account').props.value).toEqual(cloud);

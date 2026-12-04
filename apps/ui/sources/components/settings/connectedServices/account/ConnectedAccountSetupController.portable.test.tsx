@@ -1346,6 +1346,34 @@ it.each([
     } finally { await screen.unmount(); }
 }));
 
+// Owner-approved lab saved-* (12-04): the saved accounts are ONE choice list; the footer primary uses a connected account,
+// or reconnects a signed-out one through the existing reconnect target. No separate reconnect rows or account picker.
+it('lists saved accounts as one choice list whose primary uses a connected one or reconnects a signed-out one', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel);
+    const account = (accountId: string, status: 'connected' | 'needs_reauth') => QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service: vercel, accountId }, status, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null });
+    await publishPortableProfile(fixture.serverId, [account('work', 'connected'), account('old', 'needs_reauth')]);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} connectSheet linkExistingAccount onCancel={() => {}} />);
+    try {
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        const list = () => screen.root.findAll((node) => node.type === HappierRadioChoiceList && node.props.testIDPrefix === 'connect-sheet:saved');
+        await vi.waitFor(() => expect(list(), screen.getTextContent()).toHaveLength(1));
+        expect(list()[0]!.props.options.map((option: { id: string }) => option.id)).toEqual(['work', 'old']);
+        expect(screen.root.findAll((node) => typeof node.props?.testID === 'string' && node.props.testID.startsWith('connected-account-purpose'))).toHaveLength(0);
+        const footer = () => screen.findHostByTestId('portable-connect-sheet-header')!;
+        const inFooter = (id: string) => footer().findAll((node) => node.props?.testID === id).length > 0;
+        await screen.pressByTestIdAsync('connect-sheet:saved:work');
+        await vi.waitFor(() => expect(inFooter('connect-sheet:use')).toBe(true));
+        await screen.pressByTestIdAsync('connect-sheet:saved:old');
+        await vi.waitFor(() => expect(inFooter('connect-sheet:reconnect')).toBe(true));
+        expect(inFooter('connect-sheet:use')).toBe(false);
+        await act(async () => { footer().findAll((node) => node.props?.testID === 'connect-sheet:reconnect')[0]!.props.onPress?.(); });
+        // The existing reconnect target runs: the sheet leaves the list for the account's sign-in.
+        await vi.waitFor(() => expect(list()).toHaveLength(0));
+    } finally { await screen.unmount(); }
+}));
+
 it('shows a fresh Connect as in progress while the Account description loads, then connects once', () => withPortableSheetBrowser(async () => {
     let releaseAccounts!: () => void;
     const accountsReady = new Promise<void>(resolve => { releaseAccounts = resolve; });
