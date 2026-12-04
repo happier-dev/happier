@@ -1,0 +1,61 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { createDeferred, renderScreen } from '@/dev/testkit';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
+import { t } from '@/text';
+
+installDisconnectedServerSocketBoundary();
+const network = vi.hoisted(() => ({ rpc: vi.fn() }));
+// Replace the Machine transport only; the watched Guard store and line run for real.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: network.rpc }));
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+const { machineGuardStore } = await import('@/sync/domains/machines/guard/machineGuardStore');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { MachineGuardLine } = await import('./MachineGuardLine');
+const { describeGuardActivityRow } = await import('./activity/guardActivityPresentation');
+const { describeMemoryGuardRow, resolveMemoryGuardRowState } = await import('./guardPresentation');
+const before = storage.getState();
+beforeEach(async () => { await home.reset(); machineGuardStore.reset(); network.rpc.mockReset(); });
+afterEach(async () => { standardCleanup(); machineGuardStore.reset(); storage.setState(before); await home.reset(); });
+
+it('reads operational rules and details from the shared Guard watch, keeping an unanswered view unknown', async () => {
+    const serverId = await home.addHome({ name: 'Guard line', serverUrl: 'https://guard-line.test',
+        serverIdentityId: 'srv_guard_line', accountId: 'owner', currentAccount: true });
+    home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+        id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
+        metadata: { host: 'Guard machine', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
+            resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }) },
+        access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
+    })]);
+    const replies: Array<ReturnType<typeof createDeferred<unknown>>> = [];
+    network.rpc.mockImplementation(async ({ method }: { method: string }) => {
+        if (method !== RPC_METHODS.DAEMON_GUARD_WATCH) throw new Error(`unexpected ${method}`);
+        const reply = createDeferred<unknown>(); replies.push(reply); return reply.promise;
+    });
+    const screen = await renderScreen(<MachineGuardLine serverId={serverId} machineId="machine" onOpenGuard={() => {}} />);
+    expect(screen.getTextContent()).not.toContain(t('machineGuard.lineOn'));
+    await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
+    const base = createMachineGuardViewFixture();
+    const view = createMachineGuardViewFixture({ policy: { ...base.policy, memoryGuard: { ...base.policy.memoryGuard, enabled: true } } });
+    await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
+    const expected = describeMemoryGuardRow(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, t('machine.thisMachineInSentence'));
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected)); });
+    await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(2)); });
+    const receipt = { v: 1, id: 'stop', at: Date.now(), kind: 'closed_browser', rule: 'memory_guard', outcome: 'done',
+        freedBytes: 2 * 1024 ** 3, attribution: { kind: 'unknown' } } as const;
+    await act(async () => { replies[1]!.resolve({ changed: true, since: 2, view: { ...view, recentActivity: [receipt] } }); });
+    const described = describeGuardActivityRow(receipt);
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(described.title)); });
+    expect(screen.getTextContent()).toContain(described.figure);
+    await screen.unmount();
+});
