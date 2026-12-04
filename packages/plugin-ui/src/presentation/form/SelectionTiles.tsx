@@ -1169,9 +1169,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           : null;
 
         const centeredHeader = sheet || compact && (!subtitleLine || hasPreview);
-        // A top-aligned card ends its title line with the mark; a centred one keeps the mark at the header's end.
-        const accessoryOnTitleLine = !markBeside && !centeredHeader;
-        const selectionAccessory = (
+        const selectionAccessory = selectionMark !== null || option.note && !sheet ? (
           <View style={[styles.selectionAccessory, centeredHeader ? null
             // The mark (and a title note) sit centred on the title's first line, however tall the mark column
             // or the wrapped name runs (lab deploy-target-step-1129 dt11/dt12).
@@ -1183,7 +1181,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 that a table's or a list's radio draws. */}
             {selectionMark}
           </View>
-        );
+        ) : null;
+        // A title only reserves room when its selection mark or note is present.
+        const accessoryOnTitleLine = selectionAccessory !== null && !markBeside && !centeredHeader;
 
         const titleLine = (
           <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null]}>
