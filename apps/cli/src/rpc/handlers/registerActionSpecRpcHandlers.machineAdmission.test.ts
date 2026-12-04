@@ -97,4 +97,170 @@ describe('registered finite Action Machine admission', () => {
       expect(runtime.workerAdmission.dependencies()).toEqual([]);
     } finally { network.mockRestore(); terminalSessions.dispose(); }
   });
+
+  it('forwards same-account signed callerInputAuthorization for action.options.resolve only when every binding guard holds, and fails closed in createCliActionExecutor (QA-CUT74-1202 Cut 82)', async () => {
+    const observed: Array<Record<string, unknown> | undefined> = [];
+    const handlers = new Map<string, (params: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: (params: unknown, context?: RpcHandlerContext) => Promise<unknown>) => {
+        handlers.set(method, handler);
+      },
+    } as unknown as RpcHandlerManager;
+    registerActionSpecRpcHandlers<'action.options.resolve' | 'projects.prepare'>({
+      rpcHandlerManager,
+      targetMachineId: 'machine',
+      defaultMachineTarget: true,
+      actionIds: ['action.options.resolve', 'projects.prepare'],
+      resolveActionExecutor: () => ({
+        execute: async (_actionId, _input, context) => {
+          observed.push(context as unknown as Record<string, unknown>);
+          return { ok: true, result: { options: [] } };
+        },
+      }),
+    });
+    const baseMachineAdmission: NonNullable<RpcHandlerContext['machineAdmission']> = {
+      actorAccountId: 'owner', custodianAccountId: 'owner',
+      machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain',
+    };
+    const makeBinding = (overrides: Record<string, unknown> = {}) => ({
+      actionId: 'action.options.resolve',
+      accountId: 'owner',
+      custodianAccountId: 'owner',
+      machineId: 'machine',
+      installationId: 'installation',
+      serverIdentityId: 'srv_home',
+      requestId: 'req-options-1',
+      target: { kind: 'machine', machineId: 'machine' },
+      requestEnvelopeDigest: 'a'.repeat(43),
+      authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain',
+      ...overrides,
+    });
+    const optionsHandler = handlers.get('action.options.resolve');
+    expect(optionsHandler).toBeDefined();
+    const callOptions = async (contextOverrides: Partial<RpcHandlerContext>) => {
+      observed.length = 0;
+      await optionsHandler!(
+        { actionId: 'happier.deploy.railway:targets-inspect-v1', fieldPath: 'providerAccountId' },
+        {
+          signal: new AbortController().signal,
+          transportRequestId: 'req-options-1',
+          machineAdmission: baseMachineAdmission,
+          verifyMachineAdmissionCurrent: async () => true,
+          ...contextOverrides,
+        },
+      );
+      return observed[0];
+    };
+
+    // Positive: verified same-account signed action.options.resolve forwards externalActionExecutionAuthorization.
+    const admitted = await callOptions({
+      callerInputAuthorization: { v: 1, token: 'signed-tok', binding: makeBinding() } as never,
+    });
+    expect(admitted?.externalActionExecutionAuthorization).toMatchObject({ token: 'signed-tok' });
+
+    // Negative controls: every guard violation must drop externalActionExecutionAuthorization.
+    const negativeCases: Array<Partial<RpcHandlerContext>> = [
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ accountId: 'foreign', custodianAccountId: 'foreign' }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ accountId: 'foreign' }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ grant: { id: 'g1' } }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ sessionActionOrigin: { sessionId: 's1' } }) } as never },
+      { sessionActionOrigin: { caller: { kind: 'session', sessionId: 's1' }, requestId: 'req-options-1', sourceTurnId: 't1' } as never, callerInputAuthorization: { v: 1, token: 't', binding: makeBinding() } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ requestId: 'req-other' }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ target: { kind: 'machine', machineId: 'other-machine' } }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ machineId: 'other-machine' }) } as never },
+      { callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ installationId: 'other-inst' }) } as never },
+      { verifyMachineAdmissionCurrent: undefined, callerInputAuthorization: { v: 1, token: 't', binding: makeBinding() } as never },
+    ];
+    for (const negative of negativeCases) {
+      const ctx = await callOptions(negative);
+      expect(ctx?.externalActionExecutionAuthorization).toBeUndefined();
+    }
+
+    // Negative control: non-action.options.resolve action never uses the options forwarding clause.
+    const prepareHandler = handlers.get(PROJECT_FINITE_ACTION_RPC_METHODS_V1['projects.prepare']);
+    expect(prepareHandler).toBeDefined();
+    observed.length = 0;
+    await prepareHandler!(
+      { workspace: { serverId: 'home', machineId: 'machine', rootPath: '/p', workspaceId: 'w' }, phase: 'setup' },
+      {
+        signal: new AbortController().signal,
+        transportRequestId: 'req-options-1',
+        machineAdmission: baseMachineAdmission,
+        verifyMachineAdmissionCurrent: async () => true,
+        callerInputAuthorization: { v: 1, token: 't', binding: makeBinding({ actionId: 'projects.prepare' }) } as never,
+      },
+    );
+    expect(observed[0]?.externalActionExecutionAuthorization).toBeUndefined();
+
+    // Direct createCliActionExecutor test for sameAccountSignedRpcOptions + fail-closed return null on surface='rpc'.
+    const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
+    const keys = tweetnacl.sign.keyPair();
+    const ownerJwt = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
+    const diagnostics: Array<Record<string, unknown>> = [];
+    const cliExecutor = createCliActionExecutor({
+      token: ownerJwt,
+      credentials: { token: ownerJwt, encryption: null },
+      sessionId: '',
+      mode: 'plain',
+      ctx: null,
+      serverId: 'srv_home',
+      serverIdentityId: 'srv_home',
+      serverHttpBaseUrl: 'https://home.invalid',
+      externalActionMachineInstallationId: 'installation',
+      externalActionMachineRequestPrivateKey: keys.secretKey,
+    });
+    // Fail-closed: surface='rpc' with unprojected action.options.resolve authorization whose requestId mismatches or carries workflowActionOrigin must refuse before invoking verifyMachineAdmissionCurrent.
+    for (const badBinding of [
+      makeBinding({ requestId: 'req-mismatched' }),
+      makeBinding({ workflowActionOrigin: { runId: 'r1', requestId: 'req-options-1' } }),
+    ]) {
+      diagnostics.length = 0;
+      const verifyBad = vi.fn(async () => true);
+      const refused = await cliExecutor.execute(
+        'action.options.resolve',
+        { actionId: 'happier.deploy.railway:targets-inspect-v1', fieldPath: 'providerAccountId' },
+        {
+          surface: 'rpc',
+          authority: 'account_automation',
+          serverId: 'srv_home',
+          serverIdentityId: 'srv_home',
+          runtimeAccountId: 'owner',
+          actionRequestId: 'req-options-1',
+          externalActionTarget: { kind: 'machine', machineId: 'machine' },
+          machineAdmission: baseMachineAdmission,
+          verifyMachineAdmissionCurrent: verifyBad,
+          externalActionExecutionAuthorization: { v: 1, token: 'signed-tok', binding: badBinding } as never,
+          recordActionStartDiagnostic: d => diagnostics.push(d as Record<string, unknown>),
+        },
+      );
+      expect(refused.ok).toBe(false);
+      expect(verifyBad).not.toHaveBeenCalled();
+      expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' }));
+    }
+
+    // Fail-closed: valid sameAccountSignedRpcOptions reaches projectExternalActionRequesterHttpAuthorization and invokes verifyMachineAdmissionCurrent, failing closed when stale.
+    diagnostics.length = 0;
+    const verifyStale = vi.fn(async () => false);
+    const staleCurrent = await cliExecutor.execute(
+      'action.options.resolve',
+      { actionId: 'happier.deploy.railway:targets-inspect-v1', fieldPath: 'providerAccountId' },
+      {
+        surface: 'rpc',
+        authority: 'account_automation',
+        serverId: 'srv_home',
+        serverIdentityId: 'srv_home',
+        runtimeAccountId: 'owner',
+        actionRequestId: 'req-options-1',
+        externalActionTarget: { kind: 'machine', machineId: 'machine' },
+        machineAdmission: baseMachineAdmission,
+        verifyMachineAdmissionCurrent: verifyStale,
+        externalActionExecutionAuthorization: { v: 1, token: 'signed-tok', binding: makeBinding() } as never,
+        recordActionStartDiagnostic: d => diagnostics.push(d as Record<string, unknown>),
+      },
+    );
+    expect(staleCurrent.ok).toBe(false);
+    expect(verifyStale).toHaveBeenCalledTimes(1);
+    expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' }));
+  });
 });

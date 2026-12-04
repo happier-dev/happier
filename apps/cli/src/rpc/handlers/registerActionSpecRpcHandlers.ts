@@ -14,6 +14,7 @@ import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/co
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol/actions';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { logger } from '@/ui/logger';
 import type { ActionSpec, ActionSpecSurfaceBindings, ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -501,7 +502,21 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     ...(context?.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
                     ...(context?.callerInputAuthorization && (deploymentArchiveAdmission || context.callerInputAuthorization.requesterAccountProjection
                         || context.sessionActionOrigin && 'authentication' in context.callerInputAuthorization.binding
-                          && context.callerInputAuthorization.binding.sessionActionOrigin)
+                          && context.callerInputAuthorization.binding.sessionActionOrigin
+                        || (typedActionId === 'action.options.resolve'
+                          && !('grant' in context.callerInputAuthorization.binding)
+                          && !context.sessionActionOrigin
+                          && !context.callerInputAuthorization.binding.sessionActionOrigin
+                          && !context.callerInputAuthorization.binding.workflowActionOrigin
+                          && Boolean(context.machineAdmission && context.verifyMachineAdmissionCurrent)
+                          && context.callerInputAuthorization.binding.actionId === typedActionId
+                          && context.callerInputAuthorization.binding.accountId === context.machineAdmission?.actorAccountId
+                          && context.callerInputAuthorization.binding.custodianAccountId === context.machineAdmission?.custodianAccountId
+                          && context.callerInputAuthorization.binding.accountId === context.callerInputAuthorization.binding.custodianAccountId
+                          && context.callerInputAuthorization.binding.machineId === context.machineAdmission?.machineId
+                          && context.callerInputAuthorization.binding.installationId === context.machineAdmission?.installationId
+                          && context.callerInputAuthorization.binding.requestId === actionRequestId
+                          && Boolean(externalActionTarget && sameStrictJsonValue(externalActionTarget, context.callerInputAuthorization.binding.target))))
                         ? { externalActionExecutionAuthorization: context.callerInputAuthorization } : {}),
                     ...(
                         context?.localActionContext || actionRequestId || execution.runActionOperation

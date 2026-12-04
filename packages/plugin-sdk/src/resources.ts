@@ -20,6 +20,32 @@ export type {
     ResourcesService,
 } from './services/resources.js';
 
+function projectOptionsCredentialPrincipal(
+    principal: JsonValue,
+    action: PluginContributionRef,
+): JsonValue {
+    if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return principal;
+    if (principal.kind !== 'team') return principal;
+    const purpose = principal.purpose;
+    if (!purpose || typeof purpose !== 'object' || Array.isArray(purpose)) {
+        throw new PluginError({ code: 'invalid_parameters' });
+    }
+    const consumer = purpose.consumer;
+    if (!consumer || typeof consumer !== 'object' || Array.isArray(consumer)
+        || typeof consumer.pluginId !== 'string' || typeof consumer.localId !== 'string'
+        || consumer.pluginId !== action.pluginId) {
+        throw new PluginError({ code: 'invalid_parameters' });
+    }
+    if (consumer.localId === action.localId) return principal;
+    return {
+        ...principal,
+        purpose: {
+            ...purpose,
+            consumer: { pluginId: action.pluginId, localId: action.localId },
+        },
+    };
+}
+
 /** Read finite deployment options through the Resource's admitted read-only Action binding. */
 export function createDeploymentTargetOptionsResource(
     action: PluginContributionRef,
@@ -38,7 +64,7 @@ export function createDeploymentTargetOptionsResource(
             const result = await readAction(action, {
                 ...projectDraft(admitted),
                 credentialRef: admitted.credentialRef,
-                credentialPrincipal: admitted.credentialPrincipal,
+                credentialPrincipal: projectOptionsCredentialPrincipal(admitted.credentialPrincipal, action),
                 fieldPath: query.fieldPath,
                 ...(query.query === undefined ? {} : { query: query.query }),
                 ...(query.cursor === undefined ? {} : { cursor: query.cursor }),

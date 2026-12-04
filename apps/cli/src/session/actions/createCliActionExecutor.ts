@@ -630,7 +630,32 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && params.externalActionMachineInstallationId === sessionBinding.installationId
       && context?.defaultSessionMachineId === sessionBinding.sessionActionSource?.machineId
       && sameStrictJsonValue(context.externalActionTarget, sessionBinding.target));
-    if ((admittedReceiver || ordinaryAccountHostBinding || managedControllerUiBinding) && authorization && privateKey && params.externalActionMachineInstallationId
+    const sameAccountSignedRpcOptions = Boolean(authorization
+      && !('grant' in authorization.binding)
+      && !authorization.binding.sessionActionOrigin
+      && !authorization.binding.workflowActionOrigin
+      && authorization.binding.actionId === 'action.options.resolve'
+      && (!invocation || invocation.actionId === 'action.options.resolve')
+      && surface === 'rpc'
+      && admission
+      && context?.verifyMachineAdmissionCurrent
+      && privateKey && params.serverId
+      && params.serverIdentityId === authorization.binding.serverIdentityId
+      && runtimeAccountId === authorization.binding.accountId
+      && runtimeAccountId === authorization.binding.custodianAccountId
+      && admission.actorAccountId === authorization.binding.accountId
+      && admission.custodianAccountId === authorization.binding.custodianAccountId
+      && admission.machineId === authorization.binding.machineId
+      && admission.installationId === authorization.binding.installationId
+      && params.externalActionMachineInstallationId === authorization.binding.installationId
+      && context.actionRequestId === authorization.binding.requestId
+      && sameStrictJsonValue(context.externalActionTarget, authorization.binding.target));
+    if (surface === 'rpc' && authorization && authorization.binding.actionId === 'action.options.resolve'
+      && !admittedReceiver && !sameAccountSignedRpcOptions && !authorization.requesterHttpProjection) {
+      context?.recordActionStartDiagnostic?.({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' });
+      return null;
+    }
+    if ((admittedReceiver || ordinaryAccountHostBinding || managedControllerUiBinding || sameAccountSignedRpcOptions) && authorization && privateKey && params.externalActionMachineInstallationId
       && params.serverId && params.serverIdentityId && context?.externalActionTarget) {
       const originalAuthorization = authorization;
       const projectionRequest = { authorization: originalAuthorization,
