@@ -95,3 +95,19 @@ test('received socket frames above 1 KiB get a permessage-deflate estimate, smal
   assert.ok(flow.bytes.wsDownDeflatedAlone < flow.bytes.wsDown);
   assert.ok(flow.bytes.wsDownDeflatedShared < flow.bytes.wsDownDeflatedAlone);
 });
+
+test('response-byte budgets surface an endpoint increase even when request counts stay flat', () => {
+  const flow = decodedBytes => ({
+    status: 'ok',
+    ...summarizeCensusFlow({ requests: [{ method: 'GET', url: '/v2/changes', decodedBytes }] }),
+  });
+  const baseline = flow(80);
+  const budgets = budgetsFromRuns([{ flows: { reply: baseline } }], 'fixture', ['httpDecoded']);
+  assert.equal(checkCensusBudgets({ flows: { reply: baseline } }, budgets).ok, true);
+  assert.deepEqual(checkCensusBudgets({ flows: { reply: flow(100) } }, budgets).failures, [
+    { flow: 'reply', metric: 'bytes:httpDecoded', budget: 80, observed: 100 },
+    { flow: 'reply', metric: 'routeBytes:GET /v2/changes:decoded', budget: 80, observed: 100 },
+  ]);
+  const { bytes, routeBytes, ...incomplete } = baseline;
+  assert.deepEqual(checkCensusBudgets({ flows: { reply: incomplete } }, budgets).notRun, ['reply']);
+});

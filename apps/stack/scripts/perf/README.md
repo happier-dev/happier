@@ -581,6 +581,14 @@ decrease; raising one is a reviewed decision, not a refresh. `--input=run.json`
 re-checks a saved run. Like the journeys above, this is a development QA
 check, not a CI gate.
 
+Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both
+comma-separated when generating ceilings from comparable captures. The
+checker reports overages for the flow total and individual endpoints.
+`httpDecoded` measures decoded response bodies. `httpEncoded` measures
+encoded responses including headers. Generation takes the observed maximum
+for each metric. Record any additional noise allowance with the fixture
+basis. A capture missing a required byte measurement reports `NOT RUN`.
+
 ### Bytes on the wire (P03-NET-BYTES)
 
 Every flow also records what crossed the network, without keeping any body:

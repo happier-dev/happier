@@ -16,6 +16,14 @@ import { networkRouteClass, safeUrl, socketFrameClassification } from './analysi
 // Route classes whose response is a full list or snapshot rather than a row or delta.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full']);
 const TOTALS = ['requests', 'socketEvents', 'snapshotReads', 'commits', 'renders'];
+const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded' };
+
+function responseByteField(metric) {
+  if (!Object.hasOwn(RESPONSE_BYTE_FIELDS, metric)) throw new Error(`Unknown response-byte metric: ${metric}`);
+  return RESPONSE_BYTE_FIELDS[metric];
+}
+
+const isByteCount = value => Number.isSafeInteger(value) && value >= 0;
 
 export function censusRouteKey(method, url) {
   const path = new URL(safeUrl(url), 'http://relative.invalid').pathname
@@ -130,6 +138,16 @@ export function checkCensusBudgets(run, budgets) {
   for (const [flow, budget] of Object.entries(budgets.flows ?? {})) {
     const observed = run.flows?.[flow];
     if (!observed || observed.status !== 'ok') { notRun.push(flow); continue; }
+    const byteMetrics = Object.keys(budget.bytes ?? {});
+    if (byteMetrics.some(metric => {
+      const field = responseByteField(metric);
+      if (!isByteCount(budget.bytes[metric])) throw new Error(`Invalid ${flow} ${metric} budget`);
+      return !isByteCount(observed.bytes?.[metric]) ||
+        Object.keys(observed.routes ?? {}).some(route => !isByteCount(observed.routeBytes?.[route]?.[field]));
+    })) {
+      notRun.push(flow);
+      continue;
+    }
     const compare = (metric, actual = 0, allowed = 0) => {
       if (actual > allowed) failures.push({ flow, metric, budget: allowed, observed: actual });
       else if (actual < allowed) decreases.push({ flow, metric, budget: allowed, observed: actual });
@@ -140,11 +158,18 @@ export function checkCensusBudgets(run, budgets) {
         compare(`${group}:${key}`, observed[group]?.[key], budget[group]?.[key]);
       }
     }
+    for (const metric of byteMetrics) {
+      const field = responseByteField(metric);
+      compare(`bytes:${metric}`, observed.bytes[metric], budget.bytes[metric]);
+      for (const route of new Set([...Object.keys(budget.routeBytes ?? {}), ...Object.keys(observed.routes ?? {})])) {
+        compare(`routeBytes:${route}:${field}`, observed.routeBytes?.[route]?.[field], budget.routeBytes?.[route]?.[field]);
+      }
+    }
   }
   return { ok: failures.length === 0 && notRun.length === 0, failures, decreases, notRun };
 }
 
-export function budgetsFromRuns(runs, bed) {
+export function budgetsFromRuns(runs, bed, byteMetrics = []) {
   const flows = {};
   for (const run of runs) {
     for (const [flow, observed] of Object.entries(run.flows ?? {})) {
@@ -152,7 +177,21 @@ export function budgetsFromRuns(runs, bed) {
       const budget = flows[flow] ??= { routes: {}, socket: {} };
       for (const total of TOTALS) budget[total] = Math.max(budget[total] ?? 0, observed[total] ?? 0);
       for (const group of ['routes', 'socket']) {
-        for (const [key, value] of Object.entries(observed[group])) budget[group][key] = Math.max(budget[group][key] ?? 0, value);
+        for (const [key, value] of Object.entries(observed[group] ?? {})) budget[group][key] = Math.max(budget[group][key] ?? 0, value);
+      }
+      for (const metric of byteMetrics) {
+        const field = responseByteField(metric);
+        const total = observed.bytes?.[metric];
+        if (!isByteCount(total)) throw new Error(`Missing ${flow} ${metric} measurement`);
+        budget.bytes ??= {};
+        budget.bytes[metric] = Math.max(budget.bytes[metric] ?? 0, total);
+        budget.routeBytes ??= {};
+        for (const route of Object.keys(observed.routes ?? {})) {
+          const value = observed.routeBytes?.[route]?.[field];
+          if (!isByteCount(value)) throw new Error(`Missing ${flow} ${route} ${field} measurement`);
+          const row = budget.routeBytes[route] ??= {};
+          row[field] = Math.max(row[field] ?? 0, value);
+        }
       }
     }
   }
@@ -504,7 +543,8 @@ async function main() {
   if (options['write-budgets']) {
     const runs = await Promise.all(String(options.runs ?? '').split(',').filter(Boolean).map(async file => JSON.parse(await readFile(file, 'utf8'))));
     if (!runs.length) throw new Error('--write-budgets needs --runs=a.json[,b.json]');
-    await writeFile(options['write-budgets'], JSON.stringify(budgetsFromRuns(runs, options.bed ?? null), null, 2) + '\n');
+    const byteMetrics = options['response-bytes'] === undefined ? [] : String(options['response-bytes']).split(',');
+    await writeFile(options['write-budgets'], JSON.stringify(budgetsFromRuns(runs, options.bed ?? null, byteMetrics), null, 2) + '\n');
     return 0;
   }
   let run;
