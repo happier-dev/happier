@@ -162,7 +162,7 @@ it('does no Plans render work for quota-cache publications when its displayed sl
 
 it.each([
   ['plan fit', true, false], ['quota only', false, false], ['admitted first mount', true, true],
-] as const)('reads a persisted personal price on a fresh Plans Resource (%s) without label-driven quota demand', async (_surface, includeAccounting, admittedFirstMount) => {
+] as const)('reads a persisted personal price on a fresh Plans Resource (%s) without label-driven quota demand', async (surface, includeAccounting, admittedFirstMount) => {
   const { useUsageWidgetResource, useUsageWidgetBodyModel } = await import('../../useUsageWidgetResource');
   const { getUsageQueryKey, getUsageQueryBatchKey } = await import('@happier-dev/protocol/inputs/usageQuery');
   const { ProviderAccountUsageSnapshotV1Schema } = await import('@happier-dev/protocol/connect/account-usage-primitives');
@@ -185,7 +185,9 @@ it.each([
   let holdAllowance = false;
   let failAllowance = false;
   const resolution = { source, recordId: snapshot.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000 };
-  home = await serveAccountHomes({ homes: [{ key: 'price', serverUrl: 'https://persisted-plan-price.test', accountId: profile.id, profile }],
+  // Each fake Home starts its presentation revision at 1.
+  const serverUrl = `https://${surface.replaceAll(' ', '-')}.persisted-plan-price.test`;
+  home = await serveAccountHomes({ homes: [{ key: 'price', serverUrl, accountId: profile.id, profile }],
     route: async request => {
       if (holdAllowance && request.path.startsWith('/v4/connect/qualified/provider-account-usage/')) await allowance.promise;
       if (failAllowance && (request.path.includes('/provider-account-usage/') || request.path.endsWith('/quotas'))) {
