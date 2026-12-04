@@ -4,6 +4,16 @@ import type { HttpMethod, HttpRequest, HttpService } from '@happier-dev/plugin-s
 import { isObject } from '../connectedAccounts/probe.js';
 
 export type DeploymentContext = Readonly<{ http: Pick<HttpService, 'request'>; signal: AbortSignal; now(): number }>;
+export type CloudflareAccountIo = Readonly<{
+  signal: AbortSignal;
+  services: Readonly<{ http?: DeploymentContext['http'] }>;
+  now?(): number;
+}>;
+
+export function cloudflareAccountIo(context: CloudflareAccountIo): DeploymentContext {
+  if (!context.services.http) throw new PluginError({ code: 'client_required' });
+  return { http: context.services.http, signal: context.signal, now: context.now ?? Date.now };
+}
 type Phase = DeploymentTargetRoleFailureV1['phase'];
 type Reply = Readonly<{ value: unknown; resultInfo?: unknown }> | DeploymentTargetRoleFailureV1;
 type Operation = readonly [intent: 'read' | 'write', method: HttpMethod];

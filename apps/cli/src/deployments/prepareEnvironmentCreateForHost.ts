@@ -77,6 +77,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
         await host.assertCurrent(context);
         context.signal?.throwIfAborted();
         const template = await host.readPreviewTemplate({ environmentId: preview.templateEnvironmentId, context });
+        const controllerMachineId = template.environment.controllerMachineId;
+        if (!controllerMachineId) return refuse('unsupported_action');
         const admission = await admitPreviewEnvironmentForHost({ content: { previewProvenance: preview.provenance },
             templateEnvironmentId: preview.templateEnvironmentId, expectedTemplateRevision: preview.expectedTemplateRevision,
             projectSourceId: input.projectSourceId }, { readTemplate: async () => template });
@@ -88,7 +90,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
             return refuse('deployment_access_denied');
         const nativeSelections = admission.fork ? [] : template.content.previewTemplate!.data.filter(selection => selection.kind === 'template');
         if (nativeSelections.length && (runtime.members.length !== 1
-            || runtime.members[0]!.machineId !== template.environment.controllerMachineId)) return refuse('unsupported_action');
+            || runtime.members[0]!.machineId !== controllerMachineId)) return refuse('unsupported_action');
         if (input.previewCompanionOfEnvironmentId) {
             const main = await host.readPreviewTemplate({ environmentId: input.previewCompanionOfEnvironmentId, context });
             const nativeTemplate = await preparePreviewCompanionTemplateCreationForHost({
@@ -103,7 +105,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                     services: definition.services, primaryService: definition.primaryService,
                     ...(definition.publicFiles ? { publicFiles: definition.publicFiles } : {}) },
                 firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
-                controllerMachineId: template.environment.controllerMachineId,
+                controllerMachineId,
                 ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
                 provenance: preview.provenance, nativeTemplate };
         }
@@ -155,7 +157,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                 ...(template.content.definition.compose === undefined ? {} : { compose: template.content.definition.compose }),
                 ...(template.content.definition.railpack === undefined ? {} : { railpack: template.content.definition.railpack }) },
             firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
-            controllerMachineId: template.environment.controllerMachineId,
+            controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
             provenance: preview.provenance, templateEnvironmentName: template.content.name, fork: admission.fork, dataTargetLinks,
             ...(template.content.previewTemplate!.domain ? { domain: template.content.previewTemplate!.domain } : {}),

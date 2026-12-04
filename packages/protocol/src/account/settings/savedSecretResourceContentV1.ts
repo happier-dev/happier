@@ -4,6 +4,14 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
 export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
+export {
+  HostedWorkerSecretServiceV1Schema,
+  HostedWorkerSecretPurposeV1Schema,
+  HostedWorkerSecretConsentV1Schema,
+  type HostedWorkerSecretServiceV1,
+  type HostedWorkerSecretPurposeV1,
+  type HostedWorkerSecretConsentV1,
+} from './savedSecretResourceContentSchemaV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';

@@ -47,7 +47,7 @@ export async function prepareDeploymentEnvironmentDefaultsForHost(request: Reado
     if (environment.revision !== request.input.expectedRevision) return refuse('deployment_conflict');
     const runtime = targetLinks.find(link => link.id === environment.runtimeTargetLinkId);
     const target = runtime?.source.kind === 'plugin'
-        ? { kind: 'platform' as const, creatingMachineId: environment.controllerMachineId }
+        ? { kind: 'platform' as const, creatingMachineId: environment.controllerMachineId ?? undefined }
         : { kind: 'ownServer' as const, machines: runtime?.machines ?? [] };
     const defaults = await prepareDeploymentCreationDefaultsForHost({
         projectSourceId: environment.projectSourceId, actionId: 'deployments.environments.update',

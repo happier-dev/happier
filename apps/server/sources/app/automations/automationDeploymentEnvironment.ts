@@ -117,7 +117,8 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
         || requested && requested.projectSourceId !== loaded.row.projectSourceId) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
-    if (!input.existing && await admitDeploymentMachineInTx(tx, loaded.admission.owner, loaded.row.controllerMachineId, 'controller')) {
+    if (!input.existing && (!loaded.row.controllerMachineId
+        || await admitDeploymentMachineInTx(tx, loaded.admission.owner, loaded.row.controllerMachineId, 'controller'))) {
         throw new AutomationValidationError('Automation Environment controller is unavailable');
     }
     return { reference: { serverId, projectSourceId: loaded.row.projectSourceId, environmentId: loaded.row.id,
@@ -163,7 +164,8 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
         || input.assignments[0]?.machineId !== environment.controllerMachineId) {
         throw new AutomationValidationError('Change the Environment controller to move this Automation');
     }
-    if (await admitDeploymentMachineInTx(tx, loaded.admission.owner, environment.controllerMachineId, 'controller')) {
+    if (!environment.controllerMachineId
+        || await admitDeploymentMachineInTx(tx, loaded.admission.owner, environment.controllerMachineId, 'controller')) {
         throw new AutomationValidationError('Automation Environment controller is unavailable');
     }
     return true;

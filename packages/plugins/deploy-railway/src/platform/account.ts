@@ -1,6 +1,6 @@
 import { projectDeploymentTargetHttpFailureV1 } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createMachineProvisionerFetch } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { RAILWAY_ORIGIN, createRailwayGraphqlClient, RailwayNativeError } from '@happier-dev/railway-api';
 
@@ -21,19 +21,25 @@ export const railwayAccountAction = {
   hostAccess: [access, ACCOUNT_PURPOSE], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: ACCOUNT_PURPOSE }],
 } as const;
 
-export function railwayRequest(context: PluginAccountActionContext): typeof fetch {
+export type RailwayAccountIo = Readonly<{
+  signal: AbortSignal;
+  services: Readonly<{ http?: Pick<HttpService, 'request'> }>;
+  now?(): number;
+}>;
+
+export function railwayRequest(context: RailwayAccountIo): typeof fetch {
   if (!context.services.http) throw new PluginError({ code: 'client_required' });
   return createMachineProvisionerFetch({ signal: context.signal, services: { http: context.services.http } }, {
     purpose: ACCOUNT_PURPOSE, origins: [RAILWAY_ORIGIN], headerName: 'authorization',
   });
 }
 
-export function railwayGraphql(context: PluginAccountActionContext): ReturnType<typeof createRailwayGraphqlClient> {
+export function railwayGraphql(context: RailwayAccountIo): ReturnType<typeof createRailwayGraphqlClient> {
   return createRailwayGraphqlClient(railwayRequest(context), context.signal);
 }
 
 export function projectRailwayFailure(
-  error: unknown, context: PluginAccountActionContext, phase: string, effect: boolean | 'scope-create' = false,
+  error: unknown, context: Pick<RailwayAccountIo, 'signal'>, phase: string, effect: boolean | 'scope-create' = false,
 ): never {
   context.signal.throwIfAborted();
   const effectAttempted = effect !== false;

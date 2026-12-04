@@ -30,7 +30,7 @@ export async function prepareRollbackForHost(request: Readonly<{
         // The retained deployment is supplied separately as priorDeployment.
         ...(provenance.platform ? { platform: { ...provenance.platform, targetLinkRevision: link.revision,
             observation: { v: 1, state: 'queued', observedAtMs: Date.now() } } } : {}),
-        ...(link.source.kind === 'plugin' ? {} : { buildMachineId: environment.environment.buildMachineId ?? environment.environment.controllerMachineId }),
+        ...(link.source.kind === 'plugin' ? {} : { buildMachineId: environment.environment.buildMachineId ?? environment.environment.controllerMachineId ?? undefined }),
         machineResults: [], steps: [] });
     return { environment, retained, input: DeploymentRollbackInputV1Schema.parse({ ...input,
         requestKey: input.requestKey ?? randomUUID(), expectedRevision: environment.environment.revision,

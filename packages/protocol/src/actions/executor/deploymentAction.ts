@@ -26,6 +26,8 @@ export async function executeEnvironmentMaintenance(
   if (!loaded.ok) return loaded;
   const detail = DeploymentEnvironmentGetResultV1Schema.parse(loaded.result);
   if (!detail.ok) return { ok: false, errorCode: detail.error, error: detail.error, details: detail };
+  const { controllerMachineId } = detail.environment;
+  if (!controllerMachineId) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   const links = new Map(detail.targetLinks.filter(link => link.targetKind === 'ownServer').map(link => [link.id, link]));
   const domains: DeploymentDomainHeaderV1[] = [];
   let cursor: string | null = null;
@@ -46,7 +48,7 @@ export async function executeEnvironmentMaintenance(
     const updated = await replace({ ...address, domainId: domain.id, expectedRevision: revision,
       expectedDomainRevision: domain.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
       contentArtifactId: domain.contentArtifactId, contentHeaderVersion: domain.contentHeaderVersion,
-      contentBodyVersion: domain.contentBodyVersion, maintenancePage: enabled }, detail.environment.controllerMachineId);
+      contentBodyVersion: domain.contentBodyVersion, maintenancePage: enabled }, controllerMachineId);
     if (!updated.ok) {
       const { automationNotices, ...failure } = updated;
       outcomes.push({ domainId: domain.id, ...failure, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });

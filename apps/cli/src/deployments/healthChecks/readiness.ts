@@ -46,7 +46,7 @@ export function readHealthCheckReadiness(input: HealthCheckReadinessInput): Proj
 
 export type HealthAlertReadinessInput = Readonly<{
   source: ReadinessSource;
-  controllerMachineId: string;
+  controllerMachineId: string | null;
   controllerOnline: boolean | null;
   observerMachineId: string | null;
   observerOnline: boolean | null;
@@ -59,10 +59,12 @@ export function readHealthAlertReadiness(input: HealthAlertReadinessInput): Proj
   const source = input.source;
   if (source.kind === 'unavailable') return { status: 'unavailable', reason: source.code };
   if (source.kind === 'unconfigured' || !source.source.alerts) return { status: 'actionNeeded', reason: 'health_alerts_required' };
+  const { controllerMachineId } = input;
+  if (!controllerMachineId) return { status: 'unavailable', reason: 'health_alert_controller_presence_unavailable' };
   const alerts = source.source.alerts;
   const outcome = (status: ProjectReadinessFactOutcomeV1['status'], reason: string): ProjectReadinessFactOutcomeV1 => ({
     status, reason, alertWiring: { sourceRevision: source.revision, observerMachineId: input.observerMachineId,
-      controllerMachineId: input.controllerMachineId, channelIds: alerts.channels.map(channel => channel.channelId), phases: alerts.phases },
+      controllerMachineId, channelIds: alerts.channels.map(channel => channel.channelId), phases: alerts.phases },
   });
   if (!source.enabled) return outcome('actionNeeded', 'health_alerts_paused');
   if (!alerts.channels.length) return outcome('actionNeeded', 'health_alerts_off');

@@ -35,7 +35,7 @@ import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
-    type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+    canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
@@ -64,7 +64,9 @@ export class DeploymentEnvironmentCreationError extends Error {
 }
 
 /** Environment row/revision and creation-intent locks own write exclusion, independently of Account publication. */
-export function deploymentWriteIsolationLevel(): 'ReadCommitted' | 'Serializable' {
+export function deploymentWriteIsolationLevel(hostedIngress = false): 'ReadCommitted' | 'Serializable' {
+    // Hosted receipts also debit a monthly bucket shared across Environments and ingress producers.
+    if (hostedIngress) return 'Serializable';
     return resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres' ? 'ReadCommitted' : 'Serializable';
 }
 
@@ -480,6 +482,11 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...input, includeDeletedSource: false }, authentication);
     if (!source.ok) return source;
     if (!source.admission.canManage) return deploymentFailure('deployment_access_denied');
+    if (input.controllerMachineId === null && (!canAdmitHostedDeployment(source.admission.owner, actorAccountId, authentication)
+        || !source.admission.source.repository || input.purpose !== 'standard'
+        || input.preview || input.firstTargetLink || input.buildMachineId)) {
+        return deploymentFailure('deployment_access_denied');
+    }
     if (!await admitDeploymentEnvironmentPrincipalsInTx(tx, source.admission, input.deployerPrincipals ?? [])) {
         return deploymentFailure('deployment_access_denied');
     }
@@ -525,7 +532,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             return deploymentFailure('deployment_conflict');
     }
     const machineFailure = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, source.admission.owner,
-        [{ machineId: input.controllerMachineId, role: 'controller' },
+        [...(input.controllerMachineId ? [{ machineId: input.controllerMachineId, role: 'controller' as const }] : []),
             ...(input.buildMachineId ? [{ machineId: input.buildMachineId, role: 'build' as const }] : []),
             ...(input.firstTargetLink?.machines ?? []),
             ...[...sourceDataById.values()].flatMap(link => link.machineId
@@ -562,7 +569,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         const linked = await linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, {
             ...input.firstTargetLink, serverId: input.serverId, environmentId: row.id,
             expectedRevision: row.revision, requestKey: input.requestKey, targetId: 'own-server', role: 'runtime',
-        }, { ok: true, row, admission: source.admission }, { creatingEnvironment: true });
+        }, { ok: true, row, admission: source.admission }, authentication, { creatingEnvironment: true });
         if (!linked.ok) throw new DeploymentEnvironmentCreationError(linked);
         revision = linked.revision;
         runtimeTargetLinkId = linked.targetLinkId;
@@ -576,7 +583,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             source: { kind: 'plugin', contribution: { pluginId: sourceLink.pluginId!, localId: sourceLink.contributionLocalId! } },
             targetKind: sourceLink.targetKind, machines: [],
             ...(sourceLink.machineId ? { machineId: sourceLink.machineId, installationId: sourceLink.installationId! } : {}),
-        }, { ok: true, row: { ...row, revision }, admission: source.admission }, { creatingEnvironment: true });
+        }, { ok: true, row: { ...row, revision }, admission: source.admission }, authentication, { creatingEnvironment: true });
         if (!linked.ok) throw new DeploymentEnvironmentCreationError(linked);
         revision = linked.revision;
         previewDataTargets.push({ templateDataTargetLinkId: sourceLink.id,
@@ -644,6 +651,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         }
     }
     const buildMachineId = input.patch?.buildMachineId ?? loaded.row.buildMachineId;
+    if (loaded.row.controllerMachineId === null && buildMachineId) return deploymentFailure('unsupported_action');
     const ingress = input.patch?.ingress;
     const edgeMachineId = ingress === undefined ? loaded.row.edgeMachineId : ingress?.kind === 'edgeCaddy' ? ingress.edgeMachineId : null;
     const protection = input.patch?.protection ?? loaded.row.protection;
@@ -1013,7 +1021,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (preparedContent.content && managedDataLinks === null) return deploymentFailure('deployment_conflict');
     const controllerManagesData = managedDataLinks ? managedDataLinks.length > 0
         : await hasCurrentManagedDataTargetLinkInTx(tx, loaded.row.id);
-    const controller = controllerManagesData ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
+    const controller = controllerManagesData && loaded.row.controllerMachineId ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
         select: { id: true, installationId: true } }) : null;
     const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
     if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');

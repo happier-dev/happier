@@ -11,7 +11,7 @@ import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactReadResultV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { eventRouter, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
@@ -270,4 +270,9 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
     return { ok: true as const, reference: { contentArtifactId: reference.contentArtifactId,
         contentHeaderVersion: result.header?.version ?? reference.contentHeaderVersion,
         contentBodyVersion: result.body?.version ?? reference.contentBodyVersion } };
+}
+
+export function readPlainDeploymentReceiptContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1, reference: DeploymentContentReference) {
+    return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
+        DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, readDeploymentReceiptArtifactV1);
 }

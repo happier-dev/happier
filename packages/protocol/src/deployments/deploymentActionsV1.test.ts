@@ -59,6 +59,12 @@ describe('Environment controller placement', () => {
     expect(reads).toBe(2);
   });
 
+  it('refuses to dispatch a native Action without a controller', async () => {
+    expect(await resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.domains.remove', domainRemove, {
+      readEnvironmentController: async () => ({ ok: true, machineId: null }),
+    })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+  });
+
   it('passes an explicit caller machine to Home without reading the Environment', async () => {
     let reads = 0;
     const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.domains.remove', domainRemove, {

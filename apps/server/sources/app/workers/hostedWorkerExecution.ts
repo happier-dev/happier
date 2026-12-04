@@ -1,240 +1,70 @@
+import { hostedApiDeploymentTargets } from './hostedApiDeploymentTargets';
+import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import {
     readHostedWorkerSavedSecretInTx,
+    readLegacyConnectionWorkerSavedSecretInTx,
     type HostedWorkerSavedSecretError,
     type HostedWorkerSavedSecretValue,
-    type HostedWorkerSecretPurpose,
-    type HostedWorkerSecretService,
     type HostedWorkerSecretUsageContext,
+    type HostedWorkerSavedSecretResult,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
-import { inReadSnapshot } from "@/storage/inTx";
-import { log } from "@/utils/logging/log";
+import type { AdmittedSecretUse } from "@/app/account/savedSecrets/admittedSecretUse";
+import { PluginError } from "@happier-dev/cli-common/plugins/errors";
+import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
-/**
- * Narrow-privilege server worker classes. Each class may only acquire Saved Secrets
- * for its own strictly partitioned purposes so a compromised connection worker can
- * never touch cloud-provider credentials and a runtime controller can never read
- * channel/conversation secrets.
- */
-export type HostedWorkerClass = "runtime_controller" | "connection_worker";
+type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
+export type HostedWorkerExecutionError = HostedWorkerSavedSecretError | "worker_class_purpose_forbidden";
+type AlwaysOnSecretResult = HostedWorkerSavedSecretResult
+    | Readonly<{ ok: false; error: "worker_class_purpose_forbidden" }>;
 
-export type RuntimeControllerSecretPurpose = "cloud_machine_wake" | "hosted_home_provision";
-export type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
-
-const WORKER_CLASS_ALLOWED_PURPOSES: Readonly<Record<HostedWorkerClass, ReadonlySet<HostedWorkerSecretPurpose>>> = {
-    runtime_controller: new Set<HostedWorkerSecretPurpose>([
-        "cloud_machine_wake",
-        "hosted_home_provision",
-    ]),
-    connection_worker: new Set<HostedWorkerSecretPurpose>([
-        "webhook_ingress",
-        "channel_status_notice",
-    ]),
-};
-
-export function isPurposeAllowedForWorkerClass(
-    workerClass: HostedWorkerClass,
-    purpose: HostedWorkerSecretPurpose,
-): boolean {
-    return WORKER_CLASS_ALLOWED_PURPOSES[workerClass].has(purpose);
-}
-
-export type HostedWorkerExecutionError =
-    | "worker_class_purpose_forbidden"
-    | HostedWorkerSavedSecretError;
-
-export type HostedWorkerExecutionResult<T> =
-    | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: HostedWorkerExecutionError }>;
-
-export interface HostedWorkerJobExecutionInput<
-    TResult,
-    TPurpose extends HostedWorkerSecretPurpose = HostedWorkerSecretPurpose,
-> extends Omit<HostedWorkerSecretUsageContext, "purpose"> {
-    readonly workerClass: HostedWorkerClass;
-    readonly service: HostedWorkerSecretService;
-    readonly purpose: TPurpose;
-    readonly idempotencyKey: string;
-    readonly signal?: AbortSignal;
-    readonly run: (context: Readonly<{
-        secret: HostedWorkerSavedSecretValue;
-        jobId: string;
-        idempotencyKey: string;
-        signal?: AbortSignal;
-    }>) => Promise<TResult>;
-}
-
-function emitHostedWorkerExecutionAudit(params: Readonly<{
-    workerClass: HostedWorkerClass;
-    service: HostedWorkerSecretService;
-    purpose: HostedWorkerSecretPurpose;
-    jobId: string;
-    idempotencyKey: string;
-    requesterAccountId: string;
-    resourceId: string;
-    outcome: "completed" | "failed" | HostedWorkerExecutionError;
-    durationMs: number;
-}>): void {
-    // Plaintext secret values and user conversation payloads are NEVER logged.
-    log(
-        {
-            module: "hosted-worker-execution",
-            workerClass: params.workerClass,
-            service: params.service,
-            purpose: params.purpose,
-            jobId: params.jobId,
-            idempotencyKey: params.idempotencyKey,
-            requesterAccountId: params.requesterAccountId,
-            resourceId: params.resourceId,
-            outcome: params.outcome,
-            durationMs: params.durationMs,
-        },
-        "hosted_worker_job_execution",
-    );
-}
-
-/**
- * Stateless, job-scoped credentialed execution primitive shared across narrow-privilege
- * server worker classes. Enforces worker-class secret-purpose isolation fail-closed,
- * reads secrets exclusively through Lane 4's canonical `readHostedWorkerSavedSecretInTx`,
- * and never caches or logs secret plaintext.
- */
-export async function executeHostedWorkerJobWithSecret<
-    TResult,
-    TPurpose extends HostedWorkerSecretPurpose = HostedWorkerSecretPurpose,
->(
-    input: HostedWorkerJobExecutionInput<TResult, TPurpose>,
-): Promise<HostedWorkerExecutionResult<TResult>> {
-    const startedAtMs = Date.now();
-    const idempotencyKey = input.idempotencyKey.trim();
-    if (!idempotencyKey) {
-        emitHostedWorkerExecutionAudit({
-            workerClass: input.workerClass,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            idempotencyKey: "",
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            outcome: "invalid_usage_context",
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-        });
-        return { ok: false, error: "invalid_usage_context" };
-    }
-
-    if (!isPurposeAllowedForWorkerClass(input.workerClass, input.purpose)) {
-        emitHostedWorkerExecutionAudit({
-            workerClass: input.workerClass,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            idempotencyKey,
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            outcome: "worker_class_purpose_forbidden",
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-        });
+/** runtime_worker opens the cloud wake credential of an admitted Managed Machine. */
+export async function readRuntimeWorkerWakeSecretInTx(
+    tx: Tx,
+    admitted: AdmittedSecretUse<"always_on", "cloud_machine_wake">,
+): Promise<AlwaysOnSecretResult> {
+    if (admitted.domainOwner !== "managed_machine"
+        || admitted.service !== "always_on" || admitted.purpose !== "cloud_machine_wake") {
         return { ok: false, error: "worker_class_purpose_forbidden" };
     }
+    return await readHostedWorkerSavedSecretInTx(tx, admitted);
+}
 
-    const secretRead = await inReadSnapshot((tx) =>
-        readHostedWorkerSavedSecretInTx(tx, {
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            expectedRevision: input.expectedRevision,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            bindingId: input.bindingId,
-            authorizedBinding: input.authorizedBinding,
-            ...(input.authentication ? { authentication: input.authentication } : {}),
-        }),
-    );
-
-    if (!secretRead.ok) {
-        emitHostedWorkerExecutionAudit({
-            workerClass: input.workerClass,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            idempotencyKey,
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            outcome: secretRead.error,
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-        });
-        return { ok: false, error: secretRead.error };
+/** connection_worker opens credentials admitted by the webhook endpoint owner. */
+export async function readConnectionWorkerSecretInTx(
+    tx: Tx,
+    admitted: AdmittedSecretUse<"always_on", ConnectionWorkerSecretPurpose>,
+): Promise<AlwaysOnSecretResult> {
+    if (admitted.domainOwner !== "plugin_webhook_endpoint" || admitted.service !== "always_on"
+        || (admitted.purpose !== "webhook_ingress" && admitted.purpose !== "channel_status_notice")) {
+        return { ok: false, error: "worker_class_purpose_forbidden" };
     }
-
-    try {
-        const value = await input.run({
-            secret: secretRead.value,
-            jobId: input.jobId,
-            idempotencyKey,
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-        emitHostedWorkerExecutionAudit({
-            workerClass: input.workerClass,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            idempotencyKey,
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            outcome: "completed",
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-        });
-        return { ok: true, value };
-    } catch (error) {
-        emitHostedWorkerExecutionAudit({
-            workerClass: input.workerClass,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            idempotencyKey,
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
-            outcome: "failed",
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-        });
-        throw error;
-    }
+    return await readHostedWorkerSavedSecretInTx(tx, admitted);
 }
 
-export interface NarrowHostedWorker<TPurpose extends HostedWorkerSecretPurpose> {
-    readonly workerClass: HostedWorkerClass;
-    runWithSecret<TResult>(
-        input: Omit<HostedWorkerJobExecutionInput<TResult, TPurpose>, "workerClass">,
-    ): Promise<HostedWorkerExecutionResult<TResult>>;
-}
-
-/**
- * Runtime controller worker: create, wake, stop, and delete managed machines/sandboxes.
- * Compile-time and runtime isolated from channel/webhook/voice secrets.
- */
-export function createRuntimeControllerWorker(): NarrowHostedWorker<RuntimeControllerSecretPurpose> {
+/** Compatibility for the existing Telegram ingress and reply owners. */
+export function createConnectionWorker() {
     return {
-        workerClass: "runtime_controller",
-        runWithSecret(input) {
-            return executeHostedWorkerJobWithSecret({
-                ...input,
-                workerClass: "runtime_controller",
-            });
-        },
-    };
-}
-
-/**
- * Connection worker: Slack, Telegram, email, and webhook ingress/delivery.
- * Compile-time and runtime isolated from cloud-provider master credentials.
- */
-export function createConnectionWorker(): NarrowHostedWorker<ConnectionWorkerSecretPurpose> {
-    return {
-        workerClass: "connection_worker",
-        runWithSecret(input) {
-            return executeHostedWorkerJobWithSecret({
-                ...input,
-                workerClass: "connection_worker",
-            });
+        async runWithSecret<T>(input: HostedWorkerSecretUsageContext & Readonly<{
+            service: "always_on";
+            purpose: ConnectionWorkerSecretPurpose;
+            idempotencyKey: string;
+            signal?: AbortSignal;
+            run: (context: Readonly<{
+                secret: HostedWorkerSavedSecretValue;
+                jobId: string;
+                idempotencyKey: string;
+                signal?: AbortSignal;
+            }>) => Promise<T>;
+        }>): Promise<{ ok: true; value: T } | { ok: false; error: HostedWorkerExecutionError }> {
+            if (input.service !== "always_on" || (input.purpose !== "webhook_ingress" && input.purpose !== "channel_status_notice")) {
+                return { ok: false, error: "worker_class_purpose_forbidden" };
+            }
+            const idempotencyKey = input.idempotencyKey.trim();
+            if (!idempotencyKey) return { ok: false, error: "invalid_usage_context" };
+            const secret = await inReadSnapshot(tx => readLegacyConnectionWorkerSavedSecretInTx(tx, input));
+            if (!secret.ok) return secret;
+            return { ok: true, value: await input.run({ secret: secret.value, jobId: input.jobId, idempotencyKey, signal: input.signal }) };
         },
     };
 }
@@ -243,4 +73,34 @@ export function createConnectionWorker(): NarrowHostedWorker<ConnectionWorkerSec
 export async function runHostedMonitorProbe(...args: Parameters<typeof import('./homeMonitorProbe').probeHomeMonitor>) {
     const { probeHomeMonitor } = await import('./homeMonitorProbe');
     return probeHomeMonitor(...args);
+}
+
+/** deployment_worker executes an admitted Git API operation from the deployment environment owner. */
+export async function runHostedApiDeployment(job: HostedDeploymentExecution, signal: AbortSignal,
+    fetchProvider: typeof fetch = globalThis.fetch,
+) {
+    signal.throwIfAborted();
+    const target = hostedApiDeploymentTargets[job.receipt.target];
+    const run = await target.load();
+    signal.throwIfAborted();
+    const grant = await inReadSnapshot(tx => readHostedWorkerSavedSecretInTx(tx, job));
+    if (!grant.ok) return grant;
+    signal.throwIfAborted();
+
+    const transport = createFetchPluginHttpRuntime(fetchProvider);
+    const http: Pick<HttpService, 'request'> = {
+        async request({ credentialBinding, ...request }, options) {
+            if (credentialBinding?.kind !== 'connectedAccountPurpose' || credentialBinding.purpose !== target.purpose
+                || credentialBinding.origin !== target.origin || credentialBinding.method !== request.method
+                || credentialBinding.headerNames.length !== 1 || credentialBinding.headerNames[0] !== 'authorization'
+                || new URL(request.url).origin !== target.origin || request.redirect !== 'error') {
+                throw new PluginError({ code: 'deployment_access_denied', retryable: false });
+            }
+            const headers = { ...request.headers, authorization: `Bearer ${grant.value.secretValue}` };
+            return await transport.request({ ...request, headers }, options);
+        },
+    };
+    return { ok: true as const, value: await run(job.receipt.operation.role, {
+        ...job.receipt.operation.operands, deploymentId: job.deploymentId, expectedDeploymentRevision: job.revision,
+    }, { http, signal, now: Date.now }) };
 }

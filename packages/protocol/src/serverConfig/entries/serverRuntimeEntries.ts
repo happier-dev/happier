@@ -84,6 +84,18 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         readOnlyReason: 'per_process_identity',
         reason: PER_PROCESS_IDENTITY,
     },
+    HAPPIER_WORKER_ROLES: {
+        type: 'list',
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'process',
+        description: 'Logical workers to start in this `all` or `worker` process. When unset, starts the default worker set.',
+        docs: 'self-hosting/env#core-runtime',
+        readOnlyReason: 'per_process_identity',
+        reason: PER_PROCESS_IDENTITY,
+    },
     HAPPIER_SOCKET_ADAPTER_SCOPE: {
         type: 'string',
         sensitivity: 'plain',

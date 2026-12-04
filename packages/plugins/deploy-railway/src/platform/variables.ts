@@ -20,7 +20,7 @@ import {
   defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
-import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest } from './account.js';
+import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayRoleInput, readRailwayCoordinates } from './coordinates.js';
 
 type Read = DeploymentTargetVariablesReadInputV1;
@@ -29,6 +29,9 @@ type SyncResult = DeploymentTargetVariablesSyncResultV1;
 type FailureCode = SyncResult['failures'][number]['code'];
 type Coordinates = ReturnType<typeof readRailwayCoordinates>;
 type Graphql = ReturnType<typeof railwayGraphql>;
+type VariablesContext = RailwayAccountIo & Readonly<{
+  services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
+}>;
 
 const open = { policy: 'additive-open/drop' } as const;
 const text = defineProtocolString({ minLength: 1 });
@@ -80,7 +83,7 @@ async function readSnapshot(graphql: Graphql, { projectId, environmentId, servic
   }
 }
 
-async function observe(graphql: Graphql, coordinates: Coordinates, context: PluginAccountActionContext) {
+async function observe(graphql: Graphql, coordinates: Coordinates, context: RailwayAccountIo) {
   try {
     return await readSnapshot(graphql, coordinates);
   } catch (error) {
@@ -88,7 +91,7 @@ async function observe(graphql: Graphql, coordinates: Coordinates, context: Plug
   }
 }
 
-async function read(input: Read, context: PluginAccountActionContext): Promise<DeploymentTargetVariablesReadResultV1> {
+async function read(input: Read, context: RailwayAccountIo): Promise<DeploymentTargetVariablesReadResultV1> {
   const coordinates = readRailwayCoordinates(input);
   const snapshot = await observe(railwayGraphql(context), coordinates, context);
   return { v: 1, variables: projectDeploymentTargetVariablesV1([...snapshot.values()], input.owned) };
@@ -100,7 +103,7 @@ function mutationFailureCode(error: unknown): FailureCode {
   return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 ? 'provider_request_failed' : 'outcome_unknown';
 }
 
-async function sync(input: Sync, context: PluginAccountActionContext): Promise<SyncResult> {
+async function sync(input: Sync, context: VariablesContext): Promise<SyncResult> {
   const coordinates = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
   const observed = await observe(graphql, coordinates, context);
@@ -169,9 +172,9 @@ async function sync(input: Sync, context: PluginAccountActionContext): Promise<S
 export const variableActions = {
   'variables-read': { ...railwayAccountAction, title: 'Read Railway variable metadata', dangerLevel: 'safe', readOnly: true,
     inputSchema: railwayRoleInput(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
-    run: (input: JsonValue, context: PluginAccountActionContext) => read(input as unknown as Read, context) },
+    run: (input: JsonValue, context: RailwayAccountIo) => read(input as unknown as Read, context) },
   'variables-sync': { ...railwayAccountAction, title: 'Synchronize the reviewed Railway variables', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Save these variables to Railway?' },
     inputSchema: railwayRoleInput(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
-    run: (input: JsonValue, context: PluginAccountActionContext) => sync(input as unknown as Sync, context) },
+    run: (input: JsonValue, context: VariablesContext) => sync(input as unknown as Sync, context) },
 } as const;

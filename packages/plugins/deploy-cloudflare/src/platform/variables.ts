@@ -8,7 +8,7 @@ import type { DeploymentTargetVariablesSyncInputV1, DeploymentTargetVariablesSyn
   from '@happier-dev/plugin-sdk/deployment-targets';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
-import { request, requestTeardownResource, type DeploymentContext } from './deploymentHttp.js';
+import { request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
 import { createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1 } from '@happier-dev/deployment-protocol/v1';
@@ -18,6 +18,9 @@ type Product = 'pages' | 'workers';
 type Read = CloudflareRoleInput<DeploymentTargetVariablesReadInputV1>;
 type Sync = CloudflareRoleInput<DeploymentTargetVariablesSyncInputV1>;
 type SyncResult = DeploymentTargetVariablesSyncResultV1;
+type VariablesContext = CloudflareAccountIo & Readonly<{
+  services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
+}>;
 function refuse(code: string): never { throw new PluginError({ code }); }
 
 function scope(product: Product, input: Read) {
@@ -41,7 +44,7 @@ function scope(product: Product, input: Read) {
 /** Cloudflare's variable schemas expose no per-key revision. Never infer drift from project timestamps.
  * Value fields from settings/project responses are discarded at this adapter boundary.
  */
-async function snapshot(product: Product, input: Read, context: PluginAccountActionContext) {
+async function snapshot(product: Product, input: Read, context: CloudflareAccountIo) {
   const selected = scope(product, input);
   const reply = await request(pagesIo(context), input.providerIdentity.providerAccountId, selected.root, 'observe');
   if ('code' in reply) throw withActionFailureDiagnostic(new PluginError({ code: reply.code, details: { phase: reply.phase },
@@ -90,7 +93,7 @@ async function snapshot(product: Product, input: Read, context: PluginAccountAct
  * https://developers.cloudflare.com/api/resources/pages/subresources/projects/methods/edit/
  * https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/script_and_version_settings/methods/edit/
  */
-async function sync(product: Product, input: Sync, context: PluginAccountActionContext): Promise<SyncResult> {
+async function sync(product: Product, input: Sync, context: VariablesContext): Promise<SyncResult> {
   // The documented Preview env PATCH creates a deployment. P43's variable-sync
   // contract forbids automatic deployments, so only its metadata read is supported.
   // https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json
@@ -286,7 +289,7 @@ export async function removeWorkerTelemetryDestinations(io: DeploymentContext, a
  * https://developers.cloudflare.com/api/resources/workers/subresources/observability/subresources/destinations/
  */
 async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIntent,
-  context: PluginAccountActionContext): Promise<DestinationSync> {
+  context: VariablesContext): Promise<DestinationSync> {
   const io = pagesIo(context);
   const { providerAccountId } = input.providerIdentity;
   if (intent.decision === 'remove') return removeWorkerTelemetryDestinations(io, providerAccountId, input.targetLinkId, intent.owned);
@@ -379,7 +382,7 @@ function action(product: Product, operation: 'read' | 'sync') {
     ...(write ? { confirmation: { title: 'Synchronize these Cloudflare variables?' } } : {}),
     inputSchema: cloudflareRoleSchema(inputs[`variables.${operation}`].jsonSchema, product),
     resultSchema: (write ? syncOutput : readOutput).jsonSchema,
-    async run(raw: JsonValue, context: PluginAccountActionContext): Promise<JsonValue> {
+    async run(raw: JsonValue, context: VariablesContext): Promise<JsonValue> {
       if (operation === 'sync') return sync(product, raw as unknown as Sync, context);
       const input = raw as unknown as Read;
       const observed = await snapshot(product, input, context);

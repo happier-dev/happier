@@ -1,21 +1,39 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import {
+    SavedSecretResourceStoredContentV1Schema,
+    type SavedSecretResourceContentV1,
+} from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
+import { runRailwayHostedDeployment } from "@happier-dev/plugins-deploy-railway/hosted";
+import { runCloudflareWorkersHostedDeployment } from "@happier-dev/plugins-deploy-cloudflare/hosted";
+import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import * as logModule from "@/utils/logging/log";
+import {
+    mintManagedMachineSecretUseInTx,
+    mintPluginWebhookSecretUseInTx,
+} from "@/app/account/savedSecrets/admittedSecretUse";
+
+import { inReadSnapshot } from "@/storage/inTx";
 
 import {
-    createConnectionWorker,
-    createRuntimeControllerWorker,
-    executeHostedWorkerJobWithSecret,
-    isPurposeAllowedForWorkerClass,
+    readConnectionWorkerSecretInTx,
+    readRuntimeWorkerWakeSecretInTx,
 } from "./hostedWorkerExecution";
 
-function encodePlainV1(resourceId: string, name: string, value: string, allowHostedWorkerUse = true): string {
+type HostedWorkerSecretConsentV1 = NonNullable<Extract<SavedSecretResourceContentV1, { v: 1 }>["hostedWorkerConsents"]>[number];
+
+function encodePlainV1(
+    resourceId: string,
+    name: string,
+    value: string,
+    hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[] = [],
+): string {
     return encodeSensitiveContentForAtRestStorage({
         contentMode: "plain",
         keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
@@ -26,14 +44,34 @@ function encodePlainV1(resourceId: string, name: string, value: string, allowHos
                 name,
                 kind: "token",
                 value,
-                allowHostedWorkerUse,
+                ...(hostedWorkerConsents.length > 0 ? { hostedWorkerConsents: [...hostedWorkerConsents] } : {}),
             },
         },
         contentSchema: SavedSecretResourceStoredContentV1Schema,
     });
 }
 
-describe("hostedWorkerExecution (narrow-privilege worker classes)", () => {
+async function seedWebhookEndpoint(accountId: string) {
+    const route = await db.pluginWebhookRoute.create({
+        data: { opaqueRouteId: randomUUID(), verifierKind: "github_hmac_sha256_v1", routingKind: "accountEndpoint" },
+    });
+    return await db.pluginWebhookEndpoint.create({ data: {
+        id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId, pluginId: "happier.scm.github",
+        routeId: route.id, routingKind: route.routingKind,
+    } });
+}
+
+function hostedProviderFixtureIo(fetchProvider: typeof fetch, token: string) {
+    const transport = createFetchPluginHttpRuntime(fetchProvider);
+    const http: Pick<HttpService, 'request'> = {
+        request({ credentialBinding: _credentialBinding, ...request }, options) {
+            return transport.request({ ...request, headers: { ...request.headers, authorization: `Bearer ${token}` } }, options);
+        },
+    };
+    return { http, signal: new AbortController().signal, now: Date.now };
+}
+
+describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted AdmittedSecretUse)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
@@ -47,21 +85,6 @@ describe("hostedWorkerExecution (narrow-privilege worker classes)", () => {
 
     afterAll(async () => {
         await harness.close();
-    });
-
-    it("enforces strict least-privilege separation between runtime_controller and connection_worker", () => {
-        expect(isPurposeAllowedForWorkerClass("runtime_controller", "cloud_machine_wake")).toBe(true);
-        expect(isPurposeAllowedForWorkerClass("runtime_controller", "hosted_home_provision")).toBe(true);
-        expect(isPurposeAllowedForWorkerClass("runtime_controller", "webhook_ingress")).toBe(false);
-        expect(isPurposeAllowedForWorkerClass("runtime_controller", "channel_status_notice")).toBe(false);
-        expect(isPurposeAllowedForWorkerClass("runtime_controller", "voice_provider")).toBe(false);
-
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "webhook_ingress")).toBe(true);
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "channel_status_notice")).toBe(true);
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "cloud_machine_wake")).toBe(false);
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "hosted_home_provision")).toBe(false);
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "api_deploy")).toBe(false);
-        expect(isPurposeAllowedForWorkerClass("connection_worker", "voice_provider")).toBe(false);
     });
 
     it("isolates secret access by worker class, propagates Lane 4 typed refusals, and never leaks plaintext into audit logs", async () => {
@@ -87,7 +110,9 @@ describe("hostedWorkerExecution (narrow-privilege worker classes)", () => {
                     kind: "token",
                     encryptionMode: "plain",
                     revision: 1,
-                    storedContent: encodePlainV1(cloudCredId, "Hetzner Cloud Token", "hetzner-master-secret-999", true),
+                    storedContent: encodePlainV1(cloudCredId, "Hetzner Cloud Token", "hetzner-master-secret-999", [
+                        { service: "always_on", purpose: "cloud_machine_wake" },
+                    ]),
                 },
                 {
                     id: telegramCredId,
@@ -96,7 +121,9 @@ describe("hostedWorkerExecution (narrow-privilege worker classes)", () => {
                     kind: "token",
                     encryptionMode: "plain",
                     revision: 1,
-                    storedContent: encodePlainV1(telegramCredId, "Telegram Bot Token", "123456:telegram-secret-abc", true),
+                    storedContent: encodePlainV1(telegramCredId, "Telegram Bot Token", "123456:telegram-secret-abc", [
+                        { service: "always_on", purpose: "webhook_ingress" },
+                    ]),
                 },
                 {
                     id: noOptInId,
@@ -105,114 +132,187 @@ describe("hostedWorkerExecution (narrow-privilege worker classes)", () => {
                     kind: "token",
                     encryptionMode: "plain",
                     revision: 1,
-                    storedContent: encodePlainV1(noOptInId, "Local Only Token", "never-hosted-secret", false),
+                    storedContent: encodePlainV1(noOptInId, "Local Only Token", "never-hosted-secret", []),
                 },
             ],
         });
 
+        const managedMachine = await db.managedMachine.create({
+            data: {
+                homeId: "home-1",
+                custodianAccountId: owner.id,
+                admittedActionRequestId: `act-${randomUUID().slice(0, 8)}`,
+                admittedInput: {},
+                launch: {},
+                retention: { kind: "until-delete" },
+                wakeOnAcceptedMessage: false,
+                bootstrapCredentialRef: { resourceId: cloudCredId, resourceRevision: 1 },
+            },
+            select: { id: true },
+        });
+        const endpoint = await seedWebhookEndpoint(owner.id);
+
+        const now = new Date();
+        const future = new Date(now.getTime() + 60_000);
         const logSpy = vi.spyOn(logModule, "log");
-        const runtimeWorker = createRuntimeControllerWorker();
-        const connectionWorker = createConnectionWorker();
+        try {
+            await inReadSnapshot(async (tx) => {
+                const wakeAdmission = await mintManagedMachineSecretUseInTx(tx, {
+                    managedMachineId: managedMachine.id,
+                    requesterAccountId: owner.id,
+                    resourceId: cloudCredId,
+                    expectedRevision: 1,
+                    jobId: "job-1",
+                    workerIdentity: "runtime_worker",
+                    expiresAt: future,
+                    now,
+                });
+                expect(wakeAdmission.ok).toBe(true);
+                if (!wakeAdmission.ok) throw new Error("expected wake admission");
 
-        // 1. Runtime controller CAN execute with cloud_machine_wake secret.
-        const wakeResult = await runtimeWorker.runWithSecret({
-            service: "always_on",
-            purpose: "cloud_machine_wake",
-            jobId: "job-wake-1",
-            idempotencyKey: "wake:run-1",
-            requesterAccountId: owner.id,
-            resourceId: cloudCredId,
-            expectedRevision: 1,
-            bindingId: "bind-cloud-1",
-            authorizedBinding: { bindingId: "bind-cloud-1", resourceId: cloudCredId, resourceRevision: 1 },
-            run: async ({ secret }) => ({ wokeWithLength: secret.secretValue.length }),
+                const ingressAdmission = await mintPluginWebhookSecretUseInTx(tx, {
+                    endpointId: endpoint.id,
+                    requesterAccountId: owner.id,
+                    resourceId: telegramCredId,
+                    expectedRevision: 1,
+                    jobId: "job-2",
+                    purpose: "webhook_ingress",
+                    workerIdentity: "connection_worker",
+                    expiresAt: future,
+                    now,
+                });
+                expect(ingressAdmission.ok).toBe(true);
+                if (!ingressAdmission.ok) throw new Error("expected ingress admission");
+
+                const noOptInAdmission = await mintPluginWebhookSecretUseInTx(tx, {
+                    endpointId: endpoint.id,
+                    requesterAccountId: owner.id,
+                    resourceId: noOptInId,
+                    expectedRevision: 1,
+                    jobId: "job-3",
+                    purpose: "webhook_ingress",
+                    workerIdentity: "connection_worker",
+                    expiresAt: future,
+                    now,
+                });
+                expect(noOptInAdmission.ok).toBe(true);
+                if (!noOptInAdmission.ok) throw new Error("expected noOptIn admission");
+
+                await expect(readRuntimeWorkerWakeSecretInTx(tx, wakeAdmission.value))
+                    .resolves.toMatchObject({ ok: true, value: { secretValue: "hetzner-master-secret-999" } });
+                await expect(readConnectionWorkerSecretInTx(tx, ingressAdmission.value))
+                    .resolves.toMatchObject({ ok: true, value: { secretValue: "123456:telegram-secret-abc" } });
+
+                // @ts-expect-error The runtime controller rejects a connection worker's admission.
+                await expect(readRuntimeWorkerWakeSecretInTx(tx, ingressAdmission.value))
+                    .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+                // @ts-expect-error The connection worker rejects a runtime controller's admission.
+                await expect(readConnectionWorkerSecretInTx(tx, wakeAdmission.value))
+                    .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+                await expect(readRuntimeWorkerWakeSecretInTx(tx, { ...wakeAdmission.value, domainOwner: "deployment_environment" }))
+                    .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+                await expect(readConnectionWorkerSecretInTx(tx, { ...ingressAdmission.value, domainOwner: "managed_machine" }))
+                    .resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+                await expect(readRuntimeWorkerWakeSecretInTx(tx, {
+                    ...wakeAdmission.value,
+                    // @ts-expect-error Hosted Home provisioning is outside Always-On.
+                    purpose: "hosted_home_provision",
+                })).resolves.toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
+
+                // Outsider cannot mint against owner's endpoint
+                await expect(mintPluginWebhookSecretUseInTx(tx, {
+                    endpointId: endpoint.id,
+                    requesterAccountId: outsider.id,
+                    resourceId: noOptInId,
+                    expectedRevision: 1,
+                    jobId: "job-outsider",
+                    purpose: "webhook_ingress",
+                    workerIdentity: "connection_worker",
+                    expiresAt: future,
+                    now,
+                })).resolves.toEqual({ ok: false, error: "binding_not_found" });
+
+                // Secret without scoped consent refused
+                await expect(readConnectionWorkerSecretInTx(tx, noOptInAdmission.value))
+                    .resolves.toEqual({ ok: false, error: "hosted_worker_use_not_allowed" });
+            });
+            const serializedLogs = JSON.stringify(logSpy.mock.calls);
+            expect(serializedLogs).toContain("hosted_worker_secret_read");
+            expect(serializedLogs).not.toContain("hetzner-master-secret-999");
+            expect(serializedLogs).not.toContain("123456:telegram-secret-abc");
+            expect(serializedLogs).not.toContain("never-hosted-secret");
+        } finally {
+            logSpy.mockRestore();
+        }
+    });
+
+    it("bounds Railway rollback to the admitted project through its hosted API", async () => {
+        const connectedAccount = { service: { pluginId: "happier.machine.railway", localId: "railway-account" }, accountId: "fixture" };
+        const coordinates = { projectId: "railway-project", environmentId: "railway-environment", serviceId: "railway-service" };
+        const input = { v: 1, serverId: "home", environmentId: "environment", expectedRevision: 1,
+            targetLinkId: "link", expectedTargetLinkRevision: 1, deploymentId: "receipt", expectedDeploymentRevision: 1,
+            actionOperationId: "operation", credentialRef: connectedAccount,
+            credentialPrincipal: { kind: "account", accountId: "account",
+                purpose: { consumer: { pluginId: "happier.deploy.railway", localId: "targets-inspect-v1" }, purpose: "cloud-api" },
+                target: { kind: "account", account: connectedAccount } },
+            providerIdentity: { providerAccountId: coordinates.projectId, providerResourceId: coordinates.serviceId, providerEnvironment: coordinates.environmentId },
+            providerEnvironment: { kind: "native", selection: coordinates },
+            priorDeployment: { environmentId: "environment", deploymentId: "prior", expectedRevision: 1, providerDeploymentId: "deployment-railway" },
+        };
+        let projectId = "other-project";
+        const requests: string[] = [];
+        const send: typeof fetch = async (url, init) => {
+            expect(String(url)).toBe("https://backboard.railway.com/graphql/v2");
+            expect(new Headers(init?.headers).get("authorization")).toBe("Bearer railway-fixture-token");
+            const payload = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+            if (payload.query.includes("deploymentRollback(")) {
+                requests.push("rollback");
+                return Response.json({ data: { deploymentRollback: true } });
+            }
+            requests.push("read");
+            return Response.json({ data: { deployment: { ...coordinates, projectId, id: "deployment-railway", status: "SUCCESS" } } });
+        };
+        const run = () => runRailwayHostedDeployment("rollback", input, hostedProviderFixtureIo(send, "railway-fixture-token"));
+        await expect(run()).rejects.toMatchObject({ code: "target_mismatch" });
+        expect(requests).toEqual(["read"]);
+        projectId = coordinates.projectId;
+        const result = await run();
+        expect(result).toMatchObject({ state: "outcome_unknown" });
+        expect(result).not.toHaveProperty("providerDeploymentId");
+        expect(requests).toEqual(["read", "read", "rollback"]);
+    });
+
+    it("preserves Cloudflare Worker activation when public address probing is outside the API worker's scope", async () => {
+        const connectedAccount = { service: { pluginId: "happier.deploy.cloudflare", localId: "cloudflare" }, accountId: "fixture" };
+        const providerAccount = "a".repeat(32);
+        const workerTag = "b".repeat(32);
+        const build = { build_uuid: "build-1", status: "stopped", build_outcome: "success" };
+        const apiResponses = new Map<string, unknown>([
+            ["/builds/builds/build-1", build],
+            ["/workers/scripts/app/deployments", { deployments: [{ versions: [{ version_id: "serving", percentage: 100 }] }] }],
+            ["/builds/builds", { builds: { serving: build } }],
+            ["/workers/scripts/app/subdomain", { enabled: true }],
+            ["/workers/subdomain", { subdomain: "fixture" }],
+        ]);
+        const send = vi.fn<typeof fetch>(async (url, init) => {
+            const target = new URL(String(url));
+            expect(target.origin).toBe("https://api.cloudflare.com");
+            expect(new Headers(init?.headers).get("authorization")).toBe("Bearer cloudflare-fixture-token");
+            const path = target.pathname.replace(`/client/v4/accounts/${providerAccount}`, "");
+            expect(apiResponses.has(path)).toBe(true);
+            return Response.json({ success: true, result: apiResponses.get(path) });
         });
-        expect(wakeResult).toEqual({ ok: true, value: { wokeWithLength: "hetzner-master-secret-999".length } });
-
-        // 2. Connection worker CAN execute with webhook_ingress secret.
-        const tgResult = await connectionWorker.runWithSecret({
-            service: "always_on",
-            purpose: "webhook_ingress",
-            jobId: "job-tg-1",
-            idempotencyKey: "tg:update:42",
-            requesterAccountId: owner.id,
-            resourceId: telegramCredId,
-            expectedRevision: 1,
-            bindingId: "bind-tg-1",
-            authorizedBinding: { bindingId: "bind-tg-1", resourceId: telegramCredId, resourceRevision: 1 },
-            run: async ({ secret }) => ({ matched: secret.secretValue === "123456:telegram-secret-abc" }),
-        });
-        expect(tgResult).toEqual({ ok: true, value: { matched: true } });
-
-        // 3. Cross-class privilege escalation is blocked fail-closed BEFORE secret read.
-        const handlerSpy = vi.fn();
-        const crossClassRuntime = await executeHostedWorkerJobWithSecret({
-            workerClass: "runtime_controller",
-            service: "always_on",
-            purpose: "webhook_ingress",
-            jobId: "job-bad-1",
-            idempotencyKey: "bad:1",
-            requesterAccountId: owner.id,
-            resourceId: telegramCredId,
-            expectedRevision: 1,
-            bindingId: "bind-tg-1",
-            authorizedBinding: { bindingId: "bind-tg-1", resourceId: telegramCredId, resourceRevision: 1 },
-            run: handlerSpy,
-        });
-        expect(crossClassRuntime).toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
-
-        const crossClassConnection = await executeHostedWorkerJobWithSecret({
-            workerClass: "connection_worker",
-            service: "always_on",
-            purpose: "cloud_machine_wake",
-            jobId: "job-bad-2",
-            idempotencyKey: "bad:2",
-            requesterAccountId: owner.id,
-            resourceId: cloudCredId,
-            expectedRevision: 1,
-            bindingId: "bind-cloud-1",
-            authorizedBinding: { bindingId: "bind-cloud-1", resourceId: cloudCredId, resourceRevision: 1 },
-            run: handlerSpy,
-        });
-        expect(crossClassConnection).toEqual({ ok: false, error: "worker_class_purpose_forbidden" });
-        expect(handlerSpy).not.toHaveBeenCalled();
-
-        // 4. Lane 4 typed refusals pass through unchanged (outsider + non-opted-in secret).
-        const outsiderRes = await connectionWorker.runWithSecret({
-            service: "always_on",
-            purpose: "channel_status_notice",
-            jobId: "job-outsider-1",
-            idempotencyKey: "out:1",
-            requesterAccountId: outsider.id,
-            resourceId: telegramCredId,
-            expectedRevision: 1,
-            bindingId: "bind-tg-1",
-            authorizedBinding: { bindingId: "bind-tg-1", resourceId: telegramCredId, resourceRevision: 1 },
-            run: handlerSpy,
-        });
-        expect(outsiderRes).toEqual({ ok: false, error: "resource_not_found" });
-
-        const noOptInRes = await connectionWorker.runWithSecret({
-            service: "always_on",
-            purpose: "channel_status_notice",
-            jobId: "job-noopt-1",
-            idempotencyKey: "noopt:1",
-            requesterAccountId: owner.id,
-            resourceId: noOptInId,
-            expectedRevision: 1,
-            bindingId: "bind-noopt-1",
-            authorizedBinding: { bindingId: "bind-noopt-1", resourceId: noOptInId, resourceRevision: 1 },
-            run: handlerSpy,
-        });
-        expect(noOptInRes).toEqual({ ok: false, error: "hosted_worker_use_not_allowed" });
-        expect(handlerSpy).not.toHaveBeenCalled();
-
-        // 5. Plaintext secrets never appear anywhere in audit log emissions.
-        const serializedLogs = JSON.stringify(logSpy.mock.calls);
-        expect(serializedLogs).not.toContain("hetzner-master-secret-999");
-        expect(serializedLogs).not.toContain("123456:telegram-secret-abc");
-        expect(serializedLogs).not.toContain("never-hosted-secret");
-        expect(serializedLogs).toContain("hosted-worker-execution");
-        logSpy.mockRestore();
+        const outcome = await runCloudflareWorkersHostedDeployment("observe", { v: 1, serverId: "home", environmentId: "environment", expectedRevision: 1,
+                targetLinkId: "link", expectedTargetLinkRevision: 1, deploymentId: "receipt", expectedDeploymentRevision: 1,
+                actionOperationId: "operation", credentialRef: connectedAccount,
+                credentialPrincipal: { kind: "account", accountId: "account",
+                    purpose: { consumer: { pluginId: "happier.deploy.cloudflare", localId: "workers-observe" }, purpose: "deploy.manage" },
+                    target: { kind: "account", account: connectedAccount } },
+                providerIdentity: { providerAccountId: providerAccount, providerResourceId: workerTag, providerEnvironment: "script:app" },
+                providerEnvironment: { kind: "native", selection: { kind: "script", scriptName: "app" } },
+                providerDeploymentId: "build-1",
+        }, hostedProviderFixtureIo(send, "cloudflare-fixture-token"));
+        expect(outcome).toMatchObject({ state: "succeeded", providerDeploymentId: "build-1" });
+        expect(outcome).not.toHaveProperty("urls");
     });
 });

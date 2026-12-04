@@ -1,3 +1,5 @@
+import { isAdmittedSecretUse, type AdmittedSecretUse } from "./admittedSecretUse";
+import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -1234,6 +1236,8 @@ export type HostedWorkerSecretUsageContext = Readonly<{
 
 export type HostedWorkerSavedSecretError =
     | 'invalid_usage_context'
+    | 'admission_expired'
+    | 'binding_not_found'
     | 'binding_secret_mismatch'
     | 'resource_not_found'
     | 'resource_changed'
@@ -1254,7 +1258,7 @@ export type HostedWorkerSavedSecretResult =
     | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
 
 function emitHostedWorkerSecretAudit(
-    input: HostedWorkerSecretUsageContext,
+    admitted: Partial<AdmittedSecretUse> | null,
     details: Readonly<{ outcome: 'granted' | HostedWorkerSavedSecretError; ownerAccountId?: string; revision?: number }>,
 ): void {
     // Plaintext secret values and storedContent are NEVER logged or persisted in durable job payloads.
@@ -1262,12 +1266,14 @@ function emitHostedWorkerSecretAudit(
         {
             module: 'saved-secrets-worker-audit',
             outcome: details.outcome,
-            service: input.service,
-            purpose: input.purpose,
-            jobId: input.jobId,
-            bindingId: input.bindingId,
-            requesterAccountId: input.requesterAccountId,
-            resourceId: input.resourceId,
+            ...(admitted?.domainOwner ? { domainOwner: admitted.domainOwner } : {}),
+            ...(admitted?.workerIdentity ? { workerIdentity: admitted.workerIdentity } : {}),
+            ...(admitted?.service ? { service: admitted.service } : {}),
+            ...(admitted?.purpose ? { purpose: admitted.purpose } : {}),
+            ...(admitted?.jobId ? { jobId: admitted.jobId } : {}),
+            ...(admitted?.bindingId ? { bindingId: admitted.bindingId } : {}),
+            ...(admitted?.requesterAccountId ? { requesterAccountId: admitted.requesterAccountId } : {}),
+            ...(admitted?.resourceId ? { resourceId: admitted.resourceId } : {}),
             ...(details.ownerAccountId ? { ownerAccountId: details.ownerAccountId } : {}),
             ...(details.revision !== undefined ? { revision: details.revision } : {}),
         },
@@ -1276,47 +1282,112 @@ function emitHostedWorkerSecretAudit(
 }
 
 /**
- * Canonical requester-scoped Saved Secret reader for in-process hosted workers
- * (Sessions 5, 6, 7). Reuses the existing qualified-grant and Home-managed
- * storage owners with zero second custody table:
- * - requires typed usage context (`service`, `purpose`, `jobId`, `bindingId`, `expectedRevision`)
- * - verifies `authorizedBinding` matches `(bindingId, resourceId, expectedRevision)`
- * - fails closed (`resource_not_found`) when the requester lacks current `use` capability
- * - fails closed (`resource_changed`) when `row.revision !== expectedRevision`
- * - returns `secret_requires_home_managed_storage` when the secret is `e2ee`
- * - returns `external_secret_unsupported` when a Home-managed secret is `v: 2` (external vault/passkey)
- * - emits a structured, plaintext-free audit event on every attempt
+ * Canonical requester-scoped Saved Secret reader for in-process hosted workers.
+ * A claimed Deployment operation carries its current durable receipt and pinned credential.
+ * Other owners supply an opaque `AdmittedSecretUse<Service, Purpose>` and the reader verifies:
+ * - opaque brand symbol (rejects caller-constructed plain objects)
+ * - non-empty `workerIdentity` and unexpired `expiresAt`
+ * - requester's current `use` capability (`retainQualifiedSavedSecretRowsInTx`)
+ * - exact revision match (`row.revision === admitted.expectedRevision`)
+ * - Home-managed (`plain`) v1 inline storage
+ * - explicit service/purpose-scoped consent (`hostedWorkerConsents`)
+ * - structured, plaintext-free audit event on every attempt
  */
 export async function readHostedWorkerSavedSecretInTx(
     tx: Tx,
-    input: HostedWorkerSecretUsageContext,
+    admitted: AdmittedSecretUse | HostedDeploymentExecution,
+    options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerSavedSecretResult> {
-    const jobId = input.jobId.trim();
-    const bindingId = input.bindingId.trim();
-    const requesterAccountId = input.requesterAccountId.trim();
-    const resourceId = input.resourceId.trim();
+    if (!isAdmittedSecretUse(admitted)) {
+        const { isHostedDeploymentExecution } = await import('@/app/deployments/deploymentService');
+        if (isHostedDeploymentExecution(admitted)) return await readHostedDeploymentOperationSecretInTx(tx, admitted);
+        emitHostedWorkerSecretAudit(null, { outcome: 'invalid_usage_context' });
+        return { ok: false, error: 'invalid_usage_context' };
+    }
+    const now = options?.now ?? new Date();
     if (
-        !jobId
-        || !bindingId
-        || !requesterAccountId
-        || !resourceId
-        || !Number.isInteger(input.expectedRevision)
-        || input.expectedRevision < 1
+        !admitted.jobId.trim()
+        || !admitted.bindingId.trim()
+        || !admitted.requesterAccountId.trim()
+        || !admitted.resourceId.trim()
+        || !admitted.workerIdentity.trim()
+        || !Number.isInteger(admitted.expectedRevision)
+        || admitted.expectedRevision < 1
     ) {
+        emitHostedWorkerSecretAudit(admitted, { outcome: 'invalid_usage_context' });
+        return { ok: false, error: 'invalid_usage_context' };
+    }
+    if (admitted.expiresAt.getTime() <= now.getTime()) {
+        emitHostedWorkerSecretAudit(admitted, { outcome: 'admission_expired' });
+        return { ok: false, error: 'admission_expired' };
+    }
+    return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, options?.authentication);
+}
+
+/** Legacy Telegram callers already bind a credential to their Home Channel. */
+export async function readLegacyConnectionWorkerSavedSecretInTx(
+    tx: Tx,
+    input: HostedWorkerSecretUsageContext & { service: 'always_on'; purpose: 'webhook_ingress' | 'channel_status_notice' },
+): Promise<HostedWorkerSavedSecretResult> {
+    const { jobId, bindingId, requesterAccountId, resourceId, expectedRevision, authorizedBinding } = input;
+    if (!jobId.trim() || !bindingId.trim() || !requesterAccountId.trim() || !resourceId.trim()
+        || !Number.isInteger(expectedRevision) || expectedRevision < 1) {
         emitHostedWorkerSecretAudit(input, { outcome: 'invalid_usage_context' });
         return { ok: false, error: 'invalid_usage_context' };
     }
-    if (
-        input.authorizedBinding.bindingId !== bindingId
-        || input.authorizedBinding.resourceId !== resourceId
-        || input.authorizedBinding.resourceRevision !== input.expectedRevision
-    ) {
+    if (authorizedBinding.bindingId !== bindingId || authorizedBinding.resourceId !== resourceId
+        || authorizedBinding.resourceRevision !== expectedRevision) {
         emitHostedWorkerSecretAudit(input, { outcome: 'binding_secret_mismatch' });
         return { ok: false, error: 'binding_secret_mismatch' };
     }
-    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(requesterAccountId);
+    return await readConsentedHostedWorkerSavedSecretInTx(tx, input, input.authentication, {
+        allowLegacyConnectionConsent: true,
+    });
+}
+
+export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
+    pin: Readonly<{ resourceId: string; resourceRevision: number }>,
+): Promise<boolean> {
+    return Boolean(await tx.savedSecretResource.findUnique({
+        where: { id: pin.resourceId, ownerAccountId: requesterAccountId, revision: pin.resourceRevision },
+        select: { id: true },
+    }));
+}
+
+/** The Deployment Receipt owner supplies the exact active operation and credential pin. */
+async function readHostedDeploymentOperationSecretInTx(tx: Tx,
+    execution: HostedDeploymentExecution,
+): Promise<HostedWorkerSavedSecretResult> {
+    const { readActiveHostedDeploymentCredentialInTx } = await import('@/app/deployments/deploymentService');
+    const credential = await readActiveHostedDeploymentCredentialInTx(tx, execution);
+    const use = {
+        domainOwner: 'deployment_environment',
+        requesterAccountId: execution.requesterAccountId,
+        bindingId: execution.environmentId,
+        jobId: execution.actionOperationId,
+        workerIdentity: 'deployment_worker',
+        service: 'always_on',
+        purpose: 'api_deploy',
+    } as const;
+    if (!credential) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
+        return { ok: false, error: 'binding_not_found' };
+    }
+    return await readConsentedHostedWorkerSavedSecretInTx(tx, {
+        ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
+    }, undefined, { ownerOnly: true });
+}
+
+async function readConsentedHostedWorkerSavedSecretInTx(
+    tx: Tx,
+    use: Pick<AdmittedSecretUse, 'requesterAccountId' | 'resourceId' | 'expectedRevision' | 'service' | 'purpose'>
+        & Partial<AdmittedSecretUse>,
+    authentication?: TeamOperationAuthenticationContext,
+    options?: Readonly<{ ownerOnly?: boolean; allowLegacyConnectionConsent?: boolean }>,
+): Promise<HostedWorkerSavedSecretResult> {
+    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(use.requesterAccountId);
     const row = await tx.savedSecretResource.findUnique({
-        where: { id: resourceId },
+        where: { id: use.resourceId, ...(options?.ownerOnly ? { ownerAccountId: use.requesterAccountId } : {}) },
         select: {
             id: true,
             ownerAccountId: true,
@@ -1330,40 +1401,46 @@ export async function readHostedWorkerSavedSecretInTx(
         },
     });
     if (!row) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'resource_not_found' });
+        emitHostedWorkerSecretAudit(use, { outcome: 'resource_not_found' });
         return { ok: false, error: 'resource_not_found' };
     }
     const retained = await retainQualifiedSavedSecretRowsInTx(tx, {
         rows: [row],
-        accountId: requesterAccountId,
-        authentication: input.authentication,
+        accountId: use.requesterAccountId,
+        authentication,
     });
     if (retained.rows.length === 0) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'resource_not_found' });
+        emitHostedWorkerSecretAudit(use, { outcome: 'resource_not_found' });
         return { ok: false, error: 'resource_not_found' };
     }
-    if (row.revision !== input.expectedRevision) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    if (row.revision !== use.expectedRevision) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'resource_changed' };
     }
     if (row.encryptionMode !== 'plain') {
-        emitHostedWorkerSecretAudit(input, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        emitHostedWorkerSecretAudit(use, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'secret_requires_home_managed_storage' };
     }
     const stored = readStoredContent(row.id, row.storedContent);
     if (!stored || stored.t !== 'plain') {
-        emitHostedWorkerSecretAudit(input, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        emitHostedWorkerSecretAudit(use, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'secret_requires_home_managed_storage' };
     }
     if (stored.v.v !== 1) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'external_secret_unsupported', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        emitHostedWorkerSecretAudit(use, { outcome: 'external_secret_unsupported', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'external_secret_unsupported' };
     }
-    if (stored.v.allowHostedWorkerUse !== true) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'hosted_worker_use_not_allowed', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    const hasScopedConsent = Array.isArray(stored.v.hostedWorkerConsents)
+        && stored.v.hostedWorkerConsents.some(
+            (grant) => grant.service === use.service && grant.purpose === use.purpose,
+        );
+    const hasLegacyConnectionConsent = options?.allowLegacyConnectionConsent === true
+        && stored.v.hostedWorkerConsents === undefined && stored.v.allowHostedWorkerUse === true;
+    if (!hasScopedConsent && !hasLegacyConnectionConsent) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'hosted_worker_use_not_allowed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'hosted_worker_use_not_allowed' };
     }
-    emitHostedWorkerSecretAudit(input, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    emitHostedWorkerSecretAudit(use, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
     return {
         ok: true,
         value: {

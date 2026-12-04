@@ -28,8 +28,8 @@ export type ConnectedServicesConfigurationActionInputById = {
         refresh?: boolean | undefined;
     };
     readonly "connectedServices.authentication.beginConnect": {
-        modeId: string;
         service: ActionDtoShape_66502e1ce6415529;
+        modeId: string;
         expectedConfigurationRevision?: string | undefined;
         machineId?: string | undefined;
     };
@@ -89,8 +89,8 @@ export type ConnectedServicesConfigurationActionInputById = {
         };
     };
     readonly "connectedServices.configuration.get": {
-        modeId: string;
         service: ActionDtoShape_ced0351403049665;
+        modeId: string;
     } | {
         target: ActionDtoShape_e735ec0fcd40ca64;
         machineId?: string | undefined;
@@ -98,8 +98,8 @@ export type ConnectedServicesConfigurationActionInputById = {
         target: ActionDtoShape_cbe0761916adedc3;
     };
     readonly "connectedServices.configuration.replace": {
-        modeId: string;
         service: ActionDtoShape_ced0351403049665;
+        modeId: string;
         expectedRevision: null | string;
         values: Record<string, unknown>;
         secretValues: Record<string, string>;
@@ -202,8 +202,8 @@ export type ConnectedServicesConfigurationActionInputById = {
         };
     };
     readonly "connectedServices.pools.patch": {
-        groupId: string;
         service: ActionDtoShape_66502e1ce6415529;
+        groupId: string;
         expectedGeneration: number;
         policy?: undefined | {
             strategy?: 'expiry_first' | 'least_limited' | 'manual' | 'priority' | undefined;

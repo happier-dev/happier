@@ -4006,8 +4006,8 @@ model DeploymentEnvironment {
     dataEditorMode String @default("off")
     /// Database agent level (D13); admitted values are 'none' and 'read' until the write levels land.
     dataAgentAccess String @default("read")
-    controllerMachineId String
-    controllerMachine Machine @relation("DeploymentController", fields: [controllerMachineId], references: [id], onDelete: Restrict)
+    controllerMachineId String?
+    controllerMachine Machine? @relation("DeploymentController", fields: [controllerMachineId], references: [id], onDelete: Restrict)
     buildMachineId String?
     buildMachine Machine? @relation("DeploymentBuilder", fields: [buildMachineId], references: [id], onDelete: Restrict)
     edgeMachineId String?
@@ -4166,6 +4166,8 @@ model Deployment {
     /// Approval Profile bound to the Session that admitted this deploy attempt.
     approvalProfileId String?
     acceptedRequestEnvelopeDigest String?
+    /// Reviewed Home Git execution inputs and provider outcome.
+    acceptedHostedOperation Json?
     acceptedControllerMachineId String?
     acceptedControllerInstallationId String?
     acceptedBuildMachineId String?

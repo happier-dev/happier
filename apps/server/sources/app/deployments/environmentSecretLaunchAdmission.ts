@@ -274,6 +274,8 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
     const managedDataLinks = await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
         targetLinkIds: input.dataRoleTargetLinkIds ?? [] });
     if (managedDataLinks === null) return deploymentFailure('deployment_access_denied');
+    const dataControllerId = managedDataLinks.length ? loaded.row.controllerMachineId : null;
+    if (managedDataLinks.length && !dataControllerId) return deploymentFailure('deployment_access_denied');
     const domainDestinations = await readDeploymentDomainOperationalDestinationsInTx(tx, {
         environmentId: loaded.row.id, domainIds: input.domainIds ?? [],
     });
@@ -281,7 +283,7 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
         installationId: member.installationId, role: 'target' as const })),
         ...(loaded.row.buildMachineId ? [{ machineId: loaded.row.buildMachineId, role: 'build' as const }] : []),
         ...(input.buildMachineId ? [{ machineId: input.buildMachineId, role: 'build' as const }] : []),
-        ...(managedDataLinks.length ? [{ machineId: loaded.row.controllerMachineId, role: 'controller' as const }] : []),
+        ...(dataControllerId ? [{ machineId: dataControllerId, role: 'controller' as const }] : []),
         ...domainDestinations.domains.flatMap(domain => domain.placements.map(placement => ({ machineId: placement.machineId,
             installationId: placement.installationId, role: 'target' as const })))];
     const placements = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, recipients);
@@ -306,7 +308,7 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
             })) },
             ...(loaded.row.buildMachineId ? { buildInstallation: keys.get(loaded.row.buildMachineId) } : {}),
             ...(input.buildMachineId ? { proposedBuildInstallation: keys.get(input.buildMachineId) } : {}),
-            ...(managedDataLinks.length ? { controllerInstallation: keys.get(loaded.row.controllerMachineId) } : {}),
+            ...(dataControllerId ? { controllerInstallation: keys.get(dataControllerId) } : {}),
             ...(copyRestoreRecipient?.ok ? { copyRestoreInstallation: { machineId: copyRestoreRecipient.machineId,
                 installationId: copyRestoreRecipient.installationId,
                 publicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url') } } : {}) } });

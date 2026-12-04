@@ -1,8 +1,7 @@
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
   type DeploymentTargetRollbackInputV1, type DeploymentTargetRoleResultV1, type DeploymentTargetRoleFailureV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
-import { request, failure, type DeploymentContext } from './deploymentHttp.js';
+import { request, failure, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { uploadedWorkerReference, uploadedWorkerVersion, readWorkerVersionsForBuild, withWorkerAddress } from './workers.js';
 import { isUploadedPreviewReference } from './previewDeploy.js';
 import { workersAddressCommon, workersIo, workersResult } from './workersActions.js';
@@ -53,8 +52,8 @@ async function changeTraffic(input: CloudflareRoleInput<DeploymentTargetRollback
 export const workerTrafficActions = {
   'workers-promote': { ...workersAddressCommon, title: 'Promote the selected Cloudflare Worker version', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Send all traffic to this Cloudflare Worker version?' }, inputSchema: cloudflareRoleSchema(inputs.promote.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
-    run: async (raw: JsonValue, context: PluginAccountActionContext) => workersResult(await changeTraffic(raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, WorkerSelection>, workersIo(context))) },
+    run: async (raw: JsonValue, context: CloudflareAccountIo) => workersResult(await changeTraffic(raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, WorkerSelection>, workersIo(context))) },
   'workers-rollback': { ...workersAddressCommon, title: 'Restore the selected Cloudflare Worker version', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Restore all traffic to this Cloudflare Worker version?' }, inputSchema: cloudflareRoleSchema(inputs.rollback.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
-    run: async (raw: JsonValue, context: PluginAccountActionContext) => workersResult(await changeTraffic(raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, WorkerSelection>, workersIo(context))) },
+    run: async (raw: JsonValue, context: CloudflareAccountIo) => workersResult(await changeTraffic(raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, WorkerSelection>, workersIo(context))) },
 } as const;

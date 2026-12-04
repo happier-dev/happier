@@ -2985,7 +2985,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const basis = nativeCandidate.ownServer.approvedInputBasis;
                     const effectiveEnvironmentContent = candidateEnvironmentContent ?? environment.content;
                     const expectedBuildMachineId = environment.environment.buildMachineId
-                        ?? (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? environment.environment.controllerMachineId : undefined);
+                        ?? (request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? environment.environment.controllerMachineId ?? undefined : undefined);
                     const carriedReview = replay?.deploymentReview;
                     const reviewRecord = isRecord(carriedReview) ? carriedReview : null;
                     const matchesCarriedReview = carriedReview !== undefined

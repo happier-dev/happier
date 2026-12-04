@@ -16,6 +16,7 @@ import { teardownWorker } from './workersTeardown.js';
 import { deployPreview, observePreview, cancelPreview, observeUploadedPreview, isUploadedPreviewReference,
   uploadedPreviewSelection, type PreviewDeployment } from './previewDeploy.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type WorkerSelection } from './targetSelection.js';
+import { cloudflareAccountIo as io, type CloudflareAccountIo } from './deploymentHttp.js';
 
 const base = cloudflareRoleSchema(preparation.jsonSchema, 'workers');
 const scriptScope = cloudflareRoleSchema(preparation.jsonSchema, 'script').properties!.providerEnvironment!;
@@ -47,10 +48,6 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-workers', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }] } as const;
 export const workersAddressCommon = { ...common, hostAccess: [...common.hostAccess, workersAddressAccessId] } as const;
-function io(context: PluginAccountActionContext) {
-  if (!context.services.http) throw new PluginError({ code: 'client_required' });
-  return { http: context.services.http, signal: context.signal, now: () => Date.now() };
-}
 function refuse(outcome: DeploymentTargetRoleFailureV1): never {
   throw withActionFailureDiagnostic(new PluginError({ code: outcome.code, retryable: outcome.retryable, details: { phase: outcome.phase } }), {
     phase: `deployment.cloudflare.${outcome.phase}`, causeKind: 'native_failure', error: outcome });
@@ -178,7 +175,7 @@ const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflar
   },
 };
 
-async function deploy(input: CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context: PluginAccountActionContext) {
+async function deploy(input: CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context: CloudflareAccountIo) {
   const contextIo = io(context);
   const preview = previewDeployment(input);
   if (preview) return result(await deployPreview(input, preview, contextIo));
@@ -194,10 +191,10 @@ export const workerActions = {
   'workers-link': link,
   'workers-deploy': { ...workersAddressCommon, title: 'Deploy the reviewed commit to Cloudflare Workers', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Deploy this reviewed commit to Cloudflare Workers?' }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
-    run: (value: JsonValue, context: PluginAccountActionContext) => deploy(value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context) },
+    run: (value: JsonValue, context: CloudflareAccountIo) => deploy(value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, WorkerSelection>, context) },
   'workers-observe': { ...workersAddressCommon, title: 'Observe the selected Cloudflare Worker deployment', dangerLevel: 'safe', readOnly: true,
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
-    run: async (value: JsonValue, context: PluginAccountActionContext) => {
+    run: async (value: JsonValue, context: CloudflareAccountIo) => {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, WorkerSelection>;
       const contextIo = io(context);
       if (input.operation === 'teardown') return teardownWorker(input, contextIo, true);

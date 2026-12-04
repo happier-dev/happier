@@ -19,6 +19,11 @@
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
+    },
+    "./hosted": {
+      "happier-source": "./src/platform/hostedDeployment.ts",
+      "types": "./dist/platform/hostedDeployment.d.ts",
+      "default": "./dist/platform/hostedDeployment.js"
     }
   },
   "files": [

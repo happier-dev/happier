@@ -1,0 +1,342 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DeploymentEnvironmentCreateResultV1Schema,
+    DeploymentReceiptResultV1Schema, createActionExecutor, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import * as privacyKit from 'privacy-kit';
+
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
+import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/createCliDeploymentActionDeps';
+import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const serverId = `srv_${'a'.repeat(32)}`;
+const sha = 'a'.repeat(40);
+const gitRepository = { kind: 'github', deployment: 'https://github.com', repository: 'example/backend' };
+const connectedAccount = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'selected' };
+const pluginId = 'happier.deploy.vercel';
+
+async function storeArtifact(accountId: string, kind: string, content: object) {
+    const artifact = await createArtifact({
+        actorUserId: accountId, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+        header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Hosted Git deployment' })),
+        body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
+        dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    });
+    if (!artifact.ok) throw new Error(artifact.error);
+    return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+}
+
+async function storeCredential(accountId: string) {
+    const id = randomUUID();
+    await db.savedSecretResource.create({ data: {
+        id, ownerAccountId: accountId, displayName: 'Vercel', kind: 'token', encryptionMode: 'plain', revision: 1,
+        storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', id, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Vercel', kind: 'token', value: 'provider-fixture-token',
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        }),
+    } });
+    return { resourceId: id, resourceRevision: 1 };
+}
+
+describe('hosted deployment admission', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-hosted-deployment-admission-', initEncrypt: true, initAuth: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' },
+        });
+    }, 180_000);
+
+    afterAll(async () => { if (harness) await harness.close(); });
+
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+        { home: 'self-hosted', meter: false },
+        { home: 'metered', meter: true },
+    ])('admits a reviewed Git deploy and settles its Account receipt on a $home Home with zero Machines', async ({ meter }) => {
+        vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', meter ? '1' : undefined);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const credential = await storeCredential(account.id);
+        const foreignCredential = await storeCredential(stranger.id);
+        const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+            serverId, requestKey: randomUUID(), name: 'Hosted Git deployment', audience: [],
+            repository: {
+                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'example/backend' }, protocol: 'https',
+            },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const other = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+        const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+        const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
+        expect(await db.machine.count()).toBe(0);
+        const provider = vi.fn<typeof fetch>(async (url, init) => {
+            const target = new URL(String(url));
+            expect(target.origin).toBe('https://api.vercel.com');
+            expect(target.searchParams.get('teamId')).toBe('team_exact');
+            expect(init?.redirect).toBe('error');
+            expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+            if (target.pathname === '/v13/deployments') {
+                expect(init?.method).toBe('POST');
+                expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
+                return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY' });
+            }
+            if (target.pathname === '/v1/projects/prj_exact/rollback/dpl_exact') {
+                expect(init?.method).toBe('POST');
+                return new Response(null, { status: 201 });
+            }
+            expect(target.pathname).toBe('/v9/projects/prj_exact');
+            expect(init?.method).toBe('GET');
+            return Response.json({ id: 'prj_exact', accountId: 'team_exact',
+                lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
+        });
+
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+        }, async app => {
+            const post = (url: string, payload: object, bearer = person, authorityCeiling?: 'account_automation') => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${bearer}`,
+                    ...(authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: authorityCeiling } : {}) }, payload,
+            });
+            const environmentPayload = async (projectSourceId: string) => ({
+                serverId, requestKey: randomUUID(), projectSourceId, purpose: 'standard',
+                protection: 'nonProduction', deployerMode: 'managers',
+                ...await storeArtifact(account.id, 'deployment-environment.v1', createDeploymentEnvironmentDetailV1().content),
+            });
+            const postEnvironment = async (projectSourceId: string, agentInitiated = false) => await post('/v1/deployments/environments', {
+                ...await environmentPayload(projectSourceId), controllerMachineId: null,
+            }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+            async function createEnvironment() {
+                const response = await postEnvironment(source.source.id);
+                expect(response.statusCode, response.body).toBe(200);
+                const body = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
+                if (!body.ok) throw new Error(body.error);
+                return body;
+            }
+            const targetContent = {
+                credentialPrincipal: { kind: 'account', accountId: account.id,
+                    purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                    target: { kind: 'account', account: connectedAccount } },
+                providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                repositoryAccess: { status: 'ready', repository: gitRepository },
+                preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
+            };
+            async function linkTarget(placement: { pluginId: string; sourceMethod: 'gitIntegration' | 'upload'; machineId?: string }, agentInitiated = false) {
+                const env = await createEnvironment();
+                const path = `/v1/deployments/environments/${env.environmentId}`;
+                const link = { ...targetContent, sourceMethod: placement.sourceMethod };
+                const linked = await post(`${path}/targets`, {
+                    serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+                    role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+                    ...(placement.machineId ? { machineId: placement.machineId, installationId: 'installation' } : {}),
+                    source: { kind: 'plugin', contribution: { pluginId: placement.pluginId, localId: 'runtime' } },
+                    ...await storeArtifact(account.id, 'deployment-target-link.v1', link),
+                }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+                return { env, path, linked };
+            }
+            function storeReceipt(targetLinkRevision: number) {
+                return storeArtifact(account.id, 'deployment-receipt.v1', {
+                    sourceMethod: 'gitIntegration',
+                    sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
+                    machines: [], images: [], machineResults: [], steps: [],
+                    platform: { ...targetContent, sourceMethod: 'gitIntegration', targetLinkRevision,
+                        observation: { v: 1, state: 'queued', observedAtMs: Date.now() } },
+                });
+            }
+            async function prepare() {
+                const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+                expect(linked.statusCode, linked.body).toBe(200);
+                const body = linked.json<{ targetLinkId: string; targetLinkRevision: number; revision: number }>();
+                return { path, input: { serverId, environmentId: env.environmentId, expectedRevision: body.revision,
+                    targetLinkId: body.targetLinkId, expectedTargetLinkRevision: body.targetLinkRevision,
+                    requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(body.targetLinkRevision),
+                    hostedCredential: credential } };
+            }
+
+            const localSource = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+                serverId, requestKey: randomUUID(), name: 'Local project', audience: [],
+            }));
+            if (!localSource.ok) throw new Error(localSource.error);
+            const omittedController = await post('/v1/deployments/environments', await environmentPayload(source.source.id));
+            expect(omittedController.statusCode).toBe(400);
+            expect(omittedController.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
+            await expect(postEnvironment(localSource.source.id).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            await expect(postEnvironment(source.source.id, true).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            const refusedLink = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' }, true);
+            expect(refusedLink.linked.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            expect(await db.deploymentTargetLink.count({ where: { environmentId: refusedLink.env.environmentId } })).toBe(0);
+            for (const invalidTarget of [
+                { pluginId, sourceMethod: 'upload' },
+                { pluginId: 'example.third-party', sourceMethod: 'gitIntegration' },
+                { pluginId, sourceMethod: 'gitIntegration', machineId: 'local-builder' },
+            ] as const) {
+                const { env, linked } = await linkTarget(invalidTarget);
+                expect(linked.json()).toMatchObject({ ok: false, error: 'unsupported_action' });
+                expect(await db.deploymentTargetLink.count({ where: { environmentId: env.environmentId } })).toBe(0);
+            }
+            const git = await prepare();
+            const environment = await app.inject({ method: 'GET', url: `${git.path}?serverId=${serverId}`,
+                headers: { authorization: `Bearer ${person}` } });
+            expect(environment.statusCode, environment.body).toBe(200);
+            expect(environment.json()).toMatchObject({ ok: true, environment: { controllerMachineId: null } });
+            await expect(post(`${git.path}/deploy`, { ...git.input, hostedCredential: foreignCredential }).then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            await expect(post(`${git.path}/deploy`, git.input, other).then(response => response.json())).resolves.toMatchObject({ ok: false });
+            await expect(post(`${git.path}/deploy`, git.input, agent, 'account_automation').then(response => response.json()))
+                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+            const foreignSubmission = await post(`${git.path}/deploy`, git.input, foreignAgent, 'account_automation');
+            expect([403, 404]).toContain(foreignSubmission.statusCode);
+            expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+            let result: unknown;
+            const { actionOperationId: _machineOperationId, ...intent } = git.input;
+            const actionOperationId = intent.requestKey;
+            if (meter) {
+                const submitted = await post(`${git.path}/deploy`, intent);
+                expect(submitted.statusCode, submitted.body).toBe(200);
+                result = submitted.json();
+            } else {
+                const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+                result = await runWithServerHttpBaseUrl(origin, async () => {
+                    const approvals = (token: string) => createCliApprovalsArtifactStore({ credentials: { token, encryption: null },
+                        serverId, serverHttpBaseUrl: origin, getAccountEncryptionMode: async () => 'plain' });
+                    const executorFor = (accountId: string, token: string) => createActionExecutor({
+                        ...createUnavailableActionTransportDeps(), ...approvals(token),
+                        // The Account client binds this fixture's active Home and authenticated Account.
+                        isApprovalExecutionOriginCurrent: async ({ origin }) =>
+                            origin.accountId === accountId && origin.serverIdentityId === serverId,
+                        ...createCliDeploymentActionDeps({
+                            serverHttpBaseUrl: origin,
+                            admitAccount: (home, ctx) => home === serverId && ctx.runtimeAccountId === accountId ? null
+                                : { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' },
+                            resolveRequestHeaders: ctx => ctx.runtimeAccountId !== accountId ? null
+                                : ctx.authority === 'present_user' ? { authorization: `Bearer ${token}` }
+                                    : { authorization: `Bearer ${agent}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                            dispatchReceipt: async () => { throw new Error('A Home receipt must never require a Machine'); },
+                        }),
+                    });
+                    const reviewer = { surface: 'cli', authority: 'present_user', serverId, serverIdentityId: serverId,
+                        runtimeAccountId: account.id, actionCaller: { kind: 'host' }, actionRequestId: randomUUID() } as const;
+                    const agentRequest = { ...reviewer, surface: 'agent', authority: 'account_automation', actionRequestId: randomUUID() } as const;
+                    const executor = executorFor(account.id, person);
+                    const asked = await executor.execute(DEPLOYMENT_DEPLOY_ACTION_ID_V1, intent, agentRequest);
+                    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    if (!asked.ok || !asked.result || typeof asked.result !== 'object'
+                        || !('artifactId' in asked.result) || typeof asked.result.artifactId !== 'string') {
+                        throw new Error('Expected the Agent deploy to require human approval');
+                    }
+                    const decision = { artifactId: asked.result.artifactId, decision: 'approve' } as const;
+                    const foreign = await executorFor(stranger.id, other).execute('approval.request.decide', decision,
+                        { ...reviewer, runtimeAccountId: stranger.id });
+                    expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false });
+                    expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+                    const approved = await executor.execute('approval.request.decide', decision, reviewer);
+                    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed',
+                        execution: { ok: true, result: { ok: true, state: 'queued' } } } });
+                    const approval = await approvals(person).approvalsGet({ artifactId: decision.artifactId, serverId });
+                    expect(approval).toMatchObject({ status: 'executed', executionOriginV1: { accountId: account.id,
+                        requestId: agentRequest.actionRequestId, authority: 'account_automation' } });
+                    return approval?.status === 'executed' ? approval.execution?.result : undefined;
+                });
+            }
+            const receipt = DeploymentReceiptResultV1Schema.parse(result);
+            if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('No admitted receipt');
+            expect(receipt.state).toBe('queued');
+
+            const worker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await worker.settled();
+                const url = `${git.path}/deployments/${receipt.deploymentId}?serverId=${serverId}`;
+                const observed = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${person}` } });
+                expect(observed.statusCode, observed.body).toBe(200);
+                expect(observed.json()).toMatchObject({ ok: true, deployment: { id: receipt.deploymentId, state: 'succeeded',
+                    requestedByAccountId: account.id, actionOperationId } });
+                const serving = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: git.input.targetLinkId } });
+                expect(serving).toMatchObject({ activeDeploymentId: receipt.deploymentId, machineId: null });
+                await expect(post(`${git.path}/deploy`, { ...git.input, actionOperationId }).then(response => response.json()))
+                    .resolves.toMatchObject({ ok: true, deploymentId: receipt.deploymentId, state: 'succeeded' });
+                await expect(post(`${git.path}/deploy`, { ...git.input, actionOperationId, hostedCredential: foreignCredential }).then(response => response.json()))
+                    .resolves.toMatchObject({ ok: false, error: 'deployment_conflict' });
+                expect(provider).toHaveBeenCalledTimes(1);
+                const usage = () => db.hostedUsageBucket.findMany({ where: { ownerKind: 'account', ownerId: account.id } });
+                expect(await usage()).toEqual(meter
+                    ? [expect.objectContaining({ metric: 'hosted_ingress_events', settled: 1, reserved: 0 })]
+                    : []);
+                expect(await inTx(tx => countAccountManagedServersInTx(tx, account.id))).toBe(0);
+                if (meter) {
+                    const next = await prepare();
+                    const refused = await post(`${next.path}/deploy`, next.input);
+                    expect(refused.statusCode, refused.body).toBe(413);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'hosted_ingress_events_limit', limit: 1, current: 1 });
+                    expect(await db.machine.count()).toBe(0);
+                    expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(1);
+                    expect(await usage()).toEqual([expect.objectContaining({ metric: 'hosted_ingress_events', settled: 1, reserved: 0 })]);
+                    return;
+                }
+
+                const rollback = {
+                    ...git.input, deploymentId: receipt.deploymentId, expectedTargetLinkRevision: serving.revision,
+                    expectedRevision: (await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: git.input.environmentId } })).revision,
+                    requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(serving.revision),
+                };
+                await expect(post(`${git.path}/rollback`, rollback, agent, 'account_automation').then(response => response.json()))
+                    .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                const rolledBack = await post(`${git.path}/rollback`, rollback);
+                expect(rolledBack.statusCode, rolledBack.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: rolledBack.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded', operation: 'rollback' });
+                expect(provider).toHaveBeenCalledTimes(3);
+
+                const next = await prepare();
+                const admittedWhileIdle = await post(`${next.path}/deploy`, next.input);
+                expect(admittedWhileIdle.statusCode, admittedWhileIdle.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: admittedWhileIdle.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(4);
+                expect(await db.machine.count()).toBe(0);
+            } finally {
+                await worker.stop();
+            }
+            const rotated = await prepare();
+            const stale = await post(`${rotated.path}/deploy`, rotated.input);
+            expect(stale.statusCode, stale.body).toBe(200);
+            await db.savedSecretResource.update({ where: { id: credential.resourceId }, data: { revision: 2 } });
+            const resumedWorker = startDeploymentWorker({ fetchProvider: provider });
+            try {
+                await resumedWorker.settled();
+                const rejected = await db.deployment.findUniqueOrThrow({ where: { id: stale.json().deploymentId } });
+                expect(rejected).toMatchObject({ state: 'failed', acceptedHostedOperation: { outcome: { error: 'resource_changed' } } });
+                expect(provider).toHaveBeenCalledTimes(4);
+                expect(await db.machine.count()).toBe(0);
+            } finally {
+                await resumedWorker.stop();
+            }
+        }, { authentication: 'real' });
+    });
+});

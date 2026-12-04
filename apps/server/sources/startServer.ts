@@ -48,6 +48,7 @@ import {
 import { applySqliteMigrationsIfNeeded, resolveSqliteDatabaseFilePath } from '@/flavors/light/sqliteMigrations';
 import {
     getFilesBackendFromEnv,
+    getHostedWorkerRolesFromEnv,
     getServerRoleFromEnv,
     resolveDefaultFilesBackend,
     resolveDefaultSocketAdapter,
@@ -60,6 +61,8 @@ import { registerSessionHumanPresenceAccessChangePublisher } from '@/app/session
 import { eventRouter } from '@/app/events/eventRouter';
 import { getRedisClient } from '@/storage/redis/redis';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { shouldConsumePresenceFromRedis } from '@/app/presence/presenceMode';
 import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
 import { initializeServerSentry } from '@/app/monitoring/sentry';
@@ -170,6 +173,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     process.env.HAPPY_SERVER_FLAVOR = flavor;
     process.env.HAPPIER_SERVER_FLAVOR = flavor;
     const role = getServerRoleFromEnv(process.env);
+    const workerRoles = getHostedWorkerRolesFromEnv(process.env);
     const dbProvider = getDbProviderFromEnv(process.env, resolveDefaultDbProvider(flavor));
     process.env.HAPPY_DB_PROVIDER = dbProvider;
     process.env.HAPPIER_DB_PROVIDER = dbProvider;
@@ -430,7 +434,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             // must still reach the API nodes that own human presence rooms.
             registerSessionHumanPresenceAccessChangePublisher(workerRoomEmitter);
 
-            await startPresenceConsumer();
+            if (workerRoles.has('connection_worker')) await startPresenceConsumer();
         }
 
         // Expose health + metrics in all roles (metrics server can be disabled via METRICS_ENABLED=false).
@@ -448,7 +452,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 homeConnectionDescriptorContinuityStore,
             });
             apiListenerOwner = api;
-            await startPresenceConsumer();
+            if (role === 'api' || workerRoles.has('connection_worker')) await startPresenceConsumer();
             await composeHomeIroh({
                 listener: resolveBoundServerListener(api),
                 ingressPort: api.getDecorator<number | null>('homeIrohIngressPort'),
@@ -459,9 +463,17 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
 
         // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
         // and recovers failed enrollment on its normal deadline wake.
-        void presenceTimeouts.start();
+        if (role !== 'worker' || workerRoles.has('connection_worker')) void presenceTimeouts.start();
 
-        if (role === 'all' || role === 'worker') {
+        if (workerRoles.has('monitor_worker')) {
+            const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('home-monitor-worker', homeMonitorWorker.stop);
+        }
+        if (workerRoles.has('deployment_worker')) {
+            const deploymentWorker = startDeploymentWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('deployment_worker', deploymentWorker.stop);
+        }
+        if (workerRoles.has('runtime_worker')) {
             const hostedPresetWorker = startHostedPresetWorker({
                 redisEnabled: shouldEnableRedisAdapter,
                 serverRole: role,

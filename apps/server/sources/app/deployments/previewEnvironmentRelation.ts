@@ -8,7 +8,7 @@ export async function readPreviewCompanionMainInTx(tx: Tx, input: Readonly<{
     projectSourceId: string;
     preview: NonNullable<DeploymentEnvironmentCreateStorageInputV1['preview']>;
     previewCompanionOfEnvironmentId: string;
-    placement?: Readonly<{ controllerMachineId: string; buildMachineId?: string }>;
+    placement?: Readonly<{ controllerMachineId?: string; buildMachineId?: string }>;
 }>) {
     const main = await tx.deploymentEnvironment.findUnique({ where: { id: input.previewCompanionOfEnvironmentId } });
     return main && !main.deletedAt && main.purpose === 'preview' && main.projectSourceId === input.projectSourceId
@@ -28,7 +28,7 @@ export async function admitPreviewEnvironmentRelationInTx(tx: Tx, actorAccountId
         return input.preview ? deploymentFailure('deployment_invalid') : { ok: true as const, relation: {} };
     }
     const preview = input.preview;
-    if (!preview) return deploymentFailure('deployment_invalid');
+    if (!preview || !input.controllerMachineId) return deploymentFailure('deployment_invalid');
     await lockDeploymentEnvironmentInTx(tx, preview.templateEnvironmentId);
     const template = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId,
         preview.templateEnvironmentId, authentication, undefined, knownSourceAdmission);

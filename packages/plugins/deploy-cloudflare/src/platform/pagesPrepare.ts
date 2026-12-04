@@ -5,7 +5,7 @@ import { ScmHostingRepositoryIdentityV1ProtocolSchema, projectNativeJsonValueFor
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { targetProductSchema } from './targetOptions.js';
-import { request } from './deploymentHttp.js';
+import { cloudflareAccountIo as pagesIo, request } from './deploymentHttp.js';
 import { pagesRepositoryAccess } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
@@ -22,10 +22,7 @@ export const pagesCommon = { execution: { target: 'account', account: { artifact
 type PreparationAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
   run(value: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
 };
-export function pagesIo(context: PluginAccountActionContext) {
-  if (!context.services.http) throw new PluginError({ code: 'client_required' });
-  return { http: context.services.http, signal: context.signal, now: () => Date.now() };
-}
+export { pagesIo };
 function invalid(): never { throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'link' } }); }
 export function relativeDirectory(value: unknown): value is string {
   if (typeof value !== 'string' || value.includes('\\') || /^(?:\/|[a-z]:)/iu.test(value)) return false;

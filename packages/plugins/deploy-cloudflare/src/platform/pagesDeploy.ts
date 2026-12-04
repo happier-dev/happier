@@ -4,7 +4,7 @@ import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetR
   type DeploymentTargetRoleResultV1, type DeploymentTargetObserveInputV1, type DeploymentTargetUploadDeployInputV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
-import { failure, request, requestTeardownResource, type DeploymentContext } from './deploymentHttp.js';
+import { failure, request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { observePagesDeployment, pagesDeploymentResult } from './pages.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
@@ -81,7 +81,7 @@ async function teardownPages(input: TeardownSelection, context: DeploymentContex
 export const pagesLifecycleActions = {
   'pages-deploy': { ...pagesCommon, title: 'Deploy the Cloudflare Pages Git branch', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Deploy the latest commit on this Cloudflare Pages branch?' }, inputSchema: cloudflareRoleSchema(inputs.deploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
-    async run(value: JsonValue, context: PluginAccountActionContext) {
+    async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetDeployInputV1, PagesSelection>, io = pagesIo(context);
       if (input.providerDeploymentId) return pagesResult(await observePagesDeployment(input, io));
       if (input.preparedNative?.pages?.projectMode !== 'gitIntegration') {
@@ -91,7 +91,7 @@ export const pagesLifecycleActions = {
     } },
   'pages-observe': { ...pagesCommon, title: 'Observe the selected Cloudflare Pages deployment', dangerLevel: 'safe', readOnly: true,
     inputSchema: cloudflareRoleSchema(inputs.observe.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
-    async run(value: JsonValue, context: PluginAccountActionContext) {
+    async run(value: JsonValue, context: CloudflareAccountIo) {
       const input = value as unknown as CloudflareRoleInput<DeploymentTargetObserveInputV1, PagesSelection>;
       const io = pagesIo(context);
       if (input.operation === 'teardown') return teardownPages(input, io, true);

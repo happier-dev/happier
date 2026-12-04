@@ -295,7 +295,7 @@ export async function resolveManagedPresetWakeControllerInTx(tx: Tx, input: Read
  * Shared canonical authority guard for binding a newly enrolled preset sandbox
  * to an admitted target (Automation Run or durable Webhook Delivery).
  * Supports both user-owned daemon controllers (`controller` set) and Home-owned
- * stateless `runtime_controller` jobs (`controller` omitted, zero fake user Machine).
+ * stateless `runtime_worker` jobs (`controller` omitted, zero fake user Machine).
  */
 async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     custodianAccountId: string;

@@ -6,6 +6,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./hosted": { "happier-source": "./src/platform/hostedDeployment.ts", "types": "./dist/platform/hostedDeployment.d.ts", "default": "./dist/platform/hostedDeployment.js" },
     "./happier-plugin-ui/account-runtime": { "happier-source": "./src/accountRuntime.ts", "default": "./dist/accountRuntime.js" },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/connectedAccounts/portableAuthentication.ts",

@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { expect, it } from 'vitest';
 import * as plugin from '../index.js';
 import { railwayIdentity } from './account.js';
+import { runRailwayHostedDeployment } from './hostedDeployment.js';
 import { nativeDeploymentId, providerEnvironment, providerIdentity, providerObservation, railwayAccount,
   railwayServiceInstance, repository, reviewedSha } from './fixtures/service.js';
 
@@ -55,6 +56,35 @@ async (kit, requests) => {
   expect(requests).toHaveLength(1);
   expect(requests[0]?.query).toContain('serviceInstanceDeployV2');
   expect(requests[0]?.variables).toEqual({ environmentId: coordinates.environmentId, serviceId: coordinates.serviceId, commitSha: reviewedSha });
+}));
+
+it.each([true, false])('uses Railway’s scoped Boolean rollback acknowledgment (%s) without guessing a new native id', async accepted => {
+  const requests: GraphqlRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    expect(request.credentialBinding).toMatchObject({ purpose: 'cloud-api' });
+    const payload = JSON.parse(new TextDecoder().decode(request.body)) as GraphqlRequest;
+    requests.push(payload);
+    const data = payload.query.includes('ReadDeployment') ? { deployment: providerObservation } : { deploymentRollback: accepted };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
+  } });
+  const input = { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
+    expectedRevision: 1, providerDeploymentId: nativeDeploymentId } };
+  const io = { http, signal: new AbortController().signal, now: () => 42 };
+  const result = runRailwayHostedDeployment('rollback', input, io);
+  if (accepted) await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
+  else await expect(result).rejects.toMatchObject({ code: 'provider_request_failed', retryable: false });
+  expect(requests).toEqual([
+    { query: expect.stringContaining('ReadDeployment'), variables: { id: nativeDeploymentId } },
+    { query: expect.stringContaining('deploymentRollback(id: $id)'), variables: { id: nativeDeploymentId } },
+  ]);
+});
+
+it('refuses rollback of a Railway deployment from another service before sending a mutation', () => withVendor(() => ({
+  data: { deployment: { ...providerObservation, serviceId: 'other-service' } },
+}), async (kit, requests) => {
+  await expect(kit.invokeAction('rollback', { ...lifecycle, priorDeployment: { environmentId: 'environment', deploymentId: 'prior',
+    expectedRevision: 1, providerDeploymentId: nativeDeploymentId } })).rejects.toMatchObject({ code: 'target_mismatch' });
+  expect(requests).toEqual([{ query: expect.stringContaining('ReadDeployment'), variables: { id: nativeDeploymentId } }]);
 }));
 
 it.each([

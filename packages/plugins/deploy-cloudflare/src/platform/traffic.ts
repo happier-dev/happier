@@ -1,7 +1,6 @@
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
   type DeploymentTargetRollbackInputV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { failure, request } from './deploymentHttp.js';
+import { failure, request, type CloudflareAccountIo } from './deploymentHttp.js';
 import { pagesDeploymentResult } from './pages.js';
 import { pagesResult } from './pagesDeploy.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
@@ -15,7 +14,7 @@ export const pagesTrafficActions = {
   'pages-rollback': { ...pagesCommon, title: 'Restore the selected Cloudflare Pages deployment',
     dangerLevel: 'writesRemote', readOnly: false, confirmation: { title: 'Restore this Cloudflare Pages deployment?' },
     inputSchema: cloudflareRoleSchema(inputs.rollback.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
-    async run(raw: JsonValue, context: PluginAccountActionContext) {
+    async run(raw: JsonValue, context: CloudflareAccountIo) {
       const input = raw as unknown as CloudflareRoleInput<DeploymentTargetRollbackInputV1, PagesSelection>;
       if (input.providerEnvironment.selection.kind !== 'production') return pagesResult(failure('unsupported_action', 'admission'));
       if (!input.preparedNative) return pagesResult(failure('deployment_content_unavailable', 'send'));

@@ -73,7 +73,8 @@ export async function hasProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountId
             }
         }
         if (environment.deletedAt !== null) continue;
-        machines.push({ machineId: environment.controllerMachineId, role: 'controller' });
+        if (environment.controllerMachineId === null && input.owner.kind !== 'account') return false;
+        if (environment.controllerMachineId) machines.push({ machineId: environment.controllerMachineId, role: 'controller' });
         if (environment.buildMachineId) machines.push({ machineId: environment.buildMachineId, role: 'build' });
         if (environment.edgeMachineId) machines.push({ machineId: environment.edgeMachineId, role: 'target' });
         if (environment.telemetryMachineId) machines.push({ machineId: environment.telemetryMachineId, role: 'telemetry' });

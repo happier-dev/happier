@@ -1,3 +1,4 @@
+import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -354,6 +355,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 && previewForInput ? {
       executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' => previewForInput(input) ? 'machine' : 'account',
+    } : {}),
+    ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? {
+      executionPlacements: ['account', 'machine'],
+      executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
+        isPreparedHostedDeploymentActionV1(id, input) ? 'account' : 'machine',
     } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? { executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>

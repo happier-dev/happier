@@ -81,7 +81,9 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
         || existing.targetLinks.some(row => row.role === 'data'))) return refuse('deployment_access_denied');
     const runtime = existing?.targetLinks.find(row => row.id === existing.environment.runtimeTargetLinkId);
     if (existing && !runtime) return refuse('target_mismatch');
-    const selected = existing ? { ...prepared, controllerMachineId: existing.environment.controllerMachineId,
+    const controllerMachineId = existing ? existing.environment.controllerMachineId : prepared.controllerMachineId;
+    if (!controllerMachineId) return refuse('unsupported_action');
+    const selected = existing ? { ...prepared, controllerMachineId,
         buildMachineId: existing.environment.buildMachineId,
         firstTargetLink: prepared.firstTargetLink ? { ...prepared.firstTargetLink,
             machines: runtime!.members.map(({ machineId, installationId }) => ({ machineId, installationId })) } : undefined } : prepared;

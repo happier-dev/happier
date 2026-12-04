@@ -104,7 +104,7 @@ export const ManagedPresetAcquisitionOriginV1Schema = lazyDefinition(() => z.dis
 ]));
 export type ManagedPresetAcquisitionOriginV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionOriginV1Schema>>;
 
-/** Admitted work waiting for a controller (daemon or hosted runtime_controller) to acquire a preset sandbox. */
+/** Admitted work waiting for a controller (daemon or hosted runtime_worker) to acquire a preset sandbox. */
 export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => {
   const shared = { homeId: id(), presetId: id(), revision: revision(), controller: managedControllerSchema,
     reason: z.literal('admitted-work') };

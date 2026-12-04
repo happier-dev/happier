@@ -66,7 +66,7 @@ export function readDeploymentExecutionBindingFromRequest(request: FastifyReques
 export async function admitDeploymentAcceptedControllerInTx(tx: Tx, input: Readonly<{
     binding: ExternalActionExecutionAuthorizationBindingV1; actorAccountId: string; serverId: string;
     operation: 'deploy' | 'rollback' | 'promote' | 'teardown';
-    environment: Readonly<{ id: string; controllerMachineId: string }>;
+    environment: Readonly<{ id: string; controllerMachineId: string | null }>;
 }>) {
     const { binding, environment } = input;
     if (binding.accountId !== input.actorAccountId || binding.serverIdentityId !== input.serverId

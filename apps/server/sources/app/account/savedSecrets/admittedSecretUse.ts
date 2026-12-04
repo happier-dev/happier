@@ -1,0 +1,212 @@
+import type {
+    HostedWorkerSecretPurposeV1,
+    HostedWorkerSecretServiceV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+
+import type { Tx } from '@/storage/inTx';
+
+const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse');
+
+export type AdmittedSecretDomainOwner =
+    | 'plugin_webhook_endpoint'
+    | 'managed_machine'
+    | 'deployment_environment';
+
+/**
+ * Unforgeable, domain-owner-minted capability authorizing one hosted worker read of a single
+ * SavedSecretResource revision for a single `(service, purpose)` pair until `expiresAt`.
+ *
+ * Callers CANNOT construct this from a plain object literal: `readHostedWorkerSavedSecretInTx`
+ * verifies the module-private brand symbol minted only after reading the real durable domain row.
+ */
+export interface AdmittedSecretUse<
+    S extends HostedWorkerSecretServiceV1 = HostedWorkerSecretServiceV1,
+    P extends HostedWorkerSecretPurposeV1 = HostedWorkerSecretPurposeV1,
+> {
+    readonly [ADMITTED_SECRET_USE_BRAND]: true;
+    readonly domainOwner: AdmittedSecretDomainOwner;
+    readonly requesterAccountId: string;
+    readonly resourceId: string;
+    readonly expectedRevision: number;
+    readonly service: S;
+    readonly purpose: P;
+    readonly jobId: string;
+    readonly bindingId: string;
+    readonly workerIdentity: string;
+    readonly expiresAt: Date;
+}
+
+export type AdmittedSecretUseMintError =
+    | 'invalid_usage_context'
+    | 'binding_not_found'
+    | 'binding_secret_mismatch'
+    | 'admission_expired';
+
+export type AdmittedSecretUseMintResult<
+    S extends HostedWorkerSecretServiceV1,
+    P extends HostedWorkerSecretPurposeV1,
+> =
+    | Readonly<{ ok: true; value: AdmittedSecretUse<S, P> }>
+    | Readonly<{ ok: false; error: AdmittedSecretUseMintError }>;
+
+export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse {
+    return typeof value === 'object'
+        && value !== null
+        && (value as Record<PropertyKey, unknown>)[ADMITTED_SECRET_USE_BRAND] === true;
+}
+
+function createAdmittedSecretUse<
+    S extends HostedWorkerSecretServiceV1,
+    P extends HostedWorkerSecretPurposeV1,
+>(input: Readonly<{
+    domainOwner: AdmittedSecretDomainOwner;
+    requesterAccountId: string;
+    resourceId: string;
+    expectedRevision: number;
+    service: S;
+    purpose: P;
+    jobId: string;
+    bindingId: string;
+    workerIdentity: string;
+    expiresAt: Date;
+    now: Date;
+}>): AdmittedSecretUseMintResult<S, P> {
+    const requesterAccountId = input.requesterAccountId.trim();
+    const resourceId = input.resourceId.trim();
+    const jobId = input.jobId.trim();
+    const bindingId = input.bindingId.trim();
+    const workerIdentity = input.workerIdentity.trim();
+    if (
+        !requesterAccountId
+        || !resourceId
+        || !jobId
+        || !bindingId
+        || !workerIdentity
+        || !Number.isInteger(input.expectedRevision)
+        || input.expectedRevision < 1
+        || !(input.expiresAt instanceof Date)
+        || Number.isNaN(input.expiresAt.getTime())
+    ) {
+        return { ok: false, error: 'invalid_usage_context' };
+    }
+    if (input.expiresAt.getTime() <= input.now.getTime()) {
+        return { ok: false, error: 'admission_expired' };
+    }
+    return {
+        ok: true,
+        value: Object.freeze({
+            [ADMITTED_SECRET_USE_BRAND]: true as const,
+            domainOwner: input.domainOwner,
+            requesterAccountId,
+            resourceId,
+            expectedRevision: input.expectedRevision,
+            service: input.service,
+            purpose: input.purpose,
+            jobId,
+            bindingId,
+            workerIdentity,
+            expiresAt: input.expiresAt,
+        }),
+    };
+}
+
+/**
+ * Mints an authoritative `AdmittedSecretUse` from a live, non-revoked `PluginWebhookEndpoint`
+ * durable row.
+ */
+export async function mintPluginWebhookSecretUseInTx<
+    P extends 'webhook_ingress',
+>(
+    tx: Tx,
+    input: Readonly<{
+        endpointId: string;
+        requesterAccountId: string;
+        jobId: string;
+        purpose: P;
+        workerIdentity: string;
+        expiresAt: Date;
+        now?: Date;
+        resourceId: string;
+        expectedRevision: number;
+    }>,
+): Promise<AdmittedSecretUseMintResult<'always_on', P>> {
+    const now = input.now ?? new Date();
+    const endpoint = await tx.pluginWebhookEndpoint.findFirst({
+        where: {
+            id: input.endpointId,
+            accountId: input.requesterAccountId,
+            enabled: true,
+            revokedAt: null,
+            releasedAt: null,
+        },
+        select: {
+            id: true,
+        },
+    });
+    if (!endpoint) return { ok: false, error: 'binding_not_found' };
+
+    return createAdmittedSecretUse({
+        domainOwner: 'plugin_webhook_endpoint',
+        requesterAccountId: input.requesterAccountId,
+        resourceId: input.resourceId,
+        expectedRevision: input.expectedRevision,
+        service: 'always_on',
+        purpose: input.purpose,
+        jobId: input.jobId,
+        bindingId: endpoint.id,
+        workerIdentity: input.workerIdentity,
+        expiresAt: input.expiresAt,
+        now,
+    });
+}
+
+/**
+ * Mints an authoritative `AdmittedSecretUse` from an active, non-archived `ManagedMachine`
+ * durable row owned by `requesterAccountId`.
+ */
+export async function mintManagedMachineSecretUseInTx(
+    tx: Tx,
+    input: Readonly<{
+        managedMachineId: string;
+        requesterAccountId: string;
+        resourceId: string;
+        expectedRevision: number;
+        jobId: string;
+        workerIdentity: string;
+        expiresAt: Date;
+        now?: Date;
+    }>,
+): Promise<AdmittedSecretUseMintResult<'always_on', 'cloud_machine_wake'>> {
+    const now = input.now ?? new Date();
+    const machine = await tx.managedMachine.findFirst({
+        where: {
+            id: input.managedMachineId,
+            custodianAccountId: input.requesterAccountId,
+            archivedAt: null,
+        },
+        select: { id: true, bootstrapCredentialRef: true },
+    });
+    if (!machine) return { ok: false, error: 'binding_not_found' };
+    const ref = machine.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
+    if (ref && typeof ref === 'object') {
+        if (typeof ref.resourceId === 'string' && ref.resourceId !== input.resourceId) {
+            return { ok: false, error: 'binding_secret_mismatch' };
+        }
+        if (typeof ref.resourceRevision === 'number' && ref.resourceRevision !== input.expectedRevision) {
+            return { ok: false, error: 'binding_secret_mismatch' };
+        }
+    }
+    return createAdmittedSecretUse({
+        domainOwner: 'managed_machine',
+        requesterAccountId: input.requesterAccountId,
+        resourceId: input.resourceId,
+        expectedRevision: input.expectedRevision,
+        service: 'always_on',
+        purpose: 'cloud_machine_wake',
+        jobId: input.jobId,
+        bindingId: machine.id,
+        workerIdentity: input.workerIdentity,
+        expiresAt: input.expiresAt,
+        now,
+    });
+}

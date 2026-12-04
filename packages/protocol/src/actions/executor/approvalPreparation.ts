@@ -1,3 +1,4 @@
+import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../actionIdsPetsV1.js';
 import { PetImportInputV1Schema } from '../../pets/importActionV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
@@ -153,6 +154,8 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   | Extract<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareDeploymentAction']>>>, { observePendingOperation: unknown }>
   | null
 > {
+  // Hosted operations already carry the exact content and credential references for Home admission.
+  if (isPreparedHostedDeploymentActionV1(actionId, input)) return null;
   if (actionId === 'deployments.environments.create' && deps.prepareDeploymentEnvironmentCreate) {
     const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
     if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };

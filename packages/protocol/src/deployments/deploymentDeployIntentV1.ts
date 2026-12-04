@@ -2,9 +2,15 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentRuntimeContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
-import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, DeploymentSourceMethodV1Schema, DeploymentServiceSubsetV1Schema } from './storedAppInputV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+
+export const DeploymentHostedCredentialPinV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: DeploymentIdentifierV1Schema, resourceRevision: DeploymentRevisionV1Schema,
+}));
 
 /** Authored deploy operands shared by deployment and token preparation. */
 export const DeploymentDeploySemanticInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,6 +39,7 @@ export type DeploymentDeployIntentInputV1 = z.infer<typeof DeploymentDeployInten
 
 export const DeploymentDeployInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...DeploymentRuntimeContentCasV1Schema.shape,
+  hostedCredential: z.optional(DeploymentHostedCredentialPinV1Schema),
   whenBusy: z.optional(z.enum(['refuse', 'supersede'])),
   onFailure: z.optional(DeploymentOnFailureV1Schema),
   services: z.optional(DeploymentServiceSubsetV1Schema),
@@ -47,6 +54,7 @@ export const DeploymentDeployActionInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentRollbackInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...DeploymentRuntimeContentCasV1Schema.shape,
+  hostedCredential: z.optional(DeploymentHostedCredentialPinV1Schema),
   deploymentId: DeploymentIdentifierV1Schema.check(z.describe('Historical deployment receipt ID to roll back to, selected from deployments.receipts.list.')),
   restoreBackupId: z.optional(DeploymentIdentifierV1Schema.check(z.describe('Explicit backup ID to restore with this rollback; omit to roll back code only.'))),
 }));
@@ -60,6 +68,14 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
 export const DeploymentRollbackActionInputV1Schema = lazyZodSchema(() => z.union([
   DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema,
 ]));
+/** The prepared credential pin selects Home placement. Home admits the target and credential. */
+export function isPreparedHostedDeploymentActionV1(actionId: string, input: unknown): boolean {
+  if (!input || typeof input !== 'object' || !('hostedCredential' in input)) return false;
+  const schema = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentDeployInputV1Schema
+    : actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? DeploymentRollbackInputV1Schema : undefined;
+  return input.hostedCredential !== undefined && schema?.safeParse(input).success === true;
+}
+
 export type DeploymentDeployInputV1 = z.infer<typeof DeploymentDeployInputV1Schema>;
 export type DeploymentDeployActionInputV1 = z.infer<typeof DeploymentDeployActionInputV1Schema>;
 export type DeploymentRollbackInputV1 = z.infer<typeof DeploymentRollbackInputV1Schema>;

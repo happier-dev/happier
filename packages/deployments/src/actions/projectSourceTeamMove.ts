@@ -120,7 +120,7 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     const machines = new Map<string, Set<MachineRole>>();
     const activeReceiptStates = new Set(deploymentInProgressStates());
     const usedSecrets = new Map<string, Readonly<{ ref: string; resourceRevision: number }>>();
-    const addMachine = (machineId: string | undefined, role: MachineRole) => {
+    const addMachine = (machineId: string | null | undefined, role: MachineRole) => {
         if (!machineId) return;
         const roles = machines.get(machineId) ?? new Set<MachineRole>();
         roles.add(role); machines.set(machineId, roles);

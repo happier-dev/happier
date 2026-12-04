@@ -51,10 +51,10 @@ export function admitOwnServerDeploymentTargetSource(
 export function admitOwnServerDeploymentTargetLink(
     link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
     machineId: string,
-    admittedCoordinatorMachineId?: string,
+    admittedCoordinatorMachineId?: string | null,
 ): void {
     const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
     admitOwnServerDeploymentTargetSource(link);
     if (!link.members.some(member => member.machineId === machineId) && admittedCoordinatorMachineId !== machineId) refuse('target_mismatch');
-    if (link.members.length !== 1 && admittedCoordinatorMachineId === undefined) refuse('unsupported');
+    if (link.members.length !== 1 && !admittedCoordinatorMachineId) refuse('unsupported');
 }

@@ -9,15 +9,17 @@ import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/d
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { admitDeploymentStoredContentsInTx, deploymentContentReference, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
@@ -37,6 +39,8 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTI
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectDeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 
 type Receipt = NonNullable<Awaited<ReturnType<Tx['deployment']['findUnique']>>>;
@@ -81,7 +85,7 @@ function receiptResult(row: Pick<Receipt, 'id' | 'environmentId' | 'revision' | 
 }
 
 /** Submitted content versions describe the incumbent receipt; only the Artifact writer advances them. */
-function transitionContentReference(row: Receipt, input: DeploymentTransitionInputV1) {
+function transitionContentReference(row: Receipt, input: ReceiptTransitionInput) {
     if (!hasDeploymentReceiptContentV1(row)) return null;
     if (input.contentArtifactId !== undefined && input.contentArtifactId !== row.contentArtifactId) return null;
     const reference = input.contentArtifactId !== undefined && input.contentHeaderVersion !== undefined && input.contentBodyVersion !== undefined
@@ -124,6 +128,7 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
             { state: 'outcome_unknown', settledAt: current.settledAt, cancelRequestedAt: current.cancelRequestedAt },
             current.revision, now.getTime()),
         current.requestedByAccountId);
+    if (row.acceptedHostedOperation) afterTx(tx, () => publishHomeWorkerWake('deployment'));
     onAccepted?.();
     return receiptResult(current, loaded.row.revision);
 }
@@ -212,6 +217,16 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (!loaded.ok) return loaded;
     if (!(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
         : canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
+    const hosted = loaded.row.controllerMachineId === null;
+    const hostedCredential = 'hostedCredential' in input ? input.hostedCredential : undefined;
+    if (hosted) {
+        if (!canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication) || executionBinding) {
+            return deploymentFailure('deployment_access_denied');
+        }
+        if (!hostedCredential) return deploymentFailure('unsupported_action');
+    } else if (hostedCredential) {
+        return deploymentFailure('unsupported_action');
+    }
     const removeEnvironment = operation === 'teardown' && 'removeEnvironment' in input && input.removeEnvironment === true;
     if (removeEnvironment && !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
     const rollbackOfDeploymentId = 'deploymentId' in input ? input.deploymentId : null;
@@ -230,7 +245,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             || (operation === 'deploy' && repeated.approvalProfileId !== approvalProfileId)
             || repeated.contentArtifactId !== input.contentArtifactId || repeated.rollbackOfDeploymentId !== rollbackOfDeploymentId
             || repeated.restoreBackupId !== restoreBackupId
-            || repeated.promotedFromDeploymentId !== promotedFromDeploymentId) {
+            || repeated.promotedFromDeploymentId !== promotedFromDeploymentId
+            || !isDeepStrictEqual(readHostedDeploymentReceipt(repeated.acceptedHostedOperation)?.credential, hostedCredential)) {
             return deploymentFailure('deployment_conflict');
         }
         return receiptResult(repeated, loaded.row.revision);
@@ -269,6 +285,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         const disposition = await admitDeploymentTeardownEnvironmentRemovalInTx(tx, { loaded, targetLinkId: link.id });
         if (disposition) return disposition;
     }
+    let rollbackSource: Receipt | null = null;
     if (operation === 'rollback') {
         if (!rollbackOfDeploymentId) return deploymentFailure('deployment_invalid');
         const source = await tx.deployment.findFirst({ where: { id: rollbackOfDeploymentId, environmentId: input.environmentId } });
@@ -279,9 +296,14 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             lineageRows.map(target => ({ ...target, predecessorTargetLinkId: target.predecessorTargetLinkId ?? undefined }))).has(source.targetLinkId)) {
             return deploymentFailure('deployment_conflict');
         }
+        rollbackSource = source;
     }
+    const hostedAdmission = hosted && 'hostedCredential' in input
+        ? await admitHostedDeploymentInTx(tx, actorAccountId, input, loaded, link, rollbackSource) : null;
+    if (hostedAdmission && !hostedAdmission.ok) return hostedAdmission;
     const admittedMachines = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, [
-        { machineId: loaded.row.controllerMachineId, role: 'controller', installationId: accepted?.controller.installationId },
+        ...(loaded.row.controllerMachineId ? [{ machineId: loaded.row.controllerMachineId,
+            role: 'controller' as const, installationId: accepted?.controller.installationId }] : []),
         ...(buildMachineId ? [{ machineId: buildMachineId, role: 'build' as const }] : []),
         ...(link.machineId && link.installationId
             ? [{ machineId: link.machineId, installationId: link.installationId, role: 'target' as const }] : []),
@@ -290,7 +312,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     ]);
     if (!admittedMachines.ok) return admittedMachines;
     // Batch receipt + pending environment content admissions into one Artifact header read when pendingDeploy is set.
-    const contentAdmissions = await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
+    const contentAdmissions = hostedAdmission ? [] : await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
         { reference: input, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 },
         ...(pendingInput?.pendingDeploy ? [{
             // This field belongs to the Environment, not to an independently owned
@@ -344,6 +366,18 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             environmentRevision = updated.revision;
         }
     }
+    if (hostedAdmission) {
+        const usage = await admitHostedIngressEventInTx(tx, {
+            accountId: actorAccountId, env: await readHomeEffectiveEnv({ tx }), now: await readTransactionDatabaseTime(tx),
+        });
+        if (!usage.ok) {
+            if (usage.error === 'plan_config_unavailable') return { ok: false as const, error: usage.error };
+            if (usage.error === 'hosted_ingress_events_limit' && usage.limit !== undefined && usage.current !== undefined) {
+                return { ok: false as const, error: usage.error, limit: usage.limit, current: usage.current };
+            }
+            return deploymentFailure('deployment_access_denied');
+        }
+    }
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: environmentRevision }, data: {
         revision: { increment: 1 },
         ...(takePending || operation === 'teardown' ? { pendingDeployContent: getActivePrismaRuntime().DbNull } : {}),
@@ -357,6 +391,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         environmentId: loaded.row.id, targetLinkId: link.id, operation, state: 'queued', requestKey: input.requestKey,
         requestedByAccountId: actorAccountId, actionOperationId: input.actionOperationId,
         ...(acceptedExecution ? deploymentAcceptedExecutionColumns(acceptedExecution) : {}),
+        ...(hostedAdmission ? { acceptedHostedOperation: hostedAdmission.receipt } : {}),
         acceptedRequestEnvelopeDigest: acceptedExecution ? executionBinding?.requestEnvelopeDigest ?? null : null,
         originRunId: acceptedExecution ? executionBinding?.workflowActionOrigin?.runId ?? null : null,
         approvalProfileId,
@@ -368,11 +403,25 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         predecessorDeploymentId: link.activeDeploymentId, rollbackOfDeploymentId, restoreBackupId,
         ...(promotedFromDeploymentId ? { promotedFromDeploymentId } : {}), ...deploymentContentReference(input),
     } });
+    if (hostedAdmission) afterTx(tx, () => publishHomeWorkerWake('deployment'));
     await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, admittedRevision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, row.revision, row.id, true, accountIds);
     return receiptResult(row, admittedRevision);
 }
+
+function readDeploymentTransitionRowInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string }>) {
+    return tx.deployment.findFirst({
+        where: { id: input.deploymentId, environmentId: input.environmentId },
+        include: {
+            targetLink: { include: { machines: { orderBy: { position: 'asc' } } } },
+            environment: { include: { projectSource: true } },
+        },
+    });
+}
+
+type DeploymentTransitionRow = NonNullable<Awaited<ReturnType<typeof readDeploymentTransitionRowInTx>>>;
+type ReceiptTransitionInput = Omit<DeploymentTransitionInputV1, 'machineId' | 'installationId' | 'proof'>;
 
 /** Native outcomes enter through one installation-signed receipt CAS; old results cannot advance a newer release. */
 export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, input: DeploymentTransitionInputV1 | DeploymentCancelTransitionInputV1,
@@ -383,20 +432,12 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
 ) {
     if (input.kind === 'cancel') return requestCancelDeploymentInTx(tx, actorAccountId, input, authentication, onStopAccepted);
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    const row = await tx.deployment.findFirst({
-        where: { id: input.deploymentId, environmentId: input.environmentId },
-        include: {
-            targetLink: { include: { machines: { orderBy: { position: 'asc' } } } },
-            environment: { include: { projectSource: true } },
-        },
-    });
+    const row = await readDeploymentTransitionRowInTx(tx, input);
     if (!row || row.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.transition.receipt', causeKind: row ? 'access_denied' : 'not_found' });
     const acceptedExecution = readDeploymentAcceptedExecution(row);
     if (!acceptedExecution) return deploymentFailure('deployment_access_denied');
-    const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
-    const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
-    const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
-    if (!link) return deploymentFailure('deployment_conflict');
+    const link = row.targetLink;
+    if (link.environmentId !== input.environmentId) return deploymentFailure('deployment_conflict');
     const machine = await tx.machine.findUnique({ where: { id: input.machineId },
         select: { installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
     const isMember = link.machines.some(member => member.machineId === input.machineId && member.installationId === input.installationId);
@@ -416,6 +457,27 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
             deploymentId: row.id, actionOperationId: row.actionOperationId, expectedRevision: input.expectedRevision,
             requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, proof,
         publicKey: machine.installationPublicKey })) return deploymentFailure('deployment_access_denied');
+    return await transitionAdmittedDeploymentInTx(tx, actorAccountId, row, input, {
+        acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook,
+    });
+}
+
+async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, row: DeploymentTransitionRow, input: ReceiptTransitionInput,
+    authority: Readonly<{
+        acceptedExecution: ReturnType<typeof readDeploymentAcceptedExecution>;
+        isController: boolean;
+        isMember?: boolean;
+        authentication?: DeploymentAuthentication;
+        executionBinding?: ExternalActionExecutionAuthorizationBindingV1;
+        forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
+        hosted?: HostedDeploymentReceipt;
+    }>,
+) {
+    const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted } = authority;
+    const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
+    const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
+    const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
+    if (!link) return deploymentFailure('deployment_conflict');
     // The signed captured role owns this admitted receipt write. Grant withdrawal
     // takes effect at the next admission, without stranding its running receipt.
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
@@ -524,7 +586,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
                 members: admittedTeardownSelection.data.admittedMachines, mode: 'drain',
             })) return deploymentFailure('deployment_conflict');
         }
-    } else if (input.teardownProof || ((input.state === 'succeeded' || input.state === 'running_unverified') && input.expectedTargetLinkRevision === undefined)) return deploymentFailure('deployment_conflict');
+    } else if (input.teardownProof || ((input.state === 'succeeded' || input.state === 'running_unverified' && !hosted) && input.expectedTargetLinkRevision === undefined)) return deploymentFailure('deployment_conflict');
     if (resumedTeardown) {
         const busy = await tx.deployment.findFirst({ where: { environmentId: row.environmentId, id: { not: row.id }, state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
@@ -610,6 +672,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     const settledAt = isDeploymentSettledV1(input.state) ? now : null;
     const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
         state: input.state, revision: { increment: 1 }, ...nextContent,
+        ...(hosted ? { acceptedHostedOperation: hosted } : {}),
         ...(input.teardownProof ? { teardownProof: { ...input.teardownProof, ...(removeEnvironment ? { removeEnvironment: true } : {}) } } : {}),
         ...(input.state === 'running' && !row.startedAt ? { startedAt: now } : {}),
         ...(settledAt ? { settledAt } : {}),
@@ -661,4 +724,82 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
         row.requestedByAccountId);
     return receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
+}
+
+/** Only the Receipt owner can turn a committed queued operation into executable work. */
+const hostedExecutionAdmission = Symbol('hosted deployment execution admission');
+const hostedExecutions = new WeakSet<object>();
+export type HostedDeploymentExecution = Readonly<{
+    [hostedExecutionAdmission]: true;
+    environmentId: string;
+    deploymentId: string;
+    requesterAccountId: string;
+    actionOperationId: string;
+    revision: number;
+    receipt: HostedDeploymentReceipt;
+}>;
+
+export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string }>) {
+    await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, input);
+    if (!row || !row.requestedByAccountId || row.state !== 'queued' || row.cancelRequestedAt) return null;
+    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    if (!receipt || receipt.outcome || row.acceptedControllerMachineId
+        || receipt.operation.role !== row.operation || receipt.operation.operands.environmentId !== row.environmentId
+        || receipt.operation.operands.actionOperationId !== row.actionOperationId
+        || receipt.operation.operands.targetLinkId !== row.targetLinkId) return null;
+    const result = await transitionAdmittedDeploymentInTx(tx, row.requestedByAccountId, row, {
+        kind: 'stage', state: 'running', ...input, serverId: receipt.operation.operands.serverId,
+        expectedRevision: row.revision, actionOperationId: row.actionOperationId,
+    }, { acceptedExecution: null, isController: true });
+    if (!result.ok) return null;
+    const execution = Object.freeze({
+        [hostedExecutionAdmission]: true, environmentId: row.environmentId, deploymentId: row.id,
+        requesterAccountId: row.requestedByAccountId, actionOperationId: row.actionOperationId,
+        revision: result.deploymentRevision, receipt,
+    } satisfies HostedDeploymentExecution);
+    hostedExecutions.add(execution);
+    return execution;
+}
+
+export function isHostedDeploymentExecution(value: unknown): value is HostedDeploymentExecution {
+    return typeof value === 'object' && value !== null && hostedExecutions.has(value);
+}
+
+export async function isHostedDeploymentExecutionActiveInTx(tx: Tx, execution: HostedDeploymentExecution): Promise<boolean> {
+    return Boolean(await readActiveHostedDeploymentInTx(tx, execution));
+}
+
+async function readActiveHostedDeploymentInTx(tx: Tx, execution: HostedDeploymentExecution) {
+    if (!hostedExecutions.has(execution)) return null;
+    return await tx.deployment.findFirst({ where: {
+        id: execution.deploymentId, environmentId: execution.environmentId,
+        requestedByAccountId: execution.requesterAccountId, actionOperationId: execution.actionOperationId,
+        revision: execution.revision, state: 'running', cancelRequestedAt: null,
+    }, select: { acceptedHostedOperation: true } });
+}
+
+export async function readActiveHostedDeploymentCredentialInTx(tx: Tx, execution: HostedDeploymentExecution) {
+    const row = await readActiveHostedDeploymentInTx(tx, execution);
+    return readHostedDeploymentReceipt(row?.acceptedHostedOperation)?.credential ?? null;
+}
+
+export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploymentExecution, outcome: HostedDeploymentOutcome,
+    state: 'succeeded' | 'failed' | 'cancelled' | 'running_unverified' | 'outcome_unknown',
+) {
+    await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, execution);
+    if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
+        || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
+        || row.actionOperationId !== execution.actionOperationId) return;
+    const operands = execution.receipt.operation.operands;
+    // A provider can acknowledge without confirming traffic. Only durable provider
+    // confirmation activates the native target link.
+    const committed = await transitionAdmittedDeploymentInTx(tx, execution.requesterAccountId, row, {
+        kind: 'settle', state, serverId: operands.serverId, environmentId: execution.environmentId,
+        deploymentId: execution.deploymentId, actionOperationId: execution.actionOperationId,
+        expectedRevision: execution.revision,
+        ...(state === 'succeeded' ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
+    }, { acceptedExecution: null, isController: true, hosted: { ...execution.receipt, outcome } });
+    if (!committed.ok) throw new Error('Hosted deployment receipt transition refused');
 }

@@ -1,3 +1,4 @@
+import { isPreparedHostedDeploymentActionV1 } from '../deployments/deploymentDeployIntentV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DECISION_ACTION_IDS } from './actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
@@ -36,6 +37,7 @@ export function requiresPresentUserExecutionAuthorityForActionInputV1(
 ): boolean {
   const initialDocParticipants = spec.id === 'doc.comment.reply' ? readRecord(input).participants : undefined;
   return spec.requiredAuthority === 'present_user'
+    || isPreparedHostedDeploymentActionV1(spec.id, input)
     || isProjectSetupTrustRequestV1(spec.id, input)
     || isPublicLinkCreationActionV1(spec.id)
     || isLegacyWorkflowConversionInputV1(spec, input)

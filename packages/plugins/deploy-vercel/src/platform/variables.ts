@@ -10,12 +10,15 @@ import type { DeploymentTargetVariablesSyncInputV1, DeploymentTargetVariablesSyn
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
-import { vercelEndpoint, vercelRequest } from './operations.js';
+import { vercelAccountIo as io, vercelEndpoint, vercelRequest, type VercelAccountIo } from './operations.js';
 import { createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1 } from '@happier-dev/deployment-protocol/v1';
 
 type Read = VercelRoleInput<DeploymentTargetVariablesReadInputV1>;
 type Sync = VercelRoleInput<DeploymentTargetVariablesSyncInputV1>;
+type VariablesContext = VercelAccountIo & Readonly<{
+  services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
+}>;
 type FailureCode = DeploymentTargetVariablesSyncResultV1['failures'][number]['code'];
 function writeFailureCode(error: unknown): FailureCode {
   if (!isPluginError(error) || error.code === 'outcome_unknown') return 'outcome_unknown';
@@ -25,10 +28,6 @@ function writeFailureCode(error: unknown): FailureCode {
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 function parsed(response: HttpResponse): unknown {
   try { return JSON.parse(new TextDecoder().decode(response.body)); } catch { return null; }
-}
-function io(ctx: PluginAccountActionContext) {
-  if (!ctx.services.http) throw new PluginError({ code: 'client_required' });
-  return { http: ctx.services.http, signal: ctx.signal, now: () => Date.now() };
 }
 function scope(input: Read) {
   return input.providerEnvironment.selection;
@@ -48,7 +47,7 @@ function metadata(row: unknown, input: Read): DeploymentTargetObservedVariableV1
     secret: row.visibility === 'secret' || row.visibility === undefined && row.type !== 'plain',
     ...(providerRevision === undefined ? {} : { providerRevision }) };
 }
-async function readSnapshot(input: Read, ctx: PluginAccountActionContext) {
+async function readSnapshot(input: Read, ctx: VercelAccountIo) {
   const url = vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId);
   const response = await vercelRequest(io(ctx), url, ['read', 'GET']);
   if (response.status < 200 || response.status >= 300) throw new PluginError({ code: 'provider_request_failed' });
@@ -64,13 +63,13 @@ async function readSnapshot(input: Read, ctx: PluginAccountActionContext) {
         .filter((value): value is string => typeof value === 'string') }] as const] : []));
   return { variables, scopes };
 }
-async function read(input: Read, ctx: PluginAccountActionContext): Promise<DeploymentTargetVariablesReadResultV1> {
+async function read(input: Read, ctx: VercelAccountIo): Promise<DeploymentTargetVariablesReadResultV1> {
   const observed = await readSnapshot(input, ctx);
   return { v: 1, variables: projectDeploymentTargetVariablesV1(observed.variables, input.owned, { distinctRows: true }) };
 }
 
 /** https://vercel.com/docs/rest-api/projects/create-one-or-more-environment-variables */
-async function sync(input: Sync, ctx: PluginAccountActionContext): Promise<DeploymentTargetVariablesSyncResultV1> {
+async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTargetVariablesSyncResultV1> {
   const observed = await readSnapshot(input, ctx);
   const planned = createDeploymentTargetVariableSyncV1(input, observed.variables);
   const environment = scope(input);
@@ -161,9 +160,9 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
 export const variableActions = {
   'variables-read': { ...common, title: 'Read Vercel variable metadata', dangerLevel: 'safe', readOnly: true,
     inputSchema: vercelRoleSchema(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
-    run: (input: JsonValue, ctx: PluginAccountActionContext) => read(input as unknown as Read, ctx) },
+    run: (input: JsonValue, ctx: VercelAccountIo) => read(input as unknown as Read, ctx) },
   'variables-sync': { ...common, title: 'Synchronize the reviewed Vercel variables', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Save these variables to Vercel?' },
     inputSchema: vercelRoleSchema(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
-    run: (input: JsonValue, ctx: PluginAccountActionContext) => sync(input as unknown as Sync, ctx) },
+    run: (input: JsonValue, ctx: VariablesContext) => sync(input as unknown as Sync, ctx) },
 } as const;

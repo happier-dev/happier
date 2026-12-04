@@ -3,6 +3,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../index.js';
 import { activateAccount } from '../account.js';
+import { runVercelHostedDeployment } from './hostedDeployment.js';
 
 const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'fixture' };
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1,
@@ -90,6 +91,28 @@ it('retains the native 422 and a sanitized provider message on a refused promoti
       message: 'Deployment cannot be promoted. token: [REDACTED]',
       data: { failureCause: { phase: 'deployment.provider.send', errorCode: 'unprocessable_entity', httpStatus: 422 } } });
   } finally { await kit.dispose(); }
+});
+
+it('runs the admitted hosted rollback against the same project and refuses teardown-shaped observation', async () => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return request.method === 'POST' ? jsonResponse(201, {}) : jsonResponse(200, {
+      id: 'prj_exact', accountId: 'team_exact', lastAliasRequest: {
+        type: 'rollback', toDeploymentId: 'dpl_prior', fromDeploymentId: 'dpl_current', requestedAt: 1, jobStatus: 'in-progress',
+      },
+    });
+  } });
+  const io = { http, signal: new AbortController().signal, now: () => 42 };
+  await expect(runVercelHostedDeployment('rollback', input, io)).resolves.toMatchObject({
+    state: 'running', providerDeploymentId: 'dpl_prior', observedAtMs: 42,
+  });
+  const { priorDeployment: _prior, ...receipt } = input;
+  await expect(runVercelHostedDeployment('observe', { ...receipt, operation: 'teardown' }, io))
+    .rejects.toMatchObject({ code: 'unsupported_action' });
+  expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+    ['POST', '/v1/projects/prj_exact/rollback/dpl_prior'], ['GET', '/v9/projects/prj_exact'],
+  ]);
 });
 
 // Constructed boundary vectors from openapi.vercel.sh, requestPromote/requestRollback

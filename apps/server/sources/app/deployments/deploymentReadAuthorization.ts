@@ -85,7 +85,7 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
         | Extract<DeploymentReadAdmissionV1, { databaseTarget: unknown }>,
     preloadedEnvironment?: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string;
         contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number;
-        controllerMachineId?: string }>,
+        controllerMachineId?: string | null }>,
 ): Promise<Readonly<{ artifactContents: readonly DeploymentContentReference[]; managedControllerMachineId?: string;
     environment: Readonly<{ id: string; deletedAt: Date | null; projectSourceId: string; contentArtifactId: string }> }> | null> {
     const select = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
@@ -104,7 +104,8 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
         const link = links?.[0];
         if (!environment || !link || link.pluginId !== databaseTarget.contribution.pluginId
             || link.contributionLocalId !== databaseTarget.contribution.contributionId) return null;
-        return { environment, artifactContents: [environment, link], managedControllerMachineId: environment.controllerMachineId };
+        return environment.controllerMachineId
+            ? { environment, artifactContents: [environment, link], managedControllerMachineId: environment.controllerMachineId } : null;
     }
     const deploymentId = databaseTarget?.kind === 'deployment_service' ? databaseTarget.deploymentId
         : 'deploymentId' in admission ? admission.deploymentId : undefined;

@@ -26,6 +26,16 @@ export type VercelPlatformContext = Readonly<{
   signal: AbortSignal;
   now(): number;
 }>;
+export type VercelAccountIo = Readonly<{
+  signal: AbortSignal;
+  services: Readonly<{ http?: VercelPlatformContext['http'] }>;
+  now?(): number;
+}>;
+
+export function vercelAccountIo(context: VercelAccountIo): VercelPlatformContext {
+  if (!context.services.http) throw new PluginError({ code: 'client_required' });
+  return { http: context.services.http, signal: context.signal, now: context.now ?? Date.now };
+}
 export type VercelProjectPreparation = Readonly<{
   providerIdentity: DeploymentTargetProviderIdentityV1;
   providerEnvironment: VercelEnvironment;

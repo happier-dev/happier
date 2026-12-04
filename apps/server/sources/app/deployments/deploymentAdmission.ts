@@ -26,6 +26,14 @@ export type DeploymentFailure = DeploymentActionFailure & Readonly<{
     error: Exclude<DeploymentActionFailure['error'], 'unsupported_action'>;
 }>;
 export type DeploymentAuthentication = Partial<TeamOperationAuthenticationContext>;
+
+/** Hosted provider operations are admitted by the present Account that owns the Project Source. */
+export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccountId: string,
+    authentication: DeploymentAuthentication,
+): boolean {
+    return owner.kind === 'account' && owner.accountId === actorAccountId
+        && authentication.authenticationAuthority === 'present_user';
+}
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
 export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_content_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(
     error: TError, diagnostic?: ActionFailureDiagnosticInput,
@@ -47,7 +55,9 @@ function projectDeploymentPlacementRefusal(details: Readonly<{ reason: string; r
         failureCause: projectActionFailureCauseV1(error, phase) };
 }
 /** The root ran on another Machine than the Environment's recorded controller; callers never select a replacement. */
-export function projectDeploymentControllerPlacementFailure(controllerMachineId: string): ActionExecuteFailure {
+export function projectDeploymentControllerPlacementFailure(controllerMachineId: string | null): ActionExecuteFailure {
+    if (!controllerMachineId) return projectDeploymentPlacementRefusal({ reason: 'controller_placement_mismatch',
+        requiredFact: 'controllerMachineId', remedy: 'Choose a controller Machine to run this action' }, 'deployment.controller.placement');
     return projectDeploymentPlacementRefusal({ reason: 'controller_placement_mismatch', requiredFact: `controllerMachineId=${controllerMachineId}`,
         remedy: `Run this action on Machine ${controllerMachineId}, or make that controller reachable, then retry` }, 'deployment.controller.placement');
 }

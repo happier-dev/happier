@@ -63,7 +63,7 @@ function status(result: { ok: boolean; error?: string }) {
         : result.error === 'deployment_conflict' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required' ? 409
-        : result.error === 'machine_unavailable' ? 503 : result.error === 'quota_exceeded' ? 413 : 400;
+        : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' ? 503 : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }
 
 function projectTelemetryAssignmentConflict(error: unknown) {
@@ -337,7 +337,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'deploy',
             readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
-                isolationLevel: deploymentWriteIsolationLevel(),
+                isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
         return reply.code(status(result)).send(result);
     });
@@ -373,7 +373,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
             readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
                 // The Environment row lock and revision CAS own receipt exclusion, as for deploy.
                 // A Serializable snapshot conflicts with unrelated Account cursor publication.
-                isolationLevel: deploymentWriteIsolationLevel(),
+                isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
         return reply.code(status(result)).send(result);
     });

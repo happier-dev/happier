@@ -18,7 +18,7 @@ import {
 } from './managedWake';
 
 /**
- * Job-scoped Home-owned capability for Lane 6's stateless `runtime_controller`.
+ * Job-scoped Home-owned capability for Lane 6's stateless `runtime_worker`.
  * Strictly scoped to one `(homeId, requesterAccountId, requestId, presetId)` job;
  * never a persistent fake user `Machine` row and never mintable from external HTTP input.
  */
@@ -57,7 +57,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
 
 /**
  * Reads queued Home-owned (`controllerMachineId === undefined`) Automation Runs
- * waiting for stateless `runtime_controller` preset acquisition.
+ * waiting for stateless `runtime_worker` preset acquisition.
  */
 export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Readonly<{
     homeId: string;

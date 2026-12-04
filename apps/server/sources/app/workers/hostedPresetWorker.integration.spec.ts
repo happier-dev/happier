@@ -134,7 +134,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
 
 it('fails closed without a configured provisioner', async () => {
     const provision = createHostedPresetSandboxProvisioner({ env: {} });
-    await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
+    await expect(provision({ job: { kind: 'hosted_runtime_worker_job', homeId,
         requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
         managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
         signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' } satisfies Partial<ManagedMachineError>);

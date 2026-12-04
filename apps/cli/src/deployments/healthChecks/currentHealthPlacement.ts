@@ -50,7 +50,9 @@ export function readDeploymentHealthCurrentPlacementFailure(
           'Current edge health is recorded only for own-server targets. Use deployments.observation.get for the provider deployment state, or deployments.receipts.get for the recorded receipt.',
       },
     };
-  if (environment.controllerMachineId !== request.machineId)
+  const controllerMachineId = environment.controllerMachineId;
+  if (!controllerMachineId) return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable', effectAttempted: false };
+  if (controllerMachineId !== request.machineId)
     return {
       ok: false,
       errorCode: 'target_mismatch',
@@ -59,8 +61,8 @@ export function readDeploymentHealthCurrentPlacementFailure(
       details: {
         reason: 'controller_placement',
         requiredFact: 'environmentControllerMachine',
-        controllerMachineId: environment.controllerMachineId,
-        remedy: `Current health is read on the Environment controller. Retry with machineId ${environment.controllerMachineId}.`,
+        controllerMachineId,
+        remedy: `Current health is read on the Environment controller. Retry with machineId ${controllerMachineId}.`,
       },
     };
   return null;

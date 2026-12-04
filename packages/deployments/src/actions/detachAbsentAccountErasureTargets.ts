@@ -107,7 +107,7 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
                 for (const env of listed.items) {
                     const belongsToEraser = env.id === input.blocker.environmentId
                         || env.createdByAccountId === input.eraserAccountId
-                        || (env.controllerMachineId !== undefined && input.ownedMachineIds?.has(env.controllerMachineId) === true);
+                        || (typeof env.controllerMachineId === 'string' && input.ownedMachineIds?.has(env.controllerMachineId) === true);
                     if (env.deletedAtMs === undefined && belongsToEraser) addEnvironmentId(env.id);
                 }
             }
@@ -129,7 +129,8 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
     for (const { environmentId, detail } of environmentDetails) {
         ports.assertCurrent();
         if (!detail || !('ok' in detail) || !detail.ok || !('environment' in detail)) continue;
-        if (detail.environment.deletedAtMs !== undefined) continue;
+        const { controllerMachineId, deletedAtMs } = detail.environment;
+        if (deletedAtMs !== undefined || !controllerMachineId) continue;
 
         const candidates = detail.targetLinks.filter((link): link is DeploymentTargetLinkHeaderV1 & { source: PluginTargetLinkSource } =>
             link.source.kind === 'plugin'
@@ -201,7 +202,7 @@ export async function detachConfirmedAbsentDeploymentTargetsForAccountErasureV1(
             let observed: Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode?: string }>;
             try {
                 observed = await ports.observeProviderResource({
-                    machineId: detail.environment.controllerMachineId,
+                    machineId: controllerMachineId,
                     actionId: observeActionId,
                     input: observeInput,
                 });

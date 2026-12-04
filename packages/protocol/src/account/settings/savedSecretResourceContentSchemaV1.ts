@@ -83,12 +83,36 @@ const CreatedByPluginSchema = lazyZodSchema(() => z.optional(z.strictObject({
   secretId: z.string().check(z.refine(value => PluginSettingFieldIdV2Schema.safeParse(value).success)),
 })));
 
+export const HostedWorkerSecretServiceV1Schema = z.enum(['voice', 'always_on', 'hosted_home']);
+export type HostedWorkerSecretServiceV1 = z.infer<typeof HostedWorkerSecretServiceV1Schema>;
+
+export const HostedWorkerSecretPurposeV1Schema = z.enum([
+  'voice_mint',
+  'webhook_ingress',
+  'channel_status_notice',
+  'cloud_machine_wake',
+  'api_deploy',
+  'hosted_home_provision',
+]);
+export type HostedWorkerSecretPurposeV1 = z.infer<typeof HostedWorkerSecretPurposeV1Schema>;
+
+export const HostedWorkerSecretConsentV1Schema = lazyZodSchema(() => z.strictObject({
+  service: HostedWorkerSecretServiceV1Schema,
+  purpose: HostedWorkerSecretPurposeV1Schema,
+}));
+export type HostedWorkerSecretConsentV1 = Readonly<z.infer<typeof HostedWorkerSecretConsentV1Schema>>;
+
 const InlineSavedSecretResourceContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   name: SavedSecretSchema.shape.name,
   kind: SavedSecretSchema.shape.kind._zod.def.innerType,
   value: SecretStringV1Schema.shape.value._zod.def.innerType,
-  /** Explicit per-secret opt-in for server-side hosted worker reads (default false). */
+  /**
+   * Explicit service/purpose-scoped consent for server-side hosted worker reads (default empty/denied).
+   * A hosted worker read is authorized ONLY when the exact `(service, purpose)` pair is listed here.
+   */
+  hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
+  /** Legacy boolean field kept optional for backwards-compatible parsing of older rows. */
   allowHostedWorkerUse: z.optional(z.boolean()),
   createdByPlugin: CreatedByPluginSchema,
 }));

@@ -1,3 +1,4 @@
+import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { DeploymentTargetLinkHeaderV1Schema, type DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
@@ -8,7 +9,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -312,24 +313,32 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
         where: { environmentId: loaded.row.id, deletedAt: null, detachedAt: null },
         include: { machines: { orderBy: { position: 'asc' } } },
     });
-    const denied = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
+    const denied = loaded.row.controllerMachineId ? await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
         ...projectDeploymentDefinitionMachines(loaded.row, activeLinks),
         ...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : []),
-    ]);
+    ]) : null;
     if (denied) return denied;
-    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, { activeLinks });
+    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, authentication, { activeLinks });
 }
 
 /** Trusted write continuation: the public writer (or coupled create) already admitted Source and requester placement. */
 export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
-    loaded: AdmittedDeploymentEnvironment,
+    loaded: AdmittedDeploymentEnvironment, authentication: DeploymentAuthentication,
     preparation?: Readonly<{
         creatingEnvironment?: true;
         activeLinks?: readonly Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>[];
     }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
-    const contentFailure = preparation?.creatingEnvironment ? null
+    if (!loaded.row.controllerMachineId) {
+        if (!canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication)) return deploymentFailure('deployment_access_denied');
+        if (!plugin || !input.targetKind) return deploymentFailure('unsupported_action');
+        const placement = await readHostedDeploymentGitTargetInTx(tx, actorAccountId, loaded, {
+            ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,
+        });
+        if (!placement.ok) return placement;
+    }
+    const contentFailure = preparation?.creatingEnvironment || !loaded.row.controllerMachineId ? null
         : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
     if (contentFailure) return contentFailure;
     // The Environment create intent already records these first links atomically with the new row.

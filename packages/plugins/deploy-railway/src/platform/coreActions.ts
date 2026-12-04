@@ -12,13 +12,14 @@ import {
   type DeploymentTargetPreparationBaseV1,
   type DeploymentTargetRepositoryAccessV1,
   type DeploymentTargetRoleResultV1,
+  type DeploymentTargetRollbackInputV1,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmHostingRepositoryIdentityV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
-import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest } from './account.js';
+import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayCreateSelectorSchema, railwayRoleInput, readRailwayCoordinates, type RailwayCreateEnvironment, type RailwayEnvironment } from './coordinates.js';
 import { createRailwayProject } from './createScope.js';
 import { createOptionsInputHints, optionsInputHints, railwayEnvironmentOptionSchema } from './options.js';
@@ -55,6 +56,8 @@ const observeDeployment = `query ObserveDeployment($id: String!, $environmentId:
 }`;
 const readDeployment = `query ReadDeployment($id: String!) { deployment(id: $id) { ${deploymentFields} } }`;
 const cancelDeployment = `mutation CancelDeployment($id: String!) { deploymentCancel(id: $id) }`;
+// Railway's public GraphQL schema exposes a Boolean acknowledgement without the new deployment ID.
+const rollbackDeployment = `mutation RollbackDeployment($id: String!) { deploymentRollback(id: $id) }`;
 
 const preparation = railwayRoleInput(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema);
 export const railwayLinkContentSchema = railwayRoleInput(DeploymentTargetLinkProviderContentV1ProtocolSchema.jsonSchema);
@@ -181,11 +184,11 @@ function statusOf(status: unknown, cancelling: boolean): DeploymentTargetRoleRes
 }
 
 function projectDeployment(deployment: Record<string, unknown>, deploymentId: string,
-  options: Readonly<{ cancelling?: boolean; urls?: string[] }> = {}): DeploymentTargetRoleResultV1 {
+  options: Readonly<{ cancelling?: boolean; urls?: string[]; observedAtMs?: number }> = {}): DeploymentTargetRoleResultV1 {
   const builtSha = object(deployment.meta)?.commitHash;
   return {
     v: 1, state: statusOf(deployment.status, options.cancelling === true),
-    providerDeploymentId: deploymentId, observedAtMs: Date.now(),
+    providerDeploymentId: deploymentId, observedAtMs: options.observedAtMs ?? Date.now(),
     ...(typeof builtSha === 'string' && /^[0-9a-f]{40}$/i.test(builtSha) ? { builtSha } : {}),
     ...(options.urls?.length ? { urls: options.urls, builtInUrls: options.urls } : {}),
   };
@@ -196,8 +199,11 @@ function deploymentId(input: DeploymentTargetObserveInputV1): string {
   return input.providerDeploymentId;
 }
 
-async function observe(input: DeploymentTargetObserveInputV1, context: PluginAccountActionContext) {
+async function observe(input: DeploymentTargetObserveInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   if (input.operation === 'teardown') return removeServiceInstance(input, context, true);
+  if (input.operation === 'rollback' && !input.providerDeploymentId) {
+    return { v: 1, state: 'outcome_unknown', observedAtMs: context.now?.() ?? Date.now() };
+  }
   const { environmentId, serviceId, ...project } = readRailwayCoordinates(input);
   const scope = { ...project, environmentId, serviceId };
   const id = deploymentId(input);
@@ -215,13 +221,13 @@ async function observe(input: DeploymentTargetObserveInputV1, context: PluginAcc
           ? ['https://' + domain.domain] : [];
       })
       : [];
-    return projectDeployment(deployment, id, { urls });
+    return projectDeployment(deployment, id, { urls, observedAtMs: context.now?.() });
   } catch (error) {
     return projectRailwayFailure(error, context, 'observe');
   }
 }
 
-function removeServiceInstance(input: DeploymentTargetObserveInputV1, context: PluginAccountActionContext, observeOnly: boolean) {
+function removeServiceInstance(input: DeploymentTargetObserveInputV1, context: RailwayAccountIo, observeOnly: boolean) {
   const { projectId, environmentId, serviceId } = readRailwayCoordinates(input);
   const { deleteServiceInstance, observeServiceAbsent } = createRailwayProjectOperations(railwayRequest(context), context.signal);
   return settleDeploymentTargetResourceRemovalV1({
@@ -238,7 +244,7 @@ function removeServiceInstance(input: DeploymentTargetObserveInputV1, context: P
   });
 }
 
-async function deploy(input: DeploymentTargetDeployInputV1, context: PluginAccountActionContext): Promise<DeploymentTargetRoleResultV1> {
+async function deploy(input: DeploymentTargetDeployInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   if (input.providerDeploymentId) return observe(input, context);
   if (input.sourceIntent.kind !== 'repository') throw new PluginError({ code: 'repository_required' });
   const { environmentId, serviceId } = readRailwayCoordinates(input);
@@ -249,9 +255,30 @@ async function deploy(input: DeploymentTargetDeployInputV1, context: PluginAccou
     if (typeof result.serviceInstanceDeployV2 !== 'string' || !result.serviceInstanceDeployV2) {
       throw new PluginError({ code: 'outcome_unknown', retryable: false });
     }
-    return { v: 1, state: 'queued', providerDeploymentId: result.serviceInstanceDeployV2, observedAtMs: Date.now() };
+    return { v: 1, state: 'queued', providerDeploymentId: result.serviceInstanceDeployV2, observedAtMs: context.now?.() ?? Date.now() };
   } catch (error) {
     return projectRailwayFailure(error, context, 'send', true);
+  }
+}
+
+async function rollback(input: DeploymentTargetRollbackInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
+  if (input.providerDeploymentId) return observe(input, context);
+  const scope = readRailwayCoordinates(input);
+  const id = input.priorDeployment.providerDeploymentId;
+  const graphql = railwayGraphql(context);
+  try {
+    const { deployment } = await graphql(readDeployment, { id });
+    exactDeployment(deployment, scope, id);
+  } catch (error) {
+    return projectRailwayFailure(error, context, 'rollback.read');
+  }
+  try {
+    const result = await graphql(rollbackDeployment, { id });
+    if (result.deploymentRollback === false) throw new PluginError({ code: 'provider_request_failed', retryable: false });
+    if (result.deploymentRollback !== true) throw new PluginError({ code: 'outcome_unknown', retryable: false });
+    return { v: 1, state: 'outcome_unknown', observedAtMs: context.now?.() ?? Date.now() };
+  } catch (error) {
+    return projectRailwayFailure(error, context, 'rollback.send', true);
   }
 }
 
@@ -272,11 +299,26 @@ async function cancel(input: DeploymentTargetCancelInputV1, context: PluginAccou
   }
 }
 
+export const railwayLifecycleActions = {
+  deploy: { ...railwayAccountAction, title: 'Deploy the reviewed commit to Railway', dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: 'Deploy this reviewed commit to Railway?' },
+    inputSchema: railwayRoleInput(inputs.deploy.jsonSchema), resultSchema: output.jsonSchema,
+    run: (value: JsonValue, context: RailwayAccountIo) => deploy(value as unknown as DeploymentTargetDeployInputV1, context) },
+  observe: { ...railwayAccountAction, title: 'Observe the selected Railway deployment', dangerLevel: 'safe', readOnly: true,
+    inputSchema: railwayRoleInput(inputs.observe.jsonSchema), resultSchema: output.jsonSchema,
+    run: (value: JsonValue, context: RailwayAccountIo) => observe(value as unknown as DeploymentTargetObserveInputV1, context) },
+  rollback: { ...railwayAccountAction, title: 'Roll back the selected Railway deployment', dangerLevel: 'writesRemote', readOnly: false,
+    confirmation: { title: 'Roll back to this Railway deployment?' },
+    inputSchema: railwayRoleInput(inputs.rollback.jsonSchema), resultSchema: output.jsonSchema,
+    run: (value: JsonValue, context: RailwayAccountIo) => rollback(value as unknown as DeploymentTargetRollbackInputV1, context) },
+} as const;
+
 /** Annotated with the public declaration type so declaration emit names only SDK exports. */
 export const coreActions: Readonly<Record<
-  'service-create' | 'targets-inspect-v1' | 'service-link' | 'deploy' | 'observe' | 'cancel' | 'teardown',
+  'service-create' | 'targets-inspect-v1' | 'service-link' | keyof typeof railwayLifecycleActions | 'cancel' | 'teardown',
   PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>
 >> = {
+  ...railwayLifecycleActions,
   'service-create': { ...railwayAccountAction, title: 'Create a Railway service',
   description: "Create a Git-connected service for the reviewed repository in the selected Railway project and environment.", surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
     dangerLevel: 'writesRemote', readOnly: false, confirmation: {
@@ -300,13 +342,6 @@ export const coreActions: Readonly<Record<
       const input = value as unknown as Preparation;
       return linkedContent({ ...input, providerIdentity: selectedScope(input).providerIdentity }, input);
     } },
-  deploy: { ...railwayAccountAction, title: 'Deploy the reviewed commit to Railway', dangerLevel: 'writesRemote', readOnly: false,
-    confirmation: { title: 'Deploy this reviewed commit to Railway?' },
-    inputSchema: railwayRoleInput(inputs.deploy.jsonSchema), resultSchema: output.jsonSchema,
-    run: (value: JsonValue, context: PluginAccountActionContext) => deploy(value as unknown as DeploymentTargetDeployInputV1, context) },
-  observe: { ...railwayAccountAction, title: 'Observe the selected Railway deployment', dangerLevel: 'safe', readOnly: true,
-    inputSchema: railwayRoleInput(inputs.observe.jsonSchema), resultSchema: output.jsonSchema,
-    run: (value: JsonValue, context: PluginAccountActionContext) => observe(value as unknown as DeploymentTargetObserveInputV1, context) },
   cancel: { ...railwayAccountAction, title: 'Cancel the selected Railway deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Cancel this Railway deployment?' },
     inputSchema: railwayRoleInput(inputs.cancel.jsonSchema), resultSchema: output.jsonSchema,

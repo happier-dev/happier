@@ -20,8 +20,8 @@ export * from './deploymentDomainDnsV1.js';
 export { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1, DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentBindingsSetInputV1Schema } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPreparedInputV1Schema, DeploymentBindingsSetInputV1Schema, type DeploymentBindingsPreparedInputV1, type DeploymentBindingsSetInputV1 } from './deploymentBindingPatchV1.js';
-import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema } from './deploymentDeployIntentV1.js';
-export { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentRollbackActionInputV1Schema, type DeploymentDeployInputV1, type DeploymentDeployActionInputV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1, type DeploymentRollbackActionInputV1 } from './deploymentDeployIntentV1.js';
+import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
+export { DeploymentHostedCredentialPinV1Schema, DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentRollbackActionInputV1Schema, type DeploymentDeployInputV1, type DeploymentDeployActionInputV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1, type DeploymentRollbackActionInputV1 } from './deploymentDeployIntentV1.js';
 import { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema } from './deploymentPromoteIntentV1.js';
 export { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema, type DeploymentPromoteActionInputV1, type DeploymentPromoteInputV1 } from './deploymentPromoteIntentV1.js';
 import { DeploymentTargetUnlinkInputV1Schema, DeploymentTeardownDispositionV1Schema, DeploymentTeardownActionInputV1Schema } from './deploymentTeardownRequestV1.js';
@@ -373,16 +373,30 @@ export const DeploymentPendingCancelInputV1Schema = lazyZodSchema(() => z.strict
   ...environment, actionOperationId: DeploymentIdentifierV1Schema, pendingDeploy: DeploymentPendingDeployV1Schema,
 }));
 export type DeploymentPendingCancelInputV1 = z.infer<typeof DeploymentPendingCancelInputV1Schema>;
-/** Only the installed host can supply an operation association to storage admission. */
-export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentDeployInputV1Schema, {
-  actionOperationId: DeploymentIdentifierV1Schema,
-  approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
-}).check(z.refine(input => input.pendingDeploy?.t !== 'plain'
-  || input.pendingDeploy.v.actionOperationId === input.actionOperationId,
-{ message: 'Pending intent belongs to the accepted Action operation.' })));
-export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentRollbackInputV1Schema, {
-  actionOperationId: DeploymentIdentifierV1Schema,
-}));
+function hasDeploymentReceiptOperation(input: { actionOperationId?: string; hostedCredential?: unknown }): boolean {
+  return input.actionOperationId !== undefined || input.hostedCredential !== undefined;
+}
+
+/** Machine placement supplies its accepted operation. Home placement can use its admitted request key. */
+function bindDeploymentReceiptOperation<T extends { requestKey: string; actionOperationId?: string }>(input: T) {
+  return { ...input, actionOperationId: input.actionOperationId ?? input.requestKey };
+}
+export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.pipe(
+  z.extend(DeploymentDeployInputV1Schema, {
+    actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+    approvalProfileId: z.optional(ApprovalProfileIdV1Schema),
+  }).check(z.refine(hasDeploymentReceiptOperation),
+    z.refine(input => input.pendingDeploy?.t !== 'plain'
+      || input.pendingDeploy.v.actionOperationId === input.actionOperationId,
+    { message: 'Pending intent belongs to the accepted Action operation.' })),
+  z.transform(input => bindDeploymentReceiptOperation(input)),
+));
+export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pipe(
+  z.extend(DeploymentRollbackInputV1Schema, {
+    actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+  }).check(z.refine(hasDeploymentReceiptOperation)),
+  z.transform(input => bindDeploymentReceiptOperation(input)),
+));
 export const DeploymentPromoteAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentPromoteInputV1Schema, {
   actionOperationId: DeploymentIdentifierV1Schema,
 }));
@@ -560,6 +574,9 @@ export const DeploymentTargetLinkResultV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
   ...DeploymentReceiptAcceptedResultV1Schema._zod.def.options,
+  z.strictObject({ ok: z.literal(false), error: z.literal('hosted_ingress_events_limit'),
+    limit: z.int().check(z.minimum(0)), current: z.int().check(z.minimum(0)) }),
+  z.strictObject({ ok: z.literal(false), error: z.literal('plan_config_unavailable') }),
   DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentTeardownResultV1Schema = lazyZodSchema(() => z.union([
@@ -959,7 +976,7 @@ export async function resolveDeploymentPreviewExecutionMachineIdV1(
     'serverId' | 'projectSourceId' | 'preview' | 'controllerMachineId'>,
   read: Readonly<{
     listEnvironments(input: DeploymentEnvironmentListInputV1): Promise<unknown>;
-    readTemplateController(): Promise<Readonly<{ ok: true; machineId: string }> | z.infer<typeof ActionExecuteFailureSchema>>;
+    readTemplateController(): Promise<Readonly<{ ok: true; machineId: string | null }> | z.infer<typeof ActionExecuteFailureSchema>>;
   }>,
 ): Promise<Readonly<{ ok: true; machineId: string; environment?: DeploymentEnvironmentHeaderV1 }>
   | z.infer<typeof ActionExecuteFailureSchema>> {
@@ -989,6 +1006,7 @@ export async function resolveDeploymentPreviewExecutionMachineIdV1(
   const selected = environment ? { ok: true as const, machineId: environment.controllerMachineId }
     : await read.readTemplateController();
   if (!selected.ok) return selected;
+  if (selected.machineId === null) return failure('unsupported_action');
   if (input.controllerMachineId !== undefined && input.controllerMachineId !== selected.machineId)
     return failure('target_mismatch');
   return { ok: true, machineId: selected.machineId, ...(environment ? { environment } : {}) };
@@ -1009,6 +1027,7 @@ export function isDeploymentEnvironmentPlacementActionV1(
 ): actionId is DeploymentActionIdV1 {
   if (!isDeploymentActionIdV1(actionId) || !input || typeof input !== 'object'
     || !('environmentId' in input) || typeof input.environmentId !== 'string') return false;
+  if (isPreparedHostedDeploymentActionV1(actionId, input)) return false;
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) return placement === 'machine';
   if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && options?.canPrepareAccountBindings) {
     return isDeploymentDataRoleBindingWriteV1(input);
@@ -1042,7 +1061,7 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
   input: unknown,
   options: Readonly<{
     readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>):
-      Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure>;
+      Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
     explicitMachineId?: string;
     knownControllerMachineId?: string;
   }>,
@@ -1060,8 +1079,9 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
   }
   const controller = await options.readEnvironmentController({ serverId: input.serverId, environmentId: input.environmentId });
   if (!controller.ok) return controller;
+  if (controller.machineId === null) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   // Selected native reads may be served by a member of the Environment.
-  return authoredMachineId ? { ok: true, machineId: authoredMachineId } : controller;
+  return { ok: true, machineId: authoredMachineId ?? controller.machineId };
 }
 
 export type DeploymentReceiptListInputV1 = z.infer<typeof DeploymentReceiptListInputV1Schema>;

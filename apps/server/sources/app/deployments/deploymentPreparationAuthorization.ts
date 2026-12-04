@@ -333,7 +333,7 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
             environmentIds.add(previewTemplateId);
         sourceIds.add(environment.projectSourceId);
         artifactIds.add(environment.contentArtifactId);
-        machineIds.add(environment.controllerMachineId);
+        if (environment.controllerMachineId) machineIds.add(environment.controllerMachineId);
         if (environment.buildMachineId) machineIds.add(environment.buildMachineId);
         // The selected collector is this Environment's placement; its telemetry Domain reads it.
         if (environment.telemetryMachineId) machineIds.add(environment.telemetryMachineId);
@@ -2069,7 +2069,7 @@ async function admitSetupCatalogAppsInTx(tx: Tx, binding: ExternalActionExecutio
     if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return false;
     const uniqueEnvironmentIds = [...new Set(appsWithEnv.map(item => item.environmentId))];
     const environments = new Map<string, {
-        id: string; projectSourceId: string; controllerMachineId: string; runtimeTargetLinkId: string | null; deletedAt: Date | null;
+        id: string; projectSourceId: string; controllerMachineId: string | null; runtimeTargetLinkId: string | null; deletedAt: Date | null;
         runtimeTargetLink: {
             id: string; environmentId: string; sourceKind: string; role: string; targetKind: string;
             deletedAt: Date | null; detachedAt: Date | null;

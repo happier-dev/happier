@@ -9,6 +9,25 @@ export function getServerRoleFromEnv(env: NodeJS.ProcessEnv): ServerRole {
     return raw === 'api' || raw === 'worker' ? raw : 'all';
 }
 
+const hostedWorkerRoles = {
+    connection: 'connection_worker',
+    runtime: 'runtime_worker',
+    monitor: 'monitor_worker',
+    deployment: 'deployment_worker',
+    growth: 'growth_worker',
+} as const;
+export type HostedWorkerRole = (typeof hostedWorkerRoles)[keyof typeof hostedWorkerRoles];
+
+export function getHostedWorkerRolesFromEnv(env: NodeJS.ProcessEnv): ReadonlySet<HostedWorkerRole> {
+    if (getServerRoleFromEnv(env) === 'api') return new Set();
+    const entry = SERVER_CONFIG.HAPPIER_WORKER_ROLES;
+    const configured = env[entry.key] === undefined ? undefined : readServerConfig(env, entry) ?? [];
+    const roles = Object.entries(hostedWorkerRoles)
+        .filter(([name, role]) => configured === undefined || configured.includes(name) || configured.includes(role))
+        .map(([, role]) => role);
+    return new Set(roles);
+}
+
 import { readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { getDbProviderFromEnv, resolveDefaultDbProvider } from './databaseProvider';

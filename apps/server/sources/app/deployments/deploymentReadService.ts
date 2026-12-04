@@ -134,6 +134,9 @@ export async function readDeploymentEnvironmentControllerInTx(tx: Tx, actorAccou
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.controller.access',
             causeKind: loaded.row.deletedAt ? 'already_deleted' : 'access_denied' });
     }
+    if (!loaded.row.controllerMachineId) return deploymentFailure('unsupported_action', {
+        phase: 'deployment.environment.controller.placement', causeKind: 'binding_missing',
+    });
     return { ok: true, serverId: input.serverId, environmentId: loaded.row.id, controllerMachineId: loaded.row.controllerMachineId };
 }
 
@@ -345,7 +348,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             buildMachineId: loaded.row.buildMachineId,
             controllerMachineId: loaded.row.controllerMachineId,
         });
-        controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
+        if (loaded.row.controllerMachineId) controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
             ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
             : null);
         // Deploy admission consumes this scope; operational purposes keep their own exact owners.

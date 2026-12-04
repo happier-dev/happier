@@ -1069,6 +1069,15 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../packages/plugin-ui
+      '@happier-dev/plugins-deploy-cloudflare':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/deploy-cloudflare
+      '@happier-dev/plugins-deploy-railway':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/deploy-railway
+      '@happier-dev/plugins-deploy-vercel':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/deploy-vercel
       '@happier-dev/plugins-kiro':
         specifier: 0.0.0
         version: link:../../packages/plugins/kiro
