@@ -258,10 +258,9 @@ export const DeploymentReceiptDetail = React.memo(
       serverId: props.serverId, environmentId: props.environmentId, deploymentId: props.deploymentId } : null,
     [failed, props.serverId, props.environmentId, props.deploymentId]);
     // The person's Investigate and this receipt's own records; an unresolved placement opens the composer.
-    const controllerMachineId = environmentValue?.environment.controllerMachineId;
-    const investigationOptions = React.useMemo(() => ({ ...RECEIPT_AGENT_ACTIONS,
-      ...(controllerMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: controllerMachineId } } : {}),
-    }), [controllerMachineId]);
+    // The receipt's controller is evidence, not the viewer's execution placement.
+    // The Account investigation owner uses the viewer's configured context.
+    const investigationOptions = RECEIPT_AGENT_ACTIONS;
     const investigation = useInvestigateFailure(investigateSubject, investigationOptions);
     const investigationOwner = useAccountNoticeInvestigation();
     const showInvestigationOutcome = investigation.showOutcome;

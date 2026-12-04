@@ -22,7 +22,7 @@ vi.mock('expo-router', () => router.module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // Keep the native failure client Action real; catalog, configured run and navigation cross realm ports.
 const triage = vi.hoisted(() => ({ runs: [] as unknown[], readGate: null as Promise<void> | null,
-  editorOpens: [] as unknown[] }));
+  editorOpens: [] as unknown[], catalogContexts: [] as unknown[] }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
   const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
@@ -31,6 +31,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
   return { ...actual, createFrontDoorActionExecute: createTriageFailureFrontDoorForTest(adapted, {
     invoke: async request => {
       if (request.action.localId === 'actions/read-v1') {
+        triage.catalogContexts.push({ accountId: request.context.expectedAccountId,
+          target: request.context.externalActionTarget });
         await triage.readGate;
         return { ok: true, result: { v: 1, kind: 'choices', defaultActionId: 'investigate', actions: [
           { label: 'Investigate', selection: { configuredActionId: 'investigate', sessionChoice: { kind: 'configured' },
@@ -59,7 +61,7 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const snapshotId = 'c'.repeat(64);
 
 describe('failed deployment migration recovery', () => {
-  beforeEach(async () => { await homes.reset(); triage.runs.length = 0; triage.readGate = null; triage.editorOpens.length = 0; });
+  beforeEach(async () => { await homes.reset(); triage.runs.length = 0; triage.readGate = null; triage.editorOpens.length = 0; triage.catalogContexts.length = 0; });
   afterEach(standardCleanup);
 
   it('shows a native cleanup warning beside the successful Receipt outcome', async () => {
@@ -314,6 +316,9 @@ describe('failed deployment migration recovery', () => {
         await act(async () => { await waitForTestEvent(screen.subscribe, () => offered()[0]?.props.launchMode, mode => mode === 'start'); });
         const [investigate] = offered();
         expect(investigate?.props).toMatchObject({ title: 'Investigate', launchMode: 'start' });
+        // A shared receipt supplies evidence; the catalog belongs to its viewer,
+        // rather than inheriting the deployment controller as an execution target.
+        expect(triage.catalogContexts).toEqual([{ accountId: scope.accountId, target: undefined }]);
         const fix = investigate?.props.groups?.flatMap((group: { items: ReadonlyArray<{ label: string; onPress?: () => void }> }) => group.items).find((item: { label: string; onPress?: () => void }) => item.label === 'Fix this deploy');
         if (!fix) throw new Error('Expected the configured Fix this deploy record in the menu');
         await act(async () => { await controller.refreshDemanded(); });

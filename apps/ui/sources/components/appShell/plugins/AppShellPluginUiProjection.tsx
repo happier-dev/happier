@@ -460,8 +460,10 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
             if (accountProjection) return props.publication?.isAccountUiProjectionPending?.(accountProjection) ?? false;
             if (!props.publication) return standaloneDeclarationReady === false;
             const snapshot = props.publication.getSnapshot();
-            return snapshot.accountLifetime !== lifetime || snapshot.accountCensusPending
-                || snapshot.projectionUnion.hasEstablishingMembers;
+            // Account declaration waits end with the Account census. Passive
+            // Machine catalogs can remain establishing until a surface demands
+            // them; exact Action activation/selection has its own pending owner.
+            return snapshot.accountLifetime !== lifetime || snapshot.accountCensusPending;
         };
         const readExecutionOriginSelectionPending = (pluginId: string, input: AppShellPluginUiProjectionRead) => {
             if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(input.scope, lifetime.scope)) return false;

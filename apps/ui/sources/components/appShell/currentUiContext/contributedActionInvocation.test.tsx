@@ -24,6 +24,55 @@ const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
+it('settles an absent captured Account declaration after census despite an unrelated establishing Machine', async () => {
+    await account.restore({ accountId: 'receipt-guest', machines: [] });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const execution = { artifactId: 'account-runtime', exportName: 'activate' };
+    const authored = definePlugin({ id: 'example.removed-investigation', version: '1.0.0', actions: {
+        read: { title: 'Read', surfaces: ['ui'], readOnly: true,
+            execution: { target: 'account', account: execution },
+            inputSchema: defineProtocolObject({}, { policy: 'closed' }), run: async () => null },
+    } });
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+        activate: api => authored.activateAccount(api, execution), accountLifetime: lifetime, publishProjection: false });
+    const expectedAction = Object.values(installed.projection.actionsById)[0]!;
+    installed.disable();
+    await installed.dispose();
+    const { createAppShellPluginUiProjectionPublication } = await import('../plugins/appShellPluginUiProjectionPublication');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } = await import('../plugins/committedPluginUiProjection');
+    const { acquireCurrentContributedAction } = await import('./contributedActionInvocation');
+    const publication = createAppShellPluginUiProjectionPublication();
+    const sources = { accountLifetime: lifetime, availabilityInputs: null, hostBundledUiEnabled: true,
+        activeServerId: lifetime.scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+        onlineMachineIds: ['passive-machine'], selectableMachineIds: ['passive-machine'] } as const;
+    publication.publishSources(sources);
+    function Shell() {
+        const defaults = useAppShellPluginUiProjection(value => value);
+        return <AppShellPluginUiProjectionValueProvider publication={publication}
+            value={{ ...defaults, accountLifetime: lifetime, serverId: lifetime.scope.serverId }} />;
+    }
+    const screen = await renderScreen(<Shell />);
+    const controller = new AbortController();
+    let result: unknown = 'pending';
+    const pending = acquireCurrentContributedAction({
+        readProjection: () => readCurrentAppShellPluginUiProjection({ scope: lifetime.scope, declarationsOnly: true }),
+        identity: { pluginId: authored.manifest.id, localId: 'read' }, expectedAction, waitForExpectedDeclaration: true,
+        admission: readCommittedAppShellClientActionAdmission(), scope: lifetime.scope,
+        callerLifetime: lifetime, isCurrent: lifetime.isCurrent, signal: controller.signal,
+    }).then(value => { result = value; });
+    try {
+        await act(async () => {});
+        expect(result).toBe('pending');
+        await act(async () => { publication.publishSources({ ...sources, availabilityInputs: {
+            materializations: [], installedPlugins: undefined, accountUiProjection: EMPTY_PLUGIN_UI_PROJECTION,
+        } }); });
+        expect(publication.getSnapshot().accountCensusPending).toBe(false);
+        expect(publication.getSnapshot().projectionUnion.hasEstablishingMembers).toBe(true);
+        expect(result).toBeNull();
+    } finally { controller.abort(); await pending; await screen.unmount(); publication.dispose(); }
+});
+
 it.each([
     ['mounted', 'machine'], ['captured', 'machine'], ['captured', 'portable'],
 ] as const)('executes a cold Account Action from the %s web front door with a %s declaration', async (mode, declarationSource) => {
