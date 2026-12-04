@@ -1,4 +1,5 @@
 import { backendProfileRolesForRun, compareRuns, isUnperturbedTimingRun } from './analysis.mjs';
+import { pairedStatistics } from './paired-ab.mjs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
@@ -149,8 +150,10 @@ export function assessRegressionPairs(pairs, { requiredCounts = countSignals } =
     const baseline = pairs.map(pair => pair.baseline.durationMs);
     const noiseRatio = Math.max(...baseline) / Math.min(...baseline);
     const pairedRatio = median(pairs.map(pair => pair.candidate.durationMs / pair.baseline.durationMs));
+    const { medianDelta, ci95 } = pairedStatistics(pairs.map(pair => pair.candidate.durationMs - pair.baseline.durationMs));
     timings.push({ group: JSON.parse(group), pairs: pairs.length, pairedRatio, noiseRatio,
-      changedNotably: pairedRatio > noiseRatio, noisy: true, gating: false });
+      medianDeltaMs: medianDelta, ci95Ms: ci95, aaNoiseFloorMs: null,
+      changedNotably: pairedRatio > noiseRatio && ci95[0] > 0, noisy: true, gating: false });
   }
   const changed = counts.some(row => row.mode === 'counts' && row.delta > 0) || timings.some(row => row.changedNotably) || heap.some(row => row.changedNotably) || observations.some(row => row.noise != null && row.changedNotably);
   return { status: gaps.length ? 'BLOCKED' : counts.some(row => row.mode === 'counts' && row.delta > 0) ? 'FAIL' : changed ? 'ALERT' : 'PASS',
@@ -311,7 +314,7 @@ export function renderPerfComparison(report) {
   for (const row of report.counts ?? []) lines.push(`| ${row.journey}/${row.cache}/${row.mode} | ${row.metric} | ${row.before ?? 'unavailable'} | ${row.after ?? 'unavailable'} | ${row.delta ?? 'unavailable'} | ${row.changedNotably ? 'Changed notably; ' : ''}noisy, informational |`);
   for (const row of report.observations ?? []) lines.push(`| ${row.journey}/${row.cache}/${row.mode} | ${row.metric} | ${row.before ?? 'unavailable'} | ${row.after ?? 'unavailable'} | ${row.delta ?? 'unavailable'} | ${row.note ? `${row.note}; ` : ''}${row.changedNotably ? 'Changed notably; ' : ''}noisy, informational |`);
   for (const row of report.comparison ?? []) for (const percentile of ['p50Ms', 'p95Ms']) lines.push(`| ${row.journey}/${row.cache}/${row.captureMode} | ${percentile} | ${row.beforeTiming?.[percentile] ?? 'unavailable'} | ${row.afterTiming?.[percentile] ?? 'unavailable'} | ${row.beforeTiming && row.afterTiming ? row.afterTiming[percentile] - row.beforeTiming[percentile] : 'unavailable'} | noisy, informational |`);
-  for (const row of report.timings ?? []) lines.push(`| ${row.group.join('/')} | paired timing ratio | 1 | ${row.pairedRatio} | ${row.pairedRatio - 1} | ${row.changedNotably ? 'Changed notably; ' : ''}baseline noise ratio ${row.noiseRatio} |`);
+  for (const row of report.timings ?? []) lines.push(`| ${row.group.join('/')} | paired timing ratio | 1 | ${row.pairedRatio} | ${row.pairedRatio - 1} | ${row.changedNotably ? 'Changed notably; ' : ''}baseline spread ratio ${row.noiseRatio}; paired 95% CI ${row.ci95Ms.join(' to ')} ms; A/A unavailable |`);
   for (const row of report.heap ?? []) lines.push(`| pair ${row.pair} | post-GC bytes/cycle | ${row.baselineBytesPerCycle ?? 'unavailable'} | ${row.candidateBytesPerCycle ?? 'unavailable'} | ${row.delta ?? 'unavailable'} | ${row.changedNotably ? 'Changed notably; ' : ''}baseline noise ${row.noiseBytesPerCycle ?? 'unavailable'} bytes/cycle; noisy, informational |`);
   if (report.bundleSize) lines.push(`| production UI | emitted JS/CSS bytes | ${report.bundleSize.baseline?.bytes ?? 'unavailable'} | ${report.bundleSize.candidate?.bytes ?? 'unavailable'} | ${report.bundleSize.deltaBytes ?? 'unavailable'} | ${report.bundleSize.changedNotably ? 'Changed notably; ' : ''}informational pending stability proof |`);
   for (const row of report.bundleSize?.boot ?? []) lines.push(`| production UI | ${row.metric} | ${row.before ?? 'unavailable'} | ${row.after ?? 'unavailable'} | ${row.delta ?? 'unavailable'} | ${row.delta ? 'Changed; ' : ''}deterministic |`);

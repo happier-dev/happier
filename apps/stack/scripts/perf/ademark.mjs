@@ -4,15 +4,29 @@ import { percentile } from './analysis.mjs';
 
 const clocksByMetric = {
   'A1-web-cold': ['navigationStartMs', 'firstSessionRowPaintMs'],
+  'A11-warm-switch': ['switchStartMs', 'sessionContentPaintedMs'],
   'A4-first-request': ['startTapMs', 'firstProviderRequestMs'],
 };
 
 export async function replayAdemarkSamples(args) {
+  if (args[0] === '--paired' && args.length === 2) {
+    const { runPairedCommands } = await import('./paired-command.mjs');
+    return await runPairedCommands(args[1], (run, { bed, host, metric }) => {
+      if (!bed || !host || !Object.hasOwn(clocksByMetric, metric) || run?.metric !== metric
+          || run.bed !== bed || run.host !== host || run.unit !== 'ms'
+          || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(run.rev)
+          || !Number.isFinite(run.p50) || run.p50 < 0) {
+        throw new Error('Paired ADEMark commands must emit matching bed, host and metric timing rows');
+      }
+      return { value: run.p50, revision: run.rev };
+    });
+  }
   const { values } = parseArgs({ args, options: {
     bed: { type: 'string' },
     host: { type: 'string' },
     n: { type: 'string' },
     samples: { type: 'string' },
+    'include-bed': { type: 'boolean' },
   } });
   const { bed, host, samples: samplesPath } = values;
   const n = Number(values.n);
@@ -51,5 +65,5 @@ export async function replayAdemarkSamples(args) {
     }
     return durationMs;
   });
-  return { metric, unit: 'ms', n, p50: percentile(durations, .5), p90: percentile(durations, .9), host, rev, at };
+  return { metric, unit: 'ms', n, ...(values['include-bed'] ? { bed } : {}), p50: percentile(durations, .5), p90: percentile(durations, .9), host, rev, at };
 }

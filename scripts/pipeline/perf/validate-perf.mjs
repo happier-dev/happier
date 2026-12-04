@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
+import { alternatingPairOrder } from '../../../apps/stack/scripts/perf/paired-ab.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 export async function loadPerfBaselineResults(directory, expectedSha) {
@@ -60,7 +61,7 @@ export function resolvePerfValidationPlan({ baselineRef, candidateRef, out, repe
     for (let repeat = 0; repeat < captures; repeat++) {
       const pairId = `${scenario.journey}-${scenario.cache}-${mode}-${repeat}`;
       // Alternate AB / BA on this process's host; separate jobs are not pairs.
-      for (const side of repeat % 2 ? ['candidate', 'baseline'] : ['baseline', 'candidate']) {
+      for (const side of alternatingPairOrder(repeat, 'baseline', 'candidate')) {
         if (side === 'baseline' && (candidateOnly || baselineResultsDir)) continue;
         runs.push({ ...scenario, mode, repeat, pairId, side });
       }

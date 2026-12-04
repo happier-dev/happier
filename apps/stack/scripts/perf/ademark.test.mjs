@@ -27,6 +27,9 @@ test('ADEMark summarizes the named A1 and A4 intervals on the selected bed and h
     ['A1-web-cold', [300, 70, 150].map(duration => ({
       navigationStartMs: 1000, firstSessionRowPaintMs: 1000 + duration, homeShellMs: 1020,
     })), 150, 300],
+    ['A11-warm-switch', [310, 80, 165].map(duration => ({
+      switchStartMs: 2000, sessionContentPaintedMs: 2000 + duration,
+    })), 165, 310],
     ['A4-first-request', [110, 60, 90].map(duration => ({
       startTapMs: 2000, firstProviderRequestMs: 2000 + duration, firstAssistantTextMs: 2500,
     })), 90, 110],

@@ -42,6 +42,8 @@ test('paired timing ratios alert outside measured baseline spread; heavy profili
   const result = assess(pairs);
   assert.equal(result.status, 'ALERT');
   assert.equal(result.timings[0].noiseRatio, 104 / 100);
+  assert.deepEqual(result.timings[0].ci95Ms, [30, 30]);
+  assert.equal(result.timings[0].aaNoiseFloorMs, null);
   assert.ok(result.timings[0].pairedRatio > result.timings[0].noiseRatio);
   assert.equal(assess(pairs.slice(0, 4)).status, 'BLOCKED');
   assert.equal(assess([pair(run('timing'), run('timing', { instrumentation: { profiling: true } }))]).status, 'BLOCKED');

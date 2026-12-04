@@ -485,6 +485,33 @@ export timing-mode runs with both instruments observed OFF on each side;
 otherwise they are unavailable. Legacy unspecified-mode bundles never qualify. Inspect captured host
 load and gaps before treating any comparison as a performance result.
 
+## Paired timings
+
+Run `node apps/stack/scripts/perf/perf.mjs paired CONFIG.json` on the workload
+host. Set `a` and `b` to executable/argument arrays and `pairs` to the number
+of independent pairs per pass. Each command prepares the same workload and
+prints one finite JSON number in the same units. For composer J5 or native
+re-measurements, emit one launch's median from the existing capture as that
+number. Record source, device, build mode and fixture identity with the run.
+
+The runner tests A against itself first, then A against B. It alternates AB/BA
+within each pass. It reports the median of B − A, a 95% bootstrap interval
+resampling whole pairs, and the 95th percentile of absolute A/A deltas as the
+noise floor. The optional unsigned `seed` defaults to 24301. An interval from
+fewer than two balanced pairs is unavailable. Use enough independent launches
+for the tail of the interval to be meaningful.
+
+Linux samples competing CPU cores over each run. The guard subtracts runner
+and waited child CPU plus any dedicated, long-lived `workloadPids` in the
+configuration. Supply each such process once, outside the command's child
+tree. Any other local CPU, including shared services, stays in the estimate.
+Pairs whose smaller load is below 80% of the larger one are flagged, retained
+in the evidence and excluded from the estimates. Repeat a comparison with
+insufficient balanced pairs. Hosts without CPU attribution report unavailable
+balance and retain their raw timings. CI's same-host timing bundles share
+alternation and bootstrap statistics. Historical CI baselines remain valid
+for counts, and CI reports A/A as unavailable.
+
 ## ADEMark timing replay
 
 Produce one timing row from a group of existing samples using the Stack perf CLI.
@@ -502,12 +529,18 @@ must be in milliseconds on a common clock.
 | Metric | Start marker | End marker |
 | --- | --- | --- |
 | `A1-web-cold` | `navigationStartMs` | `firstSessionRowPaintMs` |
+| `A11-warm-switch` | `switchStartMs` | `sessionContentPaintedMs` |
 | `A4-first-request` | `startTapMs` | `firstProviderRequestMs` |
 
 A successful replay emits `{metric, unit, n, p50, p90, host, rev, at}` on one
 line. The percentiles use nearest rank. An invalid interval, bed or host
 mismatch, or incomplete repeat count fails the replay. Replay consumes
 captured intervals and does not start a QA bed or drive its browser or provider.
+
+For a live comparison, run `ademark --paired CONFIG.json` through the same CLI.
+Include `bed`, `host` and `metric` in the config. Have each measurement command
+drive one independent capture, then emit the replay JSON with `--include-bed`.
+The paired report retains each capture revision.
 
 ## Request census (per-screen and per-flow request budgets)
 
