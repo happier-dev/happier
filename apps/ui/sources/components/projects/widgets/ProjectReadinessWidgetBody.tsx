@@ -104,7 +104,8 @@ export function ProjectReadinessWidgetBody(props: Readonly<{ target: ProjectSurf
     {/* The chooser already says "Choose an Environment"; only a list still loading has a line of its own. */}
     {!selected && settled ? null : !selected ? <SurfaceStateCard size="line"
       kind="loading" title={t('projects.readiness.loading')} />
-      : !input ? <SurfaceStateCard kind="unavailable" size="line" title={t('projects.readiness.controllerRequired')} />
+      // A Project is known here, so no input means the Home deploys this Environment with no Machine: a placement, not a gap.
+      : !input ? <SurfaceStateCard testID={`${props.testID}.hosted`} kind="empty" size="line" title={t('projects.readiness.hosted')} />
       : <>
         {readiness.failureCode ? <SurfaceStateCard kind="unavailable" size="line" title={t('projects.readiness.failed')}
           diagnosticCode={readiness.failureCode} /> : null}

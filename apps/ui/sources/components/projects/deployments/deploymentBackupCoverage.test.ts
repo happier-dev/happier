@@ -13,15 +13,21 @@ describe('visible Environment backup coverage', () => {
   expect(requests.flatMap(request => request.environments.map(item => item.environmentId))).toEqual(['env-0', 'env-1', 'env-80']);
   expect(requests.every(request => request.environments.every(item => item.expectedRevision === 1))).toBe(true);
  });
- it('skips machine readiness for hosted Environments and leaves their coverage unknown', () => {
+ it('says a Home-deployed Environment is hosted, never a missing Machine or an unresolved read (Codex Reviewer 10 P2)', () => {
   const hosted = createDeploymentEnvironmentHeaderV1({ id: 'hosted', controllerMachineId: null, buildMachineId: undefined });
   const machineBacked = headers[0]!;
   expect(planVisibleBackupReadiness([hosted], true)).toEqual([]);
   expect(planVisibleBackupReadiness([hosted, machineBacked], true)).toEqual(planVisibleBackupReadiness([machineBacked], true));
   expect(projectBackupCoverage([hosted], [])).toMatchObject({
-    status: 'unavailable', unresolved: 1, notNeeded: 0,
-    rows: [{ status: 'unavailable', refreshing: false, lastBackupAt: null }],
+    status: 'ready', unresolved: 0, hosted: 1, total: 0,
+    rows: [{ status: 'hosted', reason: null, refreshing: false, lastBackupAt: null }],
   });
+  // A Machine-backed Environment whose Machine did not answer stays unresolved beside it.
+  const input = planVisibleBackupReadiness([machineBacked], true)[0]!;
+  const offline = projectBackupCoverage([hosted, machineBacked],
+    [{ input, result: null, pending: false, failureCode: 'machine_unavailable' }]);
+  expect(offline.rows.map(row => [row.status, row.reason])).toEqual([['hosted', null], ['unavailable', 'machine_unavailable']]);
+  expect(offline).toMatchObject({ status: 'partial', unresolved: 1, hosted: 1, total: 1 });
  });
  it('uses backup facts alone, preserves unknowns and excludes explicit no-backup-needed', () => {
   const visible = headers.slice(0, 5); const input = planVisibleBackupReadiness(visible, true)[0]!;

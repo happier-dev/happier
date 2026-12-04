@@ -5,8 +5,10 @@ type Environment = Pick<DeploymentEnvironmentHeaderV1, 'id' | 'serverId' | 'proj
 export type BackupReadinessObservation = Readonly<{ input: ProjectReadinessReadInputV1;
   result: ProjectReadinessReadResultV1 | null; pending: boolean; failureCode: string | null }>;
 export type EnvironmentBackupCoverage = Readonly<{ environment: Environment;
-  /** `unverified`: backups exist but none is verified yet, which is not the same as having none. */
-  status: 'covered' | 'unverified' | 'uncovered' | 'notNeeded' | 'loading' | 'unavailable'; reason: string | null; refreshing: boolean;
+  /** `unverified`: backups exist but none is verified yet, which is not the same as having none.
+   * `hosted`: the Home deploys it with no Machine (`controllerMachineId === null`), so no Machine reads its backup facts;
+   * a chosen placement, never a missing Machine or a read still owed. */
+  status: 'covered' | 'unverified' | 'uncovered' | 'notNeeded' | 'hosted' | 'loading' | 'unavailable'; reason: string | null; refreshing: boolean;
   /** When its last backup completed (the recorded facts readiness already reads); null when none is recorded. */
   lastBackupAt: number | null }>;
 
@@ -59,14 +61,14 @@ export function projectBackupCoverage(visible: readonly Environment[], observati
     }
   }
   const rows: readonly EnvironmentBackupCoverage[] = visible.map(environment => ({ environment,
-    ...(outcomes.get(selectionKey(environment)) ?? (environment.controllerMachineId === null
-      ? { status: 'unavailable', reason: 'machine_unavailable', refreshing: false, lastBackupAt: null }
-      : { status: 'loading', reason: null, refreshing: false, lastBackupAt: null })) }));
+    ...(outcomes.get(selectionKey(environment)) ?? { status: environment.controllerMachineId === null ? 'hosted' : 'loading',
+      reason: null, refreshing: false, lastBackupAt: null }) }));
   const count = (status: EnvironmentBackupCoverage['status']) => rows.filter(row => row.status === status).length;
   const covered = count('covered'); const uncovered = count('uncovered'); const unverified = count('unverified');
-  const notNeeded = count('notNeeded');
+  const notNeeded = count('notNeeded'); const hosted = count('hosted');
   const unresolved = count('loading') + count('unavailable');
   const status = rows.length === 0 ? 'empty' : rows.every(row => row.status === 'loading') ? 'loading'
     : rows.every(row => row.status === 'unavailable') ? 'unavailable' : unresolved > 0 || degraded ? 'partial' : 'ready';
-  return { status, rows, covered, unverified, uncovered, notNeeded, unresolved, total: rows.length - notNeeded } as const;
+  return { status, rows, covered, unverified, uncovered, notNeeded, hosted, unresolved,
+    total: rows.length - notNeeded - hosted } as const;
 }

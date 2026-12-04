@@ -46,7 +46,7 @@ afterEach(async () => {
 });
 
 async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (children: React.ReactNode) => React.ReactNode = children => children,
-  failure?: () => Readonly<{ errorCode: string; error: string }> | null) {
+  failure?: () => Readonly<{ errorCode: string; error: string }> | null, controllerMachineId: string | null = 'controller') {
   await homes.reset();
   const identity = `srv_${'8'.repeat(32)}`;
   const serverId = await homes.addHome({ name: 'Readiness', serverUrl: 'https://readiness-render.test',
@@ -56,7 +56,7 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
   await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://readiness-render.test')!.token! });
   const initial = createDeploymentEnvironmentDetailV1();
   const environment = { ...initial.environment, serverId: identity, id: 'staging', projectSourceId: 'project',
-    controllerMachineId: 'controller', revision: 8 };
+    controllerMachineId, revision: 8 };
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const account = await captureLazyActionAccountContext(serverId);
   try {
@@ -88,6 +88,8 @@ async function readinessScreen(facts: readonly ProjectReadinessFactV1[], wrap: (
   await act(async () => screen.pressByTestId('readiness.environment'));
   await vi.waitFor(() => expect(screen.findByTestId('readiness.environment:staging')).toBeTruthy());
   await act(async () => screen.pressByTestId('readiness.environment:staging'));
+  // A Home-deployed Environment has no Machine to read its readiness from.
+  if (controllerMachineId === null) return { screen, reads, identity, target };
   await vi.waitFor(() => expect(reads, JSON.stringify({
     current: captureActiveServerAccountScopeLifetime()?.isCurrent(),
     selected: screen.findByType(SelectionListFilterChip).props.filter.selectedId,
@@ -135,6 +137,17 @@ it('opens the selected Environment backup setup without a Session', async () => 
     expect(navigation.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/deployments/[projectSourceId]',
       params: expect.objectContaining({ projectSourceId: 'project', deploymentEnvironment: 'staging', deploymentSetup: 'backups' }) }));
     expect(homes.requests.filter(request => request.method === 'POST' && new URL(request.path, 'https://home.test').pathname === '/v1/sessions')).toEqual([]);
+  } finally { await screen.unmount(); }
+});
+
+it('says a Home-deployed Environment is hosted, never that it needs a controller (Codex Reviewer 10 P2)', async () => {
+  const { screen, reads } = await readinessScreen([], undefined, undefined, null);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('readiness.hosted')).toBeTruthy());
+    const { t } = await import('@/text');
+    const states = screen.findAllByType(SurfaceStateCard).map(card => ({ kind: card.props.kind, title: card.props.title }));
+    expect(states).toEqual([{ kind: 'empty', title: t('projects.readiness.hosted') }]);
+    expect(reads).toEqual([]);
   } finally { await screen.unmount(); }
 });
 
