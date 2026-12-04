@@ -470,8 +470,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>
-                            {/* A phone flow sheet's actions stand at the touch height, full width (`sheet`). */}
-                            <RoundButtonSizeScope size={sheet && props.header === 'question' ? 'sheet' : 'normal'} presentation="uniform">{props.footer}</RoundButtonSizeScope>
+                            {/* Every phone sheet's footer actions stand at the touch height (`sheet`). */}
+                            <RoundButtonSizeScope size={sheet ? 'sheet' : 'normal'} presentation="uniform">{props.footer}</RoundButtonSizeScope>
                         </ModalCardFlowBackContext.Provider>
                     </View>
                 ) : null}

@@ -345,10 +345,11 @@ export const RoundButton = React.memo((props: {
     // A caller fill (for example a destructive tone) belongs to the pill that moves,
     // not to the static layout box behind it.
     const callerBackgroundColor = readSurfaceStyleProperty(props.style, 'backgroundColor');
-    const resolvedSize = props.size ?? scopedSizing.size;
+    const resolvedSize = scopedSizing.size === 'sheet' ? 'sheet' : props.size ?? scopedSizing.size;
     const size = sizes[resolvedSize];
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
-    // geometry regardless of fill; an explicit size still overrides the group's default size.
+    // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit
+    // size still overrides the group's default size.
     const compactInlineDisplay = scopedSizing.presentation !== 'uniform'
         && (props.display === 'secondary' || props.display === 'destructive');
     const textTypography = Typography.variant(resolveRoundButtonTextRole(size.role, compactInlineDisplay), 'semiBold');
