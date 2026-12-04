@@ -42,7 +42,8 @@ export const CopyValueField = React.memo(function CopyValueField(
       monospace
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
-      leading={props.leading}
+      // The mark stands a word space before the value.
+      leading={props.leading ? <View style={styles.leading}>{props.leading}</View> : undefined}
       trailing={
         <View style={styles.actions}>
           <CopyIconButton text={props.value} testID={copyTestID} />
@@ -69,6 +70,9 @@ export const CopyValueField = React.memo(function CopyValueField(
 });
 
 const styles = StyleSheet.create((theme) => ({
+  leading: {
+    marginRight: theme.space.s8,
+  },
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
