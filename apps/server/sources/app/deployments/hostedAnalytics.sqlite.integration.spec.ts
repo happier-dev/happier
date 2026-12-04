@@ -254,14 +254,23 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
     });
 
-    it('binds retried batches to the same event IDs and deduplicated query results', async () => {
+    it('deduplicates retried batches without double-charging HostedUsageBucket', async () => {
         await start();
         const f = await fixture();
         for (let attempt = 0; attempt < 2; attempt++) {
             expect((await ingest(f, { origin, 'idempotency-key': 'retry-batch' })).statusCode).toBe(200);
         }
-        expect(writes[1]?.[0]?.id).toBe(writes[0]?.[0]?.id);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
+        // A second distinct event still fits inside the cap because the retry did not double-charge.
+        const second = [{ id: 'evt-second', name: 'purchase', actorId }];
+        expect((await ingest(f, { origin }, second)).statusCode).toBe(200);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        // Retrying the same client-generated event id without Idempotency-Key also does not burn quota.
+        expect((await ingest(f, { origin }, second)).statusCode).toBe(200);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 2 } });
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
