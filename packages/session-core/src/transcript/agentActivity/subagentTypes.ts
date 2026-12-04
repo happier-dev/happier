@@ -55,4 +55,6 @@ export type SessionSubagentActiveExecutionRunState = Readonly<{
     status?: string | null;
     runClass?: string | null;
     turnInFlight?: boolean | null;
+    intent?: string | null;
+    promoted?: boolean;
 }>;
