@@ -1,6 +1,6 @@
 import type { WorkflowActionFieldBindingV1, WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
 import { readWorkflowValuePathV1, type WorkflowCondition, type WorkflowValueReference } from '../workflowReferenceV1.js';
-import type { JsonValue } from '../../json/strictJsonValue.js';
+import { isJsonObject, type JsonValue } from '../../json/strictJsonValue.js';
 import { document, input, literal, result } from './definitionParts.js';
 import { DeploymentBackupRunInputV1Schema, type DeploymentBackupRunInputV1 } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentBackupRestorePrepareInputV1Schema, type DeploymentBackupRestorePrepareInputV1,
@@ -235,7 +235,7 @@ export function readCompletedDeploymentDataMoveTargetV1(
 ): string | null {
   const finalPhase = move.teardown ? 'teardown' : move.appHealth ? 'appHealth' : 'deploy';
   function completed(frame: JsonValue | undefined, targetLinkId: string | null): string | null {
-    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return null;
+    if (!isJsonObject(frame)) return null;
     const healthTarget = readWorkflowValuePathV1(frame, ['destinationHealth', 'targetLinkId']);
     if (typeof healthTarget === 'string') targetLinkId = healthTarget;
     if (targetLinkId && frame[finalPhase] !== undefined && frame[`${finalPhase}Succeeded`] === undefined) return targetLinkId;
