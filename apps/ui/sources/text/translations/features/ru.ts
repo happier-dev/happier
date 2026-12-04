@@ -10425,6 +10425,7 @@ const machineDetailPageTranslations = { ru: translated({
             unmeasured: ({ metric }) => `${metric}: не измерено`,
             memoryFreeFact: ({ free }) => `свободно ${free}`,
             percentUsed: ({ percent }) => `занято ${percent}%`,
+            swapOf: ({ used, total }) => `подкачка ${used} из ${total}`,
             askOwnerToUpdate: ({ owner }) => `Попросите ${owner} обновить её`,
             updateToSee: ({ machine }) => `Обновите ${machine}, чтобы видеть ресурсы`,
         },

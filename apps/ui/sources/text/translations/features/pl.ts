@@ -10423,6 +10423,7 @@ const machineDetailPageTranslations = { pl: translated({
             unmeasured: ({ metric }) => `${metric}: brak pomiaru`,
             memoryFreeFact: ({ free }) => `${free} wolne`,
             percentUsed: ({ percent }) => `${percent}% zajęte`,
+            swapOf: ({ used, total }) => `swap ${used} z ${total}`,
             askOwnerToUpdate: ({ owner }) => `Poproś ${owner} o aktualizację`,
             updateToSee: ({ machine }) => `Zaktualizuj ${machine}, aby zobaczyć zasoby`,
         },

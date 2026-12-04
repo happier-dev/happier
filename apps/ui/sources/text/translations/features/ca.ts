@@ -10389,6 +10389,7 @@ const machineDetailPageTranslations = { ca: translated({
             unmeasured: ({ metric }) => `${metric} no mesurada`,
             memoryFreeFact: ({ free }) => `${free} lliure`,
             percentUsed: ({ percent }) => `${percent}% en ús`,
+            swapOf: ({ used, total }) => `intercanvi ${used} de ${total}`,
             askOwnerToUpdate: ({ owner }) => `Demana a ${owner} que l’actualitzi`,
             updateToSee: ({ machine }) => `Actualitza ${machine} per veure’n els recursos`,
         },

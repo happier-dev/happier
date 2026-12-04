@@ -3,7 +3,7 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CapacityBar, StackedSeriesChart, formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 
 import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
@@ -86,6 +86,11 @@ export type MachineSummaryStripProps = Readonly<{
      * Metric widget, lab `rw` M), with no label of its own: the host's frame names the metric. Otherwise the tile keeps its card height with a short line.
      */
     fill?: boolean;
+    /**
+     * `readings` only: the machine's attention (a memory-pressure reason carries its swap amounts) and where each meter's
+     * alert threshold stands, as a share used (CPU and disk; memory alerts on pressure, so it has none).
+     */
+    readingFacts?: Readonly<{ attention?: MachineResourceAttentionV1 | null; thresholds?: Partial<Readonly<Record<'cpu' | 'disk', number>>> }>;
     testID?: string;
 }>;
 
@@ -116,7 +121,7 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} stale={stale} testID={props.testID} />;
     if (props.layout === 'columns' || props.layout === 'readings') {
         return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary}
-            readings={props.layout === 'readings'} stale={stale} testID={props.testID} />;
+            readings={props.layout === 'readings'} readingFacts={props.readingFacts} stale={stale} testID={props.testID} />;
     }
     // Held in a const so the narrowing reaches the instruments drawn below.
     const layout = props.layout;
@@ -379,8 +384,15 @@ function usedFigure(metric: MachineSummaryMetric, instrument: MachineSummaryInst
     return withWord ? t('machineSummary.percentUsed', { percent }) : `${percent}%`;
 }
 
-/** What a reading says under its meter: CPU its cores, memory and disk what is free. */
-function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSummaryV1 | null): string | null {
+/** What a reading says under its meter: CPU its cores; memory its swap while under pressure, else what is free; disk what is free. */
+function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSummaryV1 | null, attention: MachineResourceAttentionV1 | null | undefined): string | null {
+    if (metric === 'memory') {
+        const pressure = attention?.reasons.find(reason => reason.kind === 'memory_pressure');
+        if (pressure?.kind === 'memory_pressure' && pressure.swapUsedBytes !== undefined && pressure.swapTotalBytes !== undefined && pressure.swapTotalBytes > 0) {
+            return t('machineSummary.swapOf', { used: formatHappierDataBytes(pressure.swapUsedBytes, { kind: 'memory' }),
+                total: formatHappierDataBytes(pressure.swapTotalBytes, { kind: 'memory' }) });
+        }
+    }
     if (!summary) return null;
     if (metric === 'cpu') {
         const host = summary.cpu.logicalCores === undefined ? null : { logicalCores: summary.cpu.logicalCores,
@@ -403,12 +415,14 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
     metrics: readonly MachineSummaryMetric[];
     summary: MachineResourceSummaryV1 | null;
     readings: boolean;
+    readingFacts?: MachineSummaryStripProps['readingFacts'];
     stale: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const shown = props.metrics.filter(metric => metric !== 'network');
+    const thresholds = props.readingFacts?.thresholds;
     return (
         <View testID={props.testID} accessible accessibilityLabel={describeMachineSummary(props.instruments, shown)}
             style={[props.readings ? styles.readings : styles.columns, props.stale ? styles.stale : null]}>
@@ -434,12 +448,18 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                         </Tooltip>
                     );
                 }
-                const detail = readingDetail(metric, props.summary);
+                const detail = readingDetail(metric, props.summary, props.readingFacts?.attention);
+                const mark = metric === 'cpu' || metric === 'disk' ? thresholds?.[metric] : undefined;
                 return (
                     <View key={metric} style={styles.reading}>
                         <Text numberOfLines={1} style={styles.readingName}>{machineSummaryMetricTitle(metric)}</Text>
                         <Text numberOfLines={1} style={[styles.readingFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
-                        {meter}
+                        <View style={styles.readingMeter}>
+                            {meter}
+                            {/* Where this metric's alert fires, as a share used. */}
+                            {mark !== undefined ? <View testID={`${props.testID ?? 'machine-summary'}.${metric}.threshold`} pointerEvents="none"
+                                style={[styles.readingThreshold, { left: `${Math.round(mark * 1000) / 10}%`, backgroundColor: theme.colors.text.tertiary }]} /> : null}
+                        </View>
                         <Text numberOfLines={1} style={styles.readingDetail}>{detail ?? ' '}</Text>
                     </View>
                 );
@@ -562,6 +582,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minWidth: 0,
         gap: theme.space.s4,
+    },
+    readingMeter: {
+        position: 'relative',
+    },
+    // A hair taller than the meter, so the line reads as a mark across it.
+    readingThreshold: {
+        position: 'absolute',
+        top: -theme.space.s2,
+        bottom: -theme.space.s2,
+        width: StyleSheet.hairlineWidth,
     },
     readingName: {
         ...Typography.variant('meta'),

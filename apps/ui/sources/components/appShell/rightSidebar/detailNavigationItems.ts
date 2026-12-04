@@ -85,7 +85,13 @@ export type ProjectDetailNavigationItem = Readonly<{
 /** Page-only domains supply descriptors from their existing body/route adapter. */
 export type DetailPageNavigationDescriptor = Pick<ProjectDetailNavigationItem, 'id' | 'title' | 'icon' | 'disabledReason'>;
 export type DetailPageNavigationItem = Omit<ProjectDetailNavigationItem, 'page' | 'companion'> & Readonly<{ count?: string }>;
-type MachineNavigationInput = Readonly<{ scope: 'machine'; pages: readonly DetailPageNavigationDescriptor[] }>;
+type MachineNavigationInput = Readonly<{ scope: 'machine'; pages: readonly (DetailPageNavigationDescriptor & Readonly<{
+    /**
+     * A page folded into another tab (machine-surfaces-1204: Scheduled, Setup, Sandboxes, Guard): still a page the
+     * column Action selects, never placed in the bar or its More.
+     */
+    folded?: boolean;
+}>)[] }>;
 /**
  * The editor's one companion, Edit with an agent, presents only with an authoring conversation or draft
  * (Plan T U5; owner 2026-11-06). Workflow settings and Step options are a popover, never a companion
@@ -175,10 +181,11 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
             ...(phoneOrder === 0 ? { allowedPlacements: ['pinned'] as const } : {}),
         })));
     }
-    if (input.scope === 'machine') return Object.freeze(input.pages.map((page, index) => Object.freeze({ ...page,
+    if (input.scope === 'machine') return Object.freeze(input.pages.map(({ folded, ...page }, index) => Object.freeze({ ...page,
         navigation: { kind: 'page' as const, page: page.id, desktop: 'tabs' as const },
-        phonePlacement: 'bar' as const, phoneOrder: index, defaultPlacement: 'pinned' as const,
-        ...(index === 0 ? { allowedPlacements: ['pinned'] as const } : {}),
+        ...(folded ? { phonePlacement: 'none' as const, phoneOrder: index, defaultPlacement: 'hidden' as const, allowedPlacements: ['hidden'] as const }
+            : { phonePlacement: 'bar' as const, phoneOrder: index, defaultPlacement: 'pinned' as const,
+                ...(index === 0 ? { allowedPlacements: ['pinned'] as const } : {}) }),
     })));
     const availabilityInput: RightSidebarAvailabilityInput = {
         scope: input.scope,

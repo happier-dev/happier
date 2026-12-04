@@ -26,6 +26,7 @@ import { CollectionListGroupLabel } from '@/components/ui/lists/collection/Colle
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { t } from '@/text';
 import { useMachineField } from '@/sync/store/hooks';
@@ -69,6 +70,17 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
     const readingsRef = React.useRef<View>(null);
     const summarySetting = useMachineSummarySettingValue();
     const availability = useMachineResourceSummary({ serverId: entry.serverId, machineId: entry.machineId });
+    // Where each meter's alert fires (the machine's alert policy): CPU above its percent, disk once its free share drops.
+    const alerts = useMachineResourcesPolicy({ serverId: entry.serverId, machineId: entry.machineId }).policy?.alerts ?? null;
+    // A reporting machine may hold no summary yet (its first read): no total, no free-bytes mark.
+    const diskTotal = availability?.kind === 'reporting' ? (availability.summary as { disk: { totalBytes: number | null } } | null)?.disk.totalBytes ?? null : null;
+    const readingFacts = React.useMemo(() => {
+        const disk = alerts?.disk.threshold;
+        const diskMark = !disk ? undefined : 'freeFraction' in disk ? 1 - disk.freeFraction
+            : diskTotal ? Math.max(0, 1 - disk.freeBytes / diskTotal) : undefined;
+        return { attention: entry.attention, thresholds: {
+            ...(alerts ? { cpu: alerts.cpu.abovePct / 100 } : {}), ...(diskMark !== undefined ? { disk: diskMark } : {}) } };
+    }, [alerts, diskTotal, entry.attention]);
     const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId });
     const reason = selectHeadlineReason(entry.attention)!;
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
@@ -113,7 +125,7 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
                         {(measure) => (
                             <View ref={readingsRef} collapsable={false} onLayout={measure}>
                                 <MachineSummaryStrip availability={availability} style={summarySetting.style}
-                                    metrics={summarySetting.metrics} layout="readings" testID={`${id}.readings`} />
+                                    metrics={summarySetting.metrics} layout="readings" readingFacts={readingFacts} testID={`${id}.readings`} />
                             </View>
                         )}
                     </MachineResourceLiveDemand>

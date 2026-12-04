@@ -5,10 +5,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 
-import {
-  ActionListSection,
-  type ActionListItem,
-} from '@/components/ui/lists/ActionListSection';
+import { type ActionListItem } from '@/components/ui/lists/ActionListSection';
+import { Item } from '@/components/ui/lists/Item';
+import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
@@ -148,8 +148,36 @@ export function RailPopoverRoster(
       {/* A roster used to pick one of its things (choose a Bot) has no actions of its own beneath it. */}
       {props.actions.length > 0 ? <>
         <View style={[styles.rule, styles.actionsRule, props.pinned ? null : styles.ruleAfterRows]} />
-        <ActionListSection style={styles.actions} actions={props.actions} />
+        <RailPopoverRosterActions actions={props.actions} />
       </> : null}
+    </View>
+  );
+}
+
+/**
+ * The rows that add to a roster (UI SYSTEM ORCH 2026-12-04): compact collection rows, the list's own row anatomy, so
+ * "Add a machine" stands on the names' edge at the list's row height rather than as a menu row.
+ */
+function RailPopoverRosterActions(props: Readonly<{ actions: ReadonlyArray<ActionListItem | null> }>) {
+  return (
+    <View style={styles.actions}>
+      {props.actions.filter((action): action is ActionListItem => action !== null).map(action => (
+        <Item
+          key={action.id}
+          testID={action.testID}
+          title={action.label}
+          subtitle={action.subtitle}
+          accessibilityLabel={action.accessibilityLabel}
+          icon={action.icon ? <HappierCollectionListMark>{action.icon}</HappierCollectionListMark> : undefined}
+          rightElement={action.right}
+          disabled={action.disabled}
+          destructive={action.destructive}
+          density="compact"
+          showChevron={false}
+          pressableStyle={collectionListStyles.row}
+          onPress={action.onPress}
+        />
+      ))}
     </View>
   );
 }

@@ -10343,6 +10343,7 @@ const machineDetailPageTranslations = { ja: translated({
             unmeasured: ({ metric }) => `${metric} は未計測`,
             memoryFreeFact: ({ free }) => `空き ${free}`,
             percentUsed: ({ percent }) => `${percent}% 使用中`,
+            swapOf: ({ used, total }) => `スワップ ${total} 中 ${used}`,
             askOwnerToUpdate: ({ owner }) => `${owner} さんに更新を依頼してください`,
             updateToSee: ({ machine }) => `${machine} を更新するとリソースが表示されます`,
         },

@@ -10283,6 +10283,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             unmeasured: ({ metric }) => `${metric} 未测量`,
             memoryFreeFact: ({ free }) => `可用 ${free}`,
             percentUsed: ({ percent }) => `已用 ${percent}%`,
+            swapOf: ({ used, total }) => `交换 ${used} / ${total}`,
             askOwnerToUpdate: ({ owner }) => `请 ${owner} 更新它`,
             updateToSee: ({ machine }) => `更新 ${machine} 以查看其资源`,
         },

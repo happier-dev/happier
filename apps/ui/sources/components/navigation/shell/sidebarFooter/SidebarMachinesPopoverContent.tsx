@@ -601,6 +601,8 @@ function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (v
             placeholder={t('allMachines.searchMachines')}
             canPop={false}
             inputRef={inputRef}
+            // The search row stands as tall as the head row's icon buttons plus the rhythm (round 3 a5: 44 px).
+            style={styles.searchHead}
             onKeyPress={(event) => {
                 const key = 'key' in event && event.key !== undefined ? event.key : event.nativeEvent?.key;
                 if (key === 'Escape') { event.preventDefault?.(); props.onClose(); }
@@ -763,6 +765,9 @@ const styles = StyleSheet.create((theme) => ({
     offlineMoreLink: {
         color: theme.colors.text.secondary,
         textDecorationLine: 'underline',
+    },
+    searchHead: {
+        minHeight: theme.space.s32 + theme.space.s12,
     },
     searchEmpty: {
         ...Typography.variant('body'),

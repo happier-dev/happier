@@ -10283,6 +10283,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             unmeasured: ({ metric }) => `${metric} 未測量`,
             memoryFreeFact: ({ free }) => `可用 ${free}`,
             percentUsed: ({ percent }) => `已用 ${percent}%`,
+            swapOf: ({ used, total }) => `交換 ${used} / ${total}`,
             askOwnerToUpdate: ({ owner }) => `請 ${owner} 更新它`,
             updateToSee: ({ machine }) => `更新 ${machine} 以查看其資源`,
         },

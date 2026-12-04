@@ -955,6 +955,7 @@ export const english = {
         unmeasured: ({ metric }: { metric: string }) => `${metric} not measured`,
         memoryFreeFact: ({ free }: { free: string }) => `${free} free`,
         percentUsed: ({ percent }: { percent: number }) => `${percent}% used`,
+        swapOf: ({ used, total }: { used: string; total: string }) => `swap ${used} of ${total}`,
         askOwnerToUpdate: ({ owner }: { owner: string }) => `Ask ${owner} to update it`,
         updateToSee: ({ machine }: { machine: string }) => `Update ${machine} to see its resources`,
     },

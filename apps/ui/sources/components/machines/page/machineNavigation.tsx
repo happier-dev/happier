@@ -29,7 +29,7 @@ export function useMachinePageNavigation(input: Readonly<{
     const locale = usePreferredLanguage();
     const items = React.useMemo(() => resolveDetailNavigationItems({ scope: 'machine', pages: input.tabs.map(entry => ({
         id: machinePageTabEntryKey(entry), title: entry.label ?? t(entry.titleKey), icon: entry.icon ?? 'puzzle-piece',
-        disabledReason: entry.disabledReason ?? null,
+        disabledReason: entry.disabledReason ?? null, ...(entry.parent !== undefined ? { folded: true } : {}),
     })) }), [input.tabs, locale]);
     const navigation = usePresentedDetailNavigation({ pageKind: 'machine', identity: `${input.serverId}/${input.machineId}`,
         scope: input.scope, items, activeId: input.activeId, phone: input.phone, presented: input.presented,

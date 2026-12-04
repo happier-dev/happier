@@ -149,8 +149,6 @@ export function MachinePageScreen() {
             ...MACHINE_PAGE_TABS.slice(at),
         ];
     }, [pluginPages]);
-    // The bar lists the tabs that stand on their own; a folded tab opens under its parent, which the bar shows selected.
-    const barTabs = React.useMemo(() => tabs.filter(entry => entry.parent === undefined), [tabs]);
     // An explicit tab in the link wins; otherwise the tab last open on this machine this session.
     const remembered = machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
     const tab = resolveMachinePageTab(routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs);
@@ -177,7 +175,9 @@ export function MachinePageScreen() {
     const backLine = phone && !inheritedBack ? <PhoneDestinationBackLine control={phoneBack} /> : null;
     const cockpit = isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience: useSetting('mobileWorkspaceExperienceV1') });
     const scope = useActiveServerAccountScope(serverId);
-    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs: barTabs, activeId: tab.entry.parent ?? machinePageTabEntryKey(tab.entry),
+    // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
+    // which the bar shows selected.
+    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: tab.entry.parent ?? machinePageTabEntryKey(tab.entry),
         phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),

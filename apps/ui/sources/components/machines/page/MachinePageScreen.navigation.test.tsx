@@ -98,9 +98,22 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
 it('detail-navigation.Machine: lists core pages without mounting siblings and selects through the existing column Action', async () => {
     const serverId = 'srv_machine_navigation';
     await prepareSessionDraftPersistenceStorage();
-    const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-navigation.example.test', serverIdentityId: serverId });
-    onTestFinished(() => connection.dispose());
     const machine = createMachineFixture({ id: 'navigation-machine', active: false, activeAt: 0, storageMode: 'plain', isShared: false });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-navigation.example.test', serverIdentityId: serverId,
+        request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/machines') return Response.json([row]);
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                const input = MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init.body)));
+                return createMachineReadBatchResponseFixture(input, id => id === machine.id ? row : null);
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({}, { status: 404 });
+        },
+    });
+    onTestFinished(() => connection.dispose());
     storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machine]);
     probe.rpc.mockImplementation(() => new Promise(() => {}));
@@ -109,7 +122,9 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
     </AuthProvider>);
     onTestFinished(() => screen.unmount());
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });
-    expect(listed).toMatchObject({ available: true, activeTab: 'overview', tabs: ['overview', 'processes', 'storage', 'services', 'tools', 'security', 'settings'] });
+    // The seven bar tabs, and the folded ones the column Action still selects (agents navigate by Action).
+    expect(listed).toMatchObject({ available: true, activeTab: 'overview',
+        tabs: ['overview', 'processes', 'storage', 'services', 'tools', 'security', 'settings', 'scheduled', 'guard', 'setup', 'sandboxes'] });
     expect(screen.findByTestId('machine-page-tab-body.services')).toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.processes')).toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.storage')).toBeNull();
@@ -143,15 +158,18 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
         });
         expect(screen.findByTestId(body)).not.toBeNull();
     }
-    // A folded tab keeps its links: it opens under the tab that holds it now.
+    // A folded tab is still a column Action target: it opens under the tab that holds it now, never in the bar.
     for (const [tab, body] of [
         ['scheduled', 'machine-scheduled-lede'],
         ['guard', 'machine-page-tab-body.guard'],
         ['setup', 'machine-setup'],
         ['sandboxes', 'machine-sandboxes-tab'],
     ] as const) {
-        await act(async () => { router.setParams({ tab, page: undefined }); });
+        await act(async () => {
+            expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
+        });
         expect(screen.findByTestId(body)).not.toBeNull();
+        expect(screen.findByTestId(`machine-page-tab:${tab}`)).toBeNull();
     }
     for (const page of ['network', 'sharing', 'isolation'] as const) {
         await act(async () => { router.setParams({ tab: 'security', page }); });
