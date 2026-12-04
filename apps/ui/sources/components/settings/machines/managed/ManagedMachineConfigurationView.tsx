@@ -1785,7 +1785,7 @@ function ManagedFlowMoreSettings(props: Readonly<{ hint: string; open: boolean; 
         <HappierPressable testID={props.testID} accessibilityRole="button" expanded={props.open}
             accessibilityLabel={t('managedOneOff.moreSettings')} onPress={() => props.onToggle(!props.open)} style={flowStyles.more}>
             <Icon name={props.open ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-            <Text variant="label" style={flowStyles.moreTitle}>{t('managedOneOff.moreSettings')}</Text>
+            <Text variant="label" style={[flowStyles.moreTitle, { color: theme.colors.text.primary }]}>{t('managedOneOff.moreSettings')}</Text>
             {!props.open && !compact && props.hint ? <Text variant="meta" numberOfLines={1} style={[flowStyles.hint, { color: theme.colors.text.tertiary }]}>{props.hint}</Text> : null}
         </HappierPressable>
         {props.open ? <View testID={`${props.testID}.body`} style={flowStyles.moreBody}>{props.children}</View> : null}

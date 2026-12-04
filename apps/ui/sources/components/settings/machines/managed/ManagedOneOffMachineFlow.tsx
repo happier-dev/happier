@@ -83,14 +83,25 @@ export function ManagedOneOffMachineFlow(
       && current.controller?.machineId === next.controller?.machineId ? current : next);
   }, []);
   const footer = selected ? startFooter : whereFooter;
+  // Back from step two returns to step one with the same kind chosen. The sheet draws it: the head's chevron on a
+  // phone, the footer's quiet Back beside the primary on a wide sheet. A preset is one step, so it has none.
+  const [chosen, setChosen] = React.useState<string | undefined>(undefined);
+  const back = React.useMemo(() => selected && !props.preset ? {
+    onPress: () => { setChosen(selected.provisioner); setSelected(null); },
+    testID: 'managed-config.continuation-cancel',
+  } : undefined, [selected, props.preset]);
   // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind.
   const [heading, setHeading] = React.useState<string | null>(null);
   const { setChrome } = props;
   const step: (typeof ONE_OFF_STEPS)[number] = selected ? 'start' : 'where';
   // A preset already says where: it is the flow's only step, so it has no dots and no Back.
   const stepCount = props.preset ? 1 : ONE_OFF_STEPS.length;
+  // The chrome merges what each step sets: a step without Back clears the last one's first.
+  const hadBack = React.useRef(false);
   React.useLayoutEffect(() => {
     if (!setChrome) return;
+    if (hadBack.current && !back) setChrome(null);
+    hadBack.current = back !== undefined;
     setChrome({
       kind: 'card',
       header: 'question',
@@ -119,11 +130,10 @@ export function ManagedOneOffMachineFlow(
           />
         ) : undefined,
       footer,
+      ...(back ? { back } : {}),
     });
-  }, [setChrome, step, stepCount, heading, props.startsSession, footer]);
+  }, [setChrome, step, stepCount, heading, props.startsSession, footer, back]);
   const gutter = useFlowSheetGutterPx();
-  // Back from step two returns to step one with the same kind chosen.
-  const [chosen, setChosen] = React.useState<string | undefined>(undefined);
   const flow = React.useMemo(
     () =>
       setChrome
@@ -153,14 +163,6 @@ export function ManagedOneOffMachineFlow(
           ? {
               sheetFooter: setStartFooter,
               flowHeading: setHeading,
-              ...(props.preset
-                ? {}
-                : {
-                    onCancel: () => {
-                      setChosen(startSelection.provisioner);
-                      setSelected(null);
-                    },
-                  }),
             }
           : {})}
       />
