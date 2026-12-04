@@ -50,9 +50,9 @@ import { useReceiptRead } from './useDeploymentReads';
 type Row = Readonly<{ id: string; label: string; step: DeploymentStepV1 | null; log: DeploymentLogReference | null }>;
 type Filter = 'all' | 'failed';
 
-/** Log lines that report an error or failure: tinted with the theme's danger ink in the log band (f-e9, f-e6). */
+/** Log lines that report an error or failure: tinted with the theme's danger ink in the log band (f-e9, f-e6, f-e12). */
 export const DEPLOYMENT_LOG_ERROR_LINE =
-  /^\s*(?:✘|✗|×|\[ERROR\]|ERR!|(?:[A-Za-z]*Error|error|ERROR|fatal|FATAL|FAIL)(?:\[[^\]]+\]|\s+TS\d+)?(?::|\s))|\b(?:error TS\d+|ERR!|Command failed|exited with (?:code|status) [1-9]|connection (?:lost|refused|reset|timed out)|not answering)\b/iu;
+  /^\s*(?:\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+)?(?:✘|✗|×|\[ERROR\]|ERR!|at\s+\S+:\d+:\d+|(?:[A-Za-z]*Error|Type error|error|ERROR|fatal|FATAL|FAIL)(?:\[[^\]]+\]|\s+TS\d+)?(?::|\s))|\b(?:error TS\d+|ERR!|ECONNREFUSED|unhealthy|database unreachable|Command failed|exited with (?:(?:code|status)\s+)?[1-9]|connection\b[^.\n]*\b(?:lost|refused|reset|timed out)|not answering)\b/iu;
 
 const ADMISSION_CODES = new Set([
   'service_admission_unavailable',
@@ -92,7 +92,7 @@ function automaticStepLogRow(rows: readonly Row[], running: boolean, stepless: b
   return rows.find(
     (row) =>
       row.log &&
-      (row.step ? (running ? row.step.state === 'running' : isFailedStep(row.step)) : stepless),
+      (row.step ? (running ? row.step.state === 'running' : isFailedStep(row.step) || row.step.state === 'cancelled') : stepless),
   );
 }
 

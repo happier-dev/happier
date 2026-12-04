@@ -19,6 +19,7 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 /**
@@ -39,6 +40,8 @@ export function DeploymentPartialProgress(props: Readonly<{
   steps?: readonly DeploymentStepV1[];
   /** Log lines shown in the partial sheet's inset log band (f-e12). */
   logLines?: readonly string[];
+  /** Starting 1-based line number for the inset log band gutter (defaults to 1). */
+  logLineStart?: number;
   /** Three facts for the partial platform sheet (Created on {platform} / Saved in Happier / Stays until) (f-e12). */
   partialFacts?: Readonly<{
     createdOnPlatform?: string;
@@ -48,6 +51,8 @@ export function DeploymentPartialProgress(props: Readonly<{
   /** Optional footer actions for the partial platform sheet (f-e12). */
   onClose?: () => void;
   onOpenEnvironment?: () => void;
+  /** Hosted inside ModalCardFrame: omit the duplicate inner title/lead header and footer. */
+  framedInModal?: boolean;
   machine?: string;
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>) {
@@ -70,7 +75,10 @@ export function DeploymentPartialProgress(props: Readonly<{
   // Partial platform deploy sheet (f-e12): platform created the project, then its first build failed.
   if (props.platformTitle) {
     const appLabel = props.appName ?? props.environmentTitle ?? t('projects.deployments.newEnvironment');
-    const digits = String(props.logLines?.length ?? 1).length;
+    const lineStart = props.logLineStart ?? 1;
+    const lastLineNumber = lineStart + Math.max(0, (props.logLines?.length ?? 1) - 1);
+    const digits = String(lastLineNumber).length;
+    const framed = props.framedInModal === true;
     const facts: FactStripFact[] = [
       {
         key: 'createdOnPlatform',
@@ -91,68 +99,87 @@ export function DeploymentPartialProgress(props: Readonly<{
         value: props.partialFacts?.staysUntil ?? t('projects.deployments.receipt.partialStaysUntilValue'),
       },
     ];
+    const logContent = props.logLines && props.logLines.length > 0 ? (
+      <View style={framed ? styles.partialLogFramed : styles.partialLog} testID={`${testID}.log`}>
+        {props.logLines.map((line, index) => {
+          const lineNumber = lineStart + index;
+          const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line);
+          return (
+            <View key={`${lineNumber}`} style={styles.partialLogRow}>
+              <Text style={[styles.partialLogGutter, { minWidth: digits * 8 }]}>
+                {String(lineNumber)}
+              </Text>
+              <Text
+                style={[styles.partialLogLine, isError ? styles.partialLogError : null]}
+                testID={isError ? `${testID}.log.error.${index + 1}` : undefined}
+              >
+                {line}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    ) : null;
     return (
       <View testID={testID} style={styles.partialSheet}>
-        <View style={styles.partialHead}>
-          <Text variant="heading" style={styles.partialTitle} testID={`${testID}.title`}>
-            {t('projects.deployments.receipt.couldntDeployApp', { app: appLabel })}
-          </Text>
-          <Text variant="meta" style={styles.partialLead} testID={`${testID}.lead`}>
-            {t('projects.deployments.receipt.platformCreatedBuildFailed', { platform: props.platformTitle, app: appLabel })}
-          </Text>
-        </View>
-        {props.steps && props.steps.length > 0 ? (
-          <DeploymentStepStrip variant="full" steps={props.steps} testID={`${testID}.steps`} />
-        ) : null}
-        {props.logLines && props.logLines.length > 0 ? (
-          <View style={styles.partialLog} testID={`${testID}.log`}>
-            {props.logLines.map((line, index) => {
-              const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line);
-              return (
-                <View key={`${index + 1}`} style={styles.partialLogRow}>
-                  <Text style={[styles.partialLogGutter, { minWidth: digits * 8 }]}>
-                    {String(index + 1)}
-                  </Text>
-                  <Text
-                    style={[styles.partialLogLine, isError ? styles.partialLogError : null]}
-                    testID={isError ? `${testID}.log.error.${index + 1}` : undefined}
-                  >
-                    {line}
-                  </Text>
-                </View>
-              );
-            })}
+        {framed ? null : (
+          <View style={styles.partialHead}>
+            <Text variant="heading" style={styles.partialTitle} testID={`${testID}.title`}>
+              {t('projects.deployments.receipt.couldntDeployApp', { app: appLabel })}
+            </Text>
+            <Text variant="meta" style={styles.partialLead} testID={`${testID}.lead`}>
+              {t('projects.deployments.receipt.platformCreatedBuildFailed', { platform: props.platformTitle, app: appLabel })}
+            </Text>
           </View>
-        ) : null}
-        <View style={styles.partialFacts} testID={`${testID}.facts`}>
+        )}
+        {framed ? (
+          <View style={styles.partialCard}>
+            {props.steps && props.steps.length > 0 ? (
+              <View style={styles.partialCardSteps}>
+                <DeploymentStepStrip variant="full" steps={props.steps} testID={`${testID}.steps`} />
+              </View>
+            ) : null}
+            {logContent}
+          </View>
+        ) : (
+          <>
+            {props.steps && props.steps.length > 0 ? (
+              <DeploymentStepStrip variant="full" steps={props.steps} testID={`${testID}.steps`} />
+            ) : null}
+            {logContent}
+          </>
+        )}
+        <View style={framed ? styles.partialFactsFramed : styles.partialFacts} testID={`${testID}.facts`}>
           <FactStrip facts={facts} layout="columns" />
         </View>
-        <View style={styles.partialFooter} testID={`${testID}.footer`}>
-          <Text variant="meta" style={styles.partialFooterHint}>
-            {t('projects.deployments.receipt.partialFixThenDeployAgain')}
-          </Text>
-          {props.onClose || props.onOpenEnvironment ? (
-            <View style={styles.partialFooterActions}>
-              {props.onClose ? (
-                <RoundButton
-                  testID={`${testID}.close`}
-                  size="small"
-                  display="secondary"
-                  title={t('common.close')}
-                  onPress={props.onClose}
-                />
-              ) : null}
-              {props.onOpenEnvironment ? (
-                <RoundButton
-                  testID={`${testID}.openEnvironment`}
-                  size="small"
-                  title={t('projects.deployments.openEnvironment')}
-                  onPress={props.onOpenEnvironment}
-                />
-              ) : null}
-            </View>
-          ) : null}
-        </View>
+        {framed ? null : (
+          <View style={styles.partialFooter} testID={`${testID}.footer`}>
+            <Text variant="meta" style={styles.partialFooterHint}>
+              {t('projects.deployments.receipt.partialFixThenDeployAgain')}
+            </Text>
+            {props.onClose || props.onOpenEnvironment ? (
+              <View style={styles.partialFooterActions}>
+                {props.onClose ? (
+                  <RoundButton
+                    testID={`${testID}.close`}
+                    size="small"
+                    display="secondary"
+                    title={t('common.close')}
+                    onPress={props.onClose}
+                  />
+                ) : null}
+                {props.onOpenEnvironment ? (
+                  <RoundButton
+                    testID={`${testID}.openEnvironment`}
+                    size="small"
+                    title={t('projects.deployments.openEnvironment')}
+                    onPress={props.onOpenEnvironment}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        )}
       </View>
     );
   }
@@ -199,11 +226,28 @@ const styles = StyleSheet.create((theme) => ({
   partialHead: { gap: theme.space.s4 },
   partialTitle: { color: theme.colors.text.primary },
   partialLead: { color: theme.colors.text.secondary },
+  partialCard: {
+    borderWidth: 1,
+    borderColor: theme.colors.border.subtle,
+    borderRadius: GROUPED_SURFACE_RADIUS_PX,
+    overflow: 'hidden',
+  },
+  partialCardSteps: {
+    padding: PAGE_LIST_METRICS.cardPaddingPx,
+  },
   partialLog: {
     backgroundColor: theme.colors.surface.inset,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s10,
+    gap: theme.space.s2,
+  },
+  partialLogFramed: {
+    backgroundColor: theme.colors.surface.inset,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+    paddingHorizontal: PAGE_LIST_METRICS.cardPaddingPx,
+    paddingVertical: theme.space.s12,
     gap: theme.space.s2,
   },
   partialLogRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
@@ -219,6 +263,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.subtle,
+  },
+  partialFactsFramed: {
+    minWidth: 0,
   },
   partialFooter: {
     flexDirection: 'row',

@@ -113,6 +113,8 @@ type FirstDeployCardProps = Readonly<{
   onAddAddress?: () => void;
   /** Optional handler for f-e16 "Check again" on a pending custom domain; always refreshes domains as well. */
   onCheckDomain?: (domainId: string) => void;
+  /** Hosted inside ModalCardFrame: suppress duplicate inner title/lead header and serving chrome. */
+  framedInModal?: boolean;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -232,7 +234,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   );
   const derivedRunCaption = ((): DeploymentCardRun['caption'] => {
     if (phase === 'cancelled' && !serving) {
-      return { text: t('projects.deployments.nothingChanged') };
+      return props.framedInModal ? null : { text: t('projects.deployments.nothingChanged') };
     }
     if (phase !== 'deploying') return null;
     if (isProviderBuild && props.platformTitle) {
@@ -446,6 +448,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       run={run}
       platformTitle={props.platformTitle}
       serverId={props.serverId}
+      framedInModal={props.framedInModal}
       onOpenReceipt={props.onOpenEnvironment}
       logDisclosure={serving && activeReceipt?.facts.logs.length ? {
         expanded: openLogId === activeReceipt.deployment.id,

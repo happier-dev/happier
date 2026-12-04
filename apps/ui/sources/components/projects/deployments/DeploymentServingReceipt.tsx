@@ -105,6 +105,11 @@ export const DeploymentServingReceipt = React.memo(
       platformTitle?: string | null;
       /** The Home the receipt is on, to name the Machine an upload was built on. */
       serverId: string;
+      /**
+       * Hosted inside ModalCardFrame (deploy-flow-final-1203 f-e1..f-e16): the modal already renders the sheet title,
+       * subtitle, and footer ("Deploy log"), so omit the duplicate inner header/label and frame the URL/run boxes cleanly.
+       */
+      framedInModal?: boolean;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -128,68 +133,166 @@ export const DeploymentServingReceipt = React.memo(
     const disclosure = built?.railpack ? undefined : props.logDisclosure;
     // With nothing serving, the deploy is the card's title (lab siaR3 q8a/q8c); while something serves, its address is.
     const runLeads = run !== null && !props.address;
+    const framed = props.framedInModal === true;
+    if (framed && !run) {
+      return (
+        <View
+          style={styles.framedServing}
+          testID="project-deployments.environment.serving.card"
+        >
+          {props.address ? (
+            <View style={styles.framedAddressBox}>
+              <View style={styles.framedAddressRow}>
+                <View style={styles.addressLeading}>
+                  {props.address.leading ?? <StatusDot color={theme.colors.state.success.foreground} size={6} />}
+                </View>
+                <Text
+                  variant={props.address.muted ? 'body' : 'label'}
+                  style={[props.address.muted ? styles.secondary : styles.primary, styles.framedAddressText]}
+                  numberOfLines={1}
+                  testID="project-deployments.environment.live"
+                >
+                  {props.address.text}
+                </Text>
+                {props.address.statusNote ? (
+                  <Text
+                    variant="meta"
+                    style={styles.addressStatusNote}
+                    testID="project-deployments.environment.live.statusNote"
+                  >
+                    {props.address.statusNote}
+                  </Text>
+                ) : null}
+                {!props.phone ? props.address.actions : null}
+              </View>
+              {props.phone ? <View style={styles.phoneActions}>{props.address.actions}</View> : null}
+              {props.address.attention}
+            </View>
+          ) : null}
+          {props.pendingAddress ? (
+            <View style={styles.framedPendingGroup} testID="project-deployments.environment.pendingAddress">
+              <View style={styles.framedAddressBox}>
+                <View style={styles.pendingAddressRow}>
+                  <StatusDot color={theme.colors.state.attention.foreground} size={6} />
+                  <Text variant="label" numberOfLines={1} style={styles.pendingAddressText}>
+                    {props.pendingAddress.text}
+                  </Text>
+                  <Text variant="meta" style={styles.pendingAddressStatus}>
+                    {props.pendingAddress.status}
+                  </Text>
+                  {props.pendingAddress.action ? (
+                    <RoundButton
+                      testID={props.pendingAddress.action.testID}
+                      size="small"
+                      display="secondary"
+                      title={props.pendingAddress.action.label}
+                      onPress={props.pendingAddress.action.onPress}
+                    />
+                  ) : null}
+                </View>
+              </View>
+              {props.pendingAddress.hint ? (
+                <Text variant="meta" style={styles.pendingAddressHint}>
+                  {props.pendingAddress.hint}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+          <HappierPressable
+            accessibilityRole="button"
+            accessibilityLabel={t(
+              'projects.deployments.overviewStatus.openReceipt',
+            )}
+            testID="project-deployments.environment.serving.receipt"
+            disabled={!receipt}
+            onPress={props.onOpenReceipt}
+            style={styles.framedFacts}
+          >
+            <HappierFactStrip
+              testID="project-deployments.environment.serving.cells"
+              Text={ServingFactText}
+              ruleColor={theme.colors.border.subtle}
+              layout="columns"
+              narrow={props.phone}
+              facts={
+                props.phone
+                  ? [
+                      ...facts.filter((fact) => fact.wide),
+                      ...facts.filter((fact) => !fact.wide),
+                    ]
+                  : facts
+              }
+            />
+          </HappierPressable>
+          {disclosure?.expanded ? disclosure.content : null}
+        </View>
+      );
+    }
+    const omitRunHeader = framed && runLeads;
     return (
       <View
-        style={styles.card}
+        style={[styles.card, framed ? styles.cardFramed : null]}
         testID="project-deployments.environment.serving.card"
       >
-        <View style={styles.top}>
-          {/* What leads the card changes in place with one cross-fade: the deploy while it is the news, then the
-              address it went live at (lab siaR3 Q8: the address takes the title). */}
-          <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `serving:${props.address?.text ?? ''}`}
-            durationMs={motionTokens.durationMs.base} style={styles.topText}>
-            {runLeads ? <RunTitle run={run} variant="heading" /> : (
-              <>
-                <Text variant="meta" style={styles.label}>
-                  {props.still
-                    ? t('projects.deployments.overviewStatus.stillServing')
-                    : t('projects.deployments.servingNow')}
-                </Text>
-                {props.address ? (
-                  <>
-                    {props.address.leading || props.address.statusNote || props.address.muted ? (
-                      <View style={styles.addressRow}>
-                        {props.address.leading ? <View style={styles.addressLeading}>{props.address.leading}</View> : null}
+        {omitRunHeader ? null : (
+          <View style={styles.top}>
+            {/* What leads the card changes in place with one cross-fade: the deploy while it is the news, then the
+                address it went live at (lab siaR3 Q8: the address takes the title). */}
+            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `serving:${props.address?.text ?? ''}`}
+              durationMs={motionTokens.durationMs.base} style={styles.topText}>
+              {runLeads ? <RunTitle run={run} variant="heading" /> : (
+                <>
+                  <Text variant="meta" style={styles.label}>
+                    {props.still
+                      ? t('projects.deployments.overviewStatus.stillServing')
+                      : t('projects.deployments.servingNow')}
+                  </Text>
+                  {props.address ? (
+                    <>
+                      {props.address.leading || props.address.statusNote || props.address.muted ? (
+                        <View style={styles.addressRow}>
+                          {props.address.leading ? <View style={styles.addressLeading}>{props.address.leading}</View> : null}
+                          <Text
+                            variant={props.address.muted ? 'body' : 'heading'}
+                            style={[props.address.muted ? styles.secondary : styles.primary, styles.addressRowText]}
+                            numberOfLines={1}
+                            testID="project-deployments.environment.live"
+                          >
+                            {props.address.text}
+                          </Text>
+                          {props.address.statusNote ? (
+                            <Text
+                              variant="meta"
+                              style={styles.addressStatusNote}
+                              testID="project-deployments.environment.live.statusNote"
+                            >
+                              {props.address.statusNote}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : (
                         <Text
-                          variant={props.address.muted ? 'body' : 'heading'}
-                          style={[props.address.muted ? styles.secondary : styles.primary, styles.addressRowText]}
+                          variant="heading" style={styles.primary}
                           numberOfLines={1}
                           testID="project-deployments.environment.live"
                         >
                           {props.address.text}
                         </Text>
-                        {props.address.statusNote ? (
-                          <Text
-                            variant="meta"
-                            style={styles.addressStatusNote}
-                            testID="project-deployments.environment.live.statusNote"
-                          >
-                            {props.address.statusNote}
-                          </Text>
-                        ) : null}
-                      </View>
-                    ) : (
-                      <Text
-                        variant="heading" style={styles.primary}
-                        numberOfLines={1}
-                        testID="project-deployments.environment.live"
-                      >
-                        {props.address.text}
-                      </Text>
-                    )}
-                    {/* When it went live is the Deployed cell's; the address line adds only what needs the person. */}
-                    {props.address.attention}
-                  </>
-                ) : null}
-              </>
-            )}
-          </WordCrossFade>
-          {runLeads && !props.phone ? <RunActions run={run} /> : null}
-          {props.address && !props.phone ? props.address.actions : null}
-        </View>
+                      )}
+                      {/* When it went live is the Deployed cell's; the address line adds only what needs the person. */}
+                      {props.address.attention}
+                    </>
+                  ) : null}
+                </>
+              )}
+            </WordCrossFade>
+            {runLeads && !props.phone ? <RunActions run={run} /> : null}
+            {props.address && !props.phone ? props.address.actions : null}
+          </View>
+        )}
         {props.address && props.phone ? (
           <View style={styles.phoneActions}>{props.address.actions}</View>
-        ) : runLeads && props.phone && hasRunActions(run) ? (
+        ) : !omitRunHeader && runLeads && props.phone && hasRunActions(run) ? (
           <View style={styles.phoneActions}><RunActions run={run} /></View>
         ) : null}
         {run ? (
@@ -203,14 +306,14 @@ export const DeploymentServingReceipt = React.memo(
             )}
             {!runLeads && props.phone && hasRunActions(run) ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
             {run.steps.length > 0 ? (
-              <View style={styles.tracks}>
+              <View style={omitRunHeader ? styles.tracksFramed : styles.tracks}>
                 <DeploymentStepStrip variant="full" narrow={props.phone} dimmed={run.dimmed === true} steps={run.steps}
                   activeStepStartedAtMs={run.kind === 'running' ? run.startedAtMs : null}
                   testID="project-deployments.environment.run.steps" />
               </View>
             ) : runQueued(run) ? (
               // Queued, its steps are not recorded yet: their place is held so the card does not grow when they are (R9 D4).
-              <View style={[styles.tracks, styles.reserved]} aria-hidden importantForAccessibility="no-hide-descendants"
+              <View style={[omitRunHeader ? styles.tracksFramed : styles.tracks, styles.reserved]} aria-hidden importantForAccessibility="no-hide-descendants"
                 pointerEvents="none">
                 <DeploymentStepStrip variant="full" narrow={props.phone} steps={RESERVED_STEPS}
                   testID="project-deployments.environment.run.steps.reserved" />
@@ -223,7 +326,7 @@ export const DeploymentServingReceipt = React.memo(
                 {run.caption.trailing ? <View style={styles.runCaptionTrailing}>{run.caption.trailing}</View> : null}
               </View>
             ) : null}
-            {run.band(styles.band)}
+            {run.band(run.caption ? styles.bandAfterCaption : styles.band)}
             {run.recovery}
           </Reanimated.View>
         ) : (
@@ -460,6 +563,25 @@ function servingCells(
 const styles = StyleSheet.create((theme) => ({
   // Serving now is one card with one padding all round (pfc-redesign r4 dEnvOv REFINE 2, owner 22:35Z).
   card: { padding: PAGE_LIST_METRICS.cardPaddingPx, minWidth: 0 },
+  cardFramed: {
+    borderWidth: 1,
+    borderColor: theme.colors.border.subtle,
+    borderRadius: GROUPED_SURFACE_RADIUS_PX,
+    overflow: 'hidden',
+  },
+  framedServing: { minWidth: 0, gap: theme.space.s14 },
+  framedAddressBox: {
+    borderWidth: 1,
+    borderColor: theme.colors.border.subtle,
+    borderRadius: GROUPED_SURFACE_RADIUS_PX,
+    paddingHorizontal: theme.space.s14,
+    paddingVertical: theme.space.s10,
+    minWidth: 0,
+  },
+  framedAddressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+  framedAddressText: { flex: 1, minWidth: 0 },
+  framedPendingGroup: { gap: theme.space.s8, minWidth: 0 },
+  framedFacts: { minWidth: 0 },
   top: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
   topText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   addressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
@@ -499,6 +621,7 @@ const styles = StyleSheet.create((theme) => ({
   runTitle: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   runActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   tracks: { marginTop: theme.space.s16 },
+  tracksFramed: { marginTop: 0 },
   runCaption: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -521,6 +644,16 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.subtle,
     // Its bottom corners follow the sheet's, so the band never paints square corners over the rounded card.
+    borderBottomLeftRadius: GROUPED_SURFACE_RADIUS_PX,
+    borderBottomRightRadius: GROUPED_SURFACE_RADIUS_PX,
+    overflow: 'hidden',
+  },
+  bandAfterCaption: {
+    marginTop: 0,
+    marginHorizontal: -PAGE_LIST_METRICS.cardPaddingPx,
+    marginBottom: -PAGE_LIST_METRICS.cardPaddingPx,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
     borderBottomLeftRadius: GROUPED_SURFACE_RADIUS_PX,
     borderBottomRightRadius: GROUPED_SURFACE_RADIUS_PX,
     overflow: 'hidden',

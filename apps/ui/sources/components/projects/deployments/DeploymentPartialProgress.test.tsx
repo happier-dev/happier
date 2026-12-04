@@ -104,3 +104,36 @@ it('renders the f-e12 partial platform sheet with title, lead, strip, danger log
   await screen.pressByTestIdAsync('partial-sheet.openEnvironment');
   expect(onOpenEnvironment).toHaveBeenCalledTimes(1);
 });
+
+it('omits duplicate inner header and footer when framedInModal is true and tints timestamped error lines', async () => {
+  const screen = await renderScreen(
+    <DeploymentPartialProgress
+      testID="partial-framed"
+      framedInModal
+      appName="storefront"
+      environmentTitle="Production"
+      platformTitle="Vercel"
+      progress={{ kind: 'partial', phase: 'deploy', environmentId: 'env-1', savedSecrets: [], errorCode: 'build_failed' }}
+      failure={{ errorCode: 'build_failed', error: 'build_failed' }}
+      steps={[
+        { id: 'push', label: 'Push', state: 'succeeded', durationMs: 4_000 },
+        { id: 'build', label: 'Build on Vercel', state: 'failed', durationMs: 41_000 },
+      ]}
+      logLines={[
+        '10:09:30 Type error: Property "sku" does not exist on type "CartItem".',
+        '10:09:30   at app/cart/page.tsx:42:18',
+        '10:09:31 Error: Command "next build" exited with 1',
+      ]}
+      logLineStart={31}
+      onClose={vi.fn()}
+      onOpenEnvironment={vi.fn()}
+    />,
+  );
+  expect(screen.findByTestId('partial-framed.title')).toBeNull();
+  expect(screen.findByTestId('partial-framed.footer')).toBeNull();
+  expect(screen.findByTestId('partial-framed.log.error.1')).not.toBeNull();
+  expect(screen.findByTestId('partial-framed.log.error.2')).not.toBeNull();
+  expect(screen.findByTestId('partial-framed.log.error.3')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('31');
+  expect(screen.getTextContent()).toContain('33');
+});

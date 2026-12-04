@@ -1,24 +1,35 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   createDeploymentReadControllerV1,
+  createDeploymentReceiptArtifactHeaderV1,
+  projectDeploymentReceiptHistoryPageV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
-import type {
-  DeploymentEnvironmentDetailV1,
-  DeploymentStepV1,
-} from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import {
-  createDeploymentEnvironmentHeaderV1,
-  createDeploymentReceiptHeaderV1,
-} from '@happier-dev/deployment-protocol/testing/v1';
-import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+  createDeploymentEnvironmentDetailV1,
+  createDeploymentReceiptDetailV1,
+  createDeploymentTargetLinkHeaderV1,
+} from '@happier-dev/deployments/testing/v1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+  HappierPressable,
+  HappierRadioChoiceList,
+  type HappierRadioChoiceOption,
+} from '@happier-dev/plugin-ui/presentation';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import {
@@ -31,16 +42,16 @@ import {
 } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
 import type { DeploymentCardRun } from '@/components/projects/deployments/DeploymentServingReceipt';
+import { DeploymentComparePlansLine } from '@/components/projects/deployments/DeploymentTargetPlans';
 import type { DeploymentReadLogs } from '@/components/projects/deployments/useDeploymentStepLog';
 import type { DeploymentRailpackPreparation } from '@/components/projects/deployments/DeploymentRailpackFields';
+import { DEPLOYMENT_TARGET_PLAN_FIXTURES } from '@/dev/testkit/fixtures/deploymentTargetPlanFixtures';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
-
-import { DeployWhereSpecimen } from './DeployWhereSpecimen';
 
 export type DeployFlowSceneId =
   | 'f-c1'
@@ -79,9 +90,12 @@ const PROJECT_SOURCE_ID = 'source-storefront';
 const ENVIRONMENT_ID = 'env-storefront-production';
 const TARGET_LINK_ID = 'link-storefront-production';
 const MACHINE_ID = 'machine-vps-ams';
+const INSTALLATION_ID = 'install-vps-ams';
 const COMMIT_SHA = 'b81e0d4a91f3c2e78b6a0415c9d2e8f1a7c3d5e2';
+const COMMIT_SUBJECT = 'fix(api): retry the Stripe webhook once';
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
 const NOOP = () => {};
+const NOOP_DISPOSABLE = Object.freeze({ dispose: NOOP });
 
 const RUN_LOG_LINES = [
   '10:08:15.02 #9 [web deps 2/3] RUN pnpm install --frozen-lockfile',
@@ -108,7 +122,7 @@ const CANCELLED_LOG_LINES = [
 const OFFLINE_LOG_LINES = [
   '10:10:02.40 rollout: stopping old web',
   '10:10:03.10 rollout: starting web (b81e0d4)',
-  '10:10:04.00 Error: connection to vps-ams lost',
+  '10:10:04.00 connection to vps-ams lost',
 ];
 
 const FAIL_LOG_LINES = [
@@ -129,6 +143,7 @@ type FirstDeploySceneConfig = Readonly<{
   builder: Readonly<{ name: string; machine: boolean }>;
   state: 'running' | 'cancelled' | 'failed' | 'succeeded';
   steps: readonly DeploymentStepV1[];
+  activeLogStepId: string;
   logLines: readonly string[];
   liveUrl: string | null;
   pendingDomain?: boolean;
@@ -158,6 +173,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'rollout', label: 'Roll out', state: 'pending' },
       { id: 'route', label: 'Route', state: 'pending' },
     ],
+    activeLogStepId: 'build',
     logLines: RUN_LOG_LINES,
     liveUrl: null,
     durationMs: 41_000,
@@ -180,6 +196,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'rollout', label: 'Roll out', state: 'pending' },
       { id: 'route', label: 'Route', state: 'pending' },
     ],
+    activeLogStepId: 'build',
     logLines: CANCELLED_LOG_LINES,
     liveUrl: null,
     durationMs: 62_000,
@@ -188,7 +205,7 @@ const FIRST_DEPLOY_SCENES: Record<
     note: 'Nothing changed on vps-ams',
     secondaryLabel: 'Open environment',
     primaryLabel: 'Done',
-    showDots: false,
+    showDots: true,
   },
   'f-e6': {
     platformTitle: null,
@@ -201,6 +218,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'rollout', label: 'Roll out', state: 'running', durationMs: 120_000 },
       { id: 'route', label: 'Route', state: 'pending' },
     ],
+    activeLogStepId: 'rollout',
     logLines: OFFLINE_LOG_LINES,
     liveUrl: null,
     durationMs: 192_000,
@@ -222,6 +240,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'promote', label: 'Promote', state: 'pending' },
       { id: 'route', label: 'Route', state: 'pending' },
     ],
+    activeLogStepId: 'build',
     logLines: VERCEL_LOG_LINES,
     liveUrl: null,
     durationMs: 38_000,
@@ -244,6 +263,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'rollout', label: 'Roll out', state: 'failed', durationMs: 45_000 },
       { id: 'route', label: 'Route', state: 'pending' },
     ],
+    activeLogStepId: 'rollout',
     logLines: FAIL_LOG_LINES,
     liveUrl: null,
     durationMs: 117_000,
@@ -252,7 +272,7 @@ const FIRST_DEPLOY_SCENES: Record<
     note: 'The fix and Deploy again are on the environment',
     secondaryLabel: 'Close',
     primaryLabel: 'Open environment',
-    showDots: false,
+    showDots: true,
   },
   'f-e14': {
     platformTitle: 'Vercel',
@@ -264,6 +284,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'promote', label: 'Promote', state: 'succeeded', durationMs: 12_000 },
       { id: 'route', label: 'Route', state: 'succeeded', durationMs: 10_000 },
     ],
+    activeLogStepId: 'build',
     logLines: VERCEL_LOG_LINES,
     liveUrl: 'https://storefront-fathom.vercel.app',
     durationMs: 120_000,
@@ -281,14 +302,15 @@ const FIRST_DEPLOY_SCENES: Record<
     state: 'succeeded',
     steps: [
       { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
-      { id: 'build', label: 'Build', state: 'succeeded', durationMs: 96_000 },
+      { id: 'build', label: 'Build', state: 'succeeded', durationMs: 156_000 },
       { id: 'migrate', label: 'Migrate', state: 'succeeded', durationMs: 8_000 },
       { id: 'rollout', label: 'Roll out', state: 'succeeded', durationMs: 10_000 },
       { id: 'route', label: 'Route', state: 'succeeded', durationMs: 2_000 },
     ],
+    activeLogStepId: 'build',
     logLines: RUN_LOG_LINES,
     liveUrl: null,
-    durationMs: 120_000,
+    durationMs: 180_000,
     title: 'storefront is live',
     subtitle: 'Production on vps-ams',
     note: null,
@@ -307,6 +329,7 @@ const FIRST_DEPLOY_SCENES: Record<
       { id: 'promote', label: 'Promote', state: 'succeeded', durationMs: 12_000 },
       { id: 'route', label: 'Route', state: 'succeeded', durationMs: 10_000 },
     ],
+    activeLogStepId: 'build',
     logLines: VERCEL_LOG_LINES,
     liveUrl: 'https://storefront-fathom.vercel.app',
     pendingDomain: true,
@@ -330,7 +353,7 @@ function createSpecimenMachine(online: boolean) {
     updatedAt: now,
     active: online,
     activeAt: online ? now : now - 600_000,
-    installationId: 'install-vps-ams',
+    installationId: INSTALLATION_ID,
     metadata: {
       host: 'vps-ams',
       displayName: 'vps-ams',
@@ -359,6 +382,14 @@ function useSpecimenMachineSeed(online: boolean) {
   }, [online]);
 }
 
+type DomainListItem = NonNullable<
+  Awaited<ReturnType<NonNullable<DeploymentReadTransportV1['listDomains']>>> extends infer R
+    ? R extends { ok: true; value: { items: readonly (infer T)[] } }
+      ? T
+      : never
+    : never
+>;
+
 function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentReadTransportV1 {
   const now = Date.now();
   const startedAtMs = now - config.durationMs;
@@ -366,6 +397,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
   const deploymentId = 'deploy-storefront-1';
   const isPlatform = config.platformTitle !== null;
 
+  const baseDetail = createDeploymentEnvironmentDetailV1();
   const targetLink = createDeploymentTargetLinkHeaderV1({
     id: TARGET_LINK_ID,
     environmentId: ENVIRONMENT_ID,
@@ -385,20 +417,28 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
         }
       : {
           machines: [MACHINE_ID],
-          members: [{ machineId: MACHINE_ID, installationId: 'install-vps-ams', state: 'active' as const }],
+          members: [{ machineId: MACHINE_ID, installationId: INSTALLATION_ID, state: 'active' as const }],
         }),
   });
 
-  const envHeader = createDeploymentEnvironmentHeaderV1({
-    id: ENVIRONMENT_ID,
-    serverId: SERVER_ID,
-    projectSourceId: PROJECT_SOURCE_ID,
-    controllerMachineId: MACHINE_ID,
-    runtimeTargetLinkId: TARGET_LINK_ID,
-    protection: 'production',
-    updatedAtMs: now,
+  const detail = createDeploymentEnvironmentDetailV1({
+    environment: {
+      ...baseDetail.environment,
+      id: ENVIRONMENT_ID,
+      serverId: SERVER_ID,
+      projectSourceId: PROJECT_SOURCE_ID,
+      runtimeTargetLinkId: TARGET_LINK_ID,
+      protection: 'production',
+      updatedAtMs: now,
+    },
+    content: {
+      ...baseDetail.content,
+      name: 'Production',
+    },
+    targetLinks: [{ targetLink, content: baseDetail.targetLinks[0]!.content }],
   });
 
+  const baseReceipt = createDeploymentReceiptDetailV1();
   const receiptHeader = createDeploymentReceiptHeaderV1({
     id: deploymentId,
     environmentId: ENVIRONMENT_ID,
@@ -409,60 +449,150 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     settledAtMs,
   });
 
-  const historyItem = {
-    ...receiptHeader,
-    title: 'Deploy main',
-    commitSubject: 'fix(api): retry the Stripe webhook once',
-    source: { kind: 'repository', sha: COMMIT_SHA, ref: 'main' },
-    actor: { actorKind: 'person', accountId: ACCOUNT_ID },
-    steps: [...config.steps],
-    ...(config.state === 'failed'
-      ? {
-          failure: {
-            code: 'health_check_failed',
-            message: 'The new version didn’t pass its health check. Nothing new is serving.',
-            retryable: true,
+  const stageLogEntry = {
+    machineId: MACHINE_ID,
+    installationId: INSTALLATION_ID,
+    relativePath: '.happier/deploy.log',
+    steps: [{ ref: config.activeLogStepId, range: { start: 0, end: null } }],
+  };
+
+  const baseRepositoryIntent = baseReceipt.content.sourceIntent.kind === 'repository'
+    ? baseReceipt.content.sourceIntent
+    : undefined;
+
+  const receiptContent = isPlatform
+    ? {
+        sourceMethod: 'gitIntegration' as const,
+        sourceIntent: {
+          kind: 'repository' as const,
+          projectSourceId: PROJECT_SOURCE_ID,
+          sourceRevision: 1,
+          sha: COMMIT_SHA,
+        },
+        commitSubject: COMMIT_SUBJECT,
+        actor: { actorKind: 'person' as const, accountId: ACCOUNT_ID },
+        machines: [] as [],
+        images: [] as [],
+        machineResults: [] as [],
+        steps: [...config.steps],
+        platform: {
+          targetLinkRevision: 1,
+          credentialPrincipal: {
+            kind: 'account' as const,
+            accountId: ACCOUNT_ID,
+            purpose: {
+              consumer: { pluginId: 'happier.vercel', localId: 'inspect' },
+              purpose: 'deploy',
+            },
+            target: {
+              kind: 'account' as const,
+              account: {
+                service: { pluginId: 'happier.vercel', localId: 'account' },
+                accountId: 'fathom',
+              },
+            },
           },
-        }
-      : {}),
-  };
-
-  const receiptContent = {
-    v: 1,
-    sourceIntent: {
-      kind: 'repository',
-      ref: 'main',
-      sha: COMMIT_SHA,
-    },
-    steps: [...config.steps],
-    ...(config.liveUrl
-      ? {
-          liveAddress: { url: config.liveUrl },
-        }
-      : {}),
-    ...(isPlatform
-      ? {
-          platform: {
-            pluginId: 'happier.vercel',
-            providerUrl: 'https://vercel.com/fathom/storefront/deployments',
-            externalDeploymentId: 'dpl_b81e0d4',
+          providerIdentity: {
+            providerAccountId: 'fathom',
+            providerResourceId: 'storefront',
+            providerEnvironment: 'production',
           },
-        }
-      : {}),
-  };
+          providerEnvironment: {
+            kind: 'native' as const,
+            selection: { kind: 'production' as const },
+          },
+          stageLogs: [stageLogEntry],
+          observation: {
+            v: 1 as const,
+            state: config.state === 'succeeded' ? ('succeeded' as const) : config.state === 'failed' ? ('failed' as const) : ('running' as const),
+            observedAtMs: now,
+            providerDeploymentId: 'dpl_b81e0d4',
+            ...(config.liveUrl ? { urls: [config.liveUrl] } : {}),
+          },
+        },
+      }
+    : {
+        ...baseReceipt.content,
+        sourceIntent: {
+          kind: 'repository' as const,
+          projectSourceId: PROJECT_SOURCE_ID,
+          sourceRevision: 1,
+          sha: COMMIT_SHA,
+          ...(baseRepositoryIntent?.compose ? { compose: baseRepositoryIntent.compose } : {}),
+        },
+        commitSubject: COMMIT_SUBJECT,
+        actor: { actorKind: 'person' as const, accountId: ACCOUNT_ID },
+        steps: [...config.steps],
+        machines: [MACHINE_ID],
+        buildMachineId: MACHINE_ID,
+        ownServer: {
+          approvedInputBasis: {
+            v: 1 as const,
+            environmentId: ENVIRONMENT_ID,
+            environmentRevision: 1,
+            targetLinkId: TARGET_LINK_ID,
+            targetLinkRevision: 1,
+            sourceIntent: {
+              kind: 'repository' as const,
+              projectSourceId: PROJECT_SOURCE_ID,
+              sourceRevision: 1,
+              sha: COMMIT_SHA,
+              ...(baseRepositoryIntent?.compose ? { compose: baseRepositoryIntent.compose } : {}),
+            },
+            manifestFingerprint: 'specimen-manifest',
+            configInputDigests: [],
+            physicalProjectName: 'storefront',
+            toolVersion: '2.40.1',
+            services: ['web'],
+            profiles: [],
+            members: [{ machineId: MACHINE_ID, installationId: INSTALLATION_ID }],
+            bindings: [],
+            images: [],
+            ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true },
+          },
+          stageLogs: [stageLogEntry],
+        },
+        machineResults: [
+          {
+            machineId: MACHINE_ID,
+            installationId: INSTALLATION_ID,
+            steps: [],
+            actionOperationId: receiptHeader.actionOperationId,
+            currentDeploymentId: deploymentId,
+            activation: config.state === 'failed' ? ('failed' as const) : ('succeeded' as const),
+            health: config.state === 'failed' ? ('unhealthy' as const) : ('healthy' as const),
+          },
+        ],
+        ...(config.state === 'failed'
+          ? {
+              failure: {
+                code: 'health_check_failed',
+                phase: 'activate' as const,
+              },
+            }
+          : {}),
+      };
 
-  const detail: DeploymentEnvironmentDetailV1 = {
-    environment: envHeader,
-    title: 'Production',
-    projectSourceName: 'storefront',
-    runtimeTargetLink: targetLink,
-    liveAddress: config.liveUrl,
-    liveVersionTitle: config.state === 'succeeded' ? 'fix(api): retry the Stripe webhook once' : null,
-    currentDeployment: historyItem,
-    content: null,
-  };
+  const receiptDetail = createDeploymentReceiptDetailV1({
+    deployment: receiptHeader,
+    content: receiptContent,
+  });
 
-  const domains = config.pendingDomain
+  const historyPage = hasDeploymentReceiptContentV1(receiptHeader)
+    ? projectDeploymentReceiptHistoryPageV1({ items: [receiptHeader], nextCursor: null }, [
+        {
+          artifactId: receiptHeader.contentArtifactId,
+          header: createDeploymentReceiptArtifactHeaderV1('Deploy main', receiptDetail.content),
+          revision: {
+            headerVersion: receiptHeader.contentHeaderVersion,
+            bodyVersion: receiptHeader.contentBodyVersion,
+          },
+          body: JSON.stringify(receiptDetail.content),
+        },
+      ])
+    : { ok: true as const, items: [receiptHeader], nextCursor: null };
+
+  const domains: DomainListItem[] = config.pendingDomain
     ? [
         {
           domain: {
@@ -478,44 +608,58 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
             createdByAccountId: ACCOUNT_ID,
             createdAtMs: now - 60_000,
             updatedAtMs: now,
+            dnsHealth: {
+              status: 'down',
+              cause: {
+                kind: 'dns',
+                reason: 'dns_missing',
+                observerMachineId: MACHINE_ID,
+                vantage: 'sameMachine',
+              },
+              evidence: {
+                v: 1,
+                items: [
+                  {
+                    source: { kind: 'alert', label: 'DNS' },
+                    author: { kind: 'process' },
+                    text: 'DNS finite observation',
+                  },
+                ],
+              },
+            },
           },
           title: 'shop.fathom.dev',
           content: {
             hostname: 'shop.fathom.dev',
-            target: { service: 'web', port: 3000 },
-            healthCheck: { path: '/healthz', expectStatus: 200 },
+            target: { kind: 'provider' },
           },
-        },
+        } as unknown as DomainListItem,
       ]
     : [];
 
   return {
-    listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null, coverage: 'complete' } }),
+    listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
     readEnvironment: async () => ({ ok: true, value: detail }),
-    listHistory: async () => ({ ok: true, value: { items: [historyItem], nextCursor: null } }),
-    readReceipt: async () => ({
-      ok: true,
-      value: {
-        deployment: receiptHeader,
-        facts: historyItem,
-        content: receiptContent,
-      },
-    }),
+    listHistory: async () => ({ ok: true, value: historyPage }),
+    readReceipt: async () => ({ ok: true, value: receiptDetail }),
     listDomains: async () => ({ ok: true, value: { items: domains, nextCursor: null } }),
   };
 }
 
 function createFixtureReadLogs(lines: readonly string[]): DeploymentReadLogs {
-  return async () => ({
+  return async (input) => ({
+    ...input,
     ok: true,
-    lines: lines.map((text, index) => ({
-      lineNumber: index + 1,
-      text,
-      stream: text.includes('Error:') || text.includes('unhealthy') || text.includes('Health:') || text.includes('Type error')
-        ? ('stderr' as const)
-        : ('stdout' as const),
-    })),
-    truncated: false,
+    kind: input.kind,
+    logs: {
+      kind: 'page',
+      page: {
+        sourceRevision: 'specimen-log',
+        text: lines.join('\n'),
+        truncated: false,
+        nextCursor: null,
+      },
+    },
   });
 }
 
@@ -556,6 +700,7 @@ function FirstDeploySceneModal(
     }
     if (props.scene === 'f-e7') {
       return {
+        leading: <PluginMark title="Vercel" pluginId="happier.vercel" size="glyph" />,
         text: 'Pushed to Vercel. Vercel builds it on its side; each push to main deploys again.',
         trailing: (
           <TextLinkButton
@@ -611,7 +756,7 @@ function FirstDeploySceneModal(
             <RoundButton
               testID="deploy-scene.secondary"
               size="small"
-              display="inverted"
+              display="secondary"
               title={config.secondaryLabel}
               onPress={onClose}
             />
@@ -637,6 +782,7 @@ function FirstDeploySceneModal(
           accountId={ACCOUNT_ID}
           phone={phone}
           platformTitle={config.platformTitle}
+          framedInModal
           subject={{
             appName: 'storefront',
             builder: config.builder,
@@ -680,9 +826,17 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
       bodyScroll: 'auto',
       title: 'Couldn’t deploy storefront',
       subtitle: 'Vercel created the project, but its first build failed. storefront is saved.',
+      headerTop: (
+        <WizardStepDots
+          kind="flow"
+          currentStepIndex={2}
+          stepCount={3}
+          complete
+        />
+      ),
       footer: (
         <ModalCardFooterActions note="Fix the build, then Deploy again on the environment">
-          <RoundButton testID="deploy-scene.secondary" size="small" display="inverted" title="Close" onPress={onClose} />
+          <RoundButton testID="deploy-scene.secondary" size="small" display="secondary" title="Close" onPress={onClose} />
           <RoundButton testID="deploy-scene.primary" title="Open environment" onPress={onClose} />
         </ModalCardFooterActions>
       ),
@@ -694,20 +848,24 @@ function PartialSceneModal(props: CustomModalInjectedProps) {
       <View style={{ paddingHorizontal: gutterPx, paddingBottom: 0 }}>
         <DeploymentPartialProgress
           testID="deploy-scene.partial"
+          framedInModal
           progress={{
+            kind: 'partial',
             phase: 'deploy',
             environmentId: ENVIRONMENT_ID,
-            projectSourceId: PROJECT_SOURCE_ID,
+            savedSecrets: [],
+            errorCode: 'deployment_failed',
           }}
           failure={{
             errorCode: 'deployment_failed',
-            message: 'Command "next build" exited with 1',
+            error: 'Command "next build" exited with 1',
           }}
           appName="storefront"
           environmentTitle="Production"
           platformTitle="Vercel"
           steps={steps}
           logLines={PARTIAL_LOG_LINES}
+          logLineStart={31}
           partialFacts={{
             createdOnPlatform: 'storefront',
             savedInHappier: 'Production',
@@ -729,14 +887,14 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
 
   useSpecimenMachineSeed(true);
 
-  const lifetime = React.useMemo<ServerAccountScopeLifetime>(() => {
-    const abort = new AbortController();
-    return {
+  const lifetime = React.useMemo<ServerAccountScopeLifetime>(
+    () => ({
       scope: { serverId: SERVER_ID, accountId: ACCOUNT_ID },
       isCurrent: () => true,
-      signal: abort.signal,
-    } as unknown as ServerAccountScopeLifetime;
-  }, []);
+      onRetire: () => NOOP_DISPOSABLE,
+    }),
+    [],
+  );
 
   const prepareRailpack = React.useMemo<DeploymentRailpackPreparation>(
     () => ({
@@ -830,7 +988,9 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
 }
 
 function WhereSceneModal(props: CustomModalInjectedProps) {
-  const phone = useDeviceType() === 'phone';
+  const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+  const [selectedTarget, setSelectedTarget] = React.useState<string>('own-server');
   const { setChrome, onClose } = props;
 
   React.useEffect(() => {
@@ -859,9 +1019,109 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
     });
   }, [onClose, setChrome]);
 
+  const options = React.useMemo<readonly HappierRadioChoiceOption<string>[]>(
+    () => [
+      {
+        id: 'own-server',
+        title: 'A machine you have',
+        tag: 'Last used',
+        description: 'vps-1, vps-ams, build-box · deploys are free',
+        leading: <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />,
+        ...(selectedTarget === 'own-server'
+          ? {
+              detail: (
+                <View style={styles.machineField} testID="deploy-scene.where.machineField">
+                  <Text variant="label" style={styles.machineFieldLabel}>
+                    Machine
+                  </Text>
+                  <View style={styles.machineSelect}>
+                    <View style={styles.machineSelectLeft}>
+                      <PluginMark title="Hetzner" pluginId="happier.hetzner" size="glyph" />
+                      <Text variant="body" style={styles.machineSelectName}>
+                        vps-1
+                      </Text>
+                    </View>
+                    <View style={styles.machineSelectRight}>
+                      <StatusDot color={theme.colors.state.success.foreground} size={6} />
+                      <Text variant="meta" style={styles.machineSelectStatus}>
+                        Online
+                      </Text>
+                      <Icon name="caret-down" size={12} color={theme.colors.text.tertiary} />
+                    </View>
+                  </View>
+                </View>
+              ),
+            }
+          : {}),
+      },
+      {
+        id: 'new-server',
+        title: 'A new server',
+        description: 'Created on your Hetzner or DigitalOcean account',
+        leading: <Icon name="plus" size={16} color={theme.colors.text.secondary} />,
+      },
+      {
+        id: 'connect-server',
+        title: 'Your own server',
+        description: 'Connect one with an install command · free',
+        leading: <Icon name="laptop" size={16} color={theme.colors.text.secondary} />,
+      },
+      {
+        id: 'vercel',
+        title: 'Vercel',
+        description: 'fathom · Hobby plan',
+        leading: <PluginMark title="Vercel" pluginId="happier.vercel" size="glyph" />,
+      },
+      {
+        id: 'cloudflare',
+        title: 'Cloudflare Workers',
+        description: 'fathom · Free plan',
+        leading: <PluginMark title="Cloudflare Workers" pluginId="happier.cloudflare" size="glyph" />,
+      },
+      {
+        id: 'railway',
+        title: 'Railway',
+        description: 'fathom · Hobby plan',
+        leading: <PluginMark title="Railway" pluginId="happier.railway" size="glyph" />,
+      },
+    ],
+    [selectedTarget, theme.colors.state.success.foreground, theme.colors.text.secondary, theme.colors.text.tertiary],
+  );
+
   return (
     <CorePluginUiPresentationScope>
-      <DeployWhereSpecimen phone={phone} lead />
+      <ItemGroup surface="none">
+        <BareSectionContent>
+          <HappierRadioChoiceList<string>
+            presentation="rows"
+            theme={pluginTheme}
+            accessibilityLabel="Where should storefront run?"
+            testIDPrefix="deploy-scene.where.target"
+            options={options}
+            value={selectedTarget}
+            onChange={setSelectedTarget}
+          />
+        </BareSectionContent>
+      </ItemGroup>
+      <ItemGroup surface="none" header="none">
+        <BareSectionContent>
+          <View style={styles.whereCompareLine}>
+            <DeploymentComparePlansLine
+              testID="deploy-scene.where.comparePlans"
+              places={DEPLOYMENT_TARGET_PLAN_FIXTURES}
+            />
+            <HappierPressable
+              testID="deploy-scene.where.morePlatforms"
+              accessibilityRole="button"
+              onPress={NOOP}
+            >
+              <Text variant="meta" style={styles.morePlatformsText}>
+                More platforms
+              </Text>
+            </HappierPressable>
+          </View>
+        </BareSectionContent>
+      </ItemGroup>
     </CorePluginUiPresentationScope>
   );
 }
@@ -874,3 +1134,31 @@ export function DeployFlowSceneModal(
   if (props.scene === 'f-e12') return <PartialSceneModal {...props} />;
   return <FirstDeploySceneModal {...props} scene={props.scene} />;
 }
+
+const styles = StyleSheet.create((theme) => ({
+  machineField: { gap: theme.space.s6, marginTop: theme.space.s8 },
+  machineFieldLabel: { color: theme.colors.text.primary },
+  machineSelect: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+    borderWidth: 1,
+    borderColor: theme.colors.border.subtle,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.space.s12,
+    paddingVertical: theme.space.s8,
+    backgroundColor: theme.colors.surface.primary,
+  },
+  machineSelectLeft: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flex: 1, minWidth: 0 },
+  machineSelectName: { color: theme.colors.text.primary },
+  machineSelectRight: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 0 },
+  machineSelectStatus: { color: theme.colors.text.secondary },
+  whereCompareLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s16,
+    marginTop: theme.space.s8,
+  },
+  morePlatformsText: { color: theme.colors.text.secondary },
+}));
