@@ -185,12 +185,20 @@ it('explicit requester Refresh probes A managed source on B without B Account re
     const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'worker-b', encryption: null });
     let ambientReads = 0;
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected requester mutation'); };
+    const requesterCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const requesterPurposes = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
-      selectTarget: unexpected, materializeAccount: unexpected, projectTargetAccounts: unexpected,
+      selectTarget: unexpected, projectTargetAccounts: unexpected,
       assertTargetAccountMaterializable: unexpected, resolveTarget: async (target, signal) => {
         signal.throwIfAborted();
         return target.kind === 'account' ? { account: target.account, displayName: 'A upstream' } : null;
+      },
+      resolveCredentialRevision: async () => requesterCredentialRevision,
+      materializeAccount: async ({ account, credentialRevisionBasis, signal }) => {
+        signal.throwIfAborted();
+        expect(account).toEqual({ service: { pluginId: 'acme.shared-registry', localId: 'accounts' }, accountId: 'upstream-account' });
+        credentialRevisionBasis?.captureCredentialRevision(requesterCredentialRevision);
+        return { kind: 'httpHeaders', headers: { authorization: 'Bearer requester-fixture-upstream' } };
       },
     });
     const requesterAuthority = createManagedProviderOperationAuthority({ materializationBaseDir: join(gateway.directory, 'requester-auth'),
