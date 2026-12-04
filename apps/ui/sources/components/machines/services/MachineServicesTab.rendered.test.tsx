@@ -1498,8 +1498,8 @@ describe('Add review → declared ports (#4)', () => {
             expect(text).toContain('7700:7700');
             expect(text).toContain('meili-old');
             expect(text).toContain(t('projects.deployments.addPortsUnresolved'));
-            // Only the literal long-form publication is asked about; the short form is not evaluated.
-            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [7700], nativeNames: [], displayNames: ['search-1'] } }));
+            // Both literal short-form ("7701:7700") and long-form publications are checked in preflight without evaluating interpolation.
+            expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [7701, 7700], nativeNames: [], displayNames: ['search-1'] } }));
         } finally { await screen.unmount(); }
     });
 

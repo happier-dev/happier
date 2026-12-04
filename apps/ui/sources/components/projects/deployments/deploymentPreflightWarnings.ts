@@ -50,11 +50,27 @@ export type DeploymentDeclaredAddInputs = Readonly<{
     services: ReadonlyArray<Readonly<{ service: string; name: string | null; ports: ReadonlyArray<string | number | Readonly<{
         target: string | number | null; published: string | number | null; bindAddress: string | null; protocol: string | null;
     }>> }>>;
-    /** Literal names and numeric long-form publications. */
+    /** Literal names and numeric published ports (short- and long-form, without interpolation or ranges). */
     query: NonNullable<MachineServicesListInputV1['preflight']>;
     /** Native effective ports and runtime names settle only after first start. */
     unresolved: true;
 }>;
+
+/** Literal numeric published host port from Compose short syntax (`HOST:CONTAINER`, `IP:HOST:CONTAINER`, `[IPV6]:HOST:CONTAINER[/proto]`). */
+function readLiteralShortPublishedPort(value: string): number | null {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.includes('$')) return null;
+    const withoutProtocol = trimmed.replace(/\/(?:tcp|udp|sctp)$/iu, '');
+    const withoutIpv6 = withoutProtocol.startsWith('[')
+        ? withoutProtocol.replace(/^\[[^\]]+\]:/u, '')
+        : withoutProtocol;
+    const parts = withoutIpv6.split(':');
+    const candidate = parts.length === 2 ? parts[0] : parts.length === 3 ? parts[1] : null;
+    const container = parts.length >= 2 ? parts[parts.length - 1] : null;
+    if (!candidate || !container || !/^\d+$/u.test(candidate) || !/^\d+$/u.test(container)) return null;
+    const port = LocalServiceEndpointV1Schema.shape.port.safeParse(Number(candidate));
+    return port.success ? port.data : null;
+}
 
 export async function readDeploymentAddDeclaredInputs(
     document: string,
@@ -75,7 +91,14 @@ export async function readDeploymentAddDeclaredInputs(
         const value = record(declaration) ? declaration : {};
         const ports: DeploymentDeclaredAddInputs['services'][number]['ports'][number][] = [];
         for (const port of Array.isArray(value.ports) ? value.ports : []) {
-            if (typeof port === 'string' || typeof port === 'number') { ports.push(port); continue; }
+            if (typeof port === 'string' || typeof port === 'number') {
+                if (typeof port === 'string') {
+                    const literal = readLiteralShortPublishedPort(port);
+                    if (literal !== null) published.add(literal);
+                }
+                ports.push(port);
+                continue;
+            }
             if (!record(port)) continue;
             const literal = LocalServiceEndpointV1Schema.shape.port.safeParse(port.published);
             if (literal.success) published.add(literal.data);
