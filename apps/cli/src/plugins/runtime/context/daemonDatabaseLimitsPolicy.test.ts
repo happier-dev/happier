@@ -87,4 +87,22 @@ describe('Machine retained database allocation', () => {
             expect(await policy.resolvePluginLimits('acme.capture', context)).toBeNull();
         }
     });
+
+    it('caps analytics retention-class plugins at 512 MiB even when Machine disk headroom is larger', async () => {
+        const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+        const policy = createMachinePluginDaemonDatabaseLimitsPolicy({
+            readPolicy: () => ({ status: 'ready', revision: 1, source: 'stored', policy: MachineResourcesPolicyV1Schema.parse({ v: 1, alerts: { disk: { threshold: { freeBytes: 128 * 1024 * 1024 } } } }) }),
+            readCapacity: async (path) => ({ status: 'known', path, observedAt: 1, freeBytes: 4 * 1024 * 1024 * 1024, totalBytes: 10 * 1024 * 1024 * 1024 }),
+        });
+        const context = {
+            directory: '/exact/database',
+            retainedBytes: 64 * 1024 * 1024,
+            declarations: [{ id: 'analytics', migrations: [], incumbentQueryFixtureId: 'events', retentionClass: 'analytics' as const, retention: [{ table: 'analyticsEvents', timeColumn: 'at' }] }],
+        };
+        const resolved = await policy.resolvePluginLimits('happier.telemetry', context);
+        expect(resolved?.maximumDatabaseBytes).toBe(512 * 1024 * 1024);
+        expect(resolved?.protocolMaximumDatabaseBytes).toBe(512 * 1024 * 1024);
+        expect(await resolved?.readGrowthAllowance?.(400 * 1024 * 1024)).toBe(112 * 1024 * 1024);
+        expect(await resolved?.readGrowthAllowance?.(512 * 1024 * 1024)).toBe(0);
+    });
 });

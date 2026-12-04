@@ -1054,7 +1054,7 @@ function createTransactionDeadline(params: Readonly<{
     });
 }
 
-type ReadDatabaseGrowthAllowance = () => Promise<number | null>;
+type ReadDatabaseGrowthAllowance = (committedBytes?: number) => Promise<number | null>;
 type HostDatabaseAccess = Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
@@ -1435,7 +1435,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             if (readGrowthAllowance) {
                 // Charge peers that reserve growth while the capacity sample is pending.
                 const committedBytes = aggregatePluginDatabaseBytes(entries.values(), census);
-                const growthBytes = await raceWithAbort(readGrowthAllowance(), signal) ?? 0;
+                const growthBytes = await raceWithAbort(readGrowthAllowance(committedBytes), signal) ?? 0;
                 maximumPluginDatabaseBytes = committedBytes + growthBytes;
             }
             // A concurrent writer may have grown a different database. Count its

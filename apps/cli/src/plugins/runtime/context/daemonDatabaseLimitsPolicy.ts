@@ -44,11 +44,24 @@ export function createMachinePluginDaemonDatabaseLimitsPolicy(dependencies: Read
                 directory: context.directory,
                 retainedBytes,
             });
-            return allocate(context.retainedBytes).then(maximumDatabaseBytes => maximumDatabaseBytes === null ? null : {
-                ...limits,
-                maximumDatabaseBytes,
-                protocolMaximumDatabaseBytes: maximumDatabaseBytes,
-                readGrowthAllowance: () => allocate(0),
+            const analyticsCap = context.declarations.some(declaration => declaration.retentionClass === 'analytics')
+                ? PLUGIN_DAEMON_DATABASE_ANALYTICS_MAXIMUM_BYTES_V1
+                : undefined;
+            return allocate(context.retainedBytes).then(allocated => {
+                if (allocated === null) return null;
+                const maximumDatabaseBytes = analyticsCap === undefined
+                    ? allocated
+                    : Math.min(allocated, Math.max(context.retainedBytes, analyticsCap));
+                return {
+                    ...limits,
+                    maximumDatabaseBytes,
+                    protocolMaximumDatabaseBytes: maximumDatabaseBytes,
+                    readGrowthAllowance: (committedBytes = context.retainedBytes) => allocate(0).then(growth => growth === null
+                        ? null
+                        : analyticsCap === undefined
+                            ? growth
+                            : Math.min(growth, Math.max(0, analyticsCap - committedBytes))),
+                };
             });
         },
     };
