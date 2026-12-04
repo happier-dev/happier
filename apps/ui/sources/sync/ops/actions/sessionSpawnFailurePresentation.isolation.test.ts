@@ -12,6 +12,19 @@ vi.mock('react-native', async () => {
 });
 
 describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH2)', () => {
+  it('retains the redacted launch refusal inside a signed Action error envelope', async () => {
+    await preloadTranslations('en');
+    const refusal = { type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'workspace_preparation_failed',
+        message: 'The workspace could not be prepared',
+        failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'spawn_failed',
+      error: 'spawn_failed', details: refusal });
+    expect(message).toContain(refusal.launchError.message);
+    expect(message).toContain(refusal.launchError.code);
+    expect(message).not.toContain(t('newSession.failedToStart'));
+  });
   it('retains the typed sandbox placement reason for direct and operation failures', async () => {
     await preloadTranslations('en');
     const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'target_unavailable',

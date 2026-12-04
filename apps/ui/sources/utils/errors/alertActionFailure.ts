@@ -84,8 +84,8 @@ export function formatActionFailureDetails(failure: ActionFailureDetails): strin
 }
 
 /** The deliberate reveal shared by inline recovery and failure alerts. */
-export function showActionFailureDetails(failure: ActionFailureDetails): void {
-    Modal.alert(t('approvals.technicalDetails'), formatActionFailureDetails(failure));
+export function showActionFailureDetails(failure: ActionFailureDetails, alert = Modal.alert.bind(Modal)): void {
+    alert(t('approvals.technicalDetails'), formatActionFailureDetails(failure));
 }
 
 /** Deliberate disclosure of a typed Action failure, never its private transport details. */
@@ -97,10 +97,10 @@ export function alertActionFailure(failure: Readonly<{
     context?: ActionFailureContext;
     failureCause?: ActionFailureCauseV1;
     recovery?: Readonly<{ label: string; onPress: () => void }>;
-}>): void {
+}>, alert = Modal.alert.bind(Modal)): void {
     const code = failure.code;
     if (!code) {
-        Modal.alert(t('common.error'), failure.reason);
+        alert(t('common.error'), failure.reason);
         return;
     }
     // The demo's definite refusal is not an error: a calm notice says so and offers Get Happier.
@@ -109,7 +109,7 @@ export function alertActionFailure(failure: Readonly<{
         return;
     }
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code);
-    Modal.alert(
+    alert(
         failure.title ?? t(uncertain ? 'toolView.pending.unknownTitle' : 'common.error'),
         uncertain ? t('toolView.pending.unknownDescription') : failure.reason,
         [
@@ -117,7 +117,7 @@ export function alertActionFailure(failure: Readonly<{
             { text: t('approvals.technicalDetails'), quiet: true, onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause, context: {
                 ...failure.context,
                 ...(failure.requestId ? { requestId: failure.requestId } : {}),
-            } }) },
+            } }, alert) },
             { text: t('common.ok'), style: 'cancel' },
         ],
     );

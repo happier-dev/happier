@@ -698,6 +698,30 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
+  it('retains the terminal creation refusal in deliberate Technical details', async () => {
+    const context = await setupCurrentAccountSessionActionHarness(undefined, () => ({
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'workspace_preparation_failed',
+        message: 'The workspace could not be prepared',
+        failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+    }));
+    const params = createRetryParams(context.storageState.settings, { draftScope: context.scope,
+      targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
+    const hook = await renderHook(() => context.useCreateNewSession(params));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    const buttons = context.modalAlertSpy.mock.calls.at(-1)?.[2] as
+      ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
+    const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
+    expect(technical).toBeDefined();
+    await act(async () => { technical?.onPress?.(); });
+    const details = context.modalAlertSpy.mock.calls.at(-1);
+    expect(details?.[0]).toBe('approvals.technicalDetails');
+    expect(details?.[1]).toContain('spawn_failed');
+    expect(details?.[1]).toContain('session.launch.client_start');
+    expect(details?.[1]).toContain('workspace_preparation_failed');
+    await hook.unmount();
+  });
+
   it('explains an unavailable Agent before any Session creation', async () => {
     const { useCreateNewSession, modalAlertSpy, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
     const params = createRetryParams(storageState.settings, {

@@ -72,7 +72,7 @@ import type { AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/m
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { SessionAgentUpdateNoticeV1, SessionSpawnNewInitialInputDispositionV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -89,7 +89,7 @@ import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { bindPluginUiNewSessionPostCreateActionV1 } from '@happier-dev/protocol/plugins/ui';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, formatActionFailureDetails, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { randomUUID } from '@/platform/randomUUID';
 import { startManagedMachinePrewarm } from '../modules/managedMachinePrewarm';
 import {
@@ -2214,7 +2214,10 @@ export function useCreateNewSession(params: Readonly<{
                         // The custody owner refused dispatch, so there is no
                         // canonical operation to settle this mounted composer.
                         endLaunchAttemptWithoutSession();
-                        launchDialogs.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage(actionResult));
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult),
+                            code: actionResult.errorCode, requestId: actionResult.requestId,
+                            failureCause: actionResult.failureCause, context: readSafeFailureDetails(actionResult.details),
+                        }, launchDialogs.alert);
                     }
                     if (!canonicalSettlementAdopted && isLaunchScopeStillActive()
                         && actionResult.ok && actionResult.result.type === 'success') {
@@ -2256,6 +2259,11 @@ export function useCreateNewSession(params: Readonly<{
                 const spawnFailure = actionResult.ok
                     ? actionResult.result.type === 'error' ? actionResult.result : null
                     : readSessionSpawnNewFailure(actionResult);
+                const launchFailureCause = spawnFailure?.launchError?.failureCause;
+                const spawnFailureContext = {
+                    ...readSafeFailureDetails(actionResult.ok ? spawnFailure : actionResult.details),
+                    ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
+                };
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
                 if (spawnFailure && poolFailure) {
                     endLaunchAttemptWithoutSession();
@@ -2357,10 +2365,11 @@ export function useCreateNewSession(params: Readonly<{
                     // Action failure; ordinary UI creation never falls back. A
                     // presented Session already says it on its first message.
                     if (!launcherLeftForDestination) {
-                        launchDialogs.alert(
-                            t('common.error'),
-                            resolveSessionSpawnNewActionFailureMessage(actionResult),
-                        );
+                        const failure = spawnFailure ? projectSessionSpawnNewRefusalFailureV1(spawnFailure) : actionResult;
+                        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult),
+                            code: actionResult.errorCode, requestId: actionResult.requestId,
+                            failureCause: failure.failureCause, context: spawnFailureContext,
+                        }, launchDialogs.alert);
                     }
                     current.setIsCreating(false);
                     return;
@@ -2491,12 +2500,13 @@ export function useCreateNewSession(params: Readonly<{
                         href => current.router.push(href), launchDialogs.alert,
                         readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                             ?? launchAttempt.attemptId)) {
-                        launchDialogs.alert(
-                            t('common.error'),
-                            resolveSessionSpawnNewResultFailureMessage(actionResult.result,
-                                readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                                    ?? launchAttempt.attemptId),
-                        );
+                        const failure = projectSessionSpawnNewRefusalFailureV1(actionResult.result);
+                        alertActionFailure({ reason: resolveSessionSpawnNewResultFailureMessage(actionResult.result),
+                            code: failure.errorCode, failureCause: failure.failureCause,
+                            context: spawnFailureContext,
+                            requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                ?? launchAttempt.attemptId,
+                        }, launchDialogs.alert);
                     }
                     current.setIsCreating(false);
                     return;

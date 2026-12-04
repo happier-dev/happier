@@ -292,14 +292,18 @@ function resolveSessionSpawnNewResultFailureBody(
     }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {
-        // A closed launch cause outranks the generic guidance; any other cause keeps the
-        // outer code so no private detail reaches the person.
+        // Prefer localized recovery; otherwise retain the launch owner's redacted explanation.
         const cause = result.code === 'spawn_failed' ? result.launchError?.code : undefined;
         const message = presentSessionStartupFailureCause(cause, undefined,
             result.code === 'spawn_failed' ? result.launchError?.failureCause : undefined);
+        const launchError = result.code === 'spawn_failed' ? result.launchError : undefined;
         const presented = presentSessionStartupFailureRecovery([cause])?.message ?? (message !== null && cause !== undefined
             ? t('errors.errorWithCode', { message, code: cause })
-            : t('errors.errorWithCode', { message: t(key), code: sessionSpawnFailureDisplayCode({ ...result, errorCode: result.code }) }));
+            : t('errors.errorWithCode', {
+                // SessionSpawnLaunchErrorV1 carries the producer's redacted launch explanation.
+                message: launchError?.message ?? t(key),
+                code: launchError?.code ?? sessionSpawnFailureDisplayCode(projectSessionSpawnNewRefusalFailureV1(result)),
+            }));
         const defaultFailure = result.code === 'spawn_failed'
             ? result.launchError?.failureCause?.connectedServicesDefault : undefined;
         const providerMessage = result.code === 'spawn_failed'

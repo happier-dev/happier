@@ -625,7 +625,7 @@ describe('session.spawn_new Action failure presentation', () => {
         expect(message).toContain('nacl-fast.js');
     });
 
-    it('names the preserved launch cause while keeping the generic fallback for unknown causes', () => {
+    it('names the preserved launch cause and carries redacted explanations for unrecognized launch codes', () => {
         const failed = (code: string) => ({
             type: 'error', code: 'spawn_failed', retryable: true,
             launchError: { kind: 'launch_error', code, message: 'Runner exited before startup completed' },
@@ -639,9 +639,9 @@ describe('session.spawn_new Action failure presentation', () => {
         expect(sessionSpawnNewAction.resolveSessionSpawnNewResultFailureMessage(failed('broker_unavailable')))
             .toContain(t('teams.credentials.errors.brokerUnavailable'));
         const unknown = sessionSpawnNewAction.resolveSessionSpawnNewResultFailureMessage(failed('daemon_private_cause'));
-        expect(unknown).toContain(t('newSession.failedToStart'));
-        expect(unknown).toContain('spawn_failed');
-        expect(unknown).not.toContain('daemon_private_cause');
+        // UI SYSTEM ORCH 2026-12-04: a typed launch refusal must survive the generic presenter.
+        expect(unknown).toContain('Runner exited before startup completed');
+        expect(unknown).toContain('daemon_private_cause');
     });
 
     it('reserves update guidance for an unavailable Action method', () => {
