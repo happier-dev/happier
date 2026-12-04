@@ -4,6 +4,9 @@ import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
+import {
+    BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig,
+} from './backupVaultConfig';
 
 type AddOns = NonNullable<PlansConfigV1['alwaysOn']>;
 
@@ -62,5 +65,46 @@ export async function writeVerifiedAccountPlanAddOnsInTx(tx: Tx, accountId: stri
     if (previous?.value === value) return false;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
     await resumeParkedHomeMonitorsInTx(tx, [accountId]);
+    return true;
+}
+
+const VerifiedBackupVaultSchema = z.object({
+    productId: z.string(),
+    tierId: z.enum(BACKUP_VAULT_TIER_IDS),
+    storageBytes: z.int().check(z.positive()),
+});
+export type AccountBackupVaultReadback = z.infer<typeof VerifiedBackupVaultSchema>;
+
+const backupVaultCacheKey = (accountId: string) => `billing.polar-backup-vault.v1:${accountId}`;
+
+/** Local, rebuildable projection of verified Backup Vault readback. A changed product ID starts at zero. */
+export async function readAccountBackupVaultInTx(
+    tx: Tx,
+    accountId: string,
+    config: BackupVaultConfig | null | undefined,
+): Promise<AccountBackupVaultReadback | null> {
+    if (!config) return null;
+    const stored = await tx.simpleCache.findUnique({ where: { key: backupVaultCacheKey(accountId) }, select: { value: true } });
+    if (!stored) return null;
+    const parsed = VerifiedBackupVaultSchema.safeParse(JSON.parse(stored.value));
+    if (!parsed.success) return null;
+    const tier = resolveBackupVaultTierByProductId(config, parsed.data.productId);
+    if (!tier || tier.id !== parsed.data.tierId) return null;
+    return { productId: tier.polarProductId, tierId: tier.id, storageBytes: tier.storageBytes };
+}
+
+export async function writeVerifiedAccountBackupVaultInTx(
+    tx: Tx,
+    accountId: string,
+    vault: AccountBackupVaultReadback | null,
+): Promise<boolean> {
+    const key = backupVaultCacheKey(accountId);
+    if (!vault) {
+        return (await tx.simpleCache.deleteMany({ where: { key } })).count > 0;
+    }
+    const value = JSON.stringify(VerifiedBackupVaultSchema.parse(vault));
+    const previous = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (previous?.value === value) return false;
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
     return true;
 }

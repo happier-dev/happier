@@ -4,6 +4,7 @@ import { z } from "zod/mini";
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
+import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
@@ -80,6 +81,11 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             const packs = readVoicePacksConfig(requestEnv);
             if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
             productId = packs.config?.packs.find(pack => product === `voice_pack:${pack.minutes}`)?.polarProductId;
+        } else if (product.startsWith("backup_vault:")) {
+            if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
+            const vault = readBackupVaultConfig(requestEnv);
+            if (!vault.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
+            productId = vault.config?.tiers.find(tier => product === `backup_vault:${tier.id}`)?.polarProductId;
         } else {
             const config = readPlansConfig(requestEnv);
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });

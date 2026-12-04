@@ -1,7 +1,11 @@
 import type { SupporterKindV1 } from "@happier-dev/protocol";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
-import { lockAlwaysOnCapacityInTx, writeVerifiedAccountPlanAddOnsInTx } from "@/app/plans/accountPlanAddOns";
+import {
+    lockAlwaysOnCapacityInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
+    type AccountBackupVaultReadback,
+} from "@/app/plans/accountPlanAddOns";
+import { readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
@@ -58,11 +62,28 @@ function productKind(item: PolarSubscription | PolarOrder): string | null {
     return typeof kind === "string" ? kind : null;
 }
 
-/** Monthly-only launch rule: reject yearly Polar subscriptions from granting a plan. */
+/** Monthly-only launch rule: reject yearly Polar subscriptions from granting a plan or Backup Vault. */
 function isYearlySubscription(item: PolarSubscription): boolean {
     if (item.recurring_interval?.toLowerCase() === "year") return true;
     const interval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
     return typeof interval === "string" && (interval.toLowerCase() === "year" || interval.toLowerCase() === "annual");
+}
+
+/** Resolve the highest live monthly Backup Vault tier across Polar subscriptions. */
+export function readPolarBackupVaultSubscription(
+    subscriptions: readonly PolarSubscription[],
+    config: BackupVaultConfig,
+): AccountBackupVaultReadback | null {
+    let best: AccountBackupVaultReadback | null = null;
+    for (const subscription of subscriptions) {
+        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || isYearlySubscription(subscription)) continue;
+        const tier = resolveBackupVaultTierByProductId(config, subscription.product_id);
+        if (!tier) continue;
+        if (!best || tier.storageBytes > best.storageBytes) {
+            best = { productId: tier.polarProductId, tierId: tier.id, storageBytes: tier.storageBytes };
+        }
+    }
+    return best;
 }
 
 function toDate(value: string | null | undefined): Date | null {
@@ -171,6 +192,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const table = resolveLimitTable(deps.env);
     // An unreadable plan config must not turn paying people into unknown-plan rows or end their plan.
     if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
+    const backupVaultRead = readBackupVaultConfig(deps.env);
+    if (!backupVaultRead.ok) throw new Error(`Billing reconciliation stopped: ${backupVaultRead.error}`);
+    const backupVaultConfig = backupVaultRead.config;
     const now = deps.now?.() ?? new Date();
     const knownPackOrders = new Map(await Promise.all(refs.map(async id => [id,
         ACCOUNT_ID_PATTERN.test(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
@@ -190,7 +214,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
         } : null;
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, voicePackOrders };
+        const backupVault = ACCOUNT_ID_PATTERN.test(id) && backupVaultConfig && deps.polar
+            ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders };
     };
     const [first, ...rest] = refs;
     const readFacts = () => Promise.all([read(first), ...rest.map(read)] as const);
@@ -214,7 +240,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, addOns, voicePackOrders } of [destination, ...sources]) {
+            for (const { id, facts, addOns, backupVault, voicePackOrders } of [destination, ...sources]) {
                 const account = ACCOUNT_ID_PATTERN.test(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
@@ -228,6 +254,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 changed ||= supporter.changed;
                 if (!account) continue;
                 const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
+                const backupVaultChanged = backupVault !== undefined
+                    && await writeVerifiedAccountBackupVaultInTx(tx, account.id, backupVault);
                 const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
                     facts.plan?.planId === alwaysOnPlanId
                     || ((account.planSource === "manual" || account.planSource === "team") && account.plan === alwaysOnPlanId)
@@ -245,10 +273,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
                 });
-                if (!plan.changed && (voicePacksChanged || addOnsChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                if (!plan.changed && (voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
                     await markAccountChangedForPlanInTx(tx, account.id);
                 }
-                changed ||= plan.changed || addOnsChanged || voicePacksChanged;
+                changed ||= plan.changed || addOnsChanged || backupVaultChanged || voicePacksChanged;
             }
             return { changed };
         }, { isolationLevel: "Serializable" });
