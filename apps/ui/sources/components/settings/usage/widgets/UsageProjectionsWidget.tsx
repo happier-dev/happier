@@ -12,7 +12,6 @@ import {
   HAPPIER_PRESS_FEEDBACK_V1,
   HappierDataMetric,
   HappierPressable,
-  resolveHappierFreshnessText,
   type HappierSeries,
   type StackedSeriesBand,
 } from '@happier-dev/plugin-ui/presentation';
@@ -24,7 +23,6 @@ import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFram
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
@@ -355,6 +353,10 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       ].filter(Boolean).join(' · ')}
     />
   ) : null;
+  // Rows that share one old reading say its age once, under the list (82B B3); a row read apart from the others says
+  // its own (`staleByWindow`).
+  const sharedStale = projectionReading.sharedObservedAtMs !== null && rows.some(row => row.window.paceUnavailable === 'stale')
+    ? t('usage.board.plans.cellStale', { time: formatMoment(projectionReading.sharedObservedAtMs, projectionNowMs) }) : null;
   if (list) {
     // The list is where each live window lands. A used-up window has no projection left to make: its meter and its
     // return are Limits' and Resets', so here it is one count (acceptance 11-18 #7).
@@ -385,7 +387,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
                 key={row.window.key}
                 accountName={row.name.title}
                 window={row.window}
-                observedAtMs={row.account.observedAtMs}
+                staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null}
                 renderedAtMs={projectionNowMs}
                 stacked={rowsStacked}
                 resetOnly={!!quietReason && row.statement.kind === 'unavailable' && row.statement.text === quietReason}
@@ -398,7 +400,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           hidden={lead.hidden} expanded={expanded} onToggle={() => setExpanded((value) => !value)}
           unlisted={unreported.length ? t('usage.board.plans.unreportedWindows', { count: unreported.length }) : null} />
         {/* Why windows have no projection and how many are used up are one footnote line, not a pile (r223 #51). */}
-        {quietReason || spent > 0 ? (
+        {quietReason || spent > 0 || sharedStale ? (
           <Text style={[styles.quiet, text.detail]} testID={`${props.testID}.footnote`}>
             {quietReason ? (
               <Text testID={`${props.testID}.sharedReason`}>
@@ -411,6 +413,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             {spent > 0 ? (
               <Text testID={`${props.testID}.usedUp`}>{t('usage.board.plans.projectionsUsedUp', { count: spent })}</Text>
             ) : null}
+            {(quietReason || spent > 0) && sharedStale ? ' · ' : null}
+            {sharedStale ? <Text testID={`${props.testID}.sharedStale`}>{sharedStale}</Text> : null}
           </Text>
         ) : null}
         {/* The run-out alert lands inside the body's remembered height; no line is held for one that may come. */}
@@ -548,7 +552,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
               key={row.window.key}
               accountName={row.name.title}
               window={row.window}
-              observedAtMs={row.account.observedAtMs}
+              staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null}
               renderedAtMs={projectionNowMs}
               stacked={rowsStacked}
               testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
@@ -556,12 +560,13 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           ))}
         </UsageMeterStack>
       )}
+      {sharedStale ? <Text testID={`${props.testID}.sharedStale`} style={[styles.quiet, text.detail]}>{sharedStale}</Text> : null}
       </UsagePlanDisclosure> : null}
       {unreported.length ? <UsagePlanDisclosure testID={`${props.testID}.unreported`}
         title={t('usage.board.plans.unreportedWindows', { count: unreported.length })}>
         <UsageMeterStack testID={`${props.testID}.unreported.windows`}>
           {unreported.map(row => <ProjectionRow key={row.window.key} accountName={row.name.title}
-            window={row.window} observedAtMs={row.account.observedAtMs} renderedAtMs={projectionNowMs} stacked={rowsStacked}
+            window={row.window} staleAtMs={projectionReading.staleByWindow[row.window.key] ?? null} renderedAtMs={projectionNowMs} stacked={rowsStacked}
             testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`} />)}
         </UsageMeterStack>
       </UsagePlanDisclosure> : null}
@@ -798,7 +803,8 @@ const ProjectionRow = React.memo(function ProjectionRow(
   props: Readonly<{
     accountName: string;
     window: UsagePlanWindow;
-    observedAtMs: number | null;
+    /** The plans owner's exception: this row's reading is older than the others' (`projectionReading.staleByWindow`). */
+    staleAtMs: number | null;
     renderedAtMs: number;
     stacked: boolean;
     /** The list says the missing projection once; this row then shows its reset countdown. */
@@ -818,21 +824,16 @@ const ProjectionRow = React.memo(function ProjectionRow(
   // One kind of fact per row (acceptance 11-22 #40): the column says where this pace lands and nothing else; when the
   // window resets, and why it has no projection, are its caption.
   // Used up already says when it comes back; its reset is not said twice.
-  const caption = [statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs), statusText]
+  // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).
+  const caption = [statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs), statusText,
+    props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
     .filter(Boolean).join(' · ');
   const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
   const locale = getPreferredLanguage();
   const exact = window.remainingFraction === null ? null : formatHappierDataExactShare(window.remainingFraction, locale);
   const value = exact === null ? t('common.unavailable') : t('usage.board.plans.cellLeft', { percent: exact });
   const reported = window.estimated && exact !== null ? t('connectedServicesCollection.meterEstimated', { value }) : value;
-  const captionReading = expired
-    ? resolveHappierFreshnessText({
-        asOf: props.observedAtMs,
-        reason: caption,
-        formatAsOf: (time) => t('surfaceState.asOf', { time }),
-        locale,
-      })
-    : caption;
+  const captionReading = caption;
   const visual = (
     <UsageMeterRow
       testID={props.testID}
@@ -863,8 +864,8 @@ const ProjectionRow = React.memo(function ProjectionRow(
   return <View accessible role="group" accessibilityLabel={[label, reported, statement.kind === 'depletes' ? statement.text : projection, captionReading].filter(Boolean).join(' · ')}>
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
-      {expired ? <SurfaceFreshnessLine testID={`${props.testID}.freshness`} presentation="inline" asOf={props.observedAtMs} reason={caption} />
-        : caption ? <Text testID={`${props.testID}.caption`} style={[styles.quiet, text.detail]} numberOfLines={1}>{caption}</Text> : null}
+      {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}
+        style={[styles.quiet, text.detail]} numberOfLines={1}>{caption}</Text> : null}
     </View>
   </View>;
 });

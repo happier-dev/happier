@@ -44,7 +44,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
-import { omitUsagePlanDependentPlacements, readUsagePageNoPlansConnected } from './widgets/plans/usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsagePagePlansFold } from './widgets/plans/usagePlansPagePlacements';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -316,15 +316,16 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // With no plan connected, Limits says so once with its connect scene; the cards that depend on a plan leave the view
   // instead of standing as title-only cards (82 follow-up). Only a settled fact skips them, and only beside a Limits that
   // keeps reading the quota the fact comes from. A settled answer holds while the batch re-plans without the left cards.
-  const plansReading = useUsageWidgetBatchSelection(readUsagePageNoPlansConnected, Object.is);
-  const [noPlansConnected, setNoPlansConnected] = React.useState(false);
-  if (plansReading !== 'unknown' && (plansReading === 'none') !== noPlansConnected) setNoPlansConnected(plansReading === 'none');
+  // With plans but no paced window, Projections folds into Limits the same way (82B B3).
+  const plansReading = useUsageWidgetBatchSelection(readUsagePagePlansFold, Object.is);
+  const [plansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep'>('keep');
+  if (plansReading !== 'unknown' && plansReading !== plansFold) setPlansFold(plansReading);
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
   const shownLayout = React.useMemo(() => {
-    if (!noPlansConnected || !holdsLimits || layout.state.status !== 'ready') return layout;
-    const items = omitUsagePlanDependentPlacements(layout.state.items);
+    if (plansFold === 'keep' || !holdsLimits || layout.state.status !== 'ready') return layout;
+    const items = omitUsagePlanDependentPlacements(layout.state.items, plansFold);
     return flattenWidgetLayoutWidgetsV1(items).length === rows.length ? layout : { ...layout, state: { ...layout.state, items } };
-  }, [noPlansConnected, holdsLimits, layout, rows.length]);
+  }, [plansFold, holdsLimits, layout, rows.length]);
   // The batch admits the cards the view shows, so it never waits for one that left (it would hold its cohort open).
   const shownIds = shownLayout === layout || shownLayout.state.status !== 'ready' ? null
     : new Set(flattenWidgetLayoutWidgetsV1(shownLayout.state.items).map(row => row.instance.id));
@@ -820,14 +821,18 @@ function UsagePageHeader(
     const detail = !props.pageUnread && (shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
-    const reason = [
+    // At rest the line is "As of … · Partial · Details"; opened, each reason is its own short line beneath it (82B N-F).
+    const lead = [
       shortened && !expanded ? shortened : resolved?.reason ?? counts.map(count => count.text).join(' · '),
-      ...(expanded ? resolved?.more ?? [] : []),
       !props.pageUnread && olderReadAtMs !== null && !resolved?.more ? t('usage.board.coach.staleEvidence') : null,
-      expanded && olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
-      expanded && olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
-      ...(expanded ? workCauses.map(usageWorkCauseLabel) : []),
     ].filter(Boolean).join(' · ');
+    const details = expanded ? [
+      ...(resolved?.more ?? []),
+      olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
+      olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
+      ...workCauses.map(usageWorkCauseLabel),
+    ].filter((line): line is string => !!line) : [];
+    const reason = [lead, ...details].join('\n');
     // A plain line under the purpose, on the title's edge: the page header is not a surface to band. It is drawn as
     // tall as the facts line it replaces, its Retry right after the sentence, so no view's header is taller (R139).
     return (

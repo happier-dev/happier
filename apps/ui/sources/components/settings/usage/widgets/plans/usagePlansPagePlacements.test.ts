@@ -4,7 +4,10 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import type { WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { describe, expect, it } from 'vitest';
 
-import { omitUsagePlanDependentPlacements, readUsagePageNoPlansConnected } from './usagePlansPagePlacements';
+import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
+import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+
+import { omitUsagePlanDependentPlacements, readUsagePagePlansFold } from './usagePlansPagePlacements';
 
 const query = normalizeUsageQuery({});
 const sliceWithQuota = (quota: Parameters<typeof resolveUsagePageAggregation>[0]['quota']) =>
@@ -14,9 +17,35 @@ const widget = (id: string, definitionId: string): Extract<WidgetLayoutItemV1, {
 
 describe('Plans placements on the Usage page (82 follow-up: one connect scene, no title-only dependents)', () => {
   it('reads the settled no-plans fact from the plans owner, never from an unread or loading quota', () => {
-    expect(readUsagePageNoPlansConnected([sliceWithQuota({ status: 'available', value: [] })])).toBe('none');
-    expect(readUsagePageNoPlansConnected([sliceWithQuota({ status: 'pending' })])).toBe('unknown');
-    expect(readUsagePageNoPlansConnected([])).toBe('unknown');
+    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [] })])).toBe('noPlans');
+    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'pending' })])).toBe('unknown');
+    expect(readUsagePagePlansFold([])).toBe('unknown');
+  });
+
+  it('folds Projections into Limits when plans are read but no window has a pace, and keeps it once one does (82B B3)', () => {
+    const now = Date.now();
+    const read = (pace: 'stale' | 'available') => {
+      const recordKey = { providerId: 'anthropic', accountSubjectId: 'work', subjectKind: 'account', quotaScope: 'account' } as const;
+      const recordId = buildProviderAccountUsageRecordId(recordKey);
+      const resetAtMs = now + 86_400_000;
+      return ConnectedServiceQuotaGetResultV1Schema.parse({
+        source: { ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' }, bindingKind: 'account' },
+        current: { v: 1, recordId, recordKey, providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: 'work' },
+          observedAtMs: now, fetchedAtMs: now, staleAfterMs: 3_600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+          meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, utilizationPct: 30, unit: 'count', status: 'ok',
+            resetsAt: resetAtMs, windowDurationMs: 7 * 86_400_000 }] },
+        pace: [{ meterId: 'weekly', value: pace === 'stale' ? { status: 'unavailable', reason: 'stale' } : { status: 'available',
+          window: { recordId, meterId: 'weekly', resetAtMs, windowStartAtMs: resetAtMs - 7 * 86_400_000, windowDurationMs: 7 * 86_400_000 },
+          usedFraction: 0.3, elapsedFraction: 0.5, evenPaceFraction: 0.5, pace: 0.6, projectedResetUtilizationFraction: 0.6,
+          qualification: 'confirmed', sampleCount: 7, observedCurve: [{ observedAtMs: now, usedFraction: 0.3 }] } }],
+        targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+      });
+    };
+    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('stale')] })])).toBe('noProjection');
+    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('available')] })])).toBe('keep');
+    const items: WidgetLayoutItemV1[] = [widget('limits', 'usage_capacity'), widget('projections', 'usage_projections'), widget('fit', 'usage_plan_fit')];
+    expect(omitUsagePlanDependentPlacements(items, 'noProjection').map((item) => item.kind === 'widget' ? item.instance.id : item.id))
+      .toEqual(['limits', 'fit']);
   });
 
   it('leaves Projections, Plan fit and Resets out of the placements and keeps Limits and every other card', () => {

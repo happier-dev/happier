@@ -1028,7 +1028,9 @@ it.each([false, true])('keeps the first Projections expiry and leaves surviving 
     counts.start();
     await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
     counts.stop();
-    expect(screen.findByTestId('proj.window.early.weekly.freshness')).toBeTruthy();
+    // The three share one reading time, so its age is said once under the list, not on the expired row (82B B3).
+    expect(screen.findByTestId('proj.sharedStale')).toBeTruthy();
+    expect(screen.findByTestId('proj.window.early.weekly.freshness')).toBeFalsy();
     expect(screen.getTextContent()).toContain(t('usage.board.plans.paceStale'));
     expect(screen.findByTestId('proj.multiple.early.weekly')).toBeFalsy();
     expect(selectedControl('selected')).toBe(true);
@@ -1056,8 +1058,9 @@ it('Projections samples wall time for the reset on an ordinary layout render', a
       <UsageProjectionsWidget {...bodyProps(quota)} id="usage_projections" testID="proj" />
     </WidgetPresentationProvider>);
     const screen = await renderScreen(render(400));
-    const freshness = () => screen.findAllByType(SurfaceFreshnessLine)
-      .find(node => node.props.testID === 'proj.window.expired-layout.weekly.freshness')?.props.reason;
+    // One account's reading is the card's shared reading: its age is said once under the list, and the row keeps its
+    // reset and why it has no projection as its caption (82B B3).
+    const freshness = () => String(screen.findHostByTestId('proj.window.expired-layout.weekly.caption')?.props.children ?? '');
     expect(freshness()).toContain(t('connectedServicesCollection.meterResetsIn', { time: '2m' }));
     vi.setSystemTime(start + 3 * 60_000);
     await screen.update(render(720));
@@ -1088,7 +1091,8 @@ it('only arms metered expiry and moves a used-up count to a retained row at its 
     expect(runtimeTimers()).toEqual([{ kind: 'timeout', delayMs: 5 * 60_000, consumer: 'runtime deadline' }]);
     await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
     expect(screen.findByTestId('proj.usedUp')).toBeFalsy();
-    expect(screen.findByTestId('proj.window.spent.weekly.freshness')).toBeTruthy();
+    expect(screen.findByTestId('proj.window.spent.weekly')).toBeTruthy();
+    expect(screen.findByTestId('proj.sharedStale')).toBeTruthy();
     expect(runtimeTimers()).toEqual([]);
   } finally {
     census.stop();
@@ -1128,7 +1132,7 @@ it('keeps the reported reset when pace has no window and labels a truly expired 
   expect(screen.findAllByType(BurnUpChart)).toHaveLength(0);
   expectProjectionRowReading(screen, 'proj.window.reset.weekly', 'caption', ['Weekly', '70% left', '23h']);
   expectProjectionRowReading(screen, 'proj.window.expired.weekly', 'freshness', [
-    'Weekly', '40% left', t('surfaceState.asOf', { time: formatAsOfTime(now - 2 * HOUR, now) }), '23h', expiredText,
+    'Weekly', '40% left', '23h', expiredText, t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * HOUR, now) }),
   ]);
 });
 
@@ -1153,7 +1157,7 @@ it('counts a used-up window by its value, even when its reading is past the read
   expect(screen.findByTestId('proj.window.spent.weekly')).toBeTruthy();
   expect(screen.findByTestId('proj.window.spent.weekly.freshness')).toBeTruthy();
   expectProjectionRowReading(screen, 'proj.window.spent.weekly', 'freshness', [
-    'Weekly', '0% left', t('surfaceState.asOf', { time: formatAsOfTime(now - 2 * 60_000, now) }), t('usage.board.plans.cellUsedUp'),
+    'Weekly', '0% left', t('usage.board.plans.cellUsedUp'), t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * 60_000, now) }),
   ]);
   expect(screen.findByTestId('proj.usedUp')).toBeFalsy();
   // Its reset has passed, so the old 0% says nothing about now: it stays listed with its age.
@@ -1182,7 +1186,8 @@ it('keeps the old value and reset after a retained comparison expires', async ()
   expect.soft(text).toContain(t('usage.board.plans.paceStale'));
   expect.soft(text).not.toContain(t('usage.board.plans.paceResetMoved'));
   expect.soft(text).not.toContain(t('usage.board.plans.pacePlanChanged'));
-  expect.soft(text).toContain(formatAsOfTime(observedAt, now));
+  // The one reading's age is said once under the list (82B B3).
+  expect.soft(text).toContain(t('usage.board.plans.cellStale', { time: formatMoment(observedAt, now) }));
   expect.soft(text).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
   expect.soft(text).toContain('1%');
   expect(text).toContain('99%');

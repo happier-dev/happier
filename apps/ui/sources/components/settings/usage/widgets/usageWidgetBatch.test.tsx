@@ -1443,7 +1443,8 @@ describe('Usage page batch', () => {
       }
       const metrics = screen.findAllByType(HappierDataMetric);
       expect(metrics.find(metric => metric.props.testID === 'usage_period_summary.hero')?.props.value).toBe(1.3048);
-      expect(metrics.find(metric => metric.props.testID === 'usage_efficiency.perMtok')?.props.value).toBe('—');
+      // A ratio without its basis has no slot (82B B2).
+      expect(metrics.some(metric => metric.props.testID === 'usage_efficiency.perMtok')).toBe(false);
       const rows = screen.findByType(RankedRows).props.rows as { id: string; value: number | null }[];
       expect(rows.find(row => row.id === 'codex')?.value).toBe(1.25);
       expect(rows.find(row => row.id === 'claude')?.value).toBe(0.0548);

@@ -425,8 +425,10 @@ describe('Usage shared outside-session candidates', () => {
         expect(screen.findByTestId('outside.more.toggle')).toBeNull();
         expect(screen.findByTestId(`outside.continue.${untitled}`)).toBeTruthy();
         const texts = screen.findByTestId('outside')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
-        expect(texts).toEqual(expect.arrayContaining(['Native work', expect.stringMatching(/Oct 14, 2026.*fixture-project/)]));
-        expect(texts.findIndex(text => /Oct 14, 2026.*fixture-project/.test(text))).toBeLessThan(texts.indexOf('Native work'));
+        // The year shows only when it is not this one (82B #12).
+        const day = new Date().getFullYear() === 2026 ? /^Oct 14\b(?!, 2026).*fixture-project/ : /Oct 14, 2026.*fixture-project/;
+        expect(texts).toEqual(expect.arrayContaining(['Native work', expect.stringMatching(day)]));
+        expect(texts.findIndex(text => day.test(text))).toBeLessThan(texts.indexOf('Native work'));
         const { HappierListItem } = await import('@happier-dev/plugin-ui/presentation');
         const rows = screen.findAllByType(HappierListItem).filter(row => row.props.testID?.startsWith('outside.row.'));
         expect(rows[0]?.props.subtitle).toContain('/root/fixture-project');

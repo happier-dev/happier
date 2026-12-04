@@ -1529,13 +1529,14 @@ describe('mounted Usage page scope commands', () => {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
                 expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
                 expect(total).not.toContain(t('usage.board.page.notReadTitle'));
-                expect(outcomesLine?.props.title).toBe(t('usage.board.page.notReadTitle'));
+                // The header says the read failed; the card keeps what it will show (82B B2).
+                expect(outcomesLine?.props.title).toBe(t('usage.board.page.workAppearsWhenRead'));
                 return;
             }
             const missingTurn = t('usage.board.work.reason_missing_turn');
             expect(ledger()!.props.slice.work?.allocations.map(row => row.reason)).toContain('missing_turn');
             expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
-            expect.soft(outcomesLine?.props.title).toBe(t('usage.board.charts.coveragePartialShort'));
+            expect.soft(outcomesLine?.props.title).toBe(t('usage.board.page.workAppearsWhenRead'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
             expect(screen.findByTestId('usage-page.header.failed.detail')).not.toBeNull();
             await screen.pressByTestIdAsync('usage-page.header.failed.detail');
@@ -2246,8 +2247,10 @@ describe('mounted Usage page scope commands', () => {
             .flatMap(component => screen.findAllByType(component));
         const sourceFilter = () => screen.findAllByType(SelectionListFilterChip)
             .find(node => node.props.filter.id === 'sources')!.props.filter;
+        // The connected plan has no paced window, so Projections folds into Limits once the quota read settles (82B B3).
         await waitForHomeGovernance(() => {
-            expect(bodies()).toHaveLength(4);
+            expect(bodies()).toHaveLength(3);
+            expect(screen.findAllByType(UsageProjectionsWidget)).toHaveLength(0);
             expect(bodies().every(node => node.props.slice.pending === false)).toBe(true);
             expect(screen.findByType(UsagePlanFitWidget).props.slice.accounting?.totals.cost.reportedUsd).toBe(4);
         });
@@ -2257,7 +2260,7 @@ describe('mounted Usage page scope commands', () => {
             await act(async () => { await sourceFilter().onChange(source); });
             await waitForHomeGovernance(() => {
                 expect(routeSources).toEqual([source]);
-                expect(bodies().map(node => node.props.query.sources)).toEqual([[source], [source], [source], [source]]);
+                expect(bodies().map(node => node.props.query.sources)).toEqual([[source], [source], [source]]);
                 expect(bodies().every(node => node.props.slice.pending === false)).toBe(true);
                 expect(screen.findByType(UsagePlanFitWidget).props.slice.accounting?.totals.cost.reportedUsd).toBe(index === 0 ? 2 : 0.5);
             });
