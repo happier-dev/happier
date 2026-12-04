@@ -9,13 +9,15 @@ import {
     type ReadinessProbeResult,
     type TransportDisconnectEvent,
 } from '@happier-dev/connection-supervisor';
+import { requireOptionalNativeModule } from 'expo-modules-core';
+import { AppState, Platform } from 'react-native';
 
 import { probeAuthenticatedServerAuthPingEndpoint } from '@/sync/api/capabilities/probeAuthenticatedServerAuthPingEndpoint';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { doesHomeUrlRequireSelectedTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { retireNativeRuntimeFetchConnections, runtimeFetch } from '@/utils/system/runtimeFetch';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 import { createNotAuthenticatedError } from './authErrors';
@@ -201,7 +203,11 @@ type ReachabilitySupervisorEntry = {
 
 const entriesByScopeKey = new Map<string, ReachabilitySupervisorEntry>();
 
-let didInstallOnlineListener = false;
+type NativeNetworkPath = {
+    addListener(event: 'defaultPathChanged', listener: () => void): { remove(): void };
+};
+
+let removeNetworkRecoveryListener: (() => void) | undefined;
 
 const VITEST_RUNTIME_CLEANUPS_KEY = Symbol.for('happier.vitest.runtimeCleanups');
 
@@ -214,14 +220,23 @@ function registerRuntimeCleanupForTests(id: string, cleanup: () => Promise<void>
     globalWithRegistry[VITEST_RUNTIME_CLEANUPS_KEY]?.set(id, cleanup);
 }
 
-function ensureOnlineListenerInstalled(): void {
-    if (didInstallOnlineListener) return;
-    const w = (globalThis as unknown as { window?: unknown }).window;
-    if (!w || typeof (w as any).addEventListener !== 'function') return;
-    didInstallOnlineListener = true;
-    (w as any).addEventListener('online', () => {
-        void invalidateAllServerReachabilitySupervisors();
-    });
+function ensureNetworkRecoveryListenerInstalled(): void {
+    if (removeNetworkRecoveryListener) return;
+    if (Platform.OS === 'android' || Platform.OS === 'ios') {
+        const path = requireOptionalNativeModule<NativeNetworkPath>('HappierNetworkPath');
+        const subscription = path?.addListener('defaultPathChanged', () => {
+            if (!networkAllowed || AppState.currentState !== 'active') return;
+            retireNativeRuntimeFetchConnections();
+            void invalidateAllServerReachabilitySupervisors();
+        });
+        if (subscription) removeNetworkRecoveryListener = () => subscription.remove();
+        return;
+    }
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const target = window;
+    const online = () => { void invalidateAllServerReachabilitySupervisors(); };
+    target.addEventListener('online', online);
+    removeNetworkRecoveryListener = () => target.removeEventListener?.('online', online);
 }
 
 function resolveReachabilityScope(serverUrlRaw: string, token: string | null): Readonly<{
@@ -240,7 +255,7 @@ function resolveReachabilityScope(serverUrlRaw: string, token: string | null): R
 
 function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): ReachabilitySupervisorEntry {
     const { serverUrl, scopeKey } = resolveReachabilityScope(serverUrlRaw, token);
-    ensureOnlineListenerInstalled();
+    ensureNetworkRecoveryListenerInstalled();
     const existing = entriesByScopeKey.get(scopeKey);
     if (existing) return existing;
 
@@ -673,7 +688,7 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
     }
 }
 
-/** Recovery signals (Retry, app foreground, browser `online`): each replaces unanswered probes. */
+/** Recovery signals replace unanswered probes. */
 export async function invalidateAllServerReachabilitySupervisors(): Promise<void> {
     await Promise.allSettled(Array.from(entriesByScopeKey.values()).map((entry) =>
         invalidateServerReachabilitySupervisor({ serverUrl: entry.serverUrl, token: entry.token, supersede: true }),
@@ -876,6 +891,8 @@ export async function stopServerReachabilitySupervisor(serverUrl: string, token?
 }
 
 export async function resetServerReachabilitySupervisors(): Promise<void> {
+    removeNetworkRecoveryListener?.();
+    removeNetworkRecoveryListener = undefined;
     await stopServerReachabilitySupervisors();
     entriesByScopeKey.clear();
 }
