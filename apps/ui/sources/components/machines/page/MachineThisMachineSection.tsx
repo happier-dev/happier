@@ -1,14 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
 
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readCachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useMachineDirectConnectionSummary } from '@/components/settings/connections/DirectConnectionSettings';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
@@ -25,28 +21,17 @@ import {
     describeMachineDetailsSummary,
     describeMachineTerminalHost,
 } from './machineThisMachineSummaries';
-import { MACHINE_THIS_MACHINE_PAGES, MACHINE_SUB_PAGE_TITLE_KEYS, type MachineThisMachinePageId } from './machineSubPages';
+import type { MachineThisMachinePageId } from './machineSubPages';
 
-const ROW_ICONS: Readonly<Record<MachineThisMachinePageId, IconName>> = {
-    agents: 'sparkle',
-    terminal: 'terminal',
-    computer: 'cursor',
-    connection: 'arrows-left-right',
-    doctor: 'first-aid-kit',
-    details: 'info',
-};
 
 /**
- * "This machine" (lab `R`, `DD`): the machine's own settings and diagnostics, one row each, every row
- * a pushed sub-page in the door the page was opened through. Each summary line is a fact the section's owner
- * already holds; a row with none is its title alone, so the Overview never asks the machine for something only a
- * sub-page shows.
+ * The machine's own settings and diagnostics (machine-surfaces-1204 b5 Settings cards): one fact each that its owner
+ * already holds, and the pushed sub-page each opens in the door the page was opened through. A setting with no fact
+ * yet has none, so Settings never asks the machine for something only a sub-page shows.
  */
-export const MachineThisMachineSection = React.memo(function MachineThisMachineSection(props: Readonly<{
+export function useMachineThisMachineSummaries(props: Readonly<{
     serverId: string;
     machine: Machine;
-    /** The Isolation row (Where sessions run), placed after Terminal as the lab orders This machine. */
-    isolationRow?: React.ReactNode;
 }>) {
     const language = usePreferredLanguage();
     const router = useRouter();
@@ -81,23 +66,5 @@ export const MachineThisMachineSection = React.memo(function MachineThisMachineS
         router.push(machinePageHref({ door, target: { machineId, serverId: props.serverId }, page }) as never);
     };
 
-    return (
-        <View testID="machine-page-this-machine">
-            <ItemGroup title={t('machineDetailPage.thisMachineTitle')}>
-                {MACHINE_THIS_MACHINE_PAGES.map((page) => (
-                    <React.Fragment key={page}>
-                        <Item
-                            testID={`machine-page-row-${page}`}
-                            title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
-                            subtitle={summaries[page]}
-                            icon={<Icon name={ROW_ICONS[page]} />}
-                            showChevron
-                            onPress={() => open(page)}
-                        />
-                        {page === 'terminal' ? props.isolationRow : null}
-                    </React.Fragment>
-                ))}
-            </ItemGroup>
-        </View>
-    );
-});
+    return { summaries, open, terminalHost };
+}

@@ -35,7 +35,7 @@ import { CpuTile } from './CpuTile';
 import { DiskTile } from './DiskTile';
 import { MachineAlertsRow } from './MachineAlertsRow';
 import { MachineMoreFrom } from './MachineMoreFrom';
-import { MachineMonitoringOffCard, MachineMonitoringRows } from './MachineMonitoringRows';
+import { MachineMonitoringOffCard } from './MachineMonitoringCard';
 import {
   useMachineVitalsTimeline,
   resolveMachineCpuCapacityCores,
@@ -126,12 +126,8 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   ) : null;
   if (props.online === null && view.kind !== 'ready') return <SurfaceStateCard kind="unavailable" title={t('common.unknown')} />;
   if (view.kind === 'offline_empty') return offlineBanner;
-  const settings = (
-    <>
-      <MachineMonitoringRows serverId={props.serverId} machineId={machine.id} />
-      <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />
-    </>
-  );
+  // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts row.
+  const settings = <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />;
   if (view.kind === 'monitoring_off') {
     // What it read before stays, as of its time (the range bar's chip says when); nothing reads, so no range.
     return (

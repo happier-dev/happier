@@ -578,7 +578,7 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
 const EMPTY_MACHINES: readonly Machine[] = [];
 
 /** Replace this machine with another, or undo that: the header `⋯` owns both, with their confirmations. */
-function useMachineReplacementActions(target: MachinePageTarget, accountScope: MachineReachabilityScope | null): Readonly<{
+export function useMachineReplacementActions(target: MachinePageTarget, accountScope: MachineReachabilityScope | null): Readonly<{
     menuActions: readonly PageHeaderMenuAction[];
     replacedByMachineLabel: string | null;
 }> {

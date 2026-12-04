@@ -15,7 +15,13 @@ const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
-const { MachineThisMachineSection } = await import('./MachineThisMachineSection');
+const { useMachineThisMachineSummaries } = await import('./MachineThisMachineSection');
+/** The Settings cards' summaries owner, mounted alone so its commits are the ones counted. */
+let summarized: ReturnType<typeof useMachineThisMachineSummaries> | null = null;
+function MachineThisMachineSection(props: Parameters<typeof useMachineThisMachineSummaries>[0]) {
+    summarized = useMachineThisMachineSummaries(props);
+    return null;
+}
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');
 const { MachineTerminalSettingsSection } = await import('../terminal/MachineTerminalSettingsSection');
 const { MachineComputerUseSection } = await import('../computer/MachineComputerUseSection');
@@ -196,7 +202,7 @@ describe('Machine settings subscriptions', () => {
                     : { sessionTerminalHostByMachineId: { ...settings.sessionTerminalHostByMachineId, [machine.id]: 'herdr' } });
         });
         expect(commits).toBe(1);
-        if (kind === 'summary') expect(screen.findAllByType(Item).find(node => node.props.testID === 'machine-page-row-terminal')?.props.subtitle).toBe('Herdr');
+        if (kind === 'summary') expect(summarized?.summaries.terminal).toBe('Herdr');
         if (kind === 'terminal') {
             expect(screen.findAllByType(SegmentedChoiceItem)[0]?.props.value).toBe('herdr');
             let release!: () => void;
@@ -251,6 +257,6 @@ describe('Machine settings subscriptions', () => {
             ...(kind === 'summary' ? { sessionTerminalHost: 'legacy' as const, sessionUseTmux: true } : { sessionWindowsRemoteSessionLaunchMode: 'console' as const }),
         } }); });
         expect(commits).toBe(1);
-        if (kind === 'summary') expect(screen.findAllByType(Item).find(node => node.props.testID === 'machine-page-row-terminal')?.props.subtitle).toBe('tmux');
+        if (kind === 'summary') expect(summarized?.summaries.terminal).toBe('tmux');
     });
 });

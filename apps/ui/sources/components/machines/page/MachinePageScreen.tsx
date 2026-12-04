@@ -200,8 +200,10 @@ export function MachinePageScreen() {
     } as const), [headerBackTitle, hostedInCollection, phone]);
 
     const publishInventoryAttention = inventoryAttention.publish;
+    const startRename = rename.start;
     const pageState = React.useMemo((): MachinePageState => ({ target, managedEnrolled, refreshKey, reload,
-        onInventoryAttentionCountChange: publishInventoryAttention }), [managedEnrolled, publishInventoryAttention, refreshKey, reload, target]);
+        onInventoryAttentionCountChange: publishInventoryAttention, onRename: startRename }),
+        [managedEnrolled, publishInventoryAttention, refreshKey, reload, target, startRename]);
     // One scroller for every tab and every page a tab pushes: a pushed page opens at its top (FA1 #9).
     const scroll = useMachinePageScroll(tab.params);
     // A phone pins a page's decision above the floating tab bar (MR10); a wide page keeps it in flow.

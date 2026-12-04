@@ -2,7 +2,10 @@ import * as React from 'react';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
+import { MACHINE_SUB_PAGE_TITLE_KEYS } from '@/components/machines/page/machineSubPages';
 import { Switch } from '@/components/ui/forms/Switch';
+import { SettingCard, SettingCardRow } from '@/components/ui/lists/SettingCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
@@ -48,14 +51,15 @@ function statusText(kind: ComputerProviderStatusKind): string | null {
  * screen, each installed when turned on, and the one they use by default. The provider resolver on
  * the machine owns admission; this page only presents and changes the Account's preference.
  */
-export function MachineComputerUseSection(
+/** Computer control's facts and changes for one machine, shared by its page and its Settings card. */
+export function useMachineComputerUseController(
   props: Readonly<{
     serverId: string;
     machineId: string;
     machineName: string;
     online: boolean;
   }>,
-) {
+): MachineComputerUseSectionViewProps {
   const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const activeAccountScope = useActiveServerAccountScope();
   const sameAccount =
@@ -112,18 +116,103 @@ export function MachineComputerUseSection(
     [setDefaultProvider],
   );
 
+  return {
+    machineName: props.machineName,
+    online: props.online,
+    canManage,
+    preferences,
+    unavailable: accountLifetime !== null && !sameAccount,
+    providers,
+    mutation,
+    onToggle,
+    onRepair,
+    onChooseDefault,
+  };
+}
+
+
+export function MachineComputerUseSection(
+  props: Readonly<{
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    online: boolean;
+  }>,
+) {
+  return <MachineComputerUseSectionView {...useMachineComputerUseController(props)} />;
+}
+
+/**
+ * Computer control in the machine's Settings (machine-surfaces-1204 b5): the provider agents use by default, chosen in
+ * place, and each provider's switch as the card's rows with its state beside its name. Install failures and the
+ * page's longer explanations stay on the Computer control page, which the card's title row opens.
+ */
+export function MachineComputerUseCard(
+  props: Readonly<{
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    online: boolean;
+    onOpen: () => void;
+    showDivider?: boolean;
+  }>,
+) {
+  usePreferredLanguage();
+  const view = useMachineComputerUseController(props);
+  const { preferences, providers, mutation } = view;
+  const manage = view.canManage !== false;
+  const enabled = providers.filter((row) => row.enabled);
+  const choices = enabled.map((row) => ({ id: row.provider, title: COMPUTER_PROVIDER_DISPLAY_NAMES[row.provider] }));
+  const defaultName = preferences ? COMPUTER_PROVIDER_DISPLAY_NAMES[preferences.defaultProvider] : null;
+  const defaultValue = defaultName ? t('machineDetailPage.settingsTab.defaultChoice', { name: defaultName }) : undefined;
   return (
-    <MachineComputerUseSectionView
-      machineName={props.machineName}
-      online={props.online}
-      canManage={canManage}
-      preferences={preferences}
-      unavailable={accountLifetime !== null && !sameAccount}
-      providers={providers}
-      mutation={mutation}
-      onToggle={onToggle}
-      onRepair={onRepair}
-      onChooseDefault={onChooseDefault}
+    <SettingCard
+      testID="machine-settings-computer"
+      controlIsField={Boolean(preferences && manage && choices.length > 1)}
+      icon="desktop"
+      title={t(MACHINE_SUB_PAGE_TITLE_KEYS.computer)}
+      subtitle={t('machineDetailPage.settingsTab.computer')}
+      showDivider={props.showDivider}
+      control={preferences && manage && choices.length > 1 ? (
+        <PolicyValueSelect
+          testID="machine-settings-computer-default"
+          label={t('computerUse.providers.defaultTitle')}
+          value={defaultValue ?? ''}
+          choices={choices}
+          selectedId={preferences.defaultProvider}
+          onSelect={(id) => {
+            const chosen = enabled.find((row) => row.provider === id);
+            if (chosen) view.onChooseDefault(chosen.provider);
+          }}
+        />
+      ) : undefined}
+      value={preferences && !(manage && choices.length > 1) ? defaultValue : undefined}
+      onPress={preferences && manage && choices.length > 1 ? undefined : props.onOpen}
+      rowsEnd="switch"
+      rows={preferences ? providers.map((row, index) => {
+        const state = resolveComputerProviderRowState({ row, mutation, online: props.online });
+        const name = COMPUTER_PROVIDER_DISPLAY_NAMES[row.provider];
+        const testID = `machine-settings-computer-provider-${row.provider}`;
+        return (
+          <SettingCardRow
+            key={row.provider}
+            first={index === 0}
+            testID={testID}
+            label={name}
+            meta={statusText(state.status.kind) ?? undefined}
+            control={state.toggle ? (
+              <Switch
+                testID={`${testID}.switch`}
+                value={state.toggle.value}
+                disabled={state.toggle.disabled || !manage}
+                accessibilityLabel={name}
+                onValueChange={(next) => { if (manage) view.onToggle(row, next); }}
+              />
+            ) : undefined}
+            onPress={state.toggle ? undefined : props.onOpen}
+          />
+        );
+      }) : null}
     />
   );
 }

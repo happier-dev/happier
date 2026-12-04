@@ -320,16 +320,14 @@ async function setup(
     }),
     (storage.getState().settingsVersion ?? 0) + 1,
   );
-  const { MachineProjectWorkSection } =
+  const { MachineAcceptWorkCard, MachineFreshCopiesCard } =
     await import('./MachineProjectWorkSection');
   const { CheckoutReachabilityScope } = await import('@/components/workspaces/reachability/checkoutReachability');
   const section = (
-    <MachineProjectWorkSection
-      testID="work"
-      serverId={fixture.home.id}
-      machineId={machineId}
-      machineName="hz-build-1"
-    />
+    <>
+      <MachineAcceptWorkCard testID="work" serverId={fixture.home.id} machineId={machineId} machineName="hz-build-1" />
+      <MachineFreshCopiesCard testID="work" serverId={fixture.home.id} machineId={machineId} machineName="hz-build-1" />
+    </>
   );
   const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
   const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
@@ -426,8 +424,8 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const { screen, getReader } = await setup({ mounted: true });
     try {
     const reader = getReader();
-    expect(reader.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['projectWorkers.capacity', 'projectWorkers.manageInSync']);
-    const address = reader.readCurrentUiContext()!.commands[0]!.id;
+    expect(reader.readCurrentUiContext()!.commands.map(command => command.title).sort()).toEqual(['projectWorkers.capacity', 'projectWorkers.manageInSync']);
+    const address = reader.readCurrentUiContext()!.commands.find(command => command.title === 'projectWorkers.capacity')!.id;
     const resolved = reader.resolveCurrentUiCommand(address)!;
     if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
     const command = resolved.command;
@@ -450,7 +448,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     await act(async () => { releasePolicyRead(); });
     const notice = () => screen.findAllByTestId('work.unavailable')[0]?.props;
     await vi.waitFor(() => expect(notice()?.action).toBeTruthy());
-    expect(screen.findAllByTestId('work.accepting')).toHaveLength(0);
+    expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
     machineHttp.read = successfulRead;
     await act(async () => { notice()?.action?.onPress(); });
     await vi.waitFor(() => expect(screen.findAllByTestId('work.accepting')[0]?.props.disabled).toBe(false));
@@ -478,7 +476,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       })]);
     });
     await vi.waitFor(() => expect(screen.findAllByTestId('work.unavailable').length).toBeGreaterThan(0));
-    expect(screen.findAllByTestId('work.accepting')).toHaveLength(0);
+    expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
     expect(policyReadCount()).toBe(0);
     expect(sent).toHaveLength(0);
   });
@@ -533,9 +531,9 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const row = () =>
       screen
         .findAllByTestId('work.running:own-1')
-        .find((node) => typeof node.props.title === 'string');
-    await vi.waitFor(() => expect(row()?.props.title).toBe('test'));
-    const subtitle = String(row()?.props.subtitle);
+        .find((node) => typeof node.props.meta === 'string');
+    await vi.waitFor(() => expect(row()?.props.meta).toContain('test'));
+    const subtitle = String(row()?.props.meta);
     expect(subtitle).toContain('projectWorkers.queuedOn');
     expect(subtitle).toContain('projectWorkers.ahead');
     // Accepted is not launched: no elapsed clock before a terminal exists.
@@ -551,7 +549,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
     expect(vi.mocked(Modal.show).mock.lastCall?.[0].props).toMatchObject({ operationId: 'own-1' });
     vi.mocked(Modal.show).mockClear();
-    await screen.pressByTestIdAsync('work.running:own-1.open');
+    await screen.pressByTestIdAsync('work.running:own-1');
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
     expect(vi.mocked(Modal.show).mock.lastCall?.[0].props).toMatchObject({ operationId: 'own-1' });
     await screen.unmount();
@@ -575,7 +573,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'm1' }));
       expect(screen.getTextContent()).toContain('settingsOverview.machineUnreachableFromHome');
       // Whether it takes new work cannot be true or false while it is offline: no Accept new work switch.
-      expect(screen.findAllByTestId('work.accepting')).toHaveLength(0);
+      expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
       expect(screen.findAllByTestId('work.capacity.field')[0]?.props.editable).toBe(false);
       expect(sent).toHaveLength(0);
@@ -592,7 +590,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       const scope = storage.getState().profileScope;
       if (!scope || scope.serverId !== fixture!.home.id) throw new Error('expected_current_machine_account_scope');
       await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'm1' }));
-      expect(screen.findAllByTestId('work.accepting')).toHaveLength(0);
+      expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
       expect(screen.getTextContent()).not.toContain('settingsOverview.machineUnreachableFromHome');
       expect(sent).toHaveLength(0);
     } finally {
@@ -613,7 +611,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       await act(async () => { await Promise.resolve(); });
       // The page says the Machine is offline once; this section adds no cause and no dead Retry of its own.
       expect(screen.findAllByTestId('work.unavailable')).toHaveLength(0);
-      expect(screen.findAllByTestId('work.accepting')).toHaveLength(0);
+      expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
     } finally {
       clearMachineRequestReachabilityForTest();
     }
@@ -624,12 +622,12 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const { screen, releasePolicyRead } = await setup({ holdPolicyRead: true });
     const row = () => screen.findAllByTestId('work.capacity.row')[0];
     await vi.waitFor(() => expect(row()).toBeTruthy());
-    expect(row()?.props.detail).toBe('common.loading');
+    expect(row()?.props.meta).toBe('common.loading');
     await act(async () => {
       releasePolicyRead();
     });
     await vi.waitFor(() =>
-      expect(row()?.props.detail).toBe('projectWorkers.noLimit'),
+      expect(row()?.props.meta).toBe('projectWorkers.noLimit'),
     );
   });
 
@@ -657,7 +655,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const menu = () =>
       screen.findAll(
         (node) =>
-          typeof node.props.onSelect === 'function' &&
+          typeof node.props?.onSelect === 'function' &&
           Array.isArray(node.props.items) &&
           node.props.items.some((item: { id: string }) => item.id === 'files'),
       )[0]!;
@@ -786,8 +784,8 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const row = () =>
       screen
         .findAllByTestId('work.copy:proven-worker-target')
-        .find((node) => typeof node.props.title === 'string');
-    await vi.waitFor(() => expect(row()?.props.title).toBe(source.label));
+        .find((node) => typeof node.props.label === 'string');
+    await vi.waitFor(() => expect(row()?.props.label).toBe(source.label));
     expect(
       screen.findAllByTestId('work.copy:proven-worker-target.remove').length,
     ).toBeGreaterThan(0);
@@ -796,7 +794,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       screen.findAllByTestId('work.copy:machine-is-worker-source').length,
     ).toBe(0);
     // Unknown clean-sync time and size are omitted, never shown as a guessed value.
-    const subtitle = String(row()?.props.subtitle);
+    const subtitle = String(row()?.props.meta ?? '');
     expect(subtitle).not.toContain('projectWorkers.copyLastSynced');
     expect(subtitle).not.toMatch(/\d/);
     // a4a360ea3cc routes explicit UI Ask through native confirmation; no Inbox replay is needed.
@@ -805,7 +803,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const menu = () =>
       screen.findAll(
         (node) =>
-          typeof node.props.onSelect === 'function' &&
+          typeof node.props?.onSelect === 'function' &&
           Array.isArray(node.props.items) &&
           node.props.items.some((item: { id: string }) => item.id === 'files'),
       )[0]!;
@@ -860,7 +858,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const menu = () =>
       screen.findAll(
         (node) =>
-          typeof node.props.onSelect === 'function' &&
+          typeof node.props?.onSelect === 'function' &&
           Array.isArray(node.props.items) &&
           node.props.items.some((item: { id: string }) => item.id === 'files'),
       )[0]!;
@@ -943,7 +941,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       if (method === 'projects.worker.copy.retire') return await retire();
       throw new Error(`unexpected_rpc:${method}`);
     });
-    const menu = () => screen.findAll(node => typeof node.props.onSelect === 'function'
+    const menu = () => screen.findAll(node => typeof node.props?.onSelect === 'function'
       && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'files'))[0]!;
     await vi.waitFor(() => expect(menu()).toBeTruthy());
     await act(async () => { menu().props.onSelect('keep'); });
@@ -969,7 +967,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const menu = () =>
       screen.findAll(
         (node) =>
-          typeof node.props.onSelect === 'function' &&
+          typeof node.props?.onSelect === 'function' &&
           Array.isArray(node.props.items) &&
           node.props.items.some((item: { id: string }) => item.id === 'files'),
       )[0]!;
@@ -1055,7 +1053,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
         details: { reason, requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
       throw new Error(`unexpected_rpc:${method}`);
     });
-    const menu = () => screen.findAll(node => typeof node.props.onSelect === 'function'
+    const menu = () => screen.findAll(node => typeof node.props?.onSelect === 'function'
       && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'files'))[0]!;
     await vi.waitFor(() => expect(menu()).toBeTruthy());
     await act(async () => { menu().props.onSelect('keep'); });
@@ -1078,7 +1076,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       if (method === 'projects.worker.copy.retire') return await retire();
       throw new Error(`unexpected_rpc:${method}`);
     });
-    const menu = () => screen.findAll(node => typeof node.props.onSelect === 'function'
+    const menu = () => screen.findAll(node => typeof node.props?.onSelect === 'function'
       && Array.isArray(node.props.items) && node.props.items.some((item: { id: string }) => item.id === 'files'))[0];
     await vi.waitFor(() => expect(menu()).toBeTruthy());
     await act(async () => { menu()!.props.onSelect('keep'); });

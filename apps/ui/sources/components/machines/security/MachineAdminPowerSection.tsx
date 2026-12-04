@@ -4,10 +4,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import {
-  SeparateUsersChangeStep,
-  useSeparateUsersChange,
-} from '@/components/sharing/machines/MachineSeparateUsersOffer';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -22,9 +18,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { InlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
-import { useMachineGuestExecution, type MachineAgentRunAs } from '@/hooks/machine/useMachineGuestExecution';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { MachineAgentRunAs } from '@/hooks/machine/useMachineGuestExecution';
 import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -44,6 +38,7 @@ import {
   type MachineAdminAccessSave,
 } from './useMachineAdminAccessSave';
 import { useMachineAdminAccessInspect } from './useMachineAdminAccessInspect';
+import { agentsRunAsChoices, useMachineAgentsRunAs, type MachineAgentsRunAsControl } from './useMachineAgentsRunAs';
 import { useMachineAuthority } from './useMachineAuthority';
 
 export type MachineAuthorityModel = ReturnType<typeof useMachineAuthority>;
@@ -53,14 +48,7 @@ export type MachineAuthorityModel = ReturnType<typeof useMachineAuthority>;
  * person. `value` is the choice under review, else the Machine's policy (`null`: not changeable here); choosing
  * opens the reviewed change, whose step (review, approval, result) sits under the section.
  */
-export type MachineSeparateUsersControl = Readonly<{
-  value: MachineAgentRunAs | null;
-  busy: boolean;
-  onChoose: (next: MachineAgentRunAs) => void;
-  /** Separate users are set but not running: the same review, for the policy already chosen. */
-  onRepair: (() => void) | null;
-  step: React.ReactNode;
-}>;
+export type MachineSeparateUsersControl = MachineAgentsRunAsControl;
 
 export type MachineAdminPowerControls = Readonly<{
   draftMode: AdminAccessMode | null;
@@ -79,7 +67,6 @@ export type MachineAdminAccessPreauthorization = Readonly<{
   onCheckAgain: () => void;
 }>;
 
-const execute = createFrontDoorActionExecute();
 const s = 'machineDetailPage.security.admin' as const;
 
 /**
@@ -144,34 +131,15 @@ export function MachineAdminPowerSection(
     if (savedIssue) adopt(savedIssue);
   }, [savedIssue, adopt]);
   const preauthorizationNotice = describeAdminAccessPreauthorization({ ...noticeInput, read: inspect.read });
-  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-  const guest = useMachineGuestExecution({
+  const separateUsers = useMachineAgentsRunAs({
+    serverId: props.serverId,
     machineId: props.machineId,
-    scope: binding?.isCurrent() ? binding.scope : null,
-    execute,
+    machineName: props.machineName,
     canManage: props.canManage,
     authority,
+    testID: 'machine-security-separate-users',
+    onOpenApproval: props.onOpenApproval,
   });
-  // The choice under review; the Machine's own policy otherwise.
-  const [draftRunAs, setDraftRunAs] = React.useState<MachineAgentRunAs | null>(null);
-  const change = useSeparateUsersChange({
-    machine: props.machineName,
-    guestExecution: guest,
-    target: draftRunAs ?? guest.runAs ?? 'member',
-  });
-  const reviewRef = React.useRef(change.review);
-  reviewRef.current = change.review;
-  React.useEffect(() => {
-    if (draftRunAs !== null) void reviewRef.current();
-  }, [draftRunAs]);
-  // Cancel or Close returns the control to the Machine's own policy.
-  const phaseKind = change.phase.kind;
-  const lastPhaseKind = React.useRef(phaseKind);
-  React.useEffect(() => {
-    if (phaseKind === 'offer' && lastPhaseKind.current !== 'offer') setDraftRunAs(null);
-    lastPhaseKind.current = phaseKind;
-  }, [phaseKind]);
-  const { reset: resetChange } = change;
   const controls: MachineAdminPowerControls = {
     draftMode: draft?.mode ?? null,
     draftUsername:
@@ -211,26 +179,7 @@ export function MachineAdminPowerSection(
       preauthorization={preauthorizationNotice
         ? { notice: preauthorizationNotice, onCheckAgain: () => void inspect.check() }
         : null}
-      separateUsers={{
-        value: guest.runAs === null ? null : draftRunAs ?? guest.runAs,
-        busy: phaseKind === 'previewing' || phaseKind === 'applying' || phaseKind === 'approval',
-        onRepair: guest.availability.kind === 'repairable' && guest.runAs !== null && phaseKind === 'offer'
-          ? () => setDraftRunAs(guest.runAs) : null,
-        onChoose: (next) => {
-          if (next === guest.runAs) {
-            resetChange();
-            setDraftRunAs(null);
-          } else setDraftRunAs(next);
-        },
-        step: (
-          <SeparateUsersChangeStep
-            change={change}
-            machine={props.machineName}
-            testID="machine-security-separate-users"
-            openApproval={props.onOpenApproval}
-          />
-        ),
-      }}
+      separateUsers={separateUsers}
     />
   );
 }
@@ -289,12 +238,7 @@ export function MachineAdminPowerView(
         : {}),
     },
   ];
-  // Both working policies named plainly, beside Happier's own user (owner ruling 2026-11-07, managed Machines).
-  const runAsOptions: SegmentedChoiceOption<MachineAgentRunAs>[] = [
-    { id: 'daemon', label: t(`${s}.agentsRunAsDaemon`) },
-    { id: 'sharedAgent', label: t(`${s}.agentsRunAsShared`) },
-    { id: 'member', label: t(`${s}.agentsRunAsMember`) },
-  ];
+  const runAsOptions: SegmentedChoiceOption<MachineAgentRunAs>[] = agentsRunAsChoices();
   const next = controls.draftMode
     ? draftAdminAccess(controls.draftMode, controls.draftUsername)
     : null;

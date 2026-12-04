@@ -1,0 +1,338 @@
+import * as React from 'react';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { MachineComputerUseCard } from '@/components/machines/computer/MachineComputerUseSection';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
+import { describeMachineIsolationTile } from '@/components/machines/security/isolation/machineIsolationSummary';
+import { useMachineIsolationPresets } from '@/components/machines/security/isolation/useMachineIsolationSummary';
+import {
+  agentsRunAsChoices,
+  useMachineAgentsRunAs,
+} from '@/components/machines/security/useMachineAgentsRunAs';
+import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
+import { describeMachineAlertsRow } from '@/components/machines/vitals/machineAlertsPresentation';
+import { MachineMonitoringCard } from '@/components/machines/vitals/MachineMonitoringCard';
+import {
+  MachineAcceptWorkCard,
+  MachineFreshCopiesCard,
+} from '@/components/projects/workers/MachineProjectWorkSection';
+import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import {
+  SettingCard,
+  SettingCardState,
+} from '@/components/ui/lists/SettingCard';
+import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
+import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { t } from '@/text';
+import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
+
+import { useMachinePageState } from './machinePageContext';
+import { useMachineReplacementActions } from './MachinePageHeader';
+import type { MachinePageTabBodyProps } from './machinePageTabQuery';
+import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
+import { useMachineThisMachineSummaries } from './MachineThisMachineSection';
+import { describeMachineSharingSummary } from './machineThisMachineSummaries';
+import { useMachinesDoor } from './machinesDoor';
+
+/**
+ * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
+ * Keeping it healthy, Connection and upkeep). Each card is one setting from its owner: a value chosen in place is a
+ * select, a value that opens its page is text and ›, a state is a dot and its word.
+ */
+export function MachineSettingsTab(props: MachinePageTabBodyProps) {
+  const { target } = useMachinePageState();
+  const machine = target.machine;
+  if (!machine) return null;
+  return (
+    <>
+      <MachineSettingsBody {...props} machine={machine} machineName={target.machineSentenceName} />
+      <MachineThisMachineActions target={target} />
+    </>
+  );
+}
+
+/**
+ * This machine (b5): the machine's own actions, the same ones its header's ⋯ offers (Rename, Replace / Undo
+ * replacement), from the header's owners.
+ */
+function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof useMachinePageState>['target'] }>) {
+  const { onRename } = useMachinePageState();
+  const { binding } = useServerCredentialAccountScopeBinding(props.target.serverId);
+  const replacement = useMachineReplacementActions(props.target, binding?.isCurrent() ? binding.scope : null);
+  return (
+    <ItemGroup title={t('machineDetailPage.thisMachineTitle')}>
+      {onRename ? <Item testID="machine-settings-rename" title={t('machine.renameTitle')} showChevron onPress={onRename} /> : null}
+      {replacement.menuActions.map((action) => (
+        <Item key={action.id} testID={action.testID ?? `machine-settings-${action.id}`} title={action.title}
+          destructive={action.destructive} disabled={action.disabled} loading={action.loading} showChevron={false}
+          onPress={() => { void action.onSelect(); }} />
+      ))}
+    </ItemGroup>
+  );
+}
+
+function MachineSettingsBody(
+  props: MachinePageTabBodyProps & Readonly<{ machine: Machine }>,
+) {
+  const { machine, setParams, serverId, machineId } = props;
+  const online = props.online === true;
+  const router = useRouter();
+  const door = useMachinesDoor();
+  const canManage = canManageMachine(machine);
+  const { summaries, open, terminalHost } = useMachineThisMachineSummaries({
+    serverId,
+    machine,
+  });
+  const authority = useMachineAuthority({
+    machineId,
+    serverId,
+    enabled: true,
+    freshness: online ? 'current' : 'stale',
+    sharedMachine: machine.isShared === true,
+  });
+  const runAs = useMachineAgentsRunAs({
+    serverId,
+    machineId,
+    machineName: props.machineName,
+    canManage,
+    authority,
+    testID: 'machine-settings-separate-users',
+    onOpenApproval: (artifactId) =>
+      router.push(`/approvals/${encodeURIComponent(artifactId)}` as never),
+  });
+  const runAsChoices = agentsRunAsChoices();
+  const runAsLabel = runAsChoices.find(
+    (choice) => choice.id === runAs.value,
+  )?.label;
+  const { policy: isolationPolicy } = useMachineIsolationPolicy({
+    serverId,
+    machine,
+  });
+  const presets = useMachineIsolationPresets(serverId, isolationPolicy);
+  const isolation =
+    isolationPolicy && presets.settled
+      ? describeMachineIsolationTile({
+          policy: isolationPolicy,
+          nameOf: (id) => presets.byEntry.get(id)?.name ?? null,
+        })
+      : undefined;
+  const resources = useMachineResourcesPolicy({ serverId, machineId });
+  const guardPolicy = resources.policy?.guard ?? null;
+  const alerts =
+    resources.status === 'ready' ? (resources.policy?.alerts ?? null) : null;
+  const alertsOn = alerts
+    ? (['memory', 'disk', 'cpu'] as const).some((rule) => alerts[rule].enabled)
+    : null;
+  const cliUpdate = machine.metadata?.cliUpdate ?? null;
+  const updateWaiting =
+    cliUpdate?.latestVersion &&
+    cliUpdate.latestVersion !== cliUpdate.currentVersion
+      ? cliUpdate.latestVersion
+      : null;
+  const openAlerts = () =>
+    router.push(
+      machinePageHref({
+        door,
+        target: { machineId, serverId },
+        page: 'alerts',
+      }) as never,
+    );
+  const s = 'machineDetailPage.settingsTab' as const;
+
+  return (
+    <>
+      <ItemGroup
+        title={t(`${s}.sessionsTitle`)}
+        description={t(`${s}.sessionsDescription`, {
+          machine: props.machineName,
+        })}
+        columns={2}
+      >
+        <SettingCard
+          testID="machine-settings-terminal"
+          icon="terminal"
+          title={t(MACHINE_SUB_PAGE_TITLE_KEYS.terminal)}
+          subtitle={t(`${s}.terminal`)}
+          value={
+            terminalHost === 'none' ? t(`${s}.directly`) : summaries.terminal
+          }
+          onPress={() => open('terminal')}
+        />
+        <SettingCard
+          testID="machine-settings-agents-run-as"
+          controlIsField={Boolean(runAs.value && canManage)}
+          icon="users"
+          title={t(`${s}.agentsRunAsTitle`)}
+          subtitle={t(`${s}.agentsRunAs`)}
+          control={
+            runAs.value && canManage ? (
+              <PolicyValueSelect
+                testID="machine-settings-agents-run-as-select"
+                label={t(`${s}.agentsRunAsTitle`)}
+                value={runAsLabel ?? ''}
+                choices={runAsChoices.map((choice) => ({
+                  id: choice.id,
+                  title: choice.label,
+                }))}
+                selectedId={runAs.value}
+                onSelect={(id) => {
+                  const chosen = runAsChoices.find(
+                    (choice) => choice.id === id,
+                  );
+                  if (chosen) runAs.onChoose(chosen.id);
+                }}
+                disabled={!online || runAs.busy}
+              />
+            ) : undefined
+          }
+          value={runAs.value && canManage ? undefined : runAsLabel}
+        />
+        <SettingCard
+          testID="machine-settings-isolation"
+          icon="cube"
+          title={t('machineDetailPage.isolation.whereTitle')}
+          subtitle={t(`${s}.whereSessionsRun`)}
+          value={isolation ?? undefined}
+          onPress={() => setParams({ id: 'security', page: 'isolation' })}
+        />
+        <SettingCard
+          testID="machine-settings-share"
+          icon="users"
+          title={t(`${s}.shareTitle`)}
+          subtitle={t(`${s}.share`)}
+          value={describeMachineSharingSummary(machine)}
+          onPress={() => setParams({ id: 'security', page: 'sharing' })}
+        />
+      </ItemGroup>
+      {canManage ? runAs.step : null}
+
+      <ItemGroup
+        title={t(`${s}.workTitle`)}
+        description={t(`${s}.workDescription`)}
+        columns={2}
+      >
+        <MachineComputerUseCard
+          serverId={serverId}
+          machineId={machineId}
+          machineName={props.machineName}
+          online={online}
+          onOpen={() => open('computer')}
+        />
+        <MachineFreshCopiesCard
+          serverId={serverId}
+          machineId={machineId}
+          machineName={props.machineName}
+        />
+        <MachineAcceptWorkCard
+          serverId={serverId}
+          machineId={machineId}
+          machineName={props.machineName}
+        />
+        <MachineMonitoringCard serverId={serverId} machineId={machineId} />
+      </ItemGroup>
+
+      <ItemGroup
+        title={t(`${s}.healthTitle`)}
+        description={t(`${s}.healthDescription`, {
+          machine: props.machineName,
+        })}
+        columns={2}
+      >
+        <SettingCard
+          testID="machine-settings-guard-row"
+          icon="shield"
+          title={t('machineGuard.tab')}
+          subtitle={t(`${s}.guard`)}
+          control={
+            guardPolicy === null ? undefined : (
+              <SettingCardState
+                tone={isMachineGuardOn(guardPolicy) ? 'on' : 'off'}
+                label={
+                  isMachineGuardOn(guardPolicy)
+                    ? t('machineGuard.on')
+                    : t('machineGuard.off')
+                }
+              />
+            )
+          }
+          onPress={() => setParams({ id: 'guard' })}
+        />
+        <SettingCard
+          testID="machine-settings-alerts"
+          icon="bell"
+          title={t('machineVitals.alerts.title')}
+          subtitle={describeMachineAlertsRow({
+            machineName: props.machineName,
+            alerts,
+            readOnlyReason: resources.readOnlyReason,
+          })}
+          control={
+            alertsOn === null ? undefined : (
+              <SettingCardState
+                tone={alertsOn ? 'on' : 'off'}
+                label={alertsOn ? t('machineGuard.on') : t('machineGuard.off')}
+              />
+            )
+          }
+          onPress={openAlerts}
+        />
+      </ItemGroup>
+
+      <ItemGroup
+        title={t(`${s}.upkeepTitle`)}
+        description={t(`${s}.upkeepDescription`)}
+        columns={2}
+      >
+        <SettingCard
+          testID="machine-settings-connection"
+          icon="arrows-left-right"
+          title={t(MACHINE_SUB_PAGE_TITLE_KEYS.connection)}
+          subtitle={t(`${s}.connection`)}
+          value={summaries.connection}
+          onPress={() => open('connection')}
+        />
+        <SettingCard
+          testID="machine-settings-updates"
+          icon="arrows-clockwise"
+          title={t(`${s}.updatesTitle`)}
+          subtitle={t(`${s}.updates`)}
+          control={
+            cliUpdate === null ? undefined : (
+              <SettingCardState
+                tone={updateWaiting ? 'attention' : 'on'}
+                label={
+                  updateWaiting
+                    ? t(`${s}.updateAvailable`, { version: updateWaiting })
+                    : t(`${s}.upToDate`)
+                }
+              />
+            )
+          }
+        />
+        <SettingCard
+          testID="machine-settings-doctor"
+          icon="first-aid-kit"
+          title={t(MACHINE_SUB_PAGE_TITLE_KEYS.doctor)}
+          subtitle={t(`${s}.doctor`)}
+          value={summaries.doctor}
+          onPress={() => open('doctor')}
+        />
+        <SettingCard
+          testID="machine-settings-details"
+          icon="info"
+          title={t(MACHINE_SUB_PAGE_TITLE_KEYS.details)}
+          subtitle={t(`${s}.details`)}
+          value={formatOSPlatform(machine.metadata?.platform)}
+          onPress={() => open('details')}
+        />
+      </ItemGroup>
+    </>
+  );
+}

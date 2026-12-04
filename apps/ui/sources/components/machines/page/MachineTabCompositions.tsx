@@ -4,22 +4,13 @@ import { MachineAgentsSection } from '@/components/machines/agents/MachineAgents
 import { MachineSandboxesTab } from '@/components/machines/sandboxes/MachineSandboxesTab';
 import { MachineScheduledTab } from '@/components/machines/scheduled/MachineScheduledTab';
 import { MachineSecurityTab } from '@/components/machines/security/MachineSecurityTab';
-import { MachineIsolationSummaryItem } from '@/components/machines/security/isolation/MachineIsolationSummaryRow';
 import { MachineServicesTab } from '@/components/machines/services/MachineServicesTab';
 import { MachineSetupTab } from '@/components/machines/setup/MachineSetupTab';
-import { MachineProjectWorkSection } from '@/components/projects/workers/MachineProjectWorkSection';
-import { Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
-import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
-import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { t } from '@/text';
 
 import { MachineCapabilitiesSection } from './MachineCapabilitiesSection';
 import { MachineInventoryBlock } from './MachineInventoryBlock';
-import { MachineThisMachineSection } from './MachineThisMachineSection';
 import { useMachinePageState } from './machinePageContext';
 import {
   isMachinePageTabRoot,
@@ -107,68 +98,6 @@ export function MachineToolsTab(props: MachinePageTabBodyProps) {
         onAttentionCountChange={onInventoryAttentionCountChange}
       />
       <MachineSetupTab {...foldedBody(props, SETUP_ROOT)} />
-    </>
-  );
-}
-
-/**
- * Settings: the machine's own settings as they are today (its redesign is round b5's): which project work it takes on,
- * then This machine's rows with Isolation among them, and Guard, which is a page of its own.
- */
-export function MachineSettingsTab(props: MachinePageTabBodyProps) {
-  const { target } = useMachinePageState();
-  const machine = target.machine;
-  const { setParams } = props;
-  const openIsolation = React.useCallback(
-    () => setParams({ id: 'security', page: 'isolation' }),
-    [setParams],
-  );
-  const openGuard = React.useCallback(
-    () => setParams({ id: 'guard' }),
-    [setParams],
-  );
-  const guardPolicy =
-    useMachineResourcesPolicy({
-      serverId: props.serverId,
-      machineId: props.machineId,
-    }).policy?.guard ?? null;
-  if (!machine) return null;
-  return (
-    <>
-      <MachineProjectWorkSection
-        serverId={props.serverId}
-        machineId={props.machineId}
-        machineName={target.machineSentenceName}
-      />
-      <MachineThisMachineSection
-        serverId={props.serverId}
-        machine={machine}
-        isolationRow={
-          <MachineIsolationSummaryItem
-            serverId={props.serverId}
-            machine={machine}
-            machineName={target.machineSentenceName}
-            onOpen={openIsolation}
-            testID="machine-settings-isolation-row"
-          />
-        }
-      />
-      <ItemGroup title={t('machineGuard.tab')}>
-        <Item
-          testID="machine-settings-guard-row"
-          title={t('machineGuard.tab')}
-          subtitle={
-            guardPolicy === null
-              ? undefined
-              : isMachineGuardOn(guardPolicy)
-                ? t('machineGuard.on')
-                : t('machineGuard.off')
-          }
-          icon={<Icon name="shield" />}
-          showChevron
-          onPress={openGuard}
-        />
-      </ItemGroup>
     </>
   );
 }

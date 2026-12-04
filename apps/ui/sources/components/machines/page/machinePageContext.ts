@@ -19,6 +19,8 @@ export type MachinePageState = Readonly<{
     reload(): Promise<void>;
     /** The opened inventory publishes its settled summary; tab chrome never acquires the rows. */
     onInventoryAttentionCountChange?(count: number): void;
+    /** Starts renaming the machine (the header's ⋯ Rename and Settings › This machine). */
+    onRename?(): void;
 }>;
 
 export const MachinePageStateContext = React.createContext<MachinePageState | null>(null);

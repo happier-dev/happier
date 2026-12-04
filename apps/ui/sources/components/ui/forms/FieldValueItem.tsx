@@ -117,29 +117,11 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     // The subtitle sits beside the field, so it is attached for a screen reader focused on the field.
     const description = typeof itemProps.subtitle === 'string' ? itemProps.subtitle : undefined;
     const input = (
-                <FieldTextInput
-                    testID={fieldTestID}
-                    value={field.draft}
-                    onChangeText={field.change}
-                    accessibilityLabel={fieldAccessibilityLabel ?? (unit ? `${title ?? ''} (${unit})` : title ?? '')}
-                    trailing={unit ? <Text style={{ fontSize: FIELD_BOX_METRICS.fontSizePx, color: theme.colors.text.secondary }}>{unit}</Text> : undefined}
-                    accessibilityHint={description}
-                    placeholder={placeholder}
-                    keyboardType={resolveHappierFieldKeyboardType(kind, signed)}
-                    monospace={monospace}
-                    secureTextEntry={secureTextEntry}
-                    autoCapitalize={autoCapitalize}
-                    autoComplete={autoComplete}
-                    editable={itemProps.disabled !== true}
-                    error={error}
-                    autoFocus={autoFocus}
-                    onBlur={field.commit}
-                    onSubmitEditing={field.commit}
-                    onKeyPress={event => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
-                    style={[stepper ? { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx } : undefined, fieldStyle]}
-                    // A number with its unit reads as one phrase ("3 messages"): the digits sit against the unit.
-                    textAlign={unit && kind !== 'text' ? 'right' : undefined}
-                />
+        <FieldValueInputView field={field} inputTestID={fieldTestID} title={title} unit={unit} description={description}
+            placeholder={placeholder} kind={kind} signed={signed} monospace={monospace} secureTextEntry={secureTextEntry}
+            autoCapitalize={autoCapitalize} autoComplete={autoComplete} accessibilityLabel={fieldAccessibilityLabel}
+            disabled={itemProps.disabled === true} error={error} autoFocus={autoFocus}
+            style={[stepper ? { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx } : undefined, fieldStyle]} />
     );
     const compact = stepper !== undefined && compactStepper === true;
     const compactValue = compact ? (
@@ -177,3 +159,82 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         />
     );
 });
+
+type FieldValueInputViewProps = Readonly<{
+    field: ReturnType<typeof useHappierFieldValueDraft>;
+    inputTestID?: string;
+    /** The field's label, for its accessible name when no `accessibilityLabel` is given. */
+    title?: string;
+    unit?: string;
+    description?: string;
+    placeholder?: string;
+    kind: FieldValueKind;
+    signed: boolean;
+    monospace?: boolean;
+    secureTextEntry?: boolean;
+    autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
+    autoComplete?: React.ComponentProps<typeof FieldTextInput>['autoComplete'];
+    accessibilityLabel?: string;
+    disabled: boolean;
+    error?: string | null;
+    autoFocus?: boolean;
+    style?: React.ComponentProps<typeof FieldTextInput>['style'];
+}>;
+
+/** The bordered value field itself, over a draft from the shared field owner (`useHappierFieldValueDraft`). */
+function FieldValueInputView(props: FieldValueInputViewProps) {
+    const { theme } = useUnistyles();
+    const { field, unit, title, kind } = props;
+    return (
+        <FieldTextInput
+            testID={props.inputTestID}
+            value={field.draft}
+            onChangeText={field.change}
+            accessibilityLabel={props.accessibilityLabel ?? (unit ? `${title ?? ''} (${unit})` : title ?? '')}
+            trailing={unit ? <Text style={{ fontSize: FIELD_BOX_METRICS.fontSizePx, color: theme.colors.text.secondary }}>{unit}</Text> : undefined}
+            accessibilityHint={props.description}
+            placeholder={props.placeholder}
+            keyboardType={resolveHappierFieldKeyboardType(kind, props.signed)}
+            monospace={props.monospace}
+            secureTextEntry={props.secureTextEntry}
+            autoCapitalize={props.autoCapitalize}
+            autoComplete={props.autoComplete}
+            editable={!props.disabled}
+            error={props.error}
+            autoFocus={props.autoFocus}
+            onBlur={field.commit}
+            onSubmitEditing={field.commit}
+            onKeyPress={event => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
+            style={props.style}
+            // A number with its unit reads as one phrase ("3 messages"): the digits sit against the unit.
+            textAlign={unit && kind !== 'text' ? 'right' : undefined}
+        />
+    );
+}
+
+/**
+ * A value field standing on its own, where its label is drawn by the surrounding row (a setting card's option row):
+ * the same draft, filtering and commit rule as `FieldValueItem`, without a row of its own.
+ */
+export function FieldValueInput(props: Readonly<{
+    value: string;
+    onCommit: HappierFieldValueDraftInput['onCommit'];
+    onDraftChange?: (draft: string) => void;
+    kind?: FieldValueKind;
+    allowEmpty?: boolean;
+    placeholder?: string;
+    testID?: string;
+    /** The input's own test id (the element itself carries `testID`). */
+    fieldTestID?: string;
+    accessibilityLabel: string;
+    error?: string | null;
+    disabled?: boolean;
+}>) {
+    const kind = props.kind ?? 'text';
+    const field = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit, onDraftChange: props.onDraftChange,
+        kind, signed: false, allowEmpty: props.allowEmpty });
+    return (
+        <FieldValueInputView field={field} inputTestID={props.fieldTestID} kind={kind} signed={false} placeholder={props.placeholder}
+            accessibilityLabel={props.accessibilityLabel} disabled={props.disabled === true} error={props.error} />
+    );
+}

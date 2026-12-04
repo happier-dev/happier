@@ -12,10 +12,9 @@ import type { ProjectWorkerActionOutputV1 } from '@happier-dev/protocol/actions/
 
 import { openActionOperationDetail } from '@/components/inbox/actionOperations/openActionOperationDetail';
 import { useProjectCommandOutputOpener } from '@/components/inbox/actionOperations/projectCommandOutputHost';
-import { RunClock, RunGlyph } from '@/components/projects/projectSetup/ProjectRunMarks';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { FieldValueInput, FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { SettingCard, SettingCardRow } from '@/components/ui/lists/SettingCard';
 import { CheckoutReachabilityLine, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useProjectRowsRetry } from '@/components/projects/ProjectOpenResolution';
@@ -26,7 +25,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useActiveActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useMachineFreshCopies, type MachineFreshCopy, type MachineFreshCopyNotice } from './useMachineFreshCopies';
@@ -98,9 +96,8 @@ export function useMachineWorkerPolicy(serverId: string, machineId: string) {
  * clock starts only once a terminal exists. Open uses the same output opener as the Scripts row.
  */
 function RunningHereRow(
-  props: Readonly<{ operation: ActionOperationProjection; machineName: string; testID: string }>,
+  props: Readonly<{ operation: ActionOperationProjection; machineName: string; testID: string; first: boolean }>,
 ) {
-  const { theme } = useUnistyles();
   const ref = props.operation.snapshot.domainRef;
   const command = ref?.kind === 'projectCommand' ? ref : null;
   const source = useServerScopedMachine(
@@ -119,35 +116,13 @@ function RunningHereRow(
     { key: 'output', title: `${t('projectWorkers.open')}: ${name}`, invoke: openOutput },
   ], { contextKey: props.operation.snapshot.operationId });
   return (
-    <Item
+    <SettingCardRow
       testID={props.testID}
-      title={name}
-      subtitle={[
-        source
-          ? t('projectWorkers.yours', {
-              machine: getMachineSentenceName(source),
-            })
-          : null,
-        presentation.text,
-      ]
-        .filter(Boolean)
-        .join(' · ')}
-      icon={<RunGlyph glyph={presentation.glyph} />}
-      showChevron={false}
-      rightElement={
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
-          {presentation.live && presentation.startedAt ? (
-            <RunClock startedAt={presentation.startedAt} />
-          ) : null}
-          <RoundButton
-            size="small"
-            display="secondary"
-            title={t('projectWorkers.open')}
-            testID={`${props.testID}.open`}
-            onPress={openOutput}
-          />
-        </View>
-      }
+      first={props.first}
+      label={t('projectWorkers.runningHere')}
+      meta={[name, source ? t('projectWorkers.yours', { machine: getMachineSentenceName(source) }) : null, presentation.text]
+        .filter(Boolean).join(' · ')}
+      onPress={openOutput}
     />
   );
 }
@@ -172,6 +147,8 @@ export function FreshCopyRow(
     machineName: string;
     copy: MachineFreshCopy;
     compact: boolean;
+    /** The first option row of its card draws no divider above it. */
+    first?: boolean;
     busy: boolean;
     approvalId: string | null;
     notice: MachineFreshCopyNotice | null;
@@ -259,13 +236,12 @@ export function FreshCopyRow(
     <>
       {props.compact ? (
         <View ref={anchor} collapsable={false}>
-          <Item
+          <SettingCardRow
             testID={props.testID}
-            title={props.copy.name}
-            subtitle={facts || undefined}
-            icon={icon}
-            disabled={props.busy}
-            onPress={() => setOpen(true)}
+            first={props.first}
+            label={props.copy.name}
+            meta={facts || undefined}
+            onPress={props.busy ? undefined : () => setOpen(true)}
           />
           <Popover
             open={open}
@@ -302,18 +278,18 @@ export function FreshCopyRow(
           </Popover>
         </View>
       ) : (
-        <Item
+        <SettingCardRow
           testID={props.testID}
-          title={props.copy.name}
-          subtitle={facts || undefined}
-          icon={icon}
-          showChevron={false}
-          rightElement={menu(({ toggle }) => (
-            <RoundButton
-              size="small"
-              display="inverted"
-              title={t('projectWorkers.remove')}
+          first={props.first}
+          label={props.copy.name}
+          meta={facts || undefined}
+          control={menu(({ toggle }) => (
+            <IconButton
               testID={`${props.testID}.remove`}
+              iconName="trash"
+              variant="plain"
+              accessibilityLabel={t('machineDetailPage.settingsTab.removeCopy', { name: props.copy.name })}
+              tooltip={t('machineDetailPage.settingsTab.removeCopy', { name: props.copy.name })}
               disabled={props.busy}
               onPress={toggle}
             />
@@ -401,22 +377,21 @@ export function FreshCopyRetiredNotice(props: Readonly<{
   );
 }
 
+type MachineWorkCardProps = Readonly<{
+  serverId: string;
+  machineId: string;
+  machineName: string;
+  testID?: string;
+  /** Set by `ItemGroup` when its columns collapse into one shared card (a phone). */
+  showDivider?: boolean;
+}>;
+
 /**
- * Machine › Work from your projects (30s3/31s3, lab `s-workers MACHINE`): whether this Machine takes
- * new Project work and how much at once, your runs on it now, and the fresh copies it keeps. Policy
- * changes only affect future admissions; accepted work is never cancelled or moved here.
- * Teammates' work stays in the existing "In use by others" summary (42s3, counts only).
+ * Accept new work in the machine's Settings (machine-surfaces-1204 b5): whether your Projects can send their scripts
+ * here, what runs here now and at most how many at once, read and changed through `machines.worker.policy.*` (30s1).
  */
-export function MachineProjectWorkSection(
-  props: Readonly<{
-    serverId: string;
-    machineId: string;
-    machineName: string;
-    testID?: string;
-  }>,
-) {
+export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
   const testID = props.testID ?? 'machine-project-work';
-  const router = useRouter();
   const policy = useMachineWorkerPolicy(props.serverId, props.machineId);
   const active = useActiveActionOperations();
   const running = React.useMemo(
@@ -435,9 +410,6 @@ export function MachineProjectWorkSection(
   const compact = useViewportClass() === 'compact';
   const capacityAnchor = React.useRef<View>(null);
   const [capacityOpen, setCapacityOpen] = React.useState(false);
-  const freshCopies = useMachineFreshCopies(props.serverId, props.machineId);
-  const retryProjectRows = useProjectRowsRetry();
-  const { nativeState, lastSeenAt } = useMachinePresenceSummary(props.serverId, props.machineId);
   const state = policy.state;
   const value = state.kind === 'ready' ? state.value.policy : null;
   // An unreachable Machine keeps its last-known policy, says so once, and takes no edits it can't receive.
@@ -445,265 +417,296 @@ export function MachineProjectWorkSection(
   const machineScope = React.useMemo(() => ({ serverId: props.serverId, machineId: props.machineId }), [props.serverId, props.machineId]);
   const reachability = useCheckoutReachability(machineScope);
   const unreachable = reachability.unreachable;
-  // Someone who only uses this Machine reads its policy; Manage changes it, and the row says so.
+  // Someone who only uses this Machine reads its policy; Manage changes it, and the card says so.
   const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
   const disabled = !value || policy.busy || unreachable || recipient;
+  const notice = describeObservedWorkerSettingNotice(policy.notice);
+  const commitCapacity = (draft: string) => {
+    if (!value) return;
+    const trimmed = draft.trim();
+    if (trimmed === '') {
+      if (value.runAtMost !== null) void policy.save({ ...value, runAtMost: null });
+      return '';
+    }
+    const count = Number(trimmed);
+    if (!Number.isSafeInteger(count) || count < 1) {
+      // The typed draft stays so it can be corrected; nothing is written.
+      setCapacityError(t('projectWorkers.capacityInvalid'));
+      return;
+    }
+    if (count !== value.runAtMost) void policy.save({ ...value, runAtMost: count });
+    return String(count);
+  };
+  const capacityValue = value?.runAtMost === null || value?.runAtMost === undefined ? '' : String(value.runAtMost);
+  const openCapacity = () => setCapacityOpen(true);
+  useCurrentUiContextLocalCommands(
+    compact && !disabled ? [{ key: 'capacity', title: t('projectWorkers.capacity'), invoke: openCapacity }] : [],
+    { contextKey: JSON.stringify(['accept', props.serverId, props.machineId]) },
+  );
+  const failedRead = state.kind === 'refused' || state.kind === 'error';
+  // The card's line says where new work stands now (and while it is read, that it is being read).
   const acceptingState = !value
     ? t('common.loading')
     : value.accepting
       ? t('projectWorkers.acceptingNow')
       : `${t('projectWorkers.notAccepting')} · ${t('projectWorkers.notAcceptingDetail')}`;
-  const notice = describeObservedWorkerSettingNotice(policy.notice);
-  // One Run at most field: inline on wide screens, inside the phone sheet on a phone (lab MACHINEp).
-  const capacityField = (
-    <FieldValueItem
-      testID={`${testID}.capacity`}
-      fieldTestID={`${testID}.capacity.field`}
-      title={t('projectWorkers.capacity')}
-      subtitle={t('projectWorkers.capacityDetail')}
-      kind="integer"
-      allowEmpty
-      error={capacityError}
-      onDraftChange={() => setCapacityError(null)}
-      placeholder={t('projectWorkers.noLimit')}
+  const subtitle = recipient && value ? `${acceptingState} · ${t('machines.widgets.body.common.recipient')}` : acceptingState;
+  return (
+    <SettingCard
+      testID={`${testID}.accepting`}
+      icon="play"
+      title={t('projectWorkers.accepting')}
+      subtitle={subtitle}
       disabled={disabled}
-      value={value?.runAtMost === null || value?.runAtMost === undefined ? '' : String(value.runAtMost)}
-      onCommit={(draft) => {
-        if (!value) return;
-        const trimmed = draft.trim();
-        if (trimmed === '') {
-          if (value.runAtMost !== null) void policy.save({ ...value, runAtMost: null });
-          return '';
-        }
-        const count = Number(trimmed);
-        if (!Number.isSafeInteger(count) || count < 1) {
-          // The typed draft stays so it can be corrected; nothing is written.
-          setCapacityError(t('projectWorkers.capacityInvalid'));
-          return;
-        }
-        if (count !== value.runAtMost) void policy.save({ ...value, runAtMost: count });
-        return String(count);
-      }}
+      showDivider={props.showDivider}
+      control={unreachable || failedRead ? undefined : (
+        <Switch
+          testID={`${testID}.accepting.switch`}
+          value={value?.accepting ?? true}
+          disabled={disabled}
+          accessibilityLabel={t('projectWorkers.accepting')}
+          onValueChange={(accepting) => {
+            if (value) void policy.save({ ...value, accepting });
+          }}
+        />
+      )}
+      rowsEnd={failedRead ? 'text' : compact ? 'text' : 'select'}
+      rows={
+        <>
+          {/* The Machine page already says its Machine is offline; standing alone, the card says it once itself. */}
+          {reachability.announced ? null : (
+            <CheckoutReachabilityLine scope={machineScope} testID={`${testID}.reachability`} />
+          )}
+          {notice ? (
+            <AttentionBanner
+              testID={`${testID}.notice`}
+              tone={
+                policy.notice === 'saving' || policy.notice === 'approval'
+                  ? 'neutral'
+                  : 'warning'
+              }
+              title={notice}
+              // The intended policy that did not save stays until retried against the current value or discarded.
+              {...(policy.draft && policy.notice !== 'saving' && policy.notice !== 'approval'
+                ? {
+                    description: t('projectWorkers.draftKept'),
+                    action: {
+                      label: t('projectWorkers.draftRetry'),
+                      testID: `${testID}.draft.retry`,
+                      onPress: () => { if (policy.draft) void policy.save(policy.draft); },
+                    },
+                    secondaryAction: {
+                      label: t('projectWorkers.draftDiscard'),
+                      testID: `${testID}.draft.discard`,
+                      onPress: policy.discardDraft,
+                    },
+                  }
+                : {})}
+            />
+          ) : null}
+          {failedRead ? (
+            // While the Machine is offline, a failed read is the page's one offline fact, said above; no second cause
+            // here and no Retry that cannot answer until it is back.
+            unreachable ? null : <SurfaceStateCard
+              testID={`${testID}.unavailable`}
+              size="line"
+              kind="unavailable"
+              title={t('projectWorkers.policyUnavailable')}
+              action={{ label: t('common.retry'), onPress: policy.refresh }}
+            />
+          ) : (
+            <>
+              {/* Present only once something runs here (MPG-8): an empty "Running here" is noise. */}
+              {running.map((operation, index) => (
+                <RunningHereRow
+                  machineName={props.machineName}
+                  key={operation.snapshot.operationId}
+                  operation={operation}
+                  first={index === 0}
+                  testID={`${testID}.running:${operation.snapshot.operationId}`}
+                />
+              ))}
+              {compact ? (
+                // Phone (lab MACHINEp): the row shows its value and opens the same field in a sheet.
+                <View ref={capacityAnchor} collapsable={false}>
+                  <SettingCardRow
+                    testID={`${testID}.capacity.row`}
+                    first={running.length === 0}
+                    label={t('projectWorkers.capacity')}
+                    // Only a read policy has a ceiling to show; loading never claims No limit.
+                    meta={!value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost)}
+                    onPress={disabled ? undefined : openCapacity}
+                  />
+                  <Popover
+                    open={capacityOpen}
+                    anchorRef={capacityAnchor}
+                    phonePresentation="sheet"
+                    accessibilityLabel={t('projectWorkers.capacity')}
+                    onRequestClose={() => setCapacityOpen(false)}
+                  >
+                    {({ maxHeight }) => (
+                      <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
+                        <FieldValueItem
+                          testID={`${testID}.capacity`}
+                          fieldTestID={`${testID}.capacity.field`}
+                          title={t('projectWorkers.capacity')}
+                          subtitle={t('projectWorkers.capacityDetail')}
+                          kind="integer"
+                          allowEmpty
+                          error={capacityError}
+                          onDraftChange={() => setCapacityError(null)}
+                          placeholder={t('projectWorkers.noLimit')}
+                          disabled={disabled}
+                          value={capacityValue}
+                          onCommit={commitCapacity}
+                        />
+                      </FloatingOverlay>
+                    )}
+                  </Popover>
+                </View>
+              ) : (
+                <SettingCardRow
+                  testID={`${testID}.capacity.row`}
+                  first={running.length === 0}
+                  label={t('projectWorkers.capacity')}
+                  control={
+                    <FieldValueInput
+                      testID={`${testID}.capacity`}
+                      fieldTestID={`${testID}.capacity.field`}
+                      accessibilityLabel={t('projectWorkers.capacity')}
+                      kind="integer"
+                      allowEmpty
+                      error={capacityError}
+                      onDraftChange={() => setCapacityError(null)}
+                      placeholder={t('projectWorkers.noLimit')}
+                      disabled={disabled}
+                      value={capacityValue}
+                      onCommit={commitCapacity}
+                    />
+                  }
+                />
+              )}
+            </>
+          )}
+        </>
+      }
     />
   );
+}
 
-  const openCapacity = () => setCapacityOpen(true);
+/**
+ * Fresh copies in the machine's Settings (machine-surfaces-1204 b5): the clean checkouts "Any worker" scripts run in,
+ * one row each with its facts and Remove…, and the census's own states (asleep, loading, unknown, none).
+ */
+export function MachineFreshCopiesCard(props: MachineWorkCardProps) {
+  const testID = props.testID ?? 'machine-project-work';
+  const router = useRouter();
+  const compact = useViewportClass() === 'compact';
+  const freshCopies = useMachineFreshCopies(props.serverId, props.machineId);
+  const retryProjectRows = useProjectRowsRetry();
+  const { nativeState, lastSeenAt } = useMachinePresenceSummary(props.serverId, props.machineId);
   const openHandoffSettings = () => router.push('/settings/session/handoff');
   useCurrentUiContextLocalCommands([
-    ...(compact && !disabled ? [{ key: 'capacity', title: t('projectWorkers.capacity'), invoke: openCapacity }] : []),
     { key: 'handoff-settings', title: t('projectWorkers.manageInSync'), invoke: openHandoffSettings },
-  ], { contextKey: JSON.stringify([props.serverId, props.machineId]) });
+  ], { contextKey: JSON.stringify(['copies', props.serverId, props.machineId]) });
+  const copies = freshCopies.copies;
+  const listed = copies !== null && copies.length > 0 && !(copies === null && nativeState === 'asleep') && !freshCopies.loading;
   return (
-    <>
-      <ItemGroup
-        title={t('projectWorkers.workSection')}
-        description={t('projectWorkers.workSectionDetail')}
-      >
-        {/* The Machine page already says its Machine is offline; standing alone, the section says it once itself. */}
-        {reachability.announced ? null : (
-          <CheckoutReachabilityLine scope={machineScope} testID={`${testID}.reachability`} />
-        )}
-        {notice ? (
-          <AttentionBanner
-            testID={`${testID}.notice`}
-            tone={
-              policy.notice === 'saving' || policy.notice === 'approval'
-                ? 'neutral'
-                : 'warning'
-            }
-            title={notice}
-            // The intended policy that did not save stays until retried against the current value or discarded.
-            {...(policy.draft && policy.notice !== 'saving' && policy.notice !== 'approval'
-              ? {
-                  description: t('projectWorkers.draftKept'),
-                  action: {
-                    label: t('projectWorkers.draftRetry'),
-                    testID: `${testID}.draft.retry`,
-                    onPress: () => { if (policy.draft) void policy.save(policy.draft); },
-                  },
-                  secondaryAction: {
-                    label: t('projectWorkers.draftDiscard'),
-                    testID: `${testID}.draft.discard`,
-                    onPress: policy.discardDraft,
-                  },
-                }
-              : {})}
-          />
-        ) : null}
-        {state.kind === 'refused' || state.kind === 'error' ? (
-          // While the Machine is offline, a failed read is the page's one offline fact, said above; no second cause
-          // here and no Retry that cannot answer until it is back.
-          unreachable ? null : <SurfaceStateCard
-            testID={`${testID}.unavailable`}
-            size="line"
-            kind="unavailable"
-            title={t('projectWorkers.policyUnavailable')}
-            action={{ label: t('common.retry'), onPress: policy.refresh }}
-          />
-        ) : (
-          <>
-            {unreachable ? null : <Item
-              testID={`${testID}.accepting`}
-              title={t('projectWorkers.accepting')}
-              subtitle={recipient && value ? `${acceptingState} · ${t('machines.widgets.body.common.recipient')}` : acceptingState}
-              showChevron={false}
-              disabled={disabled}
-              rightElement={
-                <Switch
-                  testID={`${testID}.accepting.switch`}
-                  value={value?.accepting ?? true}
-                  disabled={disabled}
-                  accessibilityLabel={t('projectWorkers.accepting')}
-                  onValueChange={(accepting) => {
-                    if (value) void policy.save({ ...value, accepting });
-                  }}
-                />
-              }
-            />}
-            {compact ? (
-              // Phone (lab MACHINEp): the row shows its value and opens the same field in a sheet.
-              <View ref={capacityAnchor} collapsable={false}>
-                <Item
-                  testID={`${testID}.capacity.row`}
-                  title={t('projectWorkers.capacity')}
-                  // Only a read policy has a ceiling to show; loading never claims No limit.
-                  detail={!value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost)}
-                  disabled={disabled}
-                  onPress={openCapacity}
-                />
-                <Popover
-                  open={capacityOpen}
-                  anchorRef={capacityAnchor}
-                  phonePresentation="sheet"
-                  accessibilityLabel={t('projectWorkers.capacity')}
-                  onRequestClose={() => setCapacityOpen(false)}
-                >
-                  {({ maxHeight }) => (
-                    <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-                      {capacityField}
-                    </FloatingOverlay>
-                  )}
-                </Popover>
-              </View>
-            ) : (
-              capacityField
-            )}
-          </>
-        )}
-      </ItemGroup>
-
-      {/* Present only once something runs here (MPG-8, lab s-workers MACHINE): an empty "Running here" is noise. */}
-      {running.length > 0 ? (
-        <ItemGroup surface="none" title={t('projectWorkers.runningHere')}>
-          {running.map((operation) => (
-            <RunningHereRow
-              machineName={props.machineName}
-              key={operation.snapshot.operationId}
-              operation={operation}
-              testID={`${testID}.running:${operation.snapshot.operationId}`}
+    <SettingCard
+      testID={`${testID}.copies`}
+      icon="folder"
+      title={t('projectWorkers.freshCopies')}
+      subtitle={t('machineDetailPage.settingsTab.freshCopies')}
+      showDivider={props.showDivider}
+      rowsEnd={listed ? 'icon' : 'text'}
+      rows={
+        <>
+          {[...freshCopies.notices.values()].filter(notice => notice.kind === 'retired'
+            && !copies?.some(copy => copy.relationship.relationshipId === notice.relationshipId)).map(notice => (
+            <FreshCopyRetiredNotice
+              key={notice.relationshipId}
+              testID={`${testID}.copies.notice:${notice.relationshipId}`}
+              serverId={props.serverId}
+              notice={notice}
+              onDismiss={() => freshCopies.dismissNotice(notice.relationshipId)}
             />
           ))}
-        </ItemGroup>
-      ) : null}
-
-      {/* Running work and fresh copies are records to browse: flat on the page (DESIGN "browse flat"). */}
-      <ItemGroup
-        surface="none"
-        title={t('projectWorkers.freshCopies')}
-        description={t('projectWorkers.freshCopiesDetail')}
-        action={
-          <SectionActionButton
-            testID={`${testID}.sync`}
-            icon="arrow-right"
-            title={t('projectWorkers.manageInSync')}
-            onPress={openHandoffSettings}
-          />
-        }
-      >
-        {[...freshCopies.notices.values()].filter(notice => notice.kind === 'retired'
-          && !freshCopies.copies?.some(copy => copy.relationship.relationshipId === notice.relationshipId)).map(notice => (
-          <FreshCopyRetiredNotice
-            key={notice.relationshipId}
-            testID={`${testID}.copies.notice:${notice.relationshipId}`}
-            serverId={props.serverId}
-            notice={notice}
-            onDismiss={() => freshCopies.dismissNotice(notice.relationshipId)}
-          />
-        ))}
-        {[...freshCopies.notices.values()].filter(notice => (notice.filesUnknown || notice.filesPresent)
-          && !freshCopies.copies?.some(copy => copy.relationship.relationshipId === notice.relationshipId)).map(notice => (
-          <AttentionBanner
-            key={notice.relationshipId}
-            testID={`${testID}.copies.notice:${notice.relationshipId}`}
-            tone="warning"
-            title={freshCopies.copies === null ? notice.text : t('projectWorkers.copyDefinitionRetired')}
-            description={freshCopies.copies === null ? undefined : notice.text}
-            points={[[{ code: notice.targetRootPath }]]}
-            action={{
-              label: t('projectWorkers.checkAgain'),
-              testID: `${testID}.copies.checkAgain:${notice.relationshipId}`,
-              onPress: freshCopies.refresh,
-            }}
-            onDismiss={() => freshCopies.dismissNotice(notice.relationshipId)}
-          />
-        ))}
-        {freshCopies.incomplete ? (
-          <SurfaceStateCard
-            testID={`${testID}.copies.unavailable`}
-            size="line"
-            kind="unavailable"
-            title={t('projectWorkers.freshCopiesUnavailable')}
-            action={{ label: t('projectWorkers.checkAgain'), onPress: retryProjectRows }}
-          />
-        ) : null}
-        {freshCopies.copies === null && nativeState === 'asleep' ? (
-          <SurfaceStateCard
-            testID={`${testID}.copies.asleep`}
-            size="line"
-            kind="empty"
-            title={lastSeenAt == null ? t('managedPower.asleep') : describeAsleepAsOf(lastSeenAt)}
-          />
-        ) : freshCopies.loading ? (
-          <SurfaceStateCard
-            testID={`${testID}.copies.loading`}
-            size="line"
-            kind="loading"
-            title={t('common.loading')}
-          />
-        ) : freshCopies.copies === null ? (
-          // A settled unknown census is not evidence that there are no copies.
-          <SurfaceStateCard
-            testID={`${testID}.copies.unavailable`}
-            size="line"
-            kind="unavailable"
-            title={t('projectWorkers.freshCopiesUnavailable')}
-            action={{ label: t('projectWorkers.checkAgain'), onPress: retryProjectRows }}
-          />
-        ) : freshCopies.copies.length === 0 && !freshCopies.incomplete ? (
-          <SurfaceStateCard
-            testID={`${testID}.copies.empty`}
-            size="line"
-            kind="empty"
-            title={t('projectWorkers.freshCopiesEmpty')}
-          />
-        ) : (
-          freshCopies.copies.map((copy) => (
-            <FreshCopyRow
-              key={copy.relationship.relationshipId}
-              testID={`${testID}.copy:${copy.relationship.relationshipId}`}
-              serverId={props.serverId}
-              machineName={props.machineName}
-              copy={copy}
-              compact={compact}
-              busy={freshCopies.busy}
-              approvalId={freshCopies.approvalId}
-              notice={freshCopies.notices.get(copy.relationship.relationshipId) ?? null}
-              onRemove={(choice) => void freshCopies.remove(copy, choice)}
-              onRefresh={freshCopies.refresh}
+          {[...freshCopies.notices.values()].filter(notice => (notice.filesUnknown || notice.filesPresent)
+            && !copies?.some(copy => copy.relationship.relationshipId === notice.relationshipId)).map(notice => (
+            <AttentionBanner
+              key={notice.relationshipId}
+              testID={`${testID}.copies.notice:${notice.relationshipId}`}
+              tone="warning"
+              title={copies === null ? notice.text : t('projectWorkers.copyDefinitionRetired')}
+              description={copies === null ? undefined : notice.text}
+              points={[[{ code: notice.targetRootPath }]]}
+              action={{
+                label: t('projectWorkers.checkAgain'),
+                testID: `${testID}.copies.checkAgain:${notice.relationshipId}`,
+                onPress: freshCopies.refresh,
+              }}
+              onDismiss={() => freshCopies.dismissNotice(notice.relationshipId)}
             />
-          ))
-        )}
-      </ItemGroup>
-    </>
+          ))}
+          {freshCopies.incomplete ? (
+            <SurfaceStateCard
+              testID={`${testID}.copies.unavailable`}
+              size="line"
+              kind="unavailable"
+              title={t('projectWorkers.freshCopiesUnavailable')}
+              action={{ label: t('projectWorkers.checkAgain'), onPress: retryProjectRows }}
+            />
+          ) : null}
+          {copies === null && nativeState === 'asleep' ? (
+            <SurfaceStateCard
+              testID={`${testID}.copies.asleep`}
+              size="line"
+              kind="empty"
+              title={lastSeenAt == null ? t('managedPower.asleep') : describeAsleepAsOf(lastSeenAt)}
+            />
+          ) : freshCopies.loading ? (
+            <SurfaceStateCard
+              testID={`${testID}.copies.loading`}
+              size="line"
+              kind="loading"
+              title={t('common.loading')}
+            />
+          ) : copies === null ? (
+            // A settled unknown census is not evidence that there are no copies.
+            <SurfaceStateCard
+              testID={`${testID}.copies.unavailable`}
+              size="line"
+              kind="unavailable"
+              title={t('projectWorkers.freshCopiesUnavailable')}
+              action={{ label: t('projectWorkers.checkAgain'), onPress: retryProjectRows }}
+            />
+          ) : copies.length === 0 && !freshCopies.incomplete ? (
+            <SurfaceStateCard
+              testID={`${testID}.copies.empty`}
+              size="line"
+              kind="empty"
+              title={t('projectWorkers.freshCopiesEmpty')}
+            />
+          ) : (
+            copies.map((copy, index) => (
+              <FreshCopyRow
+                key={copy.relationship.relationshipId}
+                testID={`${testID}.copy:${copy.relationship.relationshipId}`}
+                serverId={props.serverId}
+                machineName={props.machineName}
+                copy={copy}
+                compact={compact}
+                first={index === 0}
+                busy={freshCopies.busy}
+                approvalId={freshCopies.approvalId}
+                notice={freshCopies.notices.get(copy.relationship.relationshipId) ?? null}
+                onRemove={(choice) => void freshCopies.remove(copy, choice)}
+                onRefresh={freshCopies.refresh}
+              />
+            ))
+          )}
+        </>
+      }
+    />
   );
 }

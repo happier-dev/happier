@@ -25,7 +25,7 @@ const { machineResourceStore } = await import('@/sync/domains/machines/resources
 const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
 const { machineProcessesStore } = await import('@/sync/domains/machines/processes/machineProcessesStore');
 const { MachineVitalsOverview } = await import('./MachineVitalsOverview');
-const { MachineMonitoringRows } = await import('./MachineMonitoringRows');
+const { MachineAlertsRow } = await import('./MachineAlertsRow');
 const { MachineUsingTheMost } = await import('./MachineUsingTheMost');
 const { DiskTile } = await import('./DiskTile');
 
@@ -37,7 +37,7 @@ afterEach(() => {
     boundary.rpc.mockReset();
 });
 
-it('keeps three changing process and storage publications at their leaves while vitals leave monitoring untouched', async () => {
+it('keeps three changing process and storage publications at their leaves while vitals leave the Alerts row untouched', async () => {
     const serverId = 'srv_vitals_publications';
     await home.addHome({ name: 'Publication Home', serverUrl: 'https://vitals-publications.test',
         serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
@@ -81,30 +81,30 @@ it('keeps three changing process and storage publications at their leaves while 
 
     // A subtree Profiler includes correctly-local descendant commits. Count the real memo bodies instead.
     const vitals = vi.spyOn(MachineVitalsOverview as unknown as { type: (props: React.ComponentProps<typeof MachineVitalsOverview>) => React.ReactNode }, 'type');
-    const monitoring = vi.spyOn(MachineMonitoringRows as unknown as { type: (props: React.ComponentProps<typeof MachineMonitoringRows>) => React.ReactNode }, 'type');
+    const alerts = vi.spyOn(MachineAlertsRow as unknown as { type: (props: React.ComponentProps<typeof MachineAlertsRow>) => React.ReactNode }, 'type');
     const processes = vi.spyOn(MachineUsingTheMost as unknown as { type: (props: React.ComponentProps<typeof MachineUsingTheMost>) => React.ReactNode }, 'type');
     const disk = vi.spyOn(DiskTile as unknown as { type: (props: React.ComponentProps<typeof DiskTile>) => React.ReactNode }, 'type');
-    onTestFinished(() => { vitals.mockRestore(); monitoring.mockRestore(); processes.mockRestore(); disk.mockRestore(); });
+    onTestFinished(() => { vitals.mockRestore(); alerts.mockRestore(); processes.mockRestore(); disk.mockRestore(); });
     const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine}
         machineName="Publication Machine" online onOpenProcesses={() => {}} />);
     expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
     expect(vitals).toHaveBeenCalled();
     const counts: Record<string, Record<string, number>> = {};
     for (const family of ['vitals', 'processes', 'storage']) {
-        vitals.mockClear(); monitoring.mockClear(); processes.mockClear(); disk.mockClear();
+        vitals.mockClear(); alerts.mockClear(); processes.mockClear(); disk.mockClear();
         for (let index = 0; index < 3; index++) await act(async () => {
             at += 2_000;
             if (family === 'vitals') { cpuBusy += 1; await machineResourceStore.read(vitalsKey); }
             if (family === 'processes') { memoryBytes += 1_000_000; await machineProcessesStore.read(processKey); }
             if (family === 'storage') { storageBytes += 1_000_000_000; await machineStorageStore.read(storageKey); }
         });
-        counts[family] = { vitals: vitals.mock.calls.length, monitoring: monitoring.mock.calls.length,
+        counts[family] = { vitals: vitals.mock.calls.length, alerts: alerts.mock.calls.length,
             processes: processes.mock.calls.length, disk: disk.mock.calls.length };
     }
     console.info('three changing publications per family', counts);
     expect(counts.vitals?.vitals).toBe(3);
-    for (const row of Object.values(counts)) expect(row.monitoring).toBe(0);
-    expect(counts.processes).toEqual({ vitals: 0, monitoring: 0, processes: 3, disk: 0 });
-    expect(counts.storage).toEqual({ vitals: 0, monitoring: 0, processes: 0, disk: 3 });
+    for (const row of Object.values(counts)) expect(row.alerts).toBe(0);
+    expect(counts.processes).toEqual({ vitals: 0, alerts: 0, processes: 3, disk: 0 });
+    expect(counts.storage).toEqual({ vitals: 0, alerts: 0, processes: 0, disk: 3 });
     await screen.unmount();
 });

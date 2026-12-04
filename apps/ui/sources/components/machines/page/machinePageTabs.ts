@@ -16,7 +16,8 @@ import type { IconName } from '@/components/ui/icons/Icon';
 
 
 import { MachineOverview } from './MachineOverview';
-import { MachineSecurityHubTab, MachineServicesHubTab, MachineSettingsTab, MachineToolsTab } from './MachineTabCompositions';
+import { MachineSecurityHubTab, MachineServicesHubTab, MachineToolsTab } from './MachineTabCompositions';
+import { MachineSettingsTab } from './MachineSettingsTab';
 import { MachinePluginPageTab } from './MachinePluginPageTab';
 import { machinePageTabEntryKey, machinePageTabKey, type MachinePageTabId, type MachinePageTabParams, type MachinePageTabBodyProps, type MachinePageTabBarAccessoryProps } from './machinePageTabQuery';
 export { machinePageTabEntryKey } from './machinePageTabQuery';
