@@ -143,6 +143,8 @@ export type ExecutionRunProfileInvalidOutputRepairPromptParams = Readonly<{
 export type ExecutionRunProfilePrepareStartParams = Readonly<{
   /** Host-loaded evidence from this admission, never caller-authored intent input. */
   capturedScmComparison?: CapturedScmComparison;
+  /** Requester settings captured by the host for named task admission. */
+  accountSettings?: NonNullable<import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunManagerStartParams['accountSettings']>;
   /** Trusted host scope, independent of caller-authored intent input. */
   sessionId?: string | null;
   request: {

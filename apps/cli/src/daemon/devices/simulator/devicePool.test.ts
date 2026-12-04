@@ -304,7 +304,8 @@ describe('Device Pool installed fixture', () => {
             const { resources: [resource] } = await adapter.listResources();
             const started = await adapter.createCaptureAdapter(resource).start({
                 streamId: 'stream', startRequest: { sourceId: resource.capture.sourceId,
-                    authorization: { payload: { v: 2, viewerAccountId: 'guest' } } },
+                    authorization: { payload: { v: 2, viewerAccountId: 'guest',
+                        personalSourceAdmission: { sourceId: resource.capture.sourceId } } } },
                 startedAtMs: 2_000, expiresAtMs: 60_000, caps: {},
             });
             if (!started.ok) throw new Error(started.reasonCode);

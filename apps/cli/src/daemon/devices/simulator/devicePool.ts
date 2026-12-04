@@ -159,7 +159,7 @@ export function createDevicePoolAdapter(input: Readonly<{
                     let stopped: Promise<void> | undefined;
                     const session = capture.session;
                     const { applyControl, applySidebandControl } = session;
-                    allocations.set(start.streamId, { accountId, deviceId: resource.deviceId, sourceId: start.startRequest.sourceId,
+                    allocations.set(start.streamId, { accountId, deviceId: resource.deviceId, sourceId: authorization.personalSourceAdmission.sourceId,
                         allocation, session });
                     return { ...capture, session: {
                         stop: () => {

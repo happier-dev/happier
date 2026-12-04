@@ -146,6 +146,7 @@ export function AgentTransitionDividerRow(props: Readonly<{
     if (props.poolSwitch) {
         return <PoolSwitchNotice
             update={props.poolSwitch}
+            targetAgentId={props.divider.toAgentId}
             sessionId={sessionId}
             machineId={machineId}
             onOpenContext={sessionId && transcriptSource.navigate ? handleOpen : undefined}
@@ -188,6 +189,7 @@ export function AgentTransitionDividerRow(props: Readonly<{
 /** A committed pool change shares the transition divider and its context affordance. */
 function PoolSwitchNotice(props: Readonly<{
     update: MultiProviderPoolSwitchV1;
+    targetAgentId: SessionAgentTransitionDividerV1['toAgentId'];
     sessionId: string;
     machineId: string | null;
     onOpenContext?: () => void;
@@ -205,7 +207,7 @@ function PoolSwitchNotice(props: Readonly<{
             if (!session) return null;
             const metadata = readSessionOwnerMetadataView(session);
             if (!metadata) return null;
-            const pin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.multiProviderPoolPinV1
+            const pin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1
                 ?? MultiProviderPoolPinV1Schema.safeParse(metadata.multiProviderPoolPinV1).data;
             if (!pin || pin.pool.id !== update.poolId || pin.activeLegIndex === update.sourceLegIndex) return null;
             const agentId = resolveAgentIdFromSessionMetadata(metadata);
@@ -220,7 +222,7 @@ function PoolSwitchNotice(props: Readonly<{
     });
     const reasons = connectedServicePoolOutcomeText(update);
     // What happened leads in ink; why, and the model the session continues on, follow quietly beneath it.
-    const detail = [reasons, formatMultiProviderPoolModelLabel(props.currentAgentId, update.modelId, update.effort?.valueId)].filter(Boolean).join(' · ');
+    const detail = [reasons, formatMultiProviderPoolModelLabel(props.targetAgentId, update.modelId, update.effort?.valueId)].filter(Boolean).join(' · ');
     const facts = [title, detail].filter(Boolean).join(' · ');
     const canSwitch = Boolean(currentAgentId && props.machineId);
     const canManage = Boolean(source.navigate && viewerScope && areServerAccountScopesEqual(activeScope, viewerScope));

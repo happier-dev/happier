@@ -168,11 +168,11 @@ describe('Agent transition divider', () => {
 
     it('shows the pool label and selected model on the committed transition only', async () => {
         const event = {
-            ...dividerEvent({ v: 1, fromAgentId: 'claude', toAgentId: 'codex', sourceCutoffSeqInclusive: 4 }),
+            ...dividerEvent({ v: 1, fromAgentId: 'codex', toAgentId: 'claude', sourceCutoffSeqInclusive: 4 }),
             multiProviderPoolSwitchV1: {
                 v: 1, poolId: 'work', poolLabel: 'Work rotations', sourceLegIndex: 0,
                 sourceServiceId: 'test.provider/first', targetServiceId: 'test.provider/second',
-                modelId: 'target-model', effort: { optionId: 'reasoning', valueId: 'high' },
+                modelId: 'claude-haiku-4-5', effort: { optionId: 'reasoning', valueId: 'high' },
                 quotaExhaustedCount: 2, exclusionReasons: ['quota_exhausted', 'auth_invalid'],
             },
         };
@@ -184,7 +184,7 @@ describe('Agent transition divider', () => {
         expect(notice).not.toBeNull();
         const text = titleRun(notice).join(' ');
         expect(text).toContain('Work rotations');
-        expect(text).toContain('target-model');
+        expect(text).toContain('Haiku 4.5');
         // Effort reads as a person names it ("High"), never the stored option value.
         expect(text).toContain(formatProviderReasoningEffortLevelLabel('high'));
         expect(text).toContain(t('connectedServicesPool.startUnavailableUsedUp', { count: 2 }));
