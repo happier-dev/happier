@@ -41,7 +41,7 @@ import { extractAcpMediaContentBlocks } from '@/agent/acp/media/extractAcpMediaC
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { AgentState, Metadata } from '@/api/types';
-import { getAgentModelConfig, getAgentSessionModeDescriptor, readNewestSessionModelsMetadataStateV1, type AgentId } from '@happier-dev/agents';
+import { getAgentModelConfig, getAgentSessionModeDescriptor, type AgentId } from '@happier-dev/agents';
 import { updateAgentStateBestEffort, updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { TurnAssistantPreviewTracker } from '@/agent/runtime/turnAssistantPreviewTracker';
@@ -60,10 +60,14 @@ import {
   PI_PROVIDER_SESSION_FAILURE_AFTER_PROMPT_ACCEPTANCE_DIAGNOSTIC,
 } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import {
-  applyObservedAcpModelOptions,
+  applyAcpSessionModelObservation,
+  applyAcpSessionModelObservationToMetadata,
   collectAcpModelScopedConfigOptions,
   normalizeConfigOptionsArray,
-  publishAcpSessionModelsState,
+  readAcpConfigModelEvidence,
+  readAcpSessionModelObservation,
+  readAcpSessionModelsMetadata,
+  type AcpSessionModelObservation,
 } from '@/agent/acp/runtime/sessionModelsState';
 import {
   isAcpModeConfigOptionLike,
@@ -108,6 +112,7 @@ import {
   type NormalizedAcpPlanSnapshot,
 } from '@/agent/acp/plans';
 import { applyProviderSessionInfoUpdate } from '@/agent/acp/runtime/providerSessionInfoState';
+import { formatSessionModelChangedMessage } from '@/agent/runtime/session/formatSessionModelChangedMessage';
 import { createSessionMediaTurnState, type SessionMediaTurnState } from '@/agent/acp/runtime/sessionMediaTurnState';
 
 const ACP_FAILURE_TRACE_ENV = 'HAPPIER_ACP_FAILURE_TRACE';
@@ -689,6 +694,50 @@ export function createAcpRuntime(params: {
   let resetInProgress = false;
   let resetFlight: Promise<void> | null = null;
   let runtimeGeneration = 0;
+  let liveSessionModels: ReturnType<typeof readAcpSessionModelsMetadata> = null;
+  let hasLiveModelCatalog = false;
+  let observedModelId: string | null = null;
+  let pendingStartupModelReadback: string | null = null;
+  let announceModelChanges = false;
+
+  const publishStatusMessage = (message: string): void => {
+    params.messageBuffer.addMessage(message, 'status');
+    params.session.sendSessionEvent?.({ type: 'message', message });
+  };
+
+  const readStoredModels = () =>
+    readAcpSessionModelsMetadata(params.session.getMetadataSnapshot?.() ?? null, params.provider);
+
+  const observeSessionModels = (observation: AcpSessionModelObservation | null): void => {
+    if (!observation) return;
+    const previous = liveSessionModels ?? readStoredModels();
+    const next = applyAcpSessionModelObservation(params.provider, previous, observation);
+    liveSessionModels = next;
+    if (observation.availableModels !== undefined) hasLiveModelCatalog = true;
+    if (!next || !observation.currentModelId) return;
+    // A cached model selector echoed by an option update carries no new model evidence.
+    if (observation.modelEvidence === 'options_ack') return;
+    if (observation.modelEvidence === 'request_ack') {
+      if (!announceModelChanges) {
+        pendingStartupModelReadback = next.currentModelId !== observedModelId ? next.currentModelId : null;
+      } else if (pendingStartupModelReadback !== next.currentModelId) {
+        pendingStartupModelReadback = null;
+      }
+      return;
+    }
+    const previousObservedModelId = observedModelId;
+    observedModelId = next.currentModelId;
+    if (previousObservedModelId === next.currentModelId) return;
+    const isStartupReadback = pendingStartupModelReadback === next.currentModelId;
+    pendingStartupModelReadback = null;
+    if (announceModelChanges && previousObservedModelId && !isStartupReadback) {
+      // The wizard's initial catalog can settle before the provider publishes its own.
+      const catalog = hasLiveModelCatalog ? next.availableModels : readStoredModels()?.availableModels ?? next.availableModels;
+      const name = catalog.find((model) => model.id === next.currentModelId)?.name.trim();
+      publishStatusMessage(formatSessionModelChangedMessage(name || next.currentModelId));
+    }
+  };
+
   const assertRuntimeGeneration = (expectedGeneration: number): void => {
     if (runtimeGeneration === expectedGeneration) return;
     throw new AcpSessionIdentityBindingError(
@@ -2013,8 +2062,7 @@ export function createAcpRuntime(params: {
             if (name === 'message') {
               const message = asRecord(msg.payload)?.message;
               if (typeof message === 'string' && message.trim()) {
-                params.messageBuffer.addMessage(message, 'status');
-                params.session.sendSessionEvent?.({ type: 'message', message });
+                publishStatusMessage(message);
               }
             }
             if (name === 'connected-service-runtime-auth-recovery') {
@@ -2078,20 +2126,15 @@ export function createAcpRuntime(params: {
                 );
               }
             }
-            if (name === 'session_models_state') {
-              publishAcpSessionModelsState({
-                session: {
-                  updateMetadata: (updater) => publishRuntimeMetadataBestEffort(
-                    updater,
-                    'session_models_state',
-                  ),
-                },
-                provider: params.provider,
-                payload: msg.payload,
-                logPrefix: `[${params.provider}]`,
-                reason: 'session_models_state',
-                requireAvailableModels: true,
-              });
+            if (name === 'session_models_state' || name === 'current_model_update') {
+              const observation = readAcpSessionModelObservation(msg.payload, name === 'session_models_state');
+              if (observation) {
+                observeSessionModels(observation);
+                publishRuntimeMetadataBestEffort(
+                  (metadata) => applyAcpSessionModelObservationToMetadata(metadata, params.provider, observation),
+                  name,
+                );
+              }
             }
             if ((name === 'config_options_state' || name === 'config_options_update')
               && Array.isArray(asRecord(msg.payload)?.configOptions)) {
@@ -2105,11 +2148,7 @@ export function createAcpRuntime(params: {
 
                 if (!modelOpt || !Array.isArray(modelOpt.options)) return null;
 
-                const currentValue = modelOpt.currentValue;
-                const currentModelId =
-                  typeof currentValue === 'string'
-                    ? currentValue
-                    : (typeof currentValue === 'number' && Number.isFinite(currentValue) ? String(currentValue) : (typeof currentValue === 'boolean' ? (currentValue ? 'true' : 'false') : ''));
+                const currentModelId = stringifySessionConfigOptionValue(modelOpt.currentValue);
                 if (!currentModelId) return null;
 
                 const availableModels = modelOpt.options
@@ -2143,6 +2182,20 @@ export function createAcpRuntime(params: {
                 return { currentModeId, availableModes };
               })();
 
+              const modelObservation = derivedModels && readAcpSessionModelObservation({
+                ...derivedModels,
+                modelEvidence: readAcpConfigModelEvidence(payloadRecord, modelOpt?.id),
+              }, true);
+              const modelOptions = !params.deriveSessionModelsFromConfigOptions
+                ? collectAcpModelScopedConfigOptions(configOptions.filter((option) => option !== modelOpt))
+                : undefined;
+              const observation = modelObservation
+                ? { ...modelObservation, modelOptions }
+                : !modelOpt && modelOptions
+                  ? { modelOptions, observedAt: Date.now() }
+                  : null;
+              observeSessionModels(observation);
+
               publishRuntimeMetadataBestEffort(
                 (metadata) => {
                   const now = Date.now();
@@ -2159,36 +2212,8 @@ export function createAcpRuntime(params: {
                     next = { ...next, sessionConfigOptionsV1: sessionConfigOptions, acpConfigOptionsV1: sessionConfigOptions };
                   }
 
-                  const previousModels = readNewestSessionModelsMetadataStateV1(metadata as unknown as Record<string, unknown>);
-                  const modelSnapshot = derivedModels ?? (
-                    !params.deriveSessionModelsFromConfigOptions
-                      && Array.isArray(payloadRecord?.configOptions)
-                      && !modelOpt
-                      && previousModels?.provider === params.provider
-                      ? previousModels
-                      : null
-                  );
-                  if (modelSnapshot) {
-                    const availableModels = params.deriveSessionModelsFromConfigOptions
-                      ? modelSnapshot.availableModels
-                      : applyObservedAcpModelOptions(
-                        modelSnapshot.availableModels,
-                        modelSnapshot.currentModelId,
-                        collectAcpModelScopedConfigOptions(configOptions.filter((option) => option !== modelOpt)),
-                        previousModels?.provider === params.provider ? previousModels.availableModels : [],
-                      );
-                    if (previousModels?.provider !== params.provider
-                      || previousModels.currentModelId !== modelSnapshot.currentModelId
-                      || !isDeepStrictEqual(previousModels.availableModels, availableModels)) {
-                      const sessionModels = {
-                        v: 1 as const,
-                        provider: params.provider,
-                        updatedAt: derivedModels ? now : previousModels?.updatedAt ?? 0,
-                        currentModelId: modelSnapshot.currentModelId,
-                        availableModels: reconcileAcpCatalogRows(previousModels?.availableModels, availableModels),
-                      };
-                      next = { ...next, sessionModelsV1: sessionModels, acpSessionModelsV1: sessionModels };
-                    }
+                  if (observation) {
+                    next = applyAcpSessionModelObservationToMetadata(next, params.provider, observation);
                   }
                   const previousModes = metadata.sessionModesV1 ?? metadata.acpSessionModesV1;
                   if (derivedModes && (previousModes?.provider !== params.provider
@@ -2234,16 +2259,6 @@ export function createAcpRuntime(params: {
                   'current_mode_update',
                 );
               }
-            }
-            if (name === 'current_model_update') {
-              publishAcpSessionModelsState({
-                session: { updateMetadata: (updater) => publishRuntimeMetadataBestEffort(updater, 'current_model_update') },
-                provider: params.provider,
-                payload: msg.payload,
-                logPrefix: `[${params.provider}]`,
-                reason: 'current_model_update',
-                preservePreviousAvailableModels: true,
-              });
             }
             if (name === 'thinking') {
               const payloadRecord = asRecord(msg.payload);
@@ -2679,6 +2694,11 @@ export function createAcpRuntime(params: {
         completedStartOrLoadIntentKey = null;
         sessionId = null;
         pendingProviderSessionInfo = null;
+        liveSessionModels = null;
+        hasLiveModelCatalog = false;
+        observedModelId = null;
+        pendingStartupModelReadback = null;
+        announceModelChanges = false;
         turnState.turnInFlight = false;
         publishInFlightSteerCapabilities(false);
         resetTurnState();
@@ -2796,6 +2816,7 @@ export function createAcpRuntime(params: {
         assertRuntimeGeneration(operationGeneration);
         await applyStartupModelOverride();
         assertRuntimeGeneration(operationGeneration);
+        announceModelChanges = true;
         if (params.pendingQueue?.drainAfterStartOrLoad === true && opts.deferPendingDrain !== true) {
           const controller = new AbortController();
           startupDrainController = controller;

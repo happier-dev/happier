@@ -1017,6 +1017,7 @@ export class AcpBackend implements AgentBackend {
   private sessionModeState: SessionModeState | null = null;
   private sessionModelState: SessionModelState | null = null;
   private sessionConfigOptionsState: ReadonlyArray<SessionConfigOption> | null = null;
+  private sessionConfigOptionsAwaitingReadback = false;
 
   getSessionModeState(): SessionModeState | null {
     return this.sessionModeState;
@@ -3064,21 +3065,15 @@ export class AcpBackend implements AgentBackend {
           typeof (update as any).currentModelId === 'string'
             ? (update as any).currentModelId
             : (typeof (update as any).currentModel === 'string' ? (update as any).currentModel : null);
-        if (modelId && this.sessionModelState) {
-          this.sessionModelState = {
-            ...this.sessionModelState,
-            currentModelId: this.options.sessionModelAdapter?.projectModelId?.({
-              modelId,
-              modelState: this.sessionModelState,
-            }) ?? modelId,
-          };
-        }
         const projectedModelId = modelId
           ? this.options.sessionModelAdapter?.projectModelId?.({
               modelId,
               modelState: this.sessionModelState,
             }) ?? modelId
           : '';
+        if (projectedModelId && this.sessionModelState) {
+          this.sessionModelState = { ...this.sessionModelState, currentModelId: projectedModelId };
+        }
         this.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: projectedModelId } });
         return;
       }
@@ -3309,9 +3304,14 @@ export class AcpBackend implements AgentBackend {
       : options;
   }
 
-  private reconcileSessionConfigOptions(raw: ReadonlyArray<unknown>): boolean {
+  private reconcileSessionConfigOptions(raw: ReadonlyArray<unknown>, fromProvider = true): boolean {
     const normalized = this.normalizeSupportedSessionConfigOptions(raw);
-    if (isDeepStrictEqual(this.sessionConfigOptionsState, normalized)) return false;
+    const confirmedFallback = fromProvider && this.sessionConfigOptionsAwaitingReadback;
+    if (isDeepStrictEqual(this.sessionConfigOptionsState, normalized)) {
+      if (confirmedFallback) this.sessionConfigOptionsAwaitingReadback = false;
+      return confirmedFallback;
+    }
+    this.sessionConfigOptionsAwaitingReadback = !fromProvider;
     this.sessionConfigOptionsState = reconcileAcpCatalogRows(this.sessionConfigOptionsState, normalized);
     const modelState = this.options.sessionModelAdapter?.deriveModelStateFromConfigOptions?.({
       configOptions: this.sessionConfigOptionsState,
@@ -3403,7 +3403,11 @@ export class AcpBackend implements AgentBackend {
         };
         if (isDeepStrictEqual(this.sessionModelState, next)) return;
         this.sessionModelState = next;
-        this.emit({ type: 'event', name: 'session_models_state', payload: this.sessionModelState });
+        this.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: { ...this.sessionModelState, modelEvidence: 'options_ack' },
+        });
       }
       return;
     }
@@ -3430,11 +3434,14 @@ export class AcpBackend implements AgentBackend {
         ? { ...option, currentValue: normalizedValueId }
         : option
     );
-    if (!next || !this.reconcileSessionConfigOptions(next)) return;
+    if (!next || !this.reconcileSessionConfigOptions(next, configOptionsRaw !== null)) return;
     this.emit({
       type: 'event',
       name: 'config_options_update',
-      payload: { configOptions: this.sessionConfigOptionsState },
+      payload: {
+        configOptions: this.sessionConfigOptionsState,
+        ...(configOptionsRaw === null ? { modelEvidence: 'request_ack', acknowledgedConfigId: normalizedConfigId } : {}),
+      },
     });
   }
 
@@ -4396,7 +4403,11 @@ export class AcpBackend implements AgentBackend {
       this.sessionModelState = { ...this.sessionModelState, currentModelId: projectedModelId };
     }
 
-    this.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: projectedModelId } });
+    this.emit({
+      type: 'event',
+      name: 'current_model_update',
+      payload: { currentModelId: projectedModelId, modelEvidence: 'request_ack' },
+    });
   }
 
   /**
