@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DeploymentEnvironmentCreateResultV1Schema,
-    DeploymentReceiptResultV1Schema, createActionExecutor, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+    DeploymentReceiptResultV1Schema, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -204,6 +205,42 @@ describe('hosted deployment admission', () => {
         vi.unstubAllGlobals();
     });
 
+    it.each(['plain', 'e2ee'] as const)('creates a Home Environment without a prepared Artifact on a %s Account', async mode => {
+        await withHostedDeploymentFixture(async ({ source, account, post, other }) => {
+            const path = '/v1/deployments/environments';
+            const request = { serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                controllerMachineId: null, name: 'Staging', purpose: 'standard', protection: 'nonProduction',
+                deployerMode: 'managers', definition: { from: 'repository', ref: 'staging' } };
+            const created = await post(path, request);
+            expect(created.statusCode, created.body).toBe(200);
+            const { environmentId } = created.json<{ environmentId: string }>();
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
+            expect(environment).toMatchObject({ controllerMachineId: null, createdByAccountId: account.id });
+            const content = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                artifactId: environment.contentArtifactId }));
+            expect(content).toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+            if (!content.ok) throw new Error(content.error);
+            const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(content.artifact.body));
+            expect(JSON.parse(body)).toMatchObject({ name: 'Staging', definition: { kind: 'repository', ref: 'staging' } });
+            expect((await post(path, request)).json()).toMatchObject({ environmentId, replayed: true });
+            expect((await post(path, request, other)).json()).toMatchObject({ ok: false });
+            expect(await db.machine.count()).toBe(0);
+            if (mode === 'e2ee') {
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
+                    installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                try {
+                    const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = environment;
+                    expect((await post(path, { serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                        controllerMachineId: machine.id, purpose: request.purpose, protection: request.protection,
+                        deployerMode: request.deployerMode, contentArtifactId, contentHeaderVersion, contentBodyVersion,
+                    })).json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+                } finally {
+                    await db.machine.delete({ where: { id: machine.id } });
+                }
+            }
+        }, mode);
+    });
+
     it('admits a Home deploy from the linked target without a prepared receipt', async () => {
         await withHostedDeploymentFixture(async ({ linkTarget, post, credential, provider, account }) => {
             const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
@@ -318,10 +355,12 @@ describe('hosted deployment admission', () => {
                     const { deploymentId } = deploy.json<{ deploymentId: string }>();
                     await worker.settled();
                     const receipt = await db.deployment.findUniqueOrThrow({ where: { id: deploymentId } });
+                    const receiptArtifactId = receipt.contentArtifactId;
+                    if (!receiptArtifactId) throw new Error('Hosted receipt is missing its content Artifact');
                     expect(receipt).toMatchObject({ state: target.state, requestedByAccountId: account.id,
                         acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
                     expect(await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
-                        artifactId: receipt.contentArtifactId, projection: 'headers' })))
+                        artifactId: receiptArtifactId, projection: 'headers' })))
                         .toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
                     expect(provider).toHaveBeenCalledTimes(1);
                     expect(await db.hostedUsageBucket.findMany({ where: { ownerKind: 'account', ownerId: account.id } })).toMatchObject([
@@ -329,6 +368,26 @@ describe('hosted deployment admission', () => {
                     ]);
                     expect(await inTx(tx => countAccountManagedServersInTx(tx, account.id))).toBe(0);
                     expect(await db.machine.count()).toBe(0);
+                    if (mode === 'e2ee' && target.kind === 'vercel') {
+                        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
+                            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                        try {
+                            const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } });
+                            const reassigned = await post(`${path}/controller`, { serverId, environmentId: env.environmentId,
+                                expectedRevision: current.revision, controllerMachineId: machine.id });
+                            expect(reassigned.statusCode, reassigned.body).toBe(200);
+                            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: env.environmentId } }))
+                                .toMatchObject({ controllerMachineId: machine.id });
+                            for (const artifactId of [linkRow.contentArtifactId, receiptArtifactId]) {
+                                expect(await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id,
+                                    artifactId, projection: 'headers' }))).toMatchObject({ ok: true, artifact: { encryptionMode: 'plain' } });
+                            }
+                        } finally {
+                            await db.deploymentEnvironment.update({ where: { id: env.environmentId },
+                                data: { controllerMachineId: null } });
+                            await db.machine.delete({ where: { id: machine.id } });
+                        }
+                    }
                 } finally { await worker.stop(); }
             }, mode);
         },

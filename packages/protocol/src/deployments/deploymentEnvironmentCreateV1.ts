@@ -1,10 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema } from './deploymentBindingPatchV1.js';
-import { DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, DeploymentTargetManagedRetentionV1Schema } from './storedAppInputV1.js';
+import { DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, DeploymentTargetManagedRetentionV1Schema, DeploymentTextV1Schema } from './storedAppInputV1.js';
 import { DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema } from './deploymentEnvironmentDeployerV1.js';
+import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 import { DeploymentEnvironmentCopySourceV1Schema, DeploymentEnvironmentCopyFromV1Schema, DeploymentEnvironmentCopyPlanV1Schema } from './deploymentEnvironmentCopyV1.js';
 
@@ -61,6 +64,22 @@ export const DeploymentEnvironmentCreateStorageInputV1Schema = lazyZodSchema(() 
   z.refine(hasPreparedPreviewReference,
   { message: 'A prepared template relationship belongs to a preview or its named standard companion.' })));
 export type DeploymentEnvironmentCreateStorageInputV1 = z.infer<typeof DeploymentEnvironmentCreateStorageInputV1Schema>;
+/** Explicit Home placement authors only a standard repository Environment. */
+export const DeploymentHostedEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.extend(z.pick(DeploymentEnvironmentCreateBaseInputV1Schema, {
+  serverId: true, requestKey: true, protection: true, deployerMode: true, deployerPrincipals: true,
+}), {
+  projectSourceId: DeploymentIdentifierV1Schema,
+  controllerMachineId: z.null(),
+  purpose: z.literal('standard'),
+  name: DeploymentTextV1Schema,
+  definition: z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema }),
+  retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
+  intendedPlatform: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+}));
+export const DeploymentEnvironmentCreateAdmissionInputV1Schema = lazyZodSchema(() => z.union([
+  DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
+]));
+export type DeploymentEnvironmentCreateAdmissionInputV1 = z.infer<typeof DeploymentEnvironmentCreateAdmissionInputV1Schema>;
 export const DeploymentEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentEnvironmentCreateBaseInputV1Schema, {
   copyFrom: z.optional(DeploymentEnvironmentCopyFromV1Schema), copyPlan: z.optional(DeploymentEnvironmentCopyPlanV1Schema),
   copyIntentCommitment: z.optional(deploymentEnvironmentCopyIntentCommitmentV1Schema),

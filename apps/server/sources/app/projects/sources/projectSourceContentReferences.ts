@@ -61,13 +61,13 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
             includesKind(PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1) ? tx.projectDeploymentDefaults.findMany({
                 where: { ...sourceWhere, ...artifactWhere }, select: { projectSourceId: true, ...contentSelect } }) : [],
             includesKind(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) ? tx.deploymentEnvironment.findMany({
-                where: { ...sourceWhere, ...artifactWhere }, select: { id: true, projectSourceId: true, ...contentSelect } }) : [],
+                where: { ...sourceWhere, ...artifactWhere }, select: { id: true, projectSourceId: true, createdByAccountId: true, ...contentSelect } }) : [],
             includesKind(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) ? tx.deploymentTargetLink.findMany({
                 where: { ...environmentWhere, ...artifactWhere },
-                select: { id: true, createdByAccountId: true, environment: { select: { projectSourceId: true, controllerMachineId: true } }, ...contentSelect } }) : [],
+                select: { id: true, createdByAccountId: true, environment: { select: { projectSourceId: true } }, ...contentSelect } }) : [],
             includesKind(DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1) ? tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
                 ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
-                select: { environment: { select: { projectSourceId: true, controllerMachineId: true } },
+                select: { environment: { select: { projectSourceId: true } },
                     targetLinkId: true, requestedByAccountId: true, ...contentSelect } }) : [],
             includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1) ? tx.deploymentDomain.findMany({
                 where: { ...environmentWhere, ...artifactWhere },
@@ -78,19 +78,20 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 contentHeaderVersion: row.contentHeaderVersion, contentBodyVersion: row.contentBodyVersion,
                 expectedStoredKind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 });
         }
-        for (const { id, ...row } of environments) {
-            references.push({ ...row, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 });
+        for (const { id, createdByAccountId, ...row } of environments) {
+            references.push({ ...row, environmentId: id, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                hostedDeploymentAuthorAccountId: createdByAccountId });
         }
         for (const { environment, targetLinkId, requestedByAccountId, ...content } of receipts) if (content.contentArtifactId !== null) {
             references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
                 expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId,
-                ...(environment.controllerMachineId === null && requestedByAccountId ? { hostedDeploymentAuthorAccountId: requestedByAccountId } : {}) });
+                ...(requestedByAccountId ? { hostedDeploymentAuthorAccountId: requestedByAccountId } : {}) });
         }
         for (const { id, environment, createdByAccountId, ...content } of links) {
             if (content.contentArtifactId !== null) {
                 references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
                     targetLinkId: id, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-                    ...(environment.controllerMachineId === null && createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
+                    ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
             }
         }
         for (const { environment, ...content } of domains) {

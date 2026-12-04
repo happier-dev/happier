@@ -19,7 +19,7 @@ import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, Dep
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, isPreparedHostedDeploymentActionV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, type DeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentPromoteInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
-import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -267,7 +267,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (actionId === 'deployments.deploy' && !isPreparedHostedDeploymentActionV1(actionId, input) && !DeploymentDeployInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.targets.link' && !DeploymentTargetLinkStorageInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.rollback' && !DeploymentRollbackInputV1Schema.safeParse(input).success) return failure('client_required');
-      if (actionId === 'deployments.environments.create') {
+      const hostedCreate = actionId === 'deployments.environments.create' && 'controllerMachineId' in input
+        && input.controllerMachineId === null;
+      if (actionId === 'deployments.environments.create' && !hostedCreate) {
         const prepared = DeploymentEnvironmentCreateInputV1Schema.safeParse(input);
         if (!prepared.success) {
           const { actionInputValidationFailure } = await import('@happier-dev/protocol/actions/executor/actionInputValidation');
@@ -282,7 +284,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         if (unsupported) return unsupported;
       }
       let authoredEnvironmentInputDigest: string | undefined;
-      if (actionId === 'deployments.environments.create' || actionId === 'deployments.environments.update') {
+      if (actionId === 'deployments.environments.update' || actionId === 'deployments.environments.create' && !hostedCreate) {
         const preparedInput = actionId === 'deployments.environments.create'
           ? DeploymentEnvironmentCreateInputV1Schema.parse(input) : DeploymentActionInputSchemasV1[actionId].parse(input);
         let loaded: PreparedEnvironmentBindingContent['loaded'] | undefined;
@@ -357,7 +359,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         ? targetedInput : undefined;
       const transportInput = linkDemand
         ? (({ linkCoordinatesForPlugin: _privateDemand, ...metadataInput }) => metadataInput)(linkDemand)
-        : actionId === 'deployments.environments.create' ? (() => {
+        : actionId === 'deployments.environments.create' && !hostedCreate ? (() => {
         const { copyFrom, copyPlan: _privatePlan, ...prepared } = DeploymentEnvironmentCreateInputV1Schema.parse(targetedInput);
         return { ...prepared, ...(copyFrom ? { copyFrom: {
           environmentId: copyFrom.environmentId, expectedRevision: copyFrom.expectedRevision,
@@ -365,7 +367,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       })() : targetedInput;
       const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
         inputSchema: actionId === 'deployments.environments.create'
-          ? DeploymentEnvironmentCreateStorageInputV1Schema : actionId === 'deployments.targets.link'
+          ? DeploymentEnvironmentCreateAdmissionInputV1Schema : actionId === 'deployments.targets.link'
           ? DeploymentTargetLinkStorageInputV1Schema : actionId === 'deployments.rollback'
           ? DeploymentRollbackInputV1Schema : isDeploymentPromoteActionIdV1(actionId)
           ? DeploymentPromoteInputV1Schema : DeploymentActionInputSchemasV1[actionId], input: transportInput });

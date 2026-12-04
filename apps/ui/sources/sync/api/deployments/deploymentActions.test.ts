@@ -61,6 +61,36 @@ function requireAccount() {
     return account;
 }
 
+it.each(['plain', 'e2ee'] as const)('creates a zero-Machine Environment through Home on a %s Account', async encryptionMode => {
+    account?.dispose();
+    const secret = encryptionMode === 'e2ee' ? new Uint8Array(32).fill(27) : undefined;
+    serverId = await homes.addHome({ name: 'Hosted creation', serverUrl: 'https://hosted-creation.test',
+        serverIdentityId: 'srv_hosted_creation', accountId: 'owner', currentAccount: true, active: false, accountEncryptionMode: encryptionMode,
+        ...(secret ? { credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') } } : {}) });
+    if (secret) homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+        body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+    });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const input = { serverId, controllerMachineId: null, projectSourceId: 'hosted-project-source', name: 'Staging', requestKey: 'hosted-create',
+        purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers',
+        definition: { from: 'repository', ref: 'staging' } };
+    const path = '/v1/deployments/environments';
+    const result = { ok: true, environmentId: 'hosted-env', projectSourceId: input.projectSourceId, revision: 1 };
+    homes.answer(serverId, `POST ${path}`, { select: payload => {
+        expect(payload).toEqual({ ...input, serverId: writer.serverIdentityId, requestKey: 'hosted-create' });
+        return { body: result };
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const created = await createDefaultActionExecutor().executeConfirmed('deployments.environments.create', input, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-create',
+    });
+    expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result });
+    expect(homes.requestsFor(path)).toHaveLength(1);
+    expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
+});
+
 it('deploys an admitted zero-Machine target through the signed-in Home', async () => {
     const writer = requireAccount();
     const input = { serverId, environmentId: 'hosted-env', targetLinkId: 'hosted-link',

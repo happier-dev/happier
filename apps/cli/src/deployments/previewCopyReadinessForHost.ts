@@ -39,7 +39,7 @@ export async function readPreviewCopyReadinessForHost(
             if (invocation.index.runId !== runId || execution?.kind !== 'action') continue;
             if (execution.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
                 const input = DeploymentEnvironmentCreateActionInputV1Schema.safeParse(execution.input);
-                if (!input.success || input.data.serverId !== child.environment.serverId) continue;
+                if (!input.success || input.data.controllerMachineId === null || input.data.serverId !== child.environment.serverId) continue;
                 const output = DeploymentEnvironmentCreateResultV1Schema.safeParse(execution.output);
                 const header = child.environment;
                 const mainInput = input.data.purpose === 'preview' && input.data.preview

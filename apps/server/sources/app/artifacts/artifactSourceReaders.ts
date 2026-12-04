@@ -11,7 +11,7 @@ import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
-import { isPlainArtifactDataKeyBytes } from './artifactStoredContent';
+import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
 import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
@@ -319,14 +319,14 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
 export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(tx: Tx, rows: readonly T[], actorAccountId?: string,
     projectSourceId?: string,
 ) {
-    // Direct readers only need the reverse reference when it establishes the
-    // explicit Home disclosure for deployment content on an E2EE Account.
+    // For direct readers, only Home disclosure needs a reverse reference. The stored
+    // plain marker and author survive controller reassignment on an encrypted Account.
     const hostedCandidates = new Set<string>();
     const needsSourceAudience = new Set<string>();
     const content = rows.filter(row => {
         if (row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || !isProjectSourceContentStoredKind(row.kind)) return false;
         const hostedCandidate = row.account?.encryptionMode === 'e2ee' && row.dataEncryptionKey !== undefined
-            && (row.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || row.kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1)
+            && isHostedDeploymentArtifactStoredKind(row.kind)
             && isPlainArtifactDataKeyBytes(row.dataEncryptionKey);
         if (hostedCandidate) hostedCandidates.add(row.id);
         const direct = actorAccountId !== undefined

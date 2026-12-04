@@ -1,5 +1,6 @@
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
+import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -13,7 +14,7 @@ import {
     DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
     DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
-    DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
+    DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentTimestampV1Schema,
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
 } from '@happier-dev/protocol';
@@ -291,7 +292,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
-        schema: { body: DeploymentEnvironmentCreateStorageInputV1Schema, response: responses(outputs['deployments.environments.create']) },
+        schema: { body: DeploymentEnvironmentCreateAdmissionInputV1Schema, response: responses(outputs['deployments.environments.create']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await inTx(tx => createDeploymentEnvironmentInTx(tx, request.userId, request.body,

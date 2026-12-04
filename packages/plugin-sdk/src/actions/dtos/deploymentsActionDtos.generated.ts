@@ -314,6 +314,22 @@ export type DeploymentsActionInputById = {
         generatedSecretAudience?: ActionDtoShape_f8c86bf232f670d4;
         domainBindings?: ActionDtoShape_cef7270528ac1324;
         firstTargetLink?: ActionDtoShape_e70f568e12d6e5a1;
+    } | {
+        serverId: string;
+        protection: 'nonProduction' | 'production';
+        requestKey: string;
+        deployerMode: 'chosen' | 'managers' | 'members';
+        projectSourceId: string;
+        controllerMachineId: null;
+        purpose: 'standard';
+        name: string;
+        definition: {
+            from: 'repository';
+            ref: string;
+        };
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        retainPreviousDeployments?: number | undefined;
+        intendedPlatform?: ActionDtoShape_0b407b549a3822d0;
     };
     readonly "deployments.environments.update": {
         contentArtifactId: string;

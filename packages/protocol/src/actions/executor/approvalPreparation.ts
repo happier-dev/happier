@@ -161,13 +161,14 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     // Prepared/replayed refs are the reviewed operands. Preview dispatch reaches
     // the installed host directly, following the template preview pattern.
-    if ('contentArtifactId' in parsed.data || parsed.data.mode === 'preview') return null;
+    if (parsed.data.controllerMachineId === null || 'contentArtifactId' in parsed.data || parsed.data.mode === 'preview') return null;
     const prepared = await deps.prepareDeploymentEnvironmentCreate({ input: parsed.data, context,
       ...(retainedReview === undefined ? {} : { creationReview: DeploymentEnvironmentCreationReviewV1Schema.parse(retainedReview) }) });
     if ('errorCode' in prepared) return prepared;
     const reviewed = DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse(prepared.input);
     const review = DeploymentEnvironmentCreationReviewV1Schema.safeParse(prepared.preview);
-    if (!reviewed.success || !review.success) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    if (!reviewed.success || reviewed.data.controllerMachineId === null || !review.success)
+      return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     const authored = parsed.data;
     const candidate = reviewed.data;
     const values = review.data.creationDefaults.values;

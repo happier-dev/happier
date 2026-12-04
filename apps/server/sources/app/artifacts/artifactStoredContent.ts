@@ -1,3 +1,5 @@
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -16,6 +18,11 @@ const ArtifactDbSealedContentV1Schema = createStoredReadSchema(z.strictObject({
 }));
 
 type ArtifactContentField = "header" | "body" | "provenance";
+
+export function isHostedDeploymentArtifactStoredKind(kind: string | null): boolean {
+    return kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+        || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1;
+}
 
 /** Private metadata follows Account mode and its independent key, never the public content key. */
 type ArtifactProvenanceModeParams = Readonly<{

@@ -2,15 +2,23 @@
 
 ## Git-integrated Deploy from Home (0.3 development)
 
-An Account-owned Environment with `controllerMachineId: null` can link a
-Git-integrated Vercel, Railway, Cloudflare Pages, or Cloudflare Workers target.
+Create a standard Environment for an existing Account-owned Git Project with
+`deployments.environments.create`. Set `controllerMachineId: null` and supply
+`name` and `definition: { from: 'repository', ref }` with the usual `serverId`,
+`requestKey`, `projectSourceId`, `purpose`, `protection`, and `deployerMode`.
+Home writes the Environment content as a private Artifact, including on an
+encrypted Account. The request has no client Artifact reference.
+
+The Environment can link a Git-integrated Vercel, Railway, Cloudflare Pages, or
+Cloudflare Workers target.
 The Account explicitly saves an owner-only API credential with
 `always_on` / `api_deploy` consent and supplies its resource ID and revision to
 `deployments.targets.check` and `deployments.deploy`. To link the checked target,
 pass the returned `provider` inside `hostedProvider: { t: 'plain', v: provider }`
 to `deployments.targets.link`. Home stores this disclosed provider metadata and
 the deployment Receipt in private Artifacts, including on encrypted Accounts.
-Machine-backed Environments continue to use their Account's encryption mode.
+Previously disclosed content stays readable after a controller is assigned.
+New Machine-prepared content follows the Account's encryption mode.
 
 The compact deploy Action takes `serverId`, `environmentId`, `targetLinkId`,
 and `hostedCredential`. The branch, commit SHA, reason, and request key are

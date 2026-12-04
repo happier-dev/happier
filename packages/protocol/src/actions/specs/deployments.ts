@@ -343,6 +343,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' => {
         const intent = readRecord(input);
+        if (intent.controllerMachineId === null) return 'account';
         return intent.copyFrom !== undefined || intent.preview !== undefined || intent.contentArtifactId === undefined ? 'machine' : 'account';
       },
       machineRuntimeDemandForInput: (input: unknown) => {
@@ -512,7 +513,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'Create deployment environment', '/v1/deployments/environments', 'Review or save a new Environment. Supply its Project and definition, use copyFrom to duplicate a saved Environment, or select an enrolled Preview template and branch.'),
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
-    deploymentPreparationScope: declareDeploymentPreparationScopeV1('create'), requesterAccountContentDemandForInput: () => true },
+    deploymentPreparationScope: declareDeploymentPreparationScopeV1('create'),
+    requesterAccountContentDemandForInput: input => readRecord(input).controllerMachineId !== null },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, 'Update deployment environment', '/v1/deployments/environments/:environmentId', 'Update the saved Environment at its expected revision. Preview mode reviews selected configuration changes or defaults without saving them.'), deploymentPreparationScope: declareDeploymentPreparationScopeV1('update'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, 'Configure Environment telemetry', undefined, undefined), requesterAccountContentDemandForInput: () => true },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1, 'Change environment controller', '/v1/deployments/environments/:environmentId/controller', 'Move coordination of Environment jobs and checks to the selected controller Machine. The running workload stays on its existing target.'),

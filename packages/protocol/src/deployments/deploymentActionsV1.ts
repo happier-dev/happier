@@ -112,8 +112,8 @@ import { DeploymentDomainHeaderV1Schema, DeploymentDomainAddInputV1Schema, Deplo
 import { DeploymentPendingAdmissionV1Schema } from './deploymentPendingAdmissionV1.js';
 export { DeploymentPendingAdmissionV1Schema, type DeploymentPendingAdmissionV1 } from './deploymentPendingAdmissionV1.js';
 export { DeploymentAcceptedExecutionV1Schema, type DeploymentAcceptedExecutionV1 } from './deploymentAcceptedExecutionV1.js';
-import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTargetMachinesV1Schema, DeploymentTargetLinkMachineV1Schema } from './deploymentEnvironmentCreateV1.js';
-export { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
+import { DeploymentEnvironmentCreateInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentTargetMachinesV1Schema, DeploymentTargetLinkMachineV1Schema } from './deploymentEnvironmentCreateV1.js';
+export { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
   DeploymentTargetLinkMachineV1Schema, DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
 export type { DeploymentEnvironmentCreateInputV1, DeploymentEnvironmentCreateStorageInputV1 } from './deploymentEnvironmentCreateV1.js';
 import { DatabaseAgentAccessV1Schema, DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema, DeploymentEnvironmentPeopleModeV1Schema,
@@ -173,7 +173,7 @@ const environment = { ...home, environmentId: DeploymentIdentifierV1Schema, expe
 const intent = { requestKey: DeploymentIdentifierV1Schema };
 
 export const DeploymentEnvironmentCreateActionInputV1Schema = lazyZodSchema(() => z.union([
-  DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema,
+  DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
 /** One owning patch shape serves authored inputs and the prepared storage projection. */
 export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => z.strictObject({

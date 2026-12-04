@@ -6,14 +6,16 @@ import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnviro
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
+import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { resolveDeploymentStoredDefinitionRevisionV1, isDeploymentEnvironmentBindingsOnlyUpdateV1, reconcileDeploymentRemovedDataServicesV1, applyOwnServerEnvironmentConfigurationPatchV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentEnvironmentTemplateSetInputV1, type DeploymentEnvironmentBackupSetInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DeploymentEnvironmentContentV1Schema, resolveDeploymentStoredDefinitionRevisionV1, isDeploymentEnvironmentBindingsOnlyUpdateV1, reconcileDeploymentRemovedDataServicesV1, applyOwnServerEnvironmentConfigurationPatchV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentEnvironmentTemplateSetInputV1, type DeploymentEnvironmentBackupSetInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, normalizeDeploymentBindingSavedSecretRevisionsV1, readDeploymentBindingSavedSecretRevisionsV1,
     isManagedDeploymentDataRoleBindingV1, isOwnServerDataRoleBindingRemovalV1, readRemovedDataRoleSecretResourcesV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -36,7 +38,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -387,8 +389,8 @@ function environmentCreationRepeatKey(actorAccountId: string, requestKey: string
 }
 
 /** The host commitment covers copied content; random Artifact materialization is not a new reviewed intent. */
-function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateStorageInputV1): string {
-    if (!input.copyFrom) return deploymentIntentDigest(input);
+function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmissionInputV1): string {
+    if (!('contentArtifactId' in input) || !input.copyFrom) return deploymentIntentDigest(input);
     const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
         contentBodyVersion: _contentBodyVersion, firstTargetLink, ...intent } = input;
     if (!firstTargetLink) return deploymentIntentDigest(intent);
@@ -458,11 +460,12 @@ async function preparePendingDeploymentBindingCapturesInTx(tx: Tx, actorAccountI
 }
 
 /** Create an independent private-content relationship after destination management and optional copy-source admission. */
-export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentCreateStorageInputV1,
+export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentCreateAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
 ) {
     await lockPostgresRepeatKeyInTx(tx, environmentCreationRepeatKey(actorAccountId, input.requestKey));
     const digest = environmentCreationIntentDigest(input);
+    if (!('contentArtifactId' in input)) return createDeploymentEnvironmentForSourceInTx(tx, actorAccountId, input, authentication, digest);
     const { newProject, projectSourceId, ...prepared } = input;
     if (!newProject) return projectSourceId ? createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
         { ...prepared, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
@@ -476,27 +479,30 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 }
 
 async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: string,
-    input: Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'> & { projectSourceId: string },
+    request: (Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'>
+        & { projectSourceId: string }) | Exclude<DeploymentEnvironmentCreateAdmissionInputV1, DeploymentEnvironmentCreateStorageInputV1>,
     authentication: DeploymentAuthentication, digest: string,
 ) {
-    const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...input, includeDeletedSource: false }, authentication);
+    const prepared = 'contentArtifactId' in request ? request : undefined;
+    const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...request, includeDeletedSource: false }, authentication);
     if (!source.ok) return source;
     if (!source.admission.canManage) return deploymentFailure('deployment_access_denied');
-    if (input.controllerMachineId === null && (!canAdmitHostedDeployment(source.admission.owner, actorAccountId, authentication)
-        || !source.admission.source.repository || input.purpose !== 'standard'
-        || input.preview || input.firstTargetLink || input.buildMachineId)) {
+    if (request.controllerMachineId === null && (!canAdmitHostedDeployment(source.admission.owner, actorAccountId, authentication)
+        || !source.admission.source.repository || request.purpose !== 'standard'
+        || prepared?.preview || prepared?.firstTargetLink || prepared?.buildMachineId)) {
         return deploymentFailure('deployment_access_denied');
     }
-    if (!await admitDeploymentEnvironmentPrincipalsInTx(tx, source.admission, input.deployerPrincipals ?? [])) {
+    if (!await admitDeploymentEnvironmentPrincipalsInTx(tx, source.admission, request.deployerPrincipals ?? [])) {
         return deploymentFailure('deployment_access_denied');
     }
     const knownSourceAdmission = { projectSourceId: source.admission.source.id, admission: source.admission };
     const now = await readTransactionDatabaseTime(tx);
-    const repeatKey = environmentCreationRepeatKey(actorAccountId, input.requestKey);
+    const repeatKey = environmentCreationRepeatKey(actorAccountId, request.requestKey);
     const repeated = await fetchRepeatKey(tx, repeatKey, now);
-    if (input.copyFrom && !repeated) await lockDeploymentEnvironmentInTx(tx, input.copyFrom.environmentId);
-    const copied = input.copyFrom
-        ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.copyFrom.environmentId,
+    const copyFrom = prepared?.copyFrom;
+    if (copyFrom && !repeated) await lockDeploymentEnvironmentInTx(tx, copyFrom.environmentId);
+    const copied = copyFrom
+        ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, request.serverId, copyFrom.environmentId,
             authentication, undefined, knownSourceAdmission)
         : undefined;
     if (copied && !copied.ok) return copied;
@@ -505,7 +511,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         const original = parseEnvironmentCreationRepeatValue(repeated);
         if (!original || original.digest !== digest) return deploymentFailure('deployment_conflict');
         const { environmentId } = original;
-        const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, environmentId,
+        const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, request.serverId, environmentId,
             authentication, undefined, knownSourceAdmission);
         return loaded.ok && !loaded.row.deletedAt ? { ok: true as const, environmentId, replayed: true as const,
             projectSourceId: loaded.row.projectSourceId, revision: loaded.row.revision,
@@ -513,6 +519,17 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             ...(original.previewDataTargets ? { previewDataTargets: original.previewDataTargets } : {}) }
             : deploymentFailure('deployment_conflict');
     }
+    const input: Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'> & { projectSourceId: string }
+        = 'contentArtifactId' in request ? request : {
+            ...request,
+            ...await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+                DeploymentEnvironmentContentV1Schema.parse({
+                    name: request.name,
+                    retainPreviousDeployments: request.retainPreviousDeployments ?? DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1,
+                    definition: { kind: 'repository', ref: request.definition.ref },
+                    intendedPlatform: request.intendedPlatform, bindings: [],
+                }), request.name),
+        };
     // An acknowledged intent keeps its result after the source advances. New copies capture an exact, independently writable revision.
     if (input.copyFrom && copied?.ok && (copied.row.revision !== input.copyFrom.expectedRevision
         || copied.row.contentArtifactId === input.contentArtifactId)) return deploymentFailure('deployment_conflict');
@@ -538,7 +555,10 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             ...[...sourceDataById.values()].flatMap(link => link.machineId
                 ? [{ machineId: link.machineId, installationId: link.installationId ?? undefined }] : [])]);
     if (machineFailure) return machineFailure;
-    const content = await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, source.admission.owner, input);
+    const content = prepared
+        ? await readPlainDeploymentEnvironmentContentInTx(tx, actorAccountId, source.admission.owner, prepared,
+            prepared.controllerMachineId === null ? undefined : true)
+        : { ok: true as const, content: null };
     if (!content.ok) return content;
     // New Environments, including copies and previews, do not inherit another Environment's recovery ownership.
     if (content.content?.backup !== undefined) return deploymentFailure('deployment_conflict');

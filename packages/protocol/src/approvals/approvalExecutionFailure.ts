@@ -190,7 +190,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
     const details = (storedRead ? createStoredReadSchema(DeploymentMachineUnavailableV1Schema)
       : DeploymentMachineUnavailableV1Schema).safeParse(input.failure.details);
-    if (!args.success || !details.success) return null;
+    if (!args.success || args.data.controllerMachineId === null || !details.success) return null;
     // Creation records its selected placement. Runtime-resolved placement belongs
     // to its admitted Environment and cannot be inferred from another Action's args.
     const selected = details.data.role === 'controller' ? [args.data.controllerMachineId]
@@ -353,7 +353,8 @@ function parseStrictApprovalFailure(input: Readonly<{
       } else {
         const schema = getActionSpec('deployments.environments.create').inputSchema;
         const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-        if (!args.success || 'mode' in args.data && args.data.mode === 'preview') return null;
+        if (!args.success || args.data.controllerMachineId === null
+          || 'mode' in args.data && args.data.mode === 'preview') return null;
         const next = details.data.continuation;
         if (args.data.copyFrom) {
           if (!details.data.environmentId) return null;
@@ -363,8 +364,8 @@ function parseStrictApprovalFailure(input: Readonly<{
               if (next.input.serverId !== args.data.serverId
                 || next.input.environmentId !== details.data.environmentId) return null;
             } else if (next.actionId === 'deployments.environments.create') {
-              if (next.input.serverId !== args.data.serverId || next.input.requestKey !== args.data.requestKey
-                || !sameStrictJsonValue(next.input.copyFrom, args.data.copyFrom)) return null;
+              if (next.input.controllerMachineId === null || next.input.serverId !== args.data.serverId
+                || next.input.requestKey !== args.data.requestKey || !sameStrictJsonValue(next.input.copyFrom, args.data.copyFrom)) return null;
             } else return null;
           } else {
             const plan = 'copyPlan' in args.data ? args.data.copyPlan?.data : undefined;

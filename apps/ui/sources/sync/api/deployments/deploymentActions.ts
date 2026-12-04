@@ -345,6 +345,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         let machineId: string;
         if (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
             const create = DeploymentActionInputSchemasV1[actionId].parse(input);
+            if (create.controllerMachineId === null) return storage(actionId, create, context);
             const selected = await readEnvironmentCreateController(create, context);
             if (!selected.ok) return selected;
             machineId = selected.machineId;
