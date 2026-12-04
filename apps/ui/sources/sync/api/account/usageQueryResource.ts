@@ -415,41 +415,46 @@ function readOpenedUsagePools(context: UsageQueryAccountContext, queries: readon
 
 async function readUiUsagePools(context: UsageQueryAccountContext, opened: readonly UsagePoolSourceSnapshot[], signal: AbortSignal | undefined,
     onProgress: (pools: UsagePoolSourceSnapshot[]) => void): Promise<readonly UsagePoolSourceSnapshot[]> {
-    if (!opened.some(snapshot => snapshot.value.some(pool => pool.selection.status === 'pending'))) return opened;
-    const reads = new Map<string, Promise<UsageQueryPoolSnapshot['selection']>>();
+    const targets = new Map<string, {
+        machineId: string;
+        group: UsageQueryPoolSnapshot['group'];
+        positions: { queryIndex: number; poolIndex: number }[];
+    }>();
+    opened.forEach((snapshot, queryIndex) => snapshot.value.forEach((pool, poolIndex) => {
+        const { machineId, status } = pool.selection;
+        if (!machineId || status !== 'pending') return;
+        const key = JSON.stringify([machineId, pool.group]);
+        const target = targets.get(key);
+        const position = { queryIndex, poolIndex };
+        if (target) target.positions.push(position);
+        else targets.set(key, { machineId, group: pool.group, positions: [position] });
+    }));
+    if (!targets.size) return opened;
     let values = [...opened];
     try {
         await withUiConnectedServiceReader(context, signal, async (_quota, readSelection) => {
-            await Promise.all(opened.flatMap((snapshot, queryIndex) => snapshot.value.map(async (pool, poolIndex) => {
-                const machineId = pool.selection.machineId;
-                if (!machineId || pool.selection.status !== 'pending') return;
-                const key = JSON.stringify([machineId, pool.group]);
-                let read = reads.get(key);
-                if (!read) {
-                    read = (async (): Promise<UsageQueryPoolSnapshot['selection']> => {
-                        try {
-                            const value = await readSelection({ machineId, group: pool.group });
-                            requireCurrent(context, signal);
-                            return 'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
-                                : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
-                        } catch (error) {
-                            requireCurrent(context, signal);
-                            return { status: 'error', machineId, errorCode: readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
-                                && typeof error.code === 'string' ? error.code : 'connected_service_request_failed') };
-                        }
-                    })();
-                    reads.set(key, read);
+            await Promise.all([...targets.values()].map(async ({ machineId, group, positions }) => {
+                let selection: UsageQueryPoolSnapshot['selection'];
+                try {
+                    const value = await readSelection({ machineId, group });
+                    selection = 'status' in value ? { status: value.code === 'unsupported' ? 'unsupported' : 'error', machineId, errorCode: value.code }
+                        : { status: 'available', machineId, asOfMs: value.observedAtMs, value };
+                } catch (error) {
+                    selection = { status: 'error', machineId, errorCode: readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error
+                        && typeof error.code === 'string' ? error.code : 'connected_service_request_failed') };
                 }
-                const selection = await read;
                 requireCurrent(context, signal);
-                // The projection retains each query's published pool list as an input.
+                // Publish one revision for every query that shares this selection.
                 const next = [...values];
-                const value = [...next[queryIndex]!.value];
-                value[poolIndex] = { ...pool, selection };
-                next[queryIndex] = { query: snapshot.query, value };
+                for (const { queryIndex, poolIndex } of positions) {
+                    const snapshot = next[queryIndex]!;
+                    const value = [...snapshot.value];
+                    value[poolIndex] = { ...value[poolIndex]!, selection };
+                    next[queryIndex] = { query: snapshot.query, value };
+                }
                 values = next;
                 onProgress(values);
-            })));
+            }));
         });
     } catch (error) {
         requireCurrent(context, signal);

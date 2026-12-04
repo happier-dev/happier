@@ -6927,6 +6927,27 @@ describe('usage query captured Resource adapter', () => {
       expect(selectionReads.slice(beforeSelectionRead).sort()).toEqual(['first', 'second']);
       expect(credentialReads.mock.calls).toHaveLength(1);
       credentialReads.mockRestore();
+      const poolOnly = { machines: ['selected'], includeAccounting: false, includeSessionEvidence: false,
+        includeWorkEvidence: false, includeQuota: true, includeQuotaHistory: false, includeCoach: false };
+      const poolQueries = [normalizeUsageQuery({ ...poolOnly, period: { relative: '7days' } }),
+        normalizeUsageQuery({ ...poolOnly, period: { relative: '30days' } })];
+      const beforeBatch = selectionReads.length;
+      const publications: string[][][] = [];
+      heldSecondSelection = createDeferred<void>();
+      const batch = readUiUsageQueryBatch(captured, { queries: poolQueries }, undefined, undefined, {
+        onProgress: project => {
+          const states = project().results.map(slice => slice.pools?.map(pool => pool.selection.status) ?? []);
+          if (states.some(pools => pools[0] === 'available' && pools[1] === 'pending')) publications.push(states);
+        },
+      });
+      try {
+        await expect.poll(() => publications.length).toBeGreaterThan(0);
+        expect(publications).toEqual([[['available', 'pending'], ['available', 'pending']]]);
+      } finally {
+        heldSecondSelection.resolve();
+        await batch;
+      }
+      expect(selectionReads.slice(beforeBatch).sort()).toEqual(['first', 'second']);
       const pools = decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools;
       expect(pools).toMatchObject([{ group: { service, groupId: 'first' }, memberAccountIds: ['work', 'personal'],
         selection: { status: 'available', machineId: 'selected', value: { selection: { selected: { profileId: 'work' } } } } },
