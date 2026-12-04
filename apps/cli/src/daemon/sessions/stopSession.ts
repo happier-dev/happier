@@ -17,6 +17,7 @@ import {
   executeTerminalHostDisposition,
 } from '@/terminal/attachment/terminalHostDisposition';
 import { buildLegacyTerminalAttachmentHostHandle } from '@/terminal/attachment/legacyTerminalAttachmentHandle';
+import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
 import { evaluateTerminalHostLivenessForRecovery } from '@/integrations/terminalHost/livenessPolicy';
 import { configuration } from '@/configuration';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
@@ -321,12 +322,7 @@ export function createStopSession(params: Readonly<{
         logWarning(`[DAEMON RUN] Refusing to stop marker-derived session ${normalizedSessionId} without explicit terminal topology provenance`);
         return incompleteStopSession('missing_topology_proof');
       }
-      const matchedTerminalHost = terminalModes.some((mode) =>
-        mode === 'tmux'
-        || mode === 'zellij'
-        || mode === 'herdr'
-        || mode === 'windows_terminal'
-        || mode === 'windows_console');
+      const matchedTerminalHost = terminalModes.some((mode) => isTerminalMode(mode) && mode !== 'plain');
       if (!attachmentInfo && matchedTerminalHost) {
         logWarning(`[DAEMON RUN] Refusing to destroy terminal host without committed attachment identity for session ${normalizedSessionId}`);
         return incompleteStopSession('missing_attachment_identity');

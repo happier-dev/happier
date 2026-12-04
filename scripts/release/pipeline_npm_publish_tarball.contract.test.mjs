@@ -168,7 +168,7 @@ Atomics.wait = (_array, _index, _value, milliseconds) => {
         '--import', clockPath,
         resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs'),
         '--channel',
-        'preview',
+        'production',
         '--tarball',
         tarballPath,
         '--npm-version',
@@ -203,7 +203,7 @@ test('pipeline npm publish script supports dry-run and derives dist-tag from cha
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs'),
       '--channel',
-      'preview',
+      'production',
       '--tarball-dir',
       tarballDir,
       '--dry-run',
@@ -220,14 +220,14 @@ test('pipeline npm publish script supports dry-run and derives dist-tag from cha
   assert.match(outLocal, /\[dry-run\] npx -y npm@11\.5\.1 publish /);
   assert.doesNotMatch(outLocal, /--provenance/, 'local default should not force npm provenance');
   assert.match(outLocal, /--access public/);
-  assert.match(outLocal, /--tag next/);
+  assert.match(outLocal, /--tag latest/);
 
   const outGithub = execFileSync(
     process.execPath,
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs'),
       '--channel',
-      'preview',
+      'production',
       '--tarball',
       tarballPath,
       '--dry-run',
@@ -257,7 +257,7 @@ test('pipeline npm publish uses isolated npmrc when NPM_TOKEN is provided', asyn
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-tarball.mjs'),
       '--channel',
-      'preview',
+      'production',
       '--tarball',
       tarballPath,
       '--dry-run',
@@ -279,13 +279,13 @@ test('pipeline npm publish skips an exact version, repairs its dist-tag, and ver
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-exact-'));
   const result = runNpmPublication(tmpDir, 'exact', {
     remoteIntegrity: undefined,
-    distTags: { next: '1.2.2' },
+    distTags: { latest: '1.2.2' },
     integrityQueries: 0,
   }, { npmToken: true });
   assert.equal(result.error, undefined);
   assert.equal(result.state.publishCalls ?? 0, 0, 'exact integrity must skip npm publish');
   assert.equal(result.state.distTagAdds, 1, 'wrong dist-tag must be repaired');
-  assert.equal(result.state.distTags.next, '1.2.3');
+  assert.equal(result.state.distTags.latest, '1.2.3');
   assert.ok(result.calls.some((args) => args[0] === 'view' && args[2] === 'dist.integrity'));
   assert.ok(result.calls.some((args) => args[0] === 'dist-tag' && args[1] === 'add'));
 });
@@ -294,14 +294,14 @@ test('pipeline npm publish tolerates a stale read after an already-applied dist-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-stale-tag-'));
   const result = runNpmPublication(tmpDir, 'stale-tag', {
     remoteIntegrity: undefined,
-    distTags: { next: '1.2.2' },
+    distTags: { latest: '1.2.2' },
     integrityQueries: 0,
   }, { npmToken: true });
   assert.equal(result.error, undefined);
   assert.equal(result.state.publishCalls ?? 0, 0, 'exact integrity must skip npm publish');
   assert.equal(result.state.distTagAdds, 1, 'the dist-tag mutation must not be repeated');
   assert.equal(result.state.distTagQueries, 3, 'read-only verification should retry after one stale response');
-  assert.equal(result.state.distTags.next, '1.2.3');
+  assert.equal(result.state.distTags.latest, '1.2.3');
   const distTagReads = result.calls.filter((args) => args[0] === 'view' && args[2] === 'dist-tags');
   assert.equal(distTagReads.every((args) => args.includes('--prefer-online')), true, 'every verification read must bypass stale npm cache data');
 });
@@ -310,7 +310,7 @@ test('accepted npm publication waits beyond the old attempt budget for exact int
   for (const mode of ['publish-delayed-visibility', 'publish-early-tag']) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-visibility-'));
     const result = runNpmPublication(tmpDir, mode, {
-      distTags: { next: '1.2.2' },
+      distTags: { latest: '1.2.2' },
       integrityQueries: 0,
     });
     assert.equal(result.error, undefined);
@@ -351,7 +351,7 @@ test('accepted npm publication tolerates a hidden tag response and remains nativ
 test('pipeline npm publish refuses an unrepairable existing dist-tag mismatch without mutating it', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-no-repair-'));
   const result = runNpmPublication(tmpDir, 'exact', {
-    distTags: { next: '1.2.2' },
+    distTags: { latest: '1.2.2' },
     integrityQueries: 0,
   });
   assert.notEqual(result.error, undefined);

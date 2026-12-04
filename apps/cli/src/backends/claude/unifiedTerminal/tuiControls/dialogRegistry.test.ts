@@ -284,4 +284,63 @@ describe('Claude unified recognized dialog registry', () => {
       ],
     });
   });
+
+  it('requests terminal attention when the viewport only shows the focused exit row and confirmation footer', () => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      ' ❯ No, exit',
+      '',
+      ' Enter to confirm · Esc to cancel',
+    ].join('\n')));
+
+    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
+  });
+
+  it('uses the labels on a cropped trust chooser with the exit option first', () => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      '❯ 1. No, exit',
+      '  2. Yes, I trust this folder',
+    ].join('\n')));
+
+    expect(dialog).toMatchObject({
+      dialogId: 'trust_folder',
+      options: [
+        { choice: 'trust_once', answer: { kind: 'literal', text: '2' } },
+        { choice: 'always_trust_happier_workspaces', answer: { kind: 'literal', text: '2' } },
+        { choice: 'reject_once', answer: { kind: 'literal', text: '1' } },
+        { choice: 'always_reject_happier_workspaces', answer: { kind: 'literal', text: '1' } },
+      ],
+    });
+  });
+
+  it.each([
+    '❯ No, exit',
+    '❯ 1. No, exit\n  2. Unreadable option',
+  ])('offers only the terminal when trust choices cannot be verified (%s)', (choices) => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      'Quick safety check: Is this a project you created or one you trust?',
+      '',
+      choices,
+    ].join('\n')));
+
+    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
+    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+      happierDialog: { action: 'open_terminal' },
+    });
+  });
+
+  it.each(['Press Enter to continue', 'Press Enter to continue…'])('surfaces the first-run security notes as a terminal action (%s)', (footer) => {
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      ' Security notes:',
+      '',
+      ' 1. Claude can make mistakes.',
+      ' 2. Due to prompt injection risks, only use it with code you trust',
+      '',
+      ` ${footer}`,
+    ].join('\n')));
+
+    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
+    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+      happierDialog: { action: 'open_terminal' },
+    });
+  });
 });

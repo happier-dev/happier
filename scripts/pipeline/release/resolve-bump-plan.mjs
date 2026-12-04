@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { releaseTargets } from './component-registry.mjs';
+import { shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
 
 export const MATERIALIZED_RELEASE_BUMP_ADMISSION_MESSAGE =
   'Materialize and commit changelog and version updates, then rerun with --bump none.';
@@ -110,6 +111,9 @@ function main() {
       'bump-cli-override': { type: 'string', default: 'preset' },
       'bump-stack-override': { type: 'string', default: 'preset' },
       'deploy-targets': { type: 'string', default: '' },
+      'ui-expo-action': { type: 'string', default: 'none' },
+      'desktop-mode': { type: 'string', default: 'none' },
+      'publish-ui-web': { type: 'string', default: 'true' },
       'force-deploy': { type: 'string', default: 'false' },
       'changed-ui': { type: 'string' },
       'changed-cli': { type: 'string' },
@@ -193,7 +197,12 @@ function main() {
   // Selection bounds publication too; a shared change or force cannot add an excluded product.
   const publishCliBinaries = publishCli;
   const publishServerRuntime = publishServer || (deployTargets.includes('server') && (changedServer || forceDeploy));
-  const publishUiWeb = deployTargets.includes('ui');
+  const publishUiWeb = shouldPublishUiWeb({
+    deployTargets,
+    uiExpoAction: String(values['ui-expo-action']),
+    desktopMode: String(values['desktop-mode']),
+    publishUiWeb: parseBoolString(values['publish-ui-web'], '--publish-ui-web'),
+  });
   const publishDockerRelay = publishServerRuntime;
   const publishDockerDevBox = publishCliBinaries;
 

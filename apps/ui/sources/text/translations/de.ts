@@ -9940,6 +9940,7 @@ settingsSession: {
             restarting: 'Wird neu gestartet…',
             restartingService: 'Hintergrunddienst wird neu gestartet…',
             readyVersion: ({ version }: { version: string }) => `${version} ist bereit`,
+            cliRestartRequired: ({ version }: { version: string }) => `${version} ist installiert. Starte den Hintergrunddienst auf diesem Rechner neu, um das Update abzuschließen.`,
             ready: 'Update bereit',
             webNewBuild: 'Eine neuere Version von Happier ist bereit',
             requiredApp: 'Diese Version wird nicht mehr unterstützt. Aktualisiere, um Happier weiter zu nutzen.',

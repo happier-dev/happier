@@ -10823,6 +10823,7 @@ settingsSession: {
       restarting: "Riavvio…",
       restartingService: "Riavvio del servizio in background…",
       readyVersion: ({ version }: { version: string }) => `${version} è pronta`,
+      cliRestartRequired: ({ version }: { version: string }) => `La versione ${version} è installata. Riavvia il servizio in background su questa macchina per completare l’aggiornamento.`,
       ready: "Aggiornamento pronto",
       webNewBuild: "È pronta una versione più recente di Happier",
       requiredApp: "Questa versione non è più supportata. Aggiorna per continuare a usare Happier.",

@@ -157,6 +157,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -180,8 +181,9 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   build_windows_service_launcher:
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     name: Build Windows service launcher for npm packages
-    needs: [release_actor_guard]
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: windows-2022
     timeout-minutes: 20
     permissions:
@@ -224,7 +226,8 @@ jobs:
           retention-days: 2
 
   release:
-    needs: [release_actor_guard, build_windows_service_launcher]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.build_windows_service_launcher.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
+    needs: ["release_actor_guard","build_windows_service_launcher","trusted_ref_guard"]
     permissions:
       contents: read
     runs-on: ubuntu-22.04
@@ -628,8 +631,8 @@ jobs:
 
   publish-cli:
     name: npm publish (cli)
-    if: ${{ inputs.publish_cli == true && needs.release.result == 'success' }}
-    needs: [release_actor_guard, release]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_cli == true && needs.release.result == 'success') }}
+    needs: ["release_actor_guard","release","trusted_ref_guard"]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     environment: release-shared
@@ -669,8 +672,8 @@ jobs:
 
   publish-stack:
     name: npm publish (stack)
-    if: ${{ inputs.publish_stack == true && needs.release.result == 'success' }}
-    needs: [release_actor_guard, release]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_stack == true && needs.release.result == 'success') }}
+    needs: ["release_actor_guard","release","trusted_ref_guard"]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     environment: release-shared
@@ -710,8 +713,8 @@ jobs:
 
   publish-server-runner:
     name: npm publish (server runner)
-    if: ${{ inputs.publish_server == true && needs.release.result == 'success' }}
-    needs: [release_actor_guard, release]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.release.result == 'success' && needs.trusted_ref_guard.result == 'success' && (inputs.publish_server == true && needs.release.result == 'success') }}
+    needs: ["release_actor_guard","release","trusted_ref_guard"]
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     environment: release-shared

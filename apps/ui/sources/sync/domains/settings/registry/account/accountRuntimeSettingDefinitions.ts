@@ -159,6 +159,15 @@ export const ACCOUNT_RUNTIME_SETTING_DEFINITIONS = defineSettingDefinitions({
         description: 'Per-machine non-tmux terminal hosts; legacy tmux selections remain authoritative',
         storageScope: 'account',
     },
+    // Released readers reset sessionTerminalHostByMachineId when it holds a host outside
+    // their closed enum, so later hosts live here as open strings that readers ignore
+    // unless they know them.
+    sessionExtendedTerminalHostByMachineId: {
+        schema: z.record(z.string(), z.string()).default({}),
+        default: {},
+        description: 'Per-machine terminal hosts that released readers of sessionTerminalHostByMachineId cannot parse (agent-manager)',
+        storageScope: 'account',
+    },
     sessionReplaySummaryRunnerV1: {
         schema: LlmTaskRunnerConfigV1Schema.nullable(),
         default: null,

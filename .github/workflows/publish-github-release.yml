@@ -86,6 +86,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -98,6 +99,7 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
           persist-credentials: false
       - name: Authorize release actor
         uses: ./.github/actions/release-actor-guard
@@ -107,7 +109,8 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   publish:
-    needs: [release_actor_guard]
+    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs: [trusted_ref_guard, release_actor_guard]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release-shared

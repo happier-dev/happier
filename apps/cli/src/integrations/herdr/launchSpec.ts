@@ -1,15 +1,8 @@
-import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { resolveCliRuntimeAssetPath } from '@/runtime/assets/resolveCliRuntimeAssetPath';
 import { requireJavaScriptRuntimeExecutable } from '@/runtime/js/requireJavaScriptRuntimeExecutable';
 import { isBun } from '@/utils/runtime';
 import { TerminalHostCreationError } from '@/integrations/terminalHost/errors';
-
-function ignoreMissingFile(error: unknown): void {
-  if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOENT') throw error;
-}
+import { createUnreadTerminalArtifactsCleanup, TERMINAL_ENV_PASSTHROUGH_KEYS, writeTerminalLaunchSpec } from '@/terminal/runtime/terminalLaunchSpec';
 
 /** Herdr injects HERDR_ENV after its pane env overlay; launch the provider in the
  * existing terminal runner so Happier, not Herdr's provider hooks, owns resume. */
@@ -31,23 +24,15 @@ export async function createHerdrLaunchSpec(input: Readonly<{
   });
   const excluded = new Set([...(input.unsetEnvKeys ?? []), 'HERDR_ENV']);
   const env = Object.fromEntries(Object.entries(input.spawnEnv).filter(([key]) => !excluded.has(key)));
-  const dir = await mkdtemp(join(tmpdir(), 'happier-terminal-launch-'));
-  const specPath = join(dir, 'launch.json');
-  const discard = async () => {
-    await unlink(specPath).catch(ignoreMissingFile);
-    await rmdir(dir).catch(ignoreMissingFile);
-  };
+  let specPath: string;
   try {
-    await writeFile(specPath, JSON.stringify({
+    specPath = await writeTerminalLaunchSpec({
       command,
       args,
       cwd: input.workingDirectory,
       env,
       envPassthroughKeys: [
-        'TERM',
-        'COLORTERM',
-        'TERM_PROGRAM',
-        'TERM_PROGRAM_VERSION',
+        ...TERMINAL_ENV_PASSTHROUGH_KEYS,
         // Herdr adds these after applying the caller-provided pane environment.
         // Preserve them for the managed Happier runner; startup consumes the
         // pane identity, then removes HERDR_ENV before launching provider tools
@@ -59,20 +44,16 @@ export async function createHerdrLaunchSpec(input: Readonly<{
         'HERDR_TAB_ID',
         'HERDR_PANE_ID',
       ],
-    }), { mode: 0o600 });
+    });
   } catch (error) {
-    try {
-      await discard();
-    } catch (cleanupError) {
-      throw new TerminalHostCreationError([error, cleanupError], {
-        launchDisposition: 'not_started', cleanupIncomplete: true,
-      }, 'Herdr launch handoff creation and cleanup failed');
-    }
-    throw error;
+    if (!(error instanceof AggregateError)) throw error;
+    throw new TerminalHostCreationError(error.errors, {
+      launchDisposition: 'not_started', cleanupIncomplete: true,
+    }, 'Herdr launch handoff creation and cleanup failed');
   }
   return {
     argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), specPath],
     specPath,
-    discard,
+    discard: createUnreadTerminalArtifactsCleanup({ launchSpecPath: specPath }),
   };
 }

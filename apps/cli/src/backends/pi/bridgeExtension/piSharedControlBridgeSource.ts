@@ -16,7 +16,7 @@ function jsValue(value: unknown): string {
 }
 
 /** Module imports the shared-control fragment needs; the bridge composes them at its top. */
-export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { connect } from "node:net";';
+export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { AsyncLocalStorage } from "node:async_hooks";\nimport { connect } from "node:net";';
 
 /**
  * Shared-control half of the generated Pi bridge (`piSharedControlProtocol.ts` owns the wire
@@ -27,6 +27,11 @@ export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { connect } from "node:n
  *
  * The bridge confirms its call to Pi's sendUserMessage. Pi owns command and input preparation,
  * execution, and transcript turns, which the bridge forwards as they occur.
+ *
+ * A handoff's `inputLocalId` follows the asynchronous Pi dispatch to the start of its user turn.
+ * Pi supplies the same user message object at `message_start` and `message_end`, so the marker
+ * carries the handoff ID even when Pi rewrites the text. A turn without this evidence reports
+ * `handoffLocalId: null`.
  *
  * The bridge never touches the terminal: no stdout/stderr writes and no TUI notifications. On a
  * deliberate shutdown it says `bye`; after a close or socket error every handler is inert so the
@@ -107,6 +112,8 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
   let socket = null;
   let markerCount = 0;
   let compacting = false;
+  const promptDispatch = new AsyncLocalStorage();
+  const handoffByMessage = new WeakMap();
 
   const goInert = () => {
     live = false;
@@ -142,9 +149,12 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
         respond(command.id, "prompt", false, { error: SHARED_CONTROL_BUSY_ERROR });
         return;
       }
+      const inputLocalId = typeof command.inputLocalId === "string" && command.inputLocalId ? command.inputLocalId : null;
+      const handoff = inputLocalId ? { localId: inputLocalId, startsUserTurn: false } : null;
       try {
-        pi.sendUserMessage(message, { expandPromptTemplates: true });
+        promptDispatch.run(handoff, () => pi.sendUserMessage(message, { expandPromptTemplates: true }));
       } catch {
+        if (handoff) handoff.localId = null;
         respond(command.id, "prompt", false, {
           error: "Unable to confirm delivery to the Pi terminal",
           data: { outcome: SHARED_CONTROL_INDETERMINATE_OUTCOME },
@@ -242,7 +252,19 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
     sendOut({ type: "agent_start" });
   });
 
-  on("message_start", sendOut);
+  on("before_agent_start", (event) => {
+    const handoff = promptDispatch.getStore();
+    if (handoff) handoff.startsUserTurn = event.messageType === "user";
+  });
+
+  on("message_start", (event) => {
+    const handoff = promptDispatch.getStore();
+    if (event.message?.role === "user" && handoff?.startsUserTurn && handoff.localId) {
+      handoffByMessage.set(event.message, handoff.localId);
+      handoff.localId = null;
+    }
+    sendOut(event);
+  });
 
   on("message_update", (event) => {
     sendOut(projectSharedControlMessageUpdate(event));
@@ -252,13 +274,15 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
     const message = event.message;
     if (message?.role === "user") {
       const text = readSharedControlUserText(message);
+      const handoffLocalId = handoffByMessage.get(message) ?? null;
+      handoffByMessage.delete(message);
       if (text) {
         markerCount += 1;
         sendOut({
           type: "extension_ui_request",
           id: "happier-user-input-" + markerCount,
           method: "notify",
-          message: JSON.stringify({ type: SHARED_CONTROL_USER_INPUT_MARKER_TYPE, text }),
+          message: JSON.stringify({ type: SHARED_CONTROL_USER_INPUT_MARKER_TYPE, text, handoffLocalId }),
         });
       }
     }
@@ -274,6 +298,9 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
   // Pi's extension agent_end has no willRetry and fires before retries and queued follow-ups;
   // agent_settled is the final idle signal, so the run ends there.
   on("agent_settled", (event) => {
+    // Pi can drain deferred actions in this run's async context after settlement.
+    const handoff = promptDispatch.getStore();
+    if (handoff) handoff.localId = null;
     sendOut({ type: "agent_end", willRetry: false, ...(event.aborted === true ? { aborted: true } : {}) });
   });
 

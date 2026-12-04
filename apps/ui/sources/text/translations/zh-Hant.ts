@@ -8593,6 +8593,7 @@ settingsSession: {
             restarting: '正在重新啟動…',
             restartingService: '正在重新啟動背景服務…',
             readyVersion: ({ version }: { version: string }) => `${version} 已準備就緒`,
+            cliRestartRequired: ({ version }: { version: string }) => `已安裝 ${version}。請重新啟動此電腦上的背景服務以完成更新。`,
             ready: '更新已就緒',
             webNewBuild: 'Happier 的新版本已準備就緒',
             requiredApp: '此版本已不再支援。請更新以繼續使用 Happier。',

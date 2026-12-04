@@ -83,6 +83,7 @@ export function createSessionClientWithMetadata(opts?: {
         },
         sendUserTextMessageCommitted: async (_text, _opts) => {},
         fetchRecentTranscriptTextItemsForAcpImport: async () => [],
+        getMetadataSnapshot: () => metadata,
         updateMetadata: (handler) => {
             metadata = handler(metadata);
             metadataUpdates.push(metadata);

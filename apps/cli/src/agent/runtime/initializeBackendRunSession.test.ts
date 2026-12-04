@@ -35,6 +35,43 @@ function createSessionResponse(id: string, metadata: Metadata, state: AgentState
   }
 }
 
+/** Starts with an offline placeholder and exposes the reconnect and runtime-ready entry points. */
+async function startOfflineWithFirstInput() {
+  const firstInput = { text: 'Commit after reconnecting.', localId: 'spawn-first:offline' }
+  vi.stubEnv(HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, JSON.stringify(firstInput))
+  const enqueueOffline = vi.fn(async () => undefined)
+  const offlineSession = createSessionStub({ sessionId: 'offline-tag', enqueueSessionUserMessage: enqueueOffline })
+  let swapSession: ((session: ApiSessionClient) => void | Promise<void>) | undefined
+  const reportToDaemon = vi.fn(async (..._args: unknown[]) => {})
+
+  const result = await initializeBackendRunSession({
+    api: {
+      getOrCreateSession: async () => null,
+      sessionSyncClient: () => offlineSession,
+    },
+    sessionTag: 'tag-offline-first-input',
+    metadata: {} as Metadata,
+    state: { controlledByUser: false },
+    uiLogPrefix: '[test]',
+    startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+    allowOfflineStub: true,
+    deferPendingFirstInputCommitUntilRuntimeReady: true,
+  }, {
+    setupOfflineReconnectionFn: (opts) => {
+      swapSession = opts.onSessionSwap
+      return { session: offlineSession, reconnectionHandle: null, isOffline: true }
+    },
+    primeAgentStateForUiFn: () => {},
+    reportSessionToDaemonIfRunningFn: reportToDaemon,
+    persistTerminalAttachmentInfoIfNeededFn: async () => {},
+    sendTerminalFallbackMessageIfNeededFn: () => {},
+  })
+
+  const commit = result.commitPendingFirstInputAfterRuntimeReady
+  if (!commit || !swapSession) throw new Error('Expected offline first input to expose both entry points')
+  return { firstInput, enqueueOffline, swapSession, commit, reportToDaemon }
+}
+
 describe('initializeBackendRunSession', () => {
   beforeEach(() => vi.stubEnv(HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, undefined))
   afterEach(() => vi.unstubAllEnvs())
@@ -737,12 +774,12 @@ describe('initializeBackendRunSession', () => {
         },
       )
 
-      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith({
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         text: 'Commit me through Pending.',
         localId: 'spawn-first:stable-nonce',
         meta: { model: 'opus', profileId: 'profile-work', source: 'ui', sentFrom: 'cli' },
         requestedAction: { v: 1, kind: 'send_now' },
-      })
+      }))
       expect(events).toEqual(['pending-committed', 'daemon-report'])
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined()
     } finally {
@@ -758,7 +795,7 @@ describe('initializeBackendRunSession', () => {
     const metadata = {} as Metadata
     const state = { controlledByUser: false } as AgentState
     const enqueueSessionUserMessage = vi.fn(async () => undefined)
-    const session = createSessionStub({ enqueueSessionUserMessage })
+    const session = createSessionStub({ sessionId: 'runtime-ready-session', enqueueSessionUserMessage })
 
     try {
       const result = await initializeBackendRunSession(
@@ -790,19 +827,19 @@ describe('initializeBackendRunSession', () => {
       const commit = result.commitPendingFirstInputAfterRuntimeReady
       expect(commit).toBeTypeOf('function')
       await Promise.all([commit!(), commit!()])
-      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith({
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         text: 'Commit after runtime readiness.',
         localId: 'spawn-first:runtime-ready',
         meta: { source: 'ui', sentFrom: 'cli' },
         requestedAction: { v: 1, kind: 'send_now' },
-      })
+      }))
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
     }
   })
 
-  it('retains daemon-carried first input for retry when the Pending commit fails', async () => {
+  it('retains daemon-carried first input for retry on the same deferred callback after a failure', async () => {
     vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
       text: 'Retry this exact turn.',
       localId: 'spawn-first:retry-stable',
@@ -812,7 +849,7 @@ describe('initializeBackendRunSession', () => {
     const enqueueSessionUserMessage = vi.fn()
       .mockRejectedValueOnce(new Error('temporary Pending failure'))
       .mockResolvedValueOnce(undefined)
-    const session = createSessionStub({ enqueueSessionUserMessage })
+    const session = createSessionStub({ sessionId: 'new-session-retry-first-input', enqueueSessionUserMessage })
     const options = {
       api: {
         getOrCreateSession: async () => createSessionResponse('new-session-retry-first-input', metadata, state),
@@ -825,6 +862,7 @@ describe('initializeBackendRunSession', () => {
       startupMetadataOverrides: {
         permissionModeOverride: { mode: 'default' as const, updatedAt: 1 },
       },
+      deferPendingFirstInputCommitUntilRuntimeReady: true,
     }
     const deps = {
       setupOfflineReconnectionFn: () => ({ session, reconnectionHandle: null, isOffline: false }),
@@ -835,10 +873,14 @@ describe('initializeBackendRunSession', () => {
     }
 
     try {
-      await expect(initializeBackendRunSession(options, deps)).rejects.toThrow('temporary Pending failure')
+      const startup = await initializeBackendRunSession(options, deps)
+      const commit = startup.commitPendingFirstInputAfterRuntimeReady!
+      const first = commit()
+      expect(commit()).toBe(first)
+      await expect(first).rejects.toThrow('temporary Pending failure')
       expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeDefined()
 
-      await initializeBackendRunSession(options, deps)
+      await expect(commit()).resolves.toBeUndefined()
 
       expect(enqueueSessionUserMessage).toHaveBeenCalledTimes(2)
       expect(enqueueSessionUserMessage.mock.calls[0]?.[0]).toEqual(enqueueSessionUserMessage.mock.calls[1]?.[0])
@@ -846,6 +888,145 @@ describe('initializeBackendRunSession', () => {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it('keeps deferred first input pending offline and only delivers it to the reconnected session', async () => {
+    const { firstInput, enqueueOffline, swapSession, commit } = await startOfflineWithFirstInput()
+    const enqueueOnline = vi.fn(async () => undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+    const signal = new AbortController().signal
+
+    await expect(commit(signal)).resolves.toBeUndefined()
+    expect(enqueueOffline).not.toHaveBeenCalled()
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined()
+
+    await swapSession(onlineSession)
+    await expect(commit(signal)).resolves.toBeUndefined()
+    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...firstInput, firstInput: { signal } }))
+    expect(enqueueOffline).not.toHaveBeenCalled()
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
+  })
+
+  it('can retry the same deferred first input after a failed swap enqueue', async () => {
+    const { firstInput, enqueueOffline, swapSession, commit } = await startOfflineWithFirstInput()
+    const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>()
+      .mockRejectedValueOnce(new Error('temporary Pending failure'))
+      .mockResolvedValueOnce(undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+    const signal = new AbortController().signal
+
+    await commit(signal)
+    await expect(swapSession(onlineSession)).resolves.toBeUndefined()
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined()
+    await expect(commit(signal)).resolves.toBeUndefined()
+
+    expect(enqueueOnline.mock.calls).toEqual([
+      [expect.objectContaining(firstInput)],
+      [expect.objectContaining(firstInput)],
+    ])
+    expect(enqueueOnline.mock.calls[1]?.[0].firstInput?.signal).toBe(signal)
+    expect(enqueueOffline).not.toHaveBeenCalled()
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
+  })
+
+  it('completes the skipped reconnect startup once after a later successful admission', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>()
+      .mockRejectedValueOnce(new Error('temporary Pending failure'))
+      .mockResolvedValueOnce(undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await commit()
+    await swapSession(onlineSession)
+    expect(reportToDaemon).not.toHaveBeenCalled()
+
+    await commit(new AbortController().signal)
+    await commit(new AbortController().signal)
+
+    expect(reportToDaemon).toHaveBeenCalledTimes(1)
+    expect(reportToDaemon.mock.calls[0]?.[0]).toMatchObject({ sessionId: 'real-session' })
+  })
+
+  it.each(['before reconnect', 'during admission'] as const)(
+    'finishes reconnect startup when the first input is stopped %s',
+    async (when) => {
+      const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+      const runtime = new AbortController()
+      const stop = new AbortController()
+      const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>(async ({ firstInput }) => {
+        if (when === 'during admission') stop.abort()
+        firstInput?.signal?.throwIfAborted()
+      })
+      const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+      await commit(runtime.signal, { stopSignal: stop.signal })
+      if (when === 'before reconnect') stop.abort()
+      await swapSession(onlineSession)
+
+      expect(reportToDaemon).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'real-session' }), undefined)
+      expect(enqueueOnline).toHaveBeenCalledTimes(when === 'before reconnect' ? 0 : 1)
+      expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined()
+    },
+  )
+
+  it('does not finish reconnect startup when the runner is shutting down', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    const runtime = new AbortController()
+    const stop = new AbortController()
+    const enqueueOnline = vi.fn(async () => undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await commit(runtime.signal, { stopSignal: stop.signal })
+    stop.abort()
+    runtime.abort()
+    await swapSession(onlineSession)
+
+    expect(reportToDaemon).not.toHaveBeenCalled()
+    expect(enqueueOnline).not.toHaveBeenCalled()
+  })
+
+  it('keeps a deferred admission successful when the completed startup fails', async () => {
+    const { swapSession, commit, reportToDaemon } = await startOfflineWithFirstInput()
+    reportToDaemon.mockRejectedValueOnce(new Error('daemon report failed'))
+    const enqueueOnline = vi.fn<ApiSessionClient['enqueueSessionUserMessage']>()
+      .mockRejectedValueOnce(new Error('temporary Pending failure'))
+      .mockResolvedValueOnce(undefined)
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    await commit()
+    await swapSession(onlineSession)
+    await expect(commit(new AbortController().signal)).resolves.toBeUndefined()
+
+    expect(reportToDaemon).toHaveBeenCalledTimes(1)
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
+  })
+
+  it('waits for runtime readiness after reconnecting and shares one enqueue', async () => {
+    const { firstInput, enqueueOffline, swapSession, commit } = await startOfflineWithFirstInput()
+    const enqueueStarted = createDeferred()
+    const acknowledgeEnqueue = createDeferred()
+    const enqueueOnline = vi.fn(() => {
+      enqueueStarted.resolve()
+      return acknowledgeEnqueue.promise
+    })
+    const onlineSession = createSessionStub({ sessionId: 'real-session', enqueueSessionUserMessage: enqueueOnline })
+
+    const swap = Promise.resolve(swapSession(onlineSession))
+    const swapOutcome = await Promise.race([
+      enqueueStarted.promise.then(() => 'enqueue started'),
+      swap.then(() => 'swap finished'),
+    ])
+    if (swapOutcome === 'enqueue started') acknowledgeEnqueue.resolve()
+    expect(swapOutcome).toBe('swap finished')
+    const signal = new AbortController().signal
+    const runtimeReady = commit(signal)
+    expect(commit(signal)).toBe(runtimeReady)
+    acknowledgeEnqueue.resolve()
+    await Promise.all([swap, runtimeReady])
+
+    expect(enqueueOnline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...firstInput, firstInput: { signal } }))
+    expect(enqueueOffline).not.toHaveBeenCalled()
+    expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeUndefined()
   })
 
   it('notifies providers after a new session is reported to the daemon', async () => {

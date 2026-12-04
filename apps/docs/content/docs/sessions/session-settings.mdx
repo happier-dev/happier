@@ -132,6 +132,13 @@ In development builds, machine details shows **Override account default**. With 
 new sessions inherit the account choice; the effective host remains visible. Turning it
 on selects a host for that machine only. It does not disable the account preference.
 
+If your terminal-host picker offers **agent-manager**, you can choose it as the account
+default or as a machine override. Supported sessions open in agent-manager terminal rows
+alongside your other work. The machine needs macOS or Linux, agent-manager 0.50.0 or
+newer, tmux, and a Happier CLI with agent-manager support. The account option is newer
+than Happier app 0.2.27. Older apps display **None** for the agent-manager account
+default and start their own sessions without a terminal host.
+
 When `tmux` is selected, its session name, isolated-server option, and temporary directory
 remain account defaults that a machine override can replace.
 
@@ -141,7 +148,8 @@ Resuming an inactive session from the app or taking over an external session use
 
 Use a terminal host when you want sessions to appear in that host immediately and remain locally attachable. Select **None** when you want supported sessions to stay in their normal background/server-backed presentation until you attach. Herdr requires a supported local Herdr installation and is unavailable as an attach host on native Windows.
 
-A missing supported Herdr/Zellij installation or an older running
+A missing supported Herdr, Zellij, or agent-manager installation (agent-manager older
+than 0.50.0 counts as missing) or an older running
 Herdr server produces a terminal-host setup message rather than an agent error. Install
 or update the host and restart its server on the selected machine, or choose another
 terminal host. Your session draft is kept while you correct the setup.

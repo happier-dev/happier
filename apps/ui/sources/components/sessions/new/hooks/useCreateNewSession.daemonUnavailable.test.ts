@@ -120,6 +120,7 @@ async function createHarness() {
           if (key === 'status.lastSeen') return `status.lastSeen:${String(params?.time ?? '')}`;
           if (key === 'time.minutesAgo') return `time.minutesAgo:${String(params?.count ?? '')}`;
           if (key === 'time.hoursAgo') return `time.hoursAgo:${String(params?.count ?? '')}`;
+          if (key === 'newSession.terminalHostUnavailableBody') return `${key}:${String(params?.host ?? '')}`;
           return key;
         },
       }),
@@ -239,7 +240,10 @@ async function createHarness() {
       },
     };
   });
-  vi.doMock('@/sync/domains/settings/terminalSettings', () => ({ resolveTerminalSpawnOptions: vi.fn(() => null) }));
+  vi.doMock('@/sync/domains/settings/terminalSettings', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/settings/terminalSettings')>()),
+    resolveTerminalSpawnOptions: vi.fn(() => null),
+  }));
   vi.doMock('@/hooks/server/useMachineCapabilitiesCache', () => ({
     getMachineCapabilitiesSnapshot: vi.fn(() => ({ supported: true, response: { protocolVersion: 1, results: {} } })),
     prefetchMachineCapabilities: vi.fn(async () => {}),
@@ -420,7 +424,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     if (failure === 'terminal_host') {
       machineSpawnNewSessionSpy.mockResolvedValue({
         type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Host launch failed',
-        errorDetail: { kind: 'terminal_host_unavailable', host: 'herdr', reason: 'installation_unavailable' },
+        errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
       });
     }
 
@@ -481,7 +485,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const args = modalAlertSpy.mock.calls[0] ?? [];
     if (failure === 'terminal_host') {
       expect(args[0]).toBe('newSession.terminalHostUnavailableTitle');
-      expect(args[1]).toBe('newSession.terminalHostUnavailableBody');
+      expect(args[1]).toBe('newSession.terminalHostUnavailableBody:agent-manager');
       expect(persistDraftForLaunch).toHaveBeenCalledTimes(1);
       expect(clearSessionDraftCurrentnessSpy).not.toHaveBeenCalled();
       expect(clearSessionDraftLaunchCurrentnessSpy).not.toHaveBeenCalled();

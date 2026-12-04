@@ -61,6 +61,30 @@ describe('readCliUpdateFacts (K5)', () => {
     })).toMatchObject({ installSource: 'managed', canUpdateRemotely: false, updateCommand: 'happier self update' });
   });
 
+  it('reports the verified installed update while the previous daemon runs, and clears it when it starts', () => {
+    const previous = '0.2.24';
+    const target = '0.2.25';
+    const previousBinary = installManaged('cli', previous);
+    const targetBinary = installManaged('cli', target);
+    const updateRecord = { targetVersion: target, outcome: 'succeeded', at: 5, message: null };
+    const writeUpdateRecord = (record: unknown) => writeFileSync(join(homeDir, 'cli', 'last-update.json'), JSON.stringify(record));
+    const read = (currentVersion: string, execPath: string) => CliUpdateFactsSchema.parse(readCliUpdateFacts({
+      homeDir, publicReleaseRing: 'stable', currentVersion, execPath, invokedPath: execPath, platform: 'linux', npmPackageName: '@happier-dev/cli',
+    }));
+
+    writeUpdateRecord(updateRecord);
+    expect(read(previous, previousBinary).restartRequiredVersion).toBe(target);
+    expect(read(target, targetBinary).restartRequiredVersion).toBeUndefined();
+
+    // A restore outside self update can change the active install without writing this record.
+    installManaged('cli', previous);
+    expect(read(previous, previousBinary).restartRequiredVersion).toBeUndefined();
+
+    installManaged('cli', target);
+    writeUpdateRecord({ ...updateRecord, outcome: 'pendingReconnect' });
+    expect(read(previous, previousBinary).restartRequiredVersion).toBeUndefined();
+  });
+
   it.each(['hardlink', 'copy'] as const)('recognizes a managed home bin %s without enabling Windows remote updates', (shortcut) => {
     const versionDir = join(homeDir, 'cli', 'versions', '0.2.13');
     mkdirSync(versionDir, { recursive: true });

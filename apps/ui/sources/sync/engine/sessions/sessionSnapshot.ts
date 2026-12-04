@@ -126,6 +126,9 @@ function createSessionListDataKeyHydrationAbortController(params: Readonly<{
     sessionListPath?: string;
     sessionListScope?: 'account' | 'required';
 }>): AbortController {
+    // Required-only reads may prove different rows for different callers. A later
+    // read of one row cannot supersede the earlier caller's other required rows.
+    if (params.sessionListScope === 'required') return new AbortController();
     let controllers = activeSessionListDataKeyHydrationControllers.get(params.encryption);
     if (!controllers) {
         controllers = new Map();

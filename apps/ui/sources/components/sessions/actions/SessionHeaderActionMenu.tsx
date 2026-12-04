@@ -61,6 +61,7 @@ import {
 import { setSessionAppearanceForServer } from '@/sync/ops/sessionOrganization';
 import type { SessionWorkspacePresentationMetadata } from '@/sync/domains/session/listing/sessionWorkspacePresentation';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import {
   resolveAttentionStandingFromSessionActionId,
   resolveManualReadStateFromSessionActionId,
@@ -518,31 +519,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           return;
         }
         if (actionId === SESSION_ACTION_RENAME_ID) {
-          fireAndForget((async () => {
-            const title = await Modal.prompt(
-              t('sessionInfo.renameSession'),
-              t('sessionInfo.renameSessionSubtitle'),
-              {
-                defaultValue: getSessionName(session),
-                placeholder: t('sessionInfo.renameSessionPlaceholder'),
-                confirmText: t('common.save'),
-                cancelText: t('common.cancel'),
-              },
-            );
-            if (!title?.trim()) return;
-            try {
-              await executeSessionAction({
-                actionId: SESSION_ACTION_RENAME_ID,
-                target: sessionActionTarget,
-                input: { title },
-              });
-            } catch (error) {
-              Modal.alert(
-                t('common.error'),
-                error instanceof Error ? error.message : t('sessionInfo.failedToRenameSession'),
-              );
-            }
-          })(), { tag: 'SessionHeaderActionMenu.execute.sessionRename' });
+          fireAndForget(promptToRenameSession(sessionActionTarget, getSessionName(session)), {
+            tag: 'SessionHeaderActionMenu.execute.sessionRename',
+          });
           return;
         }
         if (actionId === SESSION_ACTION_RESUME_ID) {

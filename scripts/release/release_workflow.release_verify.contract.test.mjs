@@ -58,7 +58,7 @@ test('release workflow verifies immutable candidates before promoting preview or
     assert.ok(workflow.jobs.release_verify.needs.includes(optionalJob), `${optionalJob} must settle before channel promotion`);
   }
   assert.match(JSON.stringify(workflow.jobs.release_verify.steps), /Verify rolling references bind the candidate SHA/);
-  assert.deepEqual(workflow.jobs.plan.needs, ['release_actor_guard', 'resolve_resume', 'release_preflight']);
+  assert.deepEqual(workflow.jobs.plan.needs, ['release_preflight', 'resolve_resume']);
   assert.match(String(workflow.jobs.plan.if), /needs\.release_preflight\.result == 'success'/);
   assert.match(
     raw,
@@ -102,7 +102,7 @@ test('preview and stable releases advance a pre-promotion issue snapshot only af
   const snapshot = workflow.jobs.snapshot_release_issues;
   const advance = workflow.jobs.advance_release_issues;
 
-  assert.ok(snapshot.needs.includes('release_actor_guard'));
+  assert.ok(snapshot.needs.includes('release_preflight'));
   assert.equal(snapshot.permissions.issues, 'read');
   assert.match(JSON.stringify(snapshot.steps), /reconcile-issue-stage\.mjs snapshot/);
   assert.match(JSON.stringify(snapshot.steps), /stage:source/);

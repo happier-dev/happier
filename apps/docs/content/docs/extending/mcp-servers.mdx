@@ -142,6 +142,22 @@ empty for direct delivery. Happier uses its stdio bridge when the agent lacks
 support or when the server has configured headers, environment values, or a URL
 with credentials, a query string, or a fragment.
 
+In unreleased development builds, Claude Code can use the same direct
+delivery; released CLIs ignore this setting. Set
+`HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` in the environment of the Happier CLI or
+daemon that starts the session. Claude Code then receives eligible managed
+servers, and Happier's own tools server, as URLs instead of stdio bridge
+commands. Happier's tools server listens on `http://127.0.0.1:<port>`, with a
+port chosen per session. This is off by default.
+
+If your organization restricts Claude Code's MCP servers, ask your administrator
+to approve the HTTP endpoint. Claude Code matches `serverCommand` entries against
+the entire stdio command, including the port that changes between Happier
+sessions. A `serverUrl` pattern such as `http://127.0.0.1:*` admits the changing
+port and also matches other HTTP MCP endpoints on that loopback address. Review
+that scope before adding the rule. Claude Code still applies its managed policy
+to direct connections. [Claude Code's MCP policy reference](https://code.claude.com/docs/en/managed-mcp#match-servers-by-url-command-or-name)
+
 Before the agent starts, the spawn preview can show whether an ACP connection
 is eligible for direct delivery. The running agent confirms transport support
 when the session opens.

@@ -93,7 +93,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
   happyHomeDir?: string;
   socketRuntime?: TmuxSocketRuntime;
   promptSubmitVerification?: TerminalPromptSubmitVerificationPolicy | undefined;
-}>): TerminalHostAdapter {
+}>): TerminalHostAdapter & Required<Pick<TerminalHostAdapter, 'adoptExistingHost' | 'captureInputState' | 'createControlPort'>> {
   const tmux = params?.tmux ?? new TmuxUtilities();
   const promptSubmitVerification = params?.promptSubmitVerification;
   const tmuxForEnvironment = (environment: Record<string, string> | undefined): TmuxUtilities => {

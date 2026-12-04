@@ -2,7 +2,7 @@ import { requireEncryptedSessionContext } from '@/session/transport/encryption/s
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { fetchEncryptedTranscriptPageAfterSeq, fetchEncryptedTranscriptPageBeforeSeq, fetchEncryptedTranscriptPageLatest } from '@/api/session/fetchEncryptedTranscriptWindow';
 import { MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE, resolveTranscriptFetchTimeoutMs } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
+import { readTranscriptSidechainId } from '@/session/shared/readTranscriptSidechainId';
 import {
     applySessionTurnLifecycleEvent,
     detectSessionTurnLifecycleEvent,
@@ -211,7 +211,9 @@ export async function detectSessionTurnActivity(params: Readonly<{
         let hasMaterialActivity = false;
         for (const row of orderedRows) {
             assertReadActive();
-            hasMaterialActivity = applyDecryptedRow(decryptRow(row)) || hasMaterialActivity;
+            const decrypted = decryptRow(row);
+            if (readTranscriptSidechainId(row.sidechainId, decrypted)) continue;
+            hasMaterialActivity = applyDecryptedRow(decrypted) || hasMaterialActivity;
         }
 
         // Preserve the existing window reduction when it contains activity. A
@@ -232,10 +234,7 @@ export async function detectSessionTurnActivity(params: Readonly<{
                 for (const row of [...page.rows].sort((a, b) => b.seq - a.seq)) {
                     assertReadActive();
                     const decrypted = decryptRow(row);
-                    // The server's main scope excludes materialized sidechains;
-                    // imported legacy rows can retain this identity only in meta.
-                    const meta = asRecord(asRecord(decrypted)?.meta);
-                    if (readNonBlankOpaqueIdentifier(row.sidechainId) || readNonBlankOpaqueIdentifier(meta?.sidechainId)) continue;
+                    if (readTranscriptSidechainId(row.sidechainId, decrypted)) continue;
                     if (applyDecryptedRow(decrypted)) {
                         hasMaterialActivity = true;
                         break;

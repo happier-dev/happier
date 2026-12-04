@@ -220,6 +220,7 @@ let resolveRunnerMcpServersCalls = 0;
 let lastResolveRunnerMcpServersParams: any = null;
 let resolveEffectiveCodingPromptCalls = 0;
 let loopCalls = 0;
+const enqueueFirstInput = vi.fn<import('@/api/session/sessionClient').ApiSessionClient['enqueueSessionUserMessage']>();
 const sessionSyncClientSpy = vi.fn((resp: any) => {
   const client = {
     sessionId: resp?.id ?? 'sess_1',
@@ -229,6 +230,7 @@ const sessionSyncClientSpy = vi.fn((resp: any) => {
     keepAlive: vi.fn(),
     ensureMetadataSnapshot: vi.fn(async () => ({})),
     getMetadataSnapshot: vi.fn(() => ({})),
+    enqueueSessionUserMessage: enqueueFirstInput,
     onUserMessage: vi.fn(),
     sendSessionEvent: sendSessionEventSpy,
     updateMetadata: vi.fn(),
@@ -263,6 +265,7 @@ vi.mock('@/ui/logger', () => ({
     infoFile: vi.fn(),
     infoDeveloper: vi.fn(),
     warn: vi.fn(),
+    warnFile: vi.fn(),
     getLogPath: vi.fn(() => '/tmp/happier.log'),
     logFilePath: '/tmp/happier.log',
   },
@@ -1802,6 +1805,47 @@ describe('runClaude fast-start', () => {
 
     if (testError) {
       throw testError;
+    }
+  });
+
+  it('cancels first-input admission when the fast-start provider exits normally', async () => {
+    vi.resetModules();
+    loopStarted = createDeferred<void>();
+    loopExit = createDeferred<number>();
+    autoSessionReady = true;
+    backendInitDelayMs = 0;
+    getOrCreateSessionSpy.mockResolvedValue({ id: 'sess_1', metadataVersion: 1 });
+    const pendingInputEnv = createEnvKeyScope([HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]);
+    pendingInputEnv.patch({ [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: JSON.stringify({
+      text: 'first input before provider exit', localId: 'spawn-first:provider-exit', meta: {},
+    }) });
+    const admissionStarted = createDeferred<AbortSignal>();
+    const completeAdmission = createDeferred<never>();
+    enqueueFirstInput.mockImplementationOnce(async ({ firstInput }) => {
+      const signal = firstInput?.signal;
+      if (!signal) throw new Error('Expected the runner lifetime on first-input admission');
+      admissionStarted.resolve(signal);
+      signal.addEventListener('abort', () => completeAdmission.reject(new Error('Admission aborted')), { once: true });
+      return completeAdmission.promise;
+    });
+    const { runClaude } = await import('./runClaude');
+    const runner = runClaude(createLegacyCredentials(), { startedBy: 'terminal', startingMode: 'local' });
+    void runner.catch(() => {});
+    try {
+      await waitFor(loopStarted.promise, loopStartWaitMs);
+      const signal = await waitFor(admissionStarted.promise, loopStartWaitMs);
+      loopExit.resolve(0);
+      await expect(waitFor(runner, 1000)).resolves.toBeUndefined();
+      expect(signal.aborted).toBe(true);
+      expect(process.env[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]).toBeDefined();
+    } finally {
+      completeAdmission.reject(new Error('Release test transport'));
+      loopExit.resolve(0);
+      try {
+        await runner;
+      } finally {
+        pendingInputEnv.restore();
+      }
     }
   });
 

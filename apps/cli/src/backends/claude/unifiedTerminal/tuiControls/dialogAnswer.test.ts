@@ -264,6 +264,42 @@ describe('answerClaudeUnifiedRegisteredDialog', () => {
     expect(port.sentKeys).toEqual(['ArrowDown']);
   });
 
+  it('verifies focus on the last option of a cropped hidden-index trust chooser', async () => {
+    const initial = '❯ No, exit\n  Yes, I trust this folder';
+    const focused = '  No, exit\n❯ Yes, I trust this folder';
+    const port = createFakeControlPort({ captures: [initial, focused, IDLE] });
+
+    await expect(answerClaudeUnifiedRegisteredDialog({
+      port,
+      dialogId: 'trust_folder',
+      choice: 'trust_once',
+      settleMs: 0,
+      wait: async () => undefined,
+    })).resolves.toEqual({ status: 'answered' });
+
+    expect(port.sentLiteral).toEqual([]);
+    expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
+  });
+
+  it('writes no keys if a trust chooser becomes incomplete before answering', async () => {
+    const dialog = trustDialog(HIDDEN_TRUST_REJECT_FOCUSED);
+    const port = createFakeControlPort({
+      captures: [HIDDEN_TRUST_REJECT_FOCUSED.replace('  Yes, I trust this folder\n', '')],
+    });
+
+    await expect(answerClaudeUnifiedRegisteredDialog({
+      port,
+      dialogId: 'trust_folder',
+      expectedIdentity: getClaudeUnifiedDialogIdentity(dialog),
+      choice: 'trust_once',
+      settleMs: 0,
+      wait: async () => undefined,
+    })).resolves.toMatchObject({ status: 'dialog_changed' });
+
+    expect(port.sentLiteral).toEqual([]);
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it('uses the same verified navigation for a future hidden-index dialog parsed generically', async () => {
     const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(HIDDEN_UNKNOWN_FIRST_FOCUSED));
     expect(dialog?.dialogId).toBe('unrecognized_confirmation');

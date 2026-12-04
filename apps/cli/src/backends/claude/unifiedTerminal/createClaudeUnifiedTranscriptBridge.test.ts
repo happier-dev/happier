@@ -79,7 +79,8 @@ describe('createClaudeUnifiedTranscriptBridge', () => {
         injected.push(batch.message);
         return { status: 'injected', at: Date.now(), bytesWritten: batch.message.length };
       },
-      interruptActiveTurn: async () => { interrupts += 1; },
+      evaluateInFlightSteer: async () => ({ steer: true }),
+      interruptQueuedPrompt: async () => { interrupts += 1; },
       onProviderAcceptancePending: (batch) => { discovery.recordAcceptedPrompt({
         message: batch.message, deliveryIdentity: { localIds: batch.userMessageLocalIds }, suppressTranscriptEcho: true,
       }); },
@@ -117,13 +118,16 @@ describe('createClaudeUnifiedTranscriptBridge', () => {
       await appendJsonl(transcriptPath, { type: 'user', uuid: 'original-prompt', sessionId,
         message: { role: 'user', content: 'Use a tool' } });
       await waitUntil(() => observed.includes('original-prompt'));
-      await arbiter.enqueueUiMessage({
-        message: 'Follow up after interrupt', origin: { kind: 'ui_pending' },
+      const followUp = {
+        message: 'Follow up after interrupt', origin: { kind: 'ui_pending' as const },
         pendingProviderAction: 'interrupt_and_send', userMessageLocalIds: ['follow-up'],
-      });
+      } as const;
+      await arbiter.enqueueUiMessage(followUp);
       await arbiter.drainWhenSafe();
+      expect(interrupts).toBe(0);
+      expect(injected).toEqual(['Follow up after interrupt']);
+      await arbiter.observePromptCustodyByTerminal(followUp);
       expect(interrupts).toBe(1);
-      expect(injected).toEqual([]);
       expect(thinking.at(-1)).toBe(true);
       await appendJsonl(transcriptPath, { type: 'user', uuid: 'tool-interruption', sessionId,
         message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });

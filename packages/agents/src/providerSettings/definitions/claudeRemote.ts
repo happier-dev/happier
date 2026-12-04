@@ -10,7 +10,7 @@ export const MAX_CLAUDE_REMOTE_IDLE_RECLAIM_TIMEOUT_MINUTES = Math.floor(2_147_4
 const CLAUDE_SETTING_SOURCES_V2 = ['user', 'project', 'local'] as const;
 export type ClaudeSettingSourceV2 = (typeof CLAUDE_SETTING_SOURCES_V2)[number];
 
-export const CLAUDE_UNIFIED_TERMINAL_HOSTS = ['auto', 'tmux', 'zellij', 'herdr'] as const;
+export const CLAUDE_UNIFIED_TERMINAL_HOSTS = ['auto', 'tmux', 'zellij', 'herdr', 'agent_manager'] as const;
 export type ClaudeUnifiedTerminalHost = (typeof CLAUDE_UNIFIED_TERMINAL_HOSTS)[number];
 
 export const CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES = [

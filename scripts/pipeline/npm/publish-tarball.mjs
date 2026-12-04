@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { assertReleaseRingActive, formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 
 function fail(message) {
   console.error(message);
@@ -325,6 +325,7 @@ function main() {
 
   const overrideTag = String(values.tag ?? '').trim();
   const distTag = overrideTag || defaultDistTagForChannel(channel);
+  if (distTag === 'next') assertReleaseRingActive('preview');
 
   const tarballRaw = String(values.tarball ?? '').trim();
   const tarballDirRaw = String(values['tarball-dir'] ?? '').trim();

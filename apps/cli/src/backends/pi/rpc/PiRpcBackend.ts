@@ -15,6 +15,7 @@ import type {
 import {
   AcpPromptSubmissionPhaseError,
   type AcpPromptSubmissionEvidence,
+  type AcpPromptSubmissionOptions,
   type AcpPermissionHandler,
 } from '@/agent/acp/AcpBackend';
 import { abortPendingAcpPermissionRequests } from '@/agent/acp/backend/permissions/acpPermissionFinalization';
@@ -1254,8 +1255,9 @@ export class PiRpcBackend implements AgentBackend {
   async sendPromptWithEvidence(
     sessionId: SessionId,
     prompt: string,
+    options?: AcpPromptSubmissionOptions,
   ): Promise<AcpPromptSubmissionEvidence> {
-    const submission = this.sendPromptWithAdmission(sessionId, prompt);
+    const submission = this.sendPromptWithAdmission(sessionId, prompt, { localId: options?.hostInputLocalId ?? null });
     const outcome = await submission.admission;
     if (outcome.status === 'accepted') {
       return { kind: 'accepted_without_exact_final_response' };
@@ -1272,7 +1274,11 @@ export class PiRpcBackend implements AgentBackend {
     throw new AcpPromptSubmissionPhaseError(outcome.status, outcome.error);
   }
 
-  sendPromptWithAdmission(sessionId: SessionId, prompt: string): Readonly<{
+  sendPromptWithAdmission(
+    sessionId: SessionId,
+    prompt: string,
+    hostInput: Readonly<{ localId: string | null }> = { localId: null },
+  ): Readonly<{
     admission: Promise<PiPromptAdmission>;
     completion: Promise<void>;
   }> {
@@ -1283,7 +1289,7 @@ export class PiRpcBackend implements AgentBackend {
       admissionSettled = true;
       admission.resolve(outcome);
     };
-    const completion = this.sendPromptAndObserveCompletion(sessionId, prompt, settleAdmission);
+    const completion = this.sendPromptAndObserveCompletion(sessionId, prompt, settleAdmission, hostInput.localId);
     void completion.catch((error: unknown) => {
       settleAdmission({ status: 'rejected_before_effect', error: asError(error) });
     });
@@ -1294,6 +1300,7 @@ export class PiRpcBackend implements AgentBackend {
     sessionId: SessionId,
     prompt: string,
     settleAdmission: (outcome: PiPromptAdmission) => void,
+    inputLocalId: string | null,
   ): Promise<void> {
     this.assertSession(sessionId);
     const cancelGenerationAtStart = this.cancelGeneration;
@@ -1357,7 +1364,9 @@ export class PiRpcBackend implements AgentBackend {
         providerSendAttempted = true;
         try {
           const responseTimeoutMs = attached ? PI_SHARED_CONTROL_RESPONSE_TIMEOUT_MS : 30_000;
-          const response = await this.sendCommand({ type: 'prompt', message }, responseTimeoutMs, { processAlreadyEnsured: true });
+          // Only the shared-control bridge attributes Pi's user message to a handoff.
+          const command = attached && inputLocalId ? { type: 'prompt' as const, message, inputLocalId } : { type: 'prompt' as const, message };
+          const response = await this.sendCommand(command, responseTimeoutMs, { processAlreadyEnsured: true });
           if (attached) {
             if (asRecord(response.data)?.disposition !== PI_SHARED_CONTROL_PROMPT_HANDED_OFF) {
               throw new Error('Pi terminal did not confirm prompt handoff');
@@ -2208,7 +2217,7 @@ export class PiRpcBackend implements AgentBackend {
     const extensionUserInput = parsePiExtensionUserInput(record);
     if (extensionUserInput !== null) {
       this.notePendingTurnActivity(record);
-      this.emitMessage({ type: 'user-message', text: extensionUserInput });
+      this.emitMessage({ type: 'user-message', ...extensionUserInput });
       return;
     }
     if (this.pendingTurn) {

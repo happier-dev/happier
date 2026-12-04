@@ -189,7 +189,8 @@ test('full release resume binds the prior run to the same operation and authoriz
     ['publish_ui_web', 'ui_web_version'],
   ]) {
     assert.ok(needs(parsed.jobs[jobName]).includes('resolve_resume'));
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output} }}`);
+    const candidateFallback = jobName === 'publish_ui_web' ? ' || needs.plan.outputs.reuse_ui_web_version' : '';
+    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output}${candidateFallback} }}`);
   }
   const statusProjection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status'));
   assert.match(statusProjection.run, /project-release-status\.mjs/);
@@ -216,7 +217,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.equal(statusProjection.env.CLI_ROLLING_RESUME_COMPLETE, '${{ needs.resolve_resume.outputs.cli_rolling_complete }}');
   assert.ok(needs(parsed.jobs.deploy_ui).includes('resolve_resume'));
   assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_requested), /needs\.resolve_resume\.outputs\.deploy_ui_requested == 'true'/);
-  assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_web), /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',ui,'\)/);
+  assert.equal(parsed.jobs.deploy_plan.outputs.deploy_ui_web, "${{ needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' || needs.plan.outputs.publish_ui_web_needed == 'true' }}");
   assert.match(String(parsed.jobs.deploy_ui.if), /needs\.deploy_plan\.outputs\.deploy_ui_requested == 'true'/);
   assert.match(String(parsed.jobs.deploy_ui.if), /needs\.deploy_plan\.outputs\.deploy_ui_resume_complete != 'true'/);
   assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_resume_complete), /needs\.resolve_resume\.outputs\.deploy_ui_complete == 'true'/);

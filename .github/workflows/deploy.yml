@@ -103,6 +103,7 @@ jobs:
           esac
 
   release_actor_guard:
+    if: ${{ !(github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -125,10 +126,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   deploy:
-    needs: [release_actor_guard]
+    needs: ["release_actor_guard","trusted_ref_guard"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: ${{ needs.release_actor_guard.result == 'success' }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'push' && github.workflow_ref == format('{0}/.github/workflows/deploy-on-deploy-branch.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/deploy/preview/ui","refs/heads/deploy/preview/server","refs/heads/deploy/preview/website","refs/heads/deploy/preview/docs","refs/heads/deploy/production/ui","refs/heads/deploy/production/server","refs/heads/deploy/production/website","refs/heads/deploy/production/docs"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
     environment: ${{ inputs.environment }}
     steps:
       - name: Checkout trusted workflow control bytes

@@ -429,7 +429,7 @@ Important notes:
 
 Attach strategy depends on the provider and terminal host:
 
-- Terminal-hosted sessions reconnect to their existing `tmux`, zellij, or Herdr terminal.
+- Terminal-hosted sessions reconnect to their existing `tmux`, zellij, Herdr, or agent-manager terminal (agent-manager in development builds).
 - OpenCode uses a provider-native attach flow for server-backed sessions.
 
 For OpenCode, the supported reattach command is still `happier attach <session-id>`. Do not rely on a raw vendor `opencode attach ...` command as your normal Happier workflow.
@@ -438,6 +438,7 @@ Supported attach styles include:
 
 - **tmux-backed sessions** on machines where tmux is enabled
 - **zellij- and Herdr-hosted sessions** on supported macOS and Linux machines
+- **agent-manager-hosted sessions** in development builds, except on native Windows
 - **Windows Terminal** or **Console** hosted sessions on Windows
 - **provider-native attach** for supported provider sessions such as OpenCode
 

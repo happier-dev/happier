@@ -10498,6 +10498,7 @@ settingsSession: {
       restarting: "Reiniciando…",
       restartingService: "Reiniciando el servicio en segundo plano…",
       readyVersion: ({ version }: { version: string }) => `${version} está lista`,
+      cliRestartRequired: ({ version }: { version: string }) => `${version} ya está instalada. Reinicia el servicio en segundo plano de esta máquina para finalizar.`,
       ready: "Actualización lista",
       webNewBuild: "Hay una versión más reciente de Happier lista",
       requiredApp: "Esta versión ya no es compatible. Actualiza para seguir usando Happier.",

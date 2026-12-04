@@ -359,6 +359,12 @@ new readers. The projection may be removed only when UIs with these strict enums
 are no longer supported; readers of persisted additive projections remain needed
 while such Session metadata can still be encountered.
 
+The agent-manager terminal host (`agent_manager`) uses the same projection, which
+every released UI needs because none of them knows the value: `plain` with
+`hostKind: 'agent_manager'` and, independently, `requestedHostKind:
+'agent_manager'`, plus an additive `agentManager` identity block (`sessionName`,
+`socketPath`, `terminalId`, `paneId`). Older UIs read these sessions as plain.
+
 ### Terminal-host account settings (development)
 
 The same released UI at `a357c65536ba89669422977d6f7daf9aa0d17e73`
@@ -377,6 +383,32 @@ do not gain Herdr controls. Current readers normalize the development-only neste
 `terminalHost` shape when the top-level map is absent; an explicit new-map clear
 cannot revive it. Remove this development reader once retained nested development
 settings are no longer encountered.
+
+Released stable `ui-web-v0.2.27` at `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
+parses `sessionTerminalHost` and `sessionTerminalHostByMachineId` with closed
+enums: one unknown value resets the whole field to its default, and its machine
+editor writes the reset map back, erasing other machines' Herdr and Zellij
+choices. The per-machine agent-manager host (`agent_manager`) is kept in the
+additive top-level `sessionExtendedTerminalHostByMachineId`,
+whose values are open strings that readers act on only when they know them.
+Choosing it writes `useTmux: false` and removes the machine's
+`sessionTerminalHostByMachineId` entry in the same patch; any other choice removes
+the machine's agent-manager entry. For a machine, released `useTmux: true` wins,
+then `sessionTerminalHostByMachineId`, then agent-manager, then the existing
+fallback. A released UI can replace agent-manager by choosing tmux, Herdr or
+Zellij for that machine, but its "none" and account-default choices leave the
+entry in effect for current UIs.
+
+The account default uses `sessionExtendedTerminalHost` with
+`sessionTerminalHost: 'legacy'` and `sessionUseTmux: false`. Released readers
+see a valid plain-session default and retain the additive field when updating
+unrelated settings. An explicit host in `sessionTerminalHost` or a legacy
+`sessionUseTmux: true` wins. Current writers clear the extension when choosing
+another account default. Machine overrides still take precedence over the
+account choice. Synchronized session drafts never carry
+`agent_manager`, which released draft readers reject; new-session spawns read the
+host from these settings. The extensions can fold back into their respective
+original fields when UIs with the closed enums are no longer supported.
 
 ### Same-machine session handoff (development)
 

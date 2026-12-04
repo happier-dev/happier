@@ -21,11 +21,11 @@ describe('tracked spawn topology', () => {
     const recovery = { existingSessionId: 'accepted-session' };
     expect(resolveDaemonTerminalPresentation({ ...input, ...recovery })).toMatchObject({ kind: 'provider_attach', startingMode: 'remote' });
   });
-  it.skipIf(process.platform === 'win32')('stops a proven headless controller when its optional native presentation is absent', async () => {
+  it.skipIf(process.platform === 'win32').each(['herdr', 'agent_manager'] as const)('stops a proven headless controller when its optional native %s presentation is absent', async (host) => {
     const hooks = await requireCatalogEntry('codex').getDaemonSpawnHooks!();
     const options: SpawnSessionOptions = { directory: process.cwd(), backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      codexBackendMode: 'appServer', terminal: { mode: 'herdr' } };
-    const terminalPresentation = hooks.resolveTerminalPresentation!({ host: 'herdr', accountSettings: null,
+      codexBackendMode: 'appServer', terminal: { mode: host } };
+    const terminalPresentation = hooks.resolveTerminalPresentation!({ host, accountSettings: null,
       runtimeSelection: { codexBackendMode: 'appServer' }, processEnv: {} });
     expect(terminalPresentation.kind).toBe('provider_attach');
     const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });

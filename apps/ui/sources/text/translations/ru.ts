@@ -10455,6 +10455,7 @@ settingsSession: {
       restarting: "Перезапуск…",
       restartingService: "Перезапуск фоновой службы…",
       readyVersion: ({ version }: { version: string }) => `Версия ${version} готова`,
+      cliRestartRequired: ({ version }: { version: string }) => `Версия ${version} установлена. Чтобы завершить обновление, перезапустите фоновую службу на этой машине.`,
       ready: "Обновление готово",
       webNewBuild: "Готова более новая версия Happier",
       requiredApp: "Эта версия больше не поддерживается. Обновите приложение, чтобы продолжить пользоваться Happier.",

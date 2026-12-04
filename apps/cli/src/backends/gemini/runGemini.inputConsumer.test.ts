@@ -231,6 +231,7 @@ vi.mock('@/ui/logger', () => ({
     infoFile: vi.fn(),
     debugLargeJson: vi.fn(),
     warn: vi.fn(),
+    warnFile: vi.fn(),
     infoDeveloper: vi.fn(),
     getLogPath: vi.fn(() => '/tmp/happier-gemini-test.log'),
   },
@@ -1075,6 +1076,48 @@ describe('runGemini input consumer migration', () => {
         expect.any(String), expect.objectContaining({ kind: 'thinking', state: 'interrupted', textLength: 28 }),
       );
     }
+  });
+
+  it.each(['online', 'reconnected'] as const)('stops an admission and a later Gemini turn after %s startup', async (connection) => {
+    const initialSession = createFakeSession();
+    const session = connection === 'online' ? initialSession : createFakeSession();
+    setFakeSession(initialSession);
+    const stop = async (): Promise<unknown> => {
+      const handler = session.rpcHandlerManager.registerHandler.mock.calls.find(([name]) => name === 'abort')?.[1];
+      if (!handler) throw new Error('Expected Gemini Stop RPC');
+      return handler();
+    };
+    const { initializeBackendRunSession } = await import('@/agent/runtime/initializeBackendRunSession');
+    vi.mocked(initializeBackendRunSession).mockImplementationOnce(async ({ onSessionSwap }) => ({
+      session: initialSession as unknown as import('@/api/session/sessionClient').ApiSessionClient,
+      reconnectionHandle: null,
+      reportedSessionId: connection === 'online' ? session.sessionId : null,
+      attachedToExistingSession: false,
+      hasPendingFirstInput: true,
+      commitPendingFirstInputAfterRuntimeReady: async (signal, options) => {
+        if (connection === 'reconnected') {
+          await onSessionSwap?.(session as unknown as import('@/api/session/sessionClient').ApiSessionClient);
+        }
+        expect(await stop()).toBe(true);
+        expect(options?.stopSignal.aborted).toBe(true);
+        expect(signal?.aborted).toBe(false);
+      },
+    }));
+    waitForNextInputMock.mockReset().mockResolvedValueOnce({
+      message: 'Later prompt',
+      mode: { permissionMode: 'safe-yolo', model: 'gemini-2.5-pro', originalUserMessage: 'Later prompt',
+        appendSystemPrompt: null, localId: 'later-input', replaySeedAllowed: true },
+      isolate: false,
+      hash: 'later-mode',
+    }).mockResolvedValueOnce(null);
+    sendGeminiPromptWithRetryMock.mockImplementationOnce(async () => {
+      expect(await stop()).toBe(true);
+      return { kind: 'aborted', stopReason: 'cancelled' };
+    });
+    const { runGemini } = await import('./runGemini');
+    await runGemini({ credentials });
+    expect(fakeBackend.cancel).toHaveBeenCalledWith('gemini-acp-session-1');
+    expect(await stop()).toBe(false);
   });
 
   it('ignores stale abort requests after a cancelled Gemini turn so later pending input can run', async () => {

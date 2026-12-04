@@ -12,6 +12,9 @@ export function getAttachCommandForSession(params: {
         if (!terminal.zellij?.sessionName) return null;
     } else if (terminal.mode === 'herdr') {
         if (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId) return null;
+    } else if (terminal.mode === 'agent_manager') {
+        const identity = terminal.agentManager;
+        if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;
     } else if (terminal.mode === 'windows_terminal') {
         if (!terminal.windows?.windowId) return null;
     } else if (terminal.mode === 'windows_console') {

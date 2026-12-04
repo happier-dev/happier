@@ -586,7 +586,7 @@ const SessionHandoffInputSchema = lazySchema(() => z.object({
 }));
 
 const SessionSpawnTerminalInputSchema = lazySchema(() => z.object({
-  mode: z.enum(['plain', 'tmux', 'zellij', 'herdr', 'windows_terminal', 'windows_console']).optional(),
+  mode: z.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', 'windows_terminal', 'windows_console']).optional(),
   tmux: z.object({
     sessionName: z.string().optional(),
     isolated: z.boolean().optional(),

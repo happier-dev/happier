@@ -1,3 +1,4 @@
+import { findSessionTurnByUserMessageSeq } from '@happier-dev/protocol';
 import { usesSessionLevelVoiceReplies } from '@/agents/registry/registryUiBehavior';
 import { storage } from '@/sync/domains/state/storage';
 import { readStoredSessionMessages } from '@/sync/domains/messages/readStoredSessionMessages';
@@ -257,10 +258,7 @@ export async function waitForTurnFinalAssistantText(params: Readonly<{
       if (!submitted) return { done: false };
       const turns = session?.sessionTurns?.turns ?? [];
       const submittedSeq = submitted.seq;
-      const boundTurn = typeof submittedSeq === 'number' ? turns.find((turn) => (
-        turn.transcriptAnchors?.startUserMessageSeq === submittedSeq
-        || turn.transcriptAnchors?.userMessageSeqs?.includes(submittedSeq)
-      )) : undefined;
+      const boundTurn = typeof submittedSeq === 'number' ? findSessionTurnByUserMessageSeq(turns, submittedSeq) : null;
       if (boundTurn) {
         if (!isTerminalPrimaryTurnStatus(boundTurn.status)) return { done: false };
         const endSeqInclusive = boundTurn.transcriptAnchors?.endSeqInclusive;

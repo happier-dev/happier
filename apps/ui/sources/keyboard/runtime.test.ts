@@ -186,6 +186,46 @@ describe('createKeyboardShortcutDispatcher', () => {
         expect(previous).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps session switching available while typing, except the macOS Option+arrow text moves', () => {
+        const dispatcherFor = (platform: 'macos' | 'windows', surface: 'native' | 'web') => {
+            const handlers = {
+                'session.visible.next': vi.fn(),
+                'session.visible.previous': vi.fn(),
+                'session.mru.next': vi.fn(),
+                'session.mru.previous': vi.fn(),
+            };
+            const dispatcher = createKeyboardShortcutDispatcher({
+                enabled: true,
+                platform,
+                surface,
+                singleKeyShortcutsEnabled: true,
+                disabledCommandIds: [],
+                overrides: {},
+                handlers,
+                getContext: () => ({ ...context, isEditableTarget: true }),
+            });
+            return { dispatcher, handlers };
+        };
+
+        const windowsWeb = dispatcherFor('windows', 'web');
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'ArrowDown', code: 'ArrowDown', altKey: true }))).toBe(true);
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'ArrowUp', code: 'ArrowUp', altKey: true }))).toBe(true);
+        expect(windowsWeb.dispatcher(keyEvent({ key: 'PageDown', code: 'PageDown', altKey: true }))).toBe(true);
+        expect(windowsWeb.handlers['session.visible.next']).toHaveBeenCalledTimes(1);
+        expect(windowsWeb.handlers['session.visible.previous']).toHaveBeenCalledTimes(1);
+        expect(windowsWeb.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
+
+        const windowsDesktop = dispatcherFor('windows', 'native');
+        expect(windowsDesktop.dispatcher(keyEvent({ key: 'Tab', code: 'Tab', ctrlKey: true }))).toBe(true);
+        expect(windowsDesktop.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
+
+        const macWeb = dispatcherFor('macos', 'web');
+        expect(macWeb.dispatcher(keyEvent({ key: 'ArrowDown', code: 'ArrowDown', altKey: true }))).toBe(false);
+        expect(macWeb.handlers['session.visible.next']).not.toHaveBeenCalled();
+        expect(macWeb.dispatcher(keyEvent({ key: 'PageDown', code: 'PageDown', altKey: true }))).toBe(true);
+        expect(macWeb.handlers['session.mru.next']).toHaveBeenCalledTimes(1);
+    });
+
     it('does not dispatch during IME composition', () => {
         const open = vi.fn();
         const dispatcher = createKeyboardShortcutDispatcher({

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge'
+import { managedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint'
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata'
 
 const { requireJavaScriptRuntimeExecutableMock } = vi.hoisted(() => ({
@@ -99,6 +100,20 @@ describe('createHappierMcpBridge', () => {
         'http://127.0.0.1:12345',
       ],
     })
+  })
+
+  it('publishes the loopback HTTP endpoint on the built-in entry only when asked', async () => {
+    vi.mocked(existsSync).mockImplementation((pathLike) => String(pathLike).endsWith('/package-dist/backends/codex/happyMcpStdioBridge.mjs'))
+
+    const advertised = await createHappierMcpBridge({} as any, { advertiseDirectEndpoint: true })
+    const plain = await createHappierMcpBridge({} as any)
+
+    expect(advertised.mcpServers.happier?.[managedMcpDirectEndpoint]).toEqual({
+      transport: 'http',
+      url: 'http://127.0.0.1:12345',
+    })
+    expect(advertised.mcpServers.happier?.command).toBe(process.execPath)
+    expect(plain.mcpServers.happier?.[managedMcpDirectEndpoint]).toBeUndefined()
   })
 
   it('supports current-process mode', async () => {

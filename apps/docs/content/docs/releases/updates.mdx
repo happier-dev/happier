@@ -135,13 +135,17 @@ Pin to a specific published version:
 happier self update --to 0.1.2
 ```
 
-`self update` downloads the release and verifies its signature, checks that the new `happier`
-starts on this machine before switching to it, and — when the background service is running —
-restarts the service on the new version. If the service does not come back on it, the previous
+`self update` downloads the release, verifies its signature, and checks that the new `happier`
+starts on this machine before switching to it. When Happier manages the running background
+service, the update can also restart it on the new version. If that restart fails, the previous
 version is put back and restarted, and the update reports that it was rolled back (or, if even the
 previous version does not come back, that it failed). `--to` takes an exact published version. On
 Windows, `self update` stops the background service and ends running sessions before it switches
 versions, as the installer does.
+
+If you created your own systemd service, save your work and restart that service on its host
+after installing the update. In current development source, the **Updates** screen shows the
+installed CLI version and asks for a restart when the daemon still runs a different version.
 
 On Windows, save your work and run the update from an independent terminal, outside any
 Happier session. In current development source (not yet released), the CLI refuses an update

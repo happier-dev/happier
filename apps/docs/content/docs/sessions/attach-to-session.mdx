@@ -40,6 +40,7 @@ What happens depends on how that session was started:
 
 - **tmux-backed session**: Happier reattaches you to the live tmux session
 - **zellij- or Herdr-hosted session**: Happier opens the existing pane that owns the session
+- **agent-manager-hosted session**: Happier opens the agent-manager terminal row that owns the session. From a shell that already runs inside agent-manager, it switches that view to the row instead of nesting one terminal in another
 - **Windows Terminal session**: Happier focuses the existing Windows Terminal host for that session
 - **Windows Console session**: Happier brings the existing console host to the foreground
 - **provider-native attach session**: Happier uses the provider’s own attach flow for that session
@@ -78,6 +79,10 @@ Requirements:
 - you must be using the same Happier account/server profile that started the session.
 
 The host keeps the interactive process available so Happier can reconnect later. Herdr requires a stable release, version `0.9.2` or newer.
+
+On macOS and Linux, a Happier CLI with agent-manager support can host sessions in
+agent-manager `0.50.0` or newer. Choose it in Session settings or in a machine override
+when it appears in the picker. Attaching to its rows also needs `tmux` on that machine.
 
 ### Windows interactive-host sessions
 

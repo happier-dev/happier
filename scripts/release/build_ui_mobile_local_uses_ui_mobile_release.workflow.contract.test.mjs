@@ -102,7 +102,7 @@ test('APK build stays on candidate bytes while trusted workflow control owns sig
   assert.ok(build.outputs?.app_version);
   assert.equal(build.outputs?.has_apk, '${{ steps.apk.outputs.has_apk }}');
 
-  assert.deepEqual(publish.needs, ['release_actor_guard', 'build_android']);
+  assert.deepEqual(publish.needs, ['release_actor_guard', 'build_android', 'trusted_ref_guard']);
   assert.match(publish.if, /needs\.build_android\.outputs\.has_apk == 'true'/);
   assert.equal(publish.permissions?.contents, 'write');
   const checkout = publish.steps.find((step) => step.name === 'Checkout trusted workflow control bytes');

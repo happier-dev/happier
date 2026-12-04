@@ -35,6 +35,8 @@ Under the **unified terminal**, a steered message is typed into the live Claude 
 
 In development source, a queued steer stays pending until Claude’s transcript confirms that it consumed the message. Its submission hook alone does not move it into Happier’s transcript. While Claude still holds it in the queue, the row retains its **Interrupt and run now** action.
 
+In development source on tmux and Zellij, **Send now** uses the same native queue check. Happier verifies that Claude has queued the selected message before sending Escape. If the screen blocks queuing, the message waits for the current turn to end. If Claude restores a prompt to the composer after a manual interruption, you can edit, submit, or discard that draft before the next pending message is delivered.
+
 Happier will not write into the terminal blindly. Before every write it reads the screen, and it refuses to steer when the running turn was started under a different permission mode — the TUI would silently swallow the mode change, so that message keeps the deferred path and runs as a normal new turn instead.
 
 ## The draft guard
@@ -86,6 +88,11 @@ With Herdr selected, an app-created unified session puts the Happier runner and 
 
 For these same-pane sessions, a private lifetime channel triggers Claude's process-tree cleanup in the surviving launcher if the Happier controller exits abruptly. This does not close your shell pane. Operating-system failures when finding or signalling processes can leave descendants running; Happier reports incomplete cleanup rather than silently treating it as successful. The launcher cannot perform cleanup if it is also killed or cannot run. Independently recoverable terminal hosts retain their existing lifecycle.
 
+When you select agent-manager in [Session settings or a machine override](/sessions/session-settings#terminal-host-for-new-sessions),
+supported app-started unified sessions open in their own agent-manager terminal row.
+That choice takes precedence over Claude's **Terminal host** setting for those sessions.
+Run `happier attach <session-id>` to open the same row.
+
 ### Windows
 
 On native Windows, Happier hosts the unified runtime in a **Windows console host** and neither tmux nor zellij is used:
@@ -93,6 +100,7 @@ On native Windows, Happier hosts the unified runtime in a **Windows console host
 - **tmux** is refused outright — it is not supported on native Windows.
 - **zellij** is refused on native Windows because the bundled build is not validated there, and on Windows ARM64 because there is no upstream zellij binary for that architecture.
 - **Herdr** terminal attachment is not supported on native Windows.
+- **agent-manager** is refused on native Windows; the session reports a terminal-host setup message.
 
 Both refusals name WSL2 as the way to get a `tmux`- or zellij-hosted unified session on a Windows machine. Leaving **Terminal host** on **Auto** is the path that works on Windows as it stands.
 
@@ -131,6 +139,8 @@ Claude Code asks whether to trust a folder before it will run code from it, and 
 - **Always reject Happier workspaces** — answer reject automatically for those workspaces.
 
 The two “always” options are also offered inline on the trust question itself, so you can answer once and record the policy in the same step.
+
+In development builds with the updated CLI, Happier reads both choices from Claude's screen before applying a trust decision. If Claude needs attention because the choices are unclear or it is showing first-run security notes, open the terminal to finish that step.
 
 ## Changing model, effort, and permission mode
 

@@ -16,7 +16,7 @@ export async function runTerminalHostAttach(
   params: Readonly<{ sessionId: string; terminal: Terminal; refreshRemoteControl?: boolean }>,
   runners: TerminalHostAttachRunners = {},
 ): Promise<number | null> {
-  if (params.terminal.mode === 'tmux') {
+  if (params.terminal.mode === 'tmux' || params.terminal.mode === 'agent_manager') {
     return await (runners.runTmuxAttachFn ?? runTmuxAttach)({
       sessionId: params.sessionId,
       terminal: params.terminal,

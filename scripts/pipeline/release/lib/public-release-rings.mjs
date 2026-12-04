@@ -153,3 +153,19 @@ export function resolveRollingVersionSuffix(channel) {
   const run = runNumber ?? Math.floor(Date.now() / 1000);
   return `${base}.${run}`;
 }
+
+/** Refuse retired publication targets without changing installed-channel identity normalization.
+ * @param {import('@happier-dev/release-runtime/releaseRings').ReleaseRingId} channel
+ */
+export function assertReleaseRingActive(channel) {
+  const retirement = releaseRings.getReleaseRingRetirement(channel);
+  if (retirement) throw new Error(retirement.message);
+}
+
+/** @param {string} channel */
+export function listRetiredReleaseChannelAliases(channel) {
+  const ringId = normalizePublicReleaseChannel(channel);
+  return releaseRings.listPublicReleaseRingCatalogEntries()
+    .filter((entry) => releaseRings.getReleaseRingRetirement(entry.id)?.replacementRingIds[0] === ringId)
+    .map((entry) => entry.publicLabel);
+}

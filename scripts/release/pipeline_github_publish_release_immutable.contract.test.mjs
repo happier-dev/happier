@@ -21,7 +21,7 @@ function writeExecutable(path, source) {
   chmodSync(path, 0o755);
 }
 
-function fixture() {
+function fixture({ existingSha = targetSha } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'immutable-release-'));
   const bin = join(root, 'bin');
   const local = join(root, 'local');
@@ -48,7 +48,7 @@ const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const save = (value) => fs.writeFileSync(stateFile, JSON.stringify(value));
 fs.appendFileSync(${JSON.stringify(log)}, 'gh ' + args.join(' ') + '\\n');
 if (args[0] === 'api') {
-  console.log(${JSON.stringify(targetSha)});
+  console.log(${JSON.stringify(existingSha)});
 } else if (args[1] === 'view') {
   if (!state) process.exit(1);
   if (args.includes('isDraft')) console.log(state.draft);
@@ -89,6 +89,28 @@ function args(local) {
     '--prune-assets', 'false',
   ];
 }
+
+test('immutable tag conflict prints the conflicting tag and SHA before refusing publication', () => {
+  const existingSha = '59cc5917bcf338f9df7dacf8341f1859eb0fca6e';
+  const f = fixture({ existingSha });
+  try {
+    const publishArgs = args(f.local);
+    publishArgs[publishArgs.indexOf('--tag') + 1] = 'ui-web-v0.2.27';
+    publishArgs[publishArgs.indexOf('--target-sha') + 1] = 'fec4b7d1016c957aa77a45b189cc196607b24f87';
+    const result = spawnSync(process.execPath, publishArgs, {
+      cwd: repoRoot,
+      env: { ...process.env, GH_REPO: 'test/test', PATH: `${f.bin}:${process.env.PATH ?? ''}` },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /ui-web-v0\.2\.27/);
+    assert.ok(result.stderr.includes(existingSha), 'the conflicting commit must reach stderr');
+    assert.match(result.stderr, /refusing to move immutable tag/);
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /-X (?:POST|PATCH|DELETE)|release (?:create|upload|edit)/);
+  } finally {
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
 
 test('an existing immutable draft rejects different bytes and a retry only fills missing assets', () => {
   const testFixture = fixture();

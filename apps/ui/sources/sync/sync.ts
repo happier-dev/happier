@@ -896,6 +896,7 @@ type FetchSessionsOptions = Readonly<{
     hydrationTelemetrySource?: SessionListFetchHydrationTelemetrySource;
     sessionListScope?: 'account' | 'required';
     mode?: 'replace' | 'append';
+    signal?: AbortSignal;
 }>;
 
 type FetchArchivedSessionsOptions = Readonly<{
@@ -904,6 +905,7 @@ type FetchArchivedSessionsOptions = Readonly<{
 
 function canShareFetchSessionsInFlight(options?: FetchSessionsOptions): boolean {
     return options?.awaitSessionListHydration !== true
+        && !options?.signal
         && (options?.requiredHydrationSessionIds?.length ?? 0) === 0
         && (options?.prioritizeSessionIds?.length ?? 0) === 0
         && options?.sessionListScope !== 'required'
@@ -1005,7 +1007,8 @@ class Sync {
       private isForeground = this.usesPersistentDesktopSync || AppState.currentState === 'active';
       public encryptionCache = new EncryptionCache();
     private sessionsSync: InvalidateSync;
-    private fetchSessionsInFlight: { generation: number; promise: Promise<void> } | null = null;
+    private fetchSessionsInFlight: { generation: number; promise: Promise<ReadonlySet<string> | undefined> } | null = null;
+    private lastQueuedSessionListIds: ReadonlySet<string> | undefined;
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
     private sessionListViewportHydrationInFlight = new Set<string>();
     private sessionListNextCursor: string | null = null;
@@ -1341,7 +1344,7 @@ class Sync {
                 // fresh snapshot rather than adopting the direct read's older basis.
                 const inFlight = this.fetchSessionsInFlight;
                 if (inFlight?.generation === this.serverScopeGeneration) await inFlight.promise;
-                await this.fetchSessions();
+                this.lastQueuedSessionListIds = await this.fetchSessions();
             }), { onError, onSuccess, onRetry, pause, backoff });
             this.settingsSync = new InvalidateSync(limitSnapshotSyncAttempt(this.syncSettings), {
                 onError: onSettingsError,
@@ -2205,6 +2208,7 @@ class Sync {
         this.deferredForwardLoadingSessions.clear();
         this.explicitSessionTailProbeIds.clear();
         this.activeServerSessionIds.clear();
+        this.lastQueuedSessionListIds = undefined;
         this.hasFetchedSessionsSnapshotForActiveServer = false;
         this.fetchMoreSessionsInFlight = null;
         this.sessionListNextCursor = null;
@@ -4190,7 +4194,8 @@ class Sync {
     }
 
     private fetchSessionsOnce = async (options: FetchSessionsOptions | undefined, generation: number) => {
-        const shouldContinue = () => this.serverScopeGeneration === generation;
+        const signal = options?.signal;
+        const shouldContinue = () => this.serverScopeGeneration === generation && !signal?.aborted;
         const initialState = storage.getState();
         const activeServerSnapshot = getActiveServerSnapshot();
         const activeServerId = String(activeServerSnapshot.serverId ?? '').trim() || null;
@@ -4297,11 +4302,13 @@ class Sync {
                 }),
             );
         }
+        let publishedOrdinaryPage = false;
         const result = await fetchAndApplySessions({
             clientEncryptionRequirement: resolveUiClientEncryptionRequirement({
                 syncedSettings: storage.getState().settings,
                 localSettings: storage.getState().settings,
             }),
+            request: signal ? (path, init) => serverFetch(path, { ...init, signal }, { includeAuth: false }) : undefined,
             serverId: activeServerId,
             serverUrl: activeServerSnapshot.serverUrl,
             sessionListCursor: isAppend ? this.sessionListNextCursor : null,
@@ -4327,6 +4334,7 @@ class Sync {
                 storage.getState().replaceSessionListRenderables(sessions, {
                     coversWholeList: applyOptions?.coversWholeList === true,
                 });
+                publishedOrdinaryPage = true;
             },
             applySessionListRenderablePatches: (patches) => {
                 if (!shouldContinue()) return;
@@ -4385,6 +4393,7 @@ class Sync {
                 sessionListScope: 'required',
                 requiredHydrationSessionIds: newlyRequiredHydrationSessionIds,
                 awaitSessionListHydration: true,
+                signal,
             }, generation);
             if (!shouldContinue()) return;
         }
@@ -4405,7 +4414,7 @@ class Sync {
                     activeEncryption,
                     sessionDataKeys: stagedSessionDataKeys,
                     sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
-                    activeRequest: (path, init) => apiSocket.request(path, init),
+                    activeRequest: (path, init) => apiSocket.request(path, signal ? { ...init, signal } : init),
                     getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                     applySessions: (sessions) => {
                         if (!shouldContinue()) return;
@@ -4441,6 +4450,7 @@ class Sync {
         if (!isRequiredScope) {
             this.sessionListNextCursor = result.hasNext ? result.nextCursor : null;
             this.sessionListHasMore = result.hasNext;
+            if (publishedOrdinaryPage) return fetchedSessionIdSet;
         }
     }
 
@@ -4482,7 +4492,7 @@ class Sync {
     public fetchMoreSessions = async (): Promise<void> => {
         if (!this.credentials || !this.sessionListHasMore || !this.sessionListNextCursor) return;
         if (this.fetchMoreSessionsInFlight) return this.fetchMoreSessionsInFlight;
-        const promise = this.fetchSessions({ mode: 'append' }).finally(() => {
+        const promise = this.fetchSessions({ mode: 'append' }).then(() => undefined).finally(() => {
             if (this.fetchMoreSessionsInFlight === promise) {
                 this.fetchMoreSessionsInFlight = null;
             }
@@ -4948,7 +4958,7 @@ class Sync {
                           if (!shouldContinue()) {
                               return;
                           }
-                          await this.snapshotRefreshOnResume({ mode: 'fallback', reason: 'missing-profile', shouldContinue, signal });
+                          await this.snapshotRefreshOnResume({ mode: 'fallback', shouldContinue, signal });
                           return;
                       }
 
@@ -4979,7 +4989,7 @@ class Sync {
                           if (!shouldContinue()) {
                               return;
                           }
-                          await this.snapshotRefreshOnResume({ mode: 'fallback', reason: 'changes-fallback', shouldContinue, signal });
+                          await this.snapshotRefreshOnResume({ mode: 'fallback', shouldContinue, signal });
                           return;
                       }
 
@@ -5123,12 +5133,12 @@ class Sync {
         };
 
       private snapshotRefreshOnResume = async (opts: {
-          mode: 'fallback' | 'long-offline';
-          reason: string;
+          mode: 'fallback' | 'cursor-repair';
           shouldContinue?: () => boolean;
           signal?: AbortSignal;
       }): Promise<{ status: 'complete' | 'error' }> => {
-          const shouldContinue = opts.shouldContinue ?? this.createServerScopeGuard();
+          const scopeIsCurrent = this.createServerScopeGuard();
+          const shouldContinue = () => scopeIsCurrent() && !opts.signal?.aborted && (opts.shouldContinue?.() ?? true);
           if (!shouldContinue() || this.pauseController.isPaused()) {
               return { status: 'error' };
           }
@@ -5158,6 +5168,33 @@ class Sync {
               concurrencyLimit
           );
           if (!shouldContinue() || core.some((outcome) => outcome.status !== 'completed')) return { status: 'error' };
+
+          if (opts.mode === 'cursor-repair') {
+              // The fresh queued page can leave previously paged rows in the store. A
+              // snapshot checkpoint would skip any earlier changes to those rows.
+              const fetchedIds = this.lastQueuedSessionListIds;
+              if (!fetchedIds) return { status: 'error' };
+              const retainedIds = Object.values(storage.getState().sessionListRenderables)
+                  .filter((row) => row.archivedAt == null && !fetchedIds.has(row.id))
+                  .map((row) => row.id);
+              if (retainedIds.length > 0) {
+                  try {
+                      await this.fetchSessions({
+                          sessionListScope: 'required',
+                          requiredHydrationSessionIds: retainedIds,
+                          signal: opts.signal,
+                      });
+                  } catch (error) {
+                      if (shouldContinue()) {
+                          syncReliabilityTelemetry.recordCritical('sync.cursor.snapshotRetainedSessionsFailed', {
+                              error: error instanceof Error ? error.message : String(error),
+                          });
+                      }
+                      return { status: 'error' };
+                  }
+                  if (!shouldContinue()) return { status: 'error' };
+              }
+          }
 
           await this.refreshSessionDraftRepositoryForSync({ forceSnapshotHydration: true });
           if (!shouldContinue()) return { status: 'error' };
@@ -5235,7 +5272,8 @@ class Sync {
 
     public refreshSessions = async (options?: Readonly<{ awaitSessionListHydration?: boolean }>) => {
         if (options?.awaitSessionListHydration === true) {
-            return await this.fetchSessions({ awaitSessionListHydration: true });
+            await this.fetchSessions({ awaitSessionListHydration: true });
+            return;
         }
         return this.sessionsSync.invalidateAndAwait();
     }
@@ -8082,7 +8120,7 @@ class Sync {
                         aborted = true;
                         return { status: 'error' };
                     }
-                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
+                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'cursor-repair', shouldContinue, signal: opts.signal });
                     if (!shouldContinue()) {
                         aborted = true;
                         return { status: 'error' };

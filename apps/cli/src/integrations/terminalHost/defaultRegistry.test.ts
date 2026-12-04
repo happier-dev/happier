@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 const createZellijTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'zellij' })));
 const createHerdrTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'herdr' })));
+const resolveAgentManagerRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/agent-manager'));
+const resolveZellijRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/zellij'));
+const resolveHerdrRuntimeBinary = vi.hoisted(() => vi.fn(async () => '/tools/herdr'));
+const createAgentManagerTerminalHostAdapter = vi.hoisted(() => vi.fn(() => ({ kind: 'agent_manager' })));
 
 vi.mock('@/configuration', () => ({
   configuration: {
@@ -17,13 +21,20 @@ vi.mock('@/integrations/zellij/adapter', () => ({
   createZellijTerminalHostAdapter,
 }));
 vi.mock('@/integrations/zellij/runtimeBinary', () => ({
-  resolveZellijRuntimeBinary: async () => '/tools/zellij',
+  resolveZellijRuntimeBinary,
 }));
 vi.mock('@/integrations/herdr/runtimeBinary', () => ({
-  resolveHerdrRuntimeBinary: async () => '/tools/herdr',
+  resolveHerdrRuntimeBinary,
 }));
 vi.mock('@/integrations/herdr/adapter', () => ({
   createHerdrTerminalHostAdapter,
+}));
+vi.mock('@/integrations/agentManager/client', () => ({
+  resolveAgentManagerRuntimeBinary,
+  createAgentManagerClient: () => ({}),
+}));
+vi.mock('@/integrations/agentManager/adapter', () => ({
+  createAgentManagerTerminalHostAdapter,
 }));
 vi.mock('./registry', () => ({
   createTerminalHostRegistry: (adapters: unknown) => adapters,
@@ -41,12 +52,22 @@ describe('createDefaultTerminalHostRegistry', () => {
     }));
   });
 
-  it('registers a supported Herdr alongside existing terminal hosts', async () => {
-    await expect(createDefaultTerminalHostRegistry()).resolves.toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: 'tmux' }),
-      expect.objectContaining({ kind: 'zellij' }),
-      expect.objectContaining({ kind: 'herdr' }),
+  it('does not probe agent-manager when opening an unrelated registry', async () => {
+    resolveAgentManagerRuntimeBinary.mockClear();
+    await createDefaultTerminalHostRegistry();
+    expect(resolveAgentManagerRuntimeBinary).not.toHaveBeenCalled();
+    await createDefaultTerminalHostRegistry({ forExistingAttachments: true });
+    expect(resolveAgentManagerRuntimeBinary).not.toHaveBeenCalled();
+  });
+
+  it('skips unrelated runtime probes for an explicit agent-manager launch', async () => {
+    resolveZellijRuntimeBinary.mockClear();
+    resolveHerdrRuntimeBinary.mockClear();
+    await expect(createDefaultTerminalHostRegistry({ preference: 'agent_manager' })).resolves.toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'agent_manager' }),
     ]));
+    expect(resolveZellijRuntimeBinary).not.toHaveBeenCalled();
+    expect(resolveHerdrRuntimeBinary).not.toHaveBeenCalled();
   });
 
   it('passes one provider prompt-verification policy to every configured host', async () => {
@@ -56,10 +77,14 @@ describe('createDefaultTerminalHostRegistry', () => {
       isPromptStillPendingAfterSubmit: () => false,
     };
     await createDefaultTerminalHostRegistry({ promptSubmitVerification: policy });
+    await createDefaultTerminalHostRegistry({ preference: 'agent_manager', promptSubmitVerification: policy });
     expect(createZellijTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
       promptSubmitVerification: policy,
     }));
     expect(createHerdrTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
+      promptSubmitVerification: policy,
+    }));
+    expect(createAgentManagerTerminalHostAdapter).toHaveBeenCalledWith(expect.objectContaining({
       promptSubmitVerification: policy,
     }));
   });
