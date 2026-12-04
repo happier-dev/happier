@@ -218,8 +218,16 @@ describe('ConnectedAccountManualForm', () => {
                 guided={{ consoleUrl: 'https://provider.example/keys', steps: ['Open API tokens'] }} onSubmit={vi.fn()} />
         </ListPresentationProvider>);
         const rowLayout = (title: string) => screen.tree.findAllByType(Item).find((row) => row.props.title === title)?.props.accessoryLayout;
-        expect(rowLayout('API token')).toBe(layout);
-        expect(rowLayout('connectedServicesSettings.keyName')).toBe(layout);
+        if (pageInsets === 'contained') {
+            // UISYS-CONNECT-POLISH: flow sheets use the shared stacked field anatomy, without configuration rows.
+            const { HappierField } = await import('@happier-dev/plugin-ui/presentation');
+            const labels = screen.tree.findAllByType(HappierField).map(field => field.props.label);
+            expect(labels).toContain('API token');
+            expect(labels).toContain('connectedServicesSettings.keyName');
+        } else {
+            expect(rowLayout('API token')).toBe(layout);
+            expect(rowLayout('connectedServicesSettings.keyName')).toBe(layout);
+        }
     });
 
     it('registers a dirty manual secret draft with the shared shell-navigation guard', async () => {

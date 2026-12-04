@@ -5380,6 +5380,7 @@ const ru: ConnectedServicesSettingsCopy = {
     setupStartDevice: 'Вы получите код, который нужно ввести в браузере. Войдите там — остальное произойдёт само.',
     setupStartBrowser: 'Войдите там и разрешите доступ. Потом вы вернётесь сюда; Happier никогда не видит ваш пароль.',
     setupStartBrowserPaste: 'Войдите там, затем вставьте сюда показанный код. Happier никогда не видит ваш пароль.',
+    importLogin: 'Импортировать вход',
     setupImportLead: ({ service }: { service: string }) => `Копирует вход в ${service}, уже выполненный на выбранной машине.`,
     setupConnectedCount: ({ count }) => `Подключено: ${count}`,
     settleConnectedAs: ({ identity }) => `Только что подключено: ${identity}.`,

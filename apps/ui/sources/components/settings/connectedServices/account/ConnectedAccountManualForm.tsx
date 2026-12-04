@@ -1,5 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useUnistyles } from 'react-native-unistyles';
+import { ConnectedServiceSetupFooterSlot } from '../setup/ConnectedServiceSetupFlowBody';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { PluginSettingFieldV2 } from '@happier-dev/protocol/plugins/contributions/settings';
@@ -145,6 +149,9 @@ function ManualChoiceField(props: Readonly<{
 
 function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) {
     const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const footerHost = React.useContext(ConnectedServiceSetupFooterSlot);
     const configuration = useConnectedAccountConfigurationFields({
         ...(props.configuration ?? EMPTY_CONFIGURATION),
         embedded: props.embedded,
@@ -301,6 +308,12 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         const guidedKey = guided && field.secret === true;
         const selection = selectedSecrets[field.id];
         const savedMode = field.secret === true && mode === 'saved';
+        if (inSheet && !savedMode) {
+            return <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}
+                hint={guidedKey ? guided.shapeHint : undefined}>
+                {fieldControl(field)}
+            </HappierField>;
+        }
         return (
             <React.Fragment key={field.id}>
                 {!savedMode ? <Item
@@ -345,6 +358,17 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             </React.Fragment>
         );
     };
+    const actions = <ConnectedServiceSetupFlowActions
+                    onCancel={props.onCancel}
+                    primary={{
+                        testID: 'connected-account-manual:submit',
+                        label: props.submitLabel ?? t('connectedServicesSettings.connect'),
+                        disabled: props.submitting || missingRequired,
+                        loading: props.submitting,
+                        onPress: () => void submit(),
+                    }}
+                />;
+    const contentRow = (content: React.ReactNode) => inSheet ? content : <SectionContentRow showDivider={false}>{content}</SectionContentRow>;
     return (
         <ConnectedAccountFormSection
             embedded={props.embedded}
@@ -371,11 +395,16 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                     />
                 </SectionContentRow>
             ) : null}
-            {guided && mode === 'new' ? <SectionContentRow showDivider={false}><ConnectedAccountGuide guide={guided} /></SectionContentRow> : null}
+            {guided && mode === 'new' ? contentRow(<ConnectedAccountGuide guide={guided} />) : null}
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}
-            {guided ? (
+            {guided && inSheet ? (
+                <HappierField theme={pluginTheme} label={t('connectedServicesSettings.keyName')} aside={t('common.optional')}>
+                    <FieldTextInput testID="connected-account-manual:name" value={displayName} onChangeText={setDisplayName}
+                        accessibilityLabel={t('connectedServicesSettings.keyName')} editable={!props.submitting} style={styles.field} />
+                </HappierField>
+            ) : guided ? (
                 <Item
                     title={t('connectedServicesSettings.keyName')}
                     subtitle={t('connectedServicesSettings.keyNameOptional')}
@@ -405,18 +434,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             {props.renderFailure ? props.renderFailure(() => void submit()) : null}
             {/* The sign-in forms' one footer (browser and code forms too): the trust line, then the primary at the
                 field's right edge and size, with Cancel beside it in a setup panel. */}
-            <SectionContentRow showDivider={false}>
-                <ConnectedServiceSetupFlowActions
-                    onCancel={props.onCancel}
-                    primary={{
-                        testID: 'connected-account-manual:submit',
-                        label: props.submitLabel ?? t('connectedServicesSettings.connect'),
-                        disabled: props.submitting || missingRequired,
-                        loading: props.submitting,
-                        onPress: () => void submit(),
-                    }}
-                />
-            </SectionContentRow>
+            {inSheet || footerHost ? actions : contentRow(actions)}
         </ConnectedAccountFormSection>
     );
 }

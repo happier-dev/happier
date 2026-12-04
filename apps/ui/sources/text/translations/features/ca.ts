@@ -5354,6 +5354,7 @@ const ca: ConnectedServicesSettingsCopy = {
     setupStartDevice: 'Rebràs un codi per introduir al navegador. Inicia la sessió allà i això acaba sol.',
     setupStartBrowser: 'Inicia la sessió allà i aprova l’accés. Després tornes aquí; Happier mai no veu la teva contrasenya.',
     setupStartBrowserPaste: 'Inicia la sessió allà i enganxa aquí el codi que et mostri. Happier mai no veu la teva contrasenya.',
+    importLogin: 'Importa l’inici de sessió',
     setupImportLead: ({ service }: { service: string }) => `Copia l’inici de sessió de ${service} que ja està obert a la màquina triada.`,
     setupConnectedCount: ({ count }) => `${count} connectats`,
     settleConnectedAs: ({ identity }) => `Connectat ara mateix com a ${identity}.`,

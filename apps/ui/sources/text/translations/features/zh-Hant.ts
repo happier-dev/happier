@@ -5253,6 +5253,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     setupStartDevice: '你會取得一組代碼，在瀏覽器中輸入。在那裡登入後，這裡會自動完成。',
     setupStartBrowser: '在那裡登入並核准存取。完成後會回到這裡；Happier 永遠看不到你的密碼。',
     setupStartBrowserPaste: '在那裡登入，然後把顯示的代碼貼到這裡。Happier 永遠看不到你的密碼。',
+    importLogin: '匯入登入資訊',
     setupImportLead: ({ service }: { service: string }) => `複製所選機器上已登入的 ${service} 登入資訊。`,
     setupConnectedCount: ({ count }) => `已連接 ${count} 個`,
     settleConnectedAs: ({ identity }) => `剛剛以 ${identity} 連接。`,

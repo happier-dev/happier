@@ -5312,6 +5312,7 @@ const ja: ConnectedServicesSettingsCopy = {
     setupStartDevice: 'ブラウザーで入力するコードが表示されます。そこでサインインすると自動で完了します。',
     setupStartBrowser: 'そこでサインインしてアクセスを許可してください。完了するとここに戻ります。Happier がパスワードを見ることはありません。',
     setupStartBrowserPaste: 'そこでサインインし、表示されたコードをここに貼り付けてください。Happier がパスワードを見ることはありません。',
+    importLogin: 'ログインをインポート',
     setupImportLead: ({ service }: { service: string }) => `選択したマシンでサインイン済みの ${service} のログインをコピーします。`,
     setupConnectedCount: ({ count }) => `${count} 件接続済み`,
     settleConnectedAs: ({ identity }) => `${identity} として接続しました。`,

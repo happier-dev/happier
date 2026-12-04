@@ -5372,6 +5372,7 @@ const fr: ConnectedServicesSettingsCopy = {
     setupStartDevice: 'Tu reçois un code à saisir dans ton navigateur. Connecte-toi là-bas, la suite se fait toute seule.',
     setupStartBrowser: 'Connecte-toi là-bas et autorise l’accès. Tu reviens ici ensuite ; Happier ne voit jamais ton mot de passe.',
     setupStartBrowserPaste: 'Connecte-toi là-bas, puis colle ici le code affiché. Happier ne voit jamais ton mot de passe.',
+    importLogin: 'Importer la connexion',
     setupImportLead: ({ service }: { service: string }) => `Copie la connexion ${service} déjà ouverte sur la machine choisie.`,
     setupConnectedCount: ({ count }) => `${count} connectés`,
     settleConnectedAs: ({ identity }) => `Connecté à l’instant en tant que ${identity}.`,

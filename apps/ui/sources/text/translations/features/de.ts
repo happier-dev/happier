@@ -5367,6 +5367,7 @@ const de: ConnectedServicesSettingsCopy = {
     setupStartDevice: 'Du bekommst einen Code, den du im Browser eingibst. Melde dich dort an, der Rest geht von selbst.',
     setupStartBrowser: 'Melde dich dort an und erteile den Zugriff. Danach geht es hier weiter; Happier sieht dein Passwort nie.',
     setupStartBrowserPaste: 'Melde dich dort an und füge dann den angezeigten Code hier ein. Happier sieht dein Passwort nie.',
+    importLogin: 'Anmeldung importieren',
     setupImportLead: ({ service }: { service: string }) => `Übernimmt den ${service}-Login, der auf dem gewählten Rechner schon angemeldet ist.`,
     setupConnectedCount: ({ count }) => `${count} verbunden`,
     settleConnectedAs: ({ identity }) => `Gerade verbunden als ${identity}.`,

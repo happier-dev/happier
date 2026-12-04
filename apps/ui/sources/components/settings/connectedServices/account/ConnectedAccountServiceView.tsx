@@ -1905,7 +1905,8 @@ const ConnectedAccountServiceController = React.memo(
                     submitting={busy || retryingDescription || manualDraftQueued && !attempt && !configuration && !errorCode}
                     navigation={navigation}
                     onCancel={panelCancel}
-                    submitLabel={continuesManualConfiguration ? t('common.continue') : undefined}
+                    submitLabel={continuesManualConfiguration ? t('common.continue')
+                        : activeMode.credentialOrigin === 'native_import' ? t('connectedServicesSettings.importLogin') : undefined}
                     // The failure sits once with the draft it refused, above its footer (owner 11-19); a submitted combined
                     // draft's Retry submits the values on screen, any other failure keeps its own recovery.
                     renderFailure={errorCode ? resubmit => renderSetupError(holdsCombinedDraft

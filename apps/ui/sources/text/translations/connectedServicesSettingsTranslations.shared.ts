@@ -62,6 +62,7 @@ export const en = {
     connectNames: ({ names }: { names: string }) => `${names}.`,
     connectNamesMore: ({ names, count }: { names: string; count: number }) => `${names} and ${count} more.`,
     connect: 'Connect',
+    importLogin: 'Import login',
     emptyTitle: 'No services to connect yet',
     servicesTitle: 'Services',
     emptyNoServiceOnMachine: ({ machine }: { machine: string }) => `No agent on ${machine} offers a service to sign in with yet. Agents that use a subscription add theirs here.`,
