@@ -14,16 +14,21 @@ import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 
 const queryScope = { transactionClass: 'hosted-deployment' };
 const defaultStaleRunningAfterMs = 5 * 60_000;
+const defaultExecutionTimeoutMs = 4 * 60_000;
 
 function hostedOperationScope() {
     return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
 }
 
-async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, fetchProvider?: typeof fetch) {
+async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, executionTimeoutMs: number,
+    fetchProvider?: typeof fetch,
+) {
+    const deadline = AbortSignal.timeout(executionTimeoutMs);
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     try {
-        const run = await runHostedApiDeployment(job, signal, fetchProvider);
+        const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]), fetchProvider);
+        deadline.throwIfAborted();
         if (!run.ok) {
             outcome = { error: run.error };
             state = 'failed';
@@ -33,7 +38,8 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
             state = result.state === 'queued' || result.state === 'running' ? 'running_unverified' : result.state;
         }
     } catch (error) {
-        outcome = { error: signal.aborted ? 'cancelled' : error instanceof PluginError ? error.code : 'provider_outcome_unknown' };
+        outcome = { error: deadline.aborted ? 'provider_outcome_unknown'
+            : signal.aborted ? 'cancelled' : error instanceof PluginError ? error.code : 'provider_outcome_unknown' };
         state = 'outcome_unknown';
     }
     await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
@@ -46,8 +52,13 @@ export function startDeploymentWorker(options: Readonly<{
     redisEnabled?: boolean;
     fetchProvider?: typeof fetch;
     staleRunningAfterMs?: number;
+    executionTimeoutMs?: number;
 }> = {}) {
     const staleRunningAfterMs = options.staleRunningAfterMs ?? defaultStaleRunningAfterMs;
+    const executionTimeoutMs = Math.min(options.executionTimeoutMs ?? defaultExecutionTimeoutMs, staleRunningAfterMs - 1);
+    if (!Number.isSafeInteger(executionTimeoutMs) || executionTimeoutMs < 1) {
+        throw new RangeError('Hosted deployment execution timeout must be a positive integer below the stale receipt threshold');
+    }
     let stopped = false;
     let dirty = false;
     let active: Promise<void> | null = null;
@@ -73,7 +84,7 @@ export function startDeploymentWorker(options: Readonly<{
             executing = { job, controller };
             if (stopped) controller.abort();
             try {
-                await runClaimedDeployment(job, controller.signal, options.fetchProvider);
+                await runClaimedDeployment(job, controller.signal, executionTimeoutMs, options.fetchProvider);
             } finally {
                 executing = null;
             }

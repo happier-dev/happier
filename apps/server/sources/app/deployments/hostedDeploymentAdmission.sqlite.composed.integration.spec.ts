@@ -230,6 +230,52 @@ describe('hosted deployment admission', () => {
         });
     });
 
+    it('aborts a hung provider request and settles the receipt before it goes stale', async () => {
+        await withHostedDeploymentFixture(async ({ prepare, post, provider, storeReceipt }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const where = { id: submitted.json().deploymentId };
+            let aborted = false;
+            provider.mockImplementationOnce(async (_url, init) => {
+                const signal = init?.signal;
+                if (!signal) throw new Error('Expected the provider request to receive an abort signal');
+                signal.throwIfAborted();
+                return new Promise<Response>((_resolve, reject) => {
+                    signal.addEventListener('abort', () => {
+                        aborted = true;
+                        reject(signal.reason);
+                    }, { once: true });
+                });
+            });
+            const staleRunningAfterMs = 2_000;
+            const worker = startDeploymentWorker({ fetchProvider: provider, staleRunningAfterMs, executionTimeoutMs: 500 });
+            try {
+                await vi.waitFor(() => expect(aborted).toBe(true));
+                await worker.settled();
+                const receipt = await db.deployment.findUniqueOrThrow({ where });
+                expect(receipt).toMatchObject({ state: 'outcome_unknown',
+                    acceptedHostedOperation: { outcome: { error: 'provider_outcome_unknown' } } });
+                if (!receipt.startedAt) throw new Error('Expected the timed-out receipt to have been claimed');
+                expect(Date.now() - receipt.startedAt.getTime()).toBeLessThan(staleRunningAfterMs);
+                expect(provider).toHaveBeenCalledTimes(1);
+
+                const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: input.environmentId } });
+                const next = await post(`${path}/deploy`, {
+                    ...input, expectedRevision: current.revision, requestKey: randomUUID(), actionOperationId: randomUUID(),
+                    ...await storeReceipt(input.expectedTargetLinkRevision),
+                });
+                expect(next.statusCode, next.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: next.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(2);
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
     it('retries a transient drain failure and cancels a pending retry on shutdown', async () => {
         await withHostedDeploymentFixture(async ({ prepare, post, provider }) => {
             const { path, input } = await prepare();
