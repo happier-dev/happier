@@ -2861,7 +2861,7 @@ export function setActiveServerId(
             },
         });
         emitServerProfilesChanged();
-        emitActiveServerChanged(previousSnapshot, { force: true });
+        emitActiveServerChanged(previousSnapshot);
     });
 }
 

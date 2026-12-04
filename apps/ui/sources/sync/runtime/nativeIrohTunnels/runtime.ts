@@ -1,5 +1,6 @@
 import {
     captureActiveServerRuntimeTarget,
+    getActiveServerSnapshot,
     publishActiveServerRuntimeOrigin,
     releaseActiveServerRuntimeOrigin,
     type ActiveServerRuntimeTarget,
@@ -43,6 +44,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
     const supervisor = params.createSupervisor?.() ?? createIrohHomeTunnelSupervisor({ native: params.native });
     const publicationsByLeaseId = new Map<string, PublishedIrohHomeLease>();
     const recoveryListeners = new Set<(event: IrohHomeTunnelRecoveryRequired) => void>();
+    let activeLeaseId: string | null = null;
     /**
      * Disposal closes this runtime's admission synchronously when it begins:
      * new acquisition calls are refused, starts admitted before disposal began
@@ -57,15 +59,26 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         for (const listener of recoveryListeners) listener(event);
     }
 
+    function retirePublication(leaseId: string, published: PublishedIrohHomeLease): void {
+        if (leaseId === activeLeaseId) activeLeaseId = null;
+        releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+    }
+
     // Native events carry transport facts only. This UI owner attaches the
     // existing Home/active-generation publication target and is the sole
     // place where a carrier event can affect runtimeOrigin.
     let unsubscribeLifecycle = supervisor.subscribe((event) => {
-        const published = publicationsByLeaseId.get(event.lease.leaseId);
-        if (event.type === 'ready' && event.lease.localUrl && published) {
+        const leaseId = event.lease.leaseId;
+        const published = publicationsByLeaseId.get(leaseId);
+        const target = captureActiveServerRuntimeTarget();
+        const isCurrentLease = activeLeaseId === leaseId
+            && published?.target.serverId === target.serverId
+            && published.target.generation === target.generation
+            && getActiveServerSnapshot().carrier !== 'https';
+        if (event.type === 'ready' && event.lease.localUrl && isCurrentLease) {
             publishActiveServerRuntimeOrigin({
-                target: published.target,
-                leaseId: event.lease.leaseId,
+                target,
+                leaseId,
                 runtimeOrigin: event.lease.localUrl,
                 carrier: 'iroh',
             });
@@ -77,10 +90,10 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
                 : false;
             if (event.type === 'closed' || releasedPublication) {
                 notifyRecoveryRequired({
-                    leaseId: event.lease.leaseId,
+                    leaseId,
                     homeServerIdentityId: event.lease.homeServerIdentityId,
                     reason: event.type === 'closed' ? 'terminal' : 'degraded',
-                    activePublication: published !== undefined,
+                    activePublication: isCurrentLease,
                 });
             }
         }
@@ -97,7 +110,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         for (const [leaseId, published] of [...publicationsByLeaseId]) {
             if (published.target.serverId === target.serverId && published.target.generation === target.generation) continue;
             // Scoped unpublish first: a stale event must never clear another Home's origin.
-            releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+            retirePublication(leaseId, published);
             try {
                 await published.release();
                 if (publicationsByLeaseId.get(leaseId) === published) {
@@ -113,7 +126,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
     async function releaseActiveHomeTunnels(): Promise<void> {
         const errors: unknown[] = [];
         for (const [leaseId, published] of [...publicationsByLeaseId]) {
-            releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+            retirePublication(leaseId, published);
             try {
                 await published.release();
                 if (publicationsByLeaseId.get(leaseId) === published) {
@@ -225,6 +238,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
                 target,
                 release: lease.release,
             });
+            activeLeaseId = lease.leaseId;
             for (const [priorLeaseId, prior] of superseded) {
                 if (priorLeaseId !== lease.leaseId) {
                     releaseActiveServerRuntimeOrigin({ target: prior.target, leaseId: priorLeaseId });
@@ -244,7 +258,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
 
         async releaseHomeTunnel(leaseId) {
             const published = publicationsByLeaseId.get(leaseId) ?? null;
-            if (published) releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+            if (published) retirePublication(leaseId, published);
             if (published) await published.release();
             else await supervisor.releaseTunnel(leaseId);
             publicationsByLeaseId.delete(leaseId);
@@ -256,7 +270,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             disposed = true;
             try {
                 for (const [leaseId, published] of publicationsByLeaseId) {
-                    releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+                    retirePublication(leaseId, published);
                 }
                 // The supervisor is the sole owner of every native handle,
                 // including acquisitions that failed before returning a lease.
@@ -293,16 +307,17 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             const target = captureActiveServerRuntimeTarget();
             for (const lease of supervisor.listTunnels().leases) {
                 const published = publicationsByLeaseId.get(lease.leaseId);
+                if (!published || published.target.serverId !== target.serverId
+                    || lease.leaseId !== activeLeaseId || getActiveServerSnapshot().carrier === 'https') continue;
                 if (lease.status !== 'ready' || !lease.localUrl) {
                     notifyRecoveryRequired({
                         leaseId: lease.leaseId,
                         homeServerIdentityId: lease.homeServerIdentityId,
                         reason: 'foreground_probe_failed',
-                        activePublication: published !== undefined,
+                        activePublication: true,
                     });
                     continue;
                 }
-                if (!published || published.target.serverId !== target.serverId) continue;
                 if (published.target.generation !== target.generation) {
                     notifyRecoveryRequired({
                         leaseId: lease.leaseId,

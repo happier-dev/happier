@@ -259,6 +259,46 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
         }
     });
 
+    it('does not request recovery when a superseded native carrier closes after HTTPS admission', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://fallback-live.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        let active = true;
+        const runtime = createIrohHomeTunnelRuntime({
+            native: { ...native.module, getTunnelStatus: async () => active ? { active, observedPath: 'direct' } : null },
+        });
+        setRuntimeFetch(async (input) => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+            : jsonResponse(200, { ok: true }));
+        const recovery = vi.fn();
+        runtime.subscribeRecoveryRequired(event => { if (event.activePublication) recovery(event); });
+        vi.useFakeTimers();
+        try {
+            await runtime.ensureHomeTunnel({
+                homeServerIdentityId: HOME_IDENTITY_A,
+                endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl,
+                verification: { kind: 'authenticated', token: 'token-a' },
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(profiles.publishActiveServerRuntimeOrigin({
+                target: profiles.captureActiveServerRuntimeTarget(),
+                leaseId: 'https-fallback',
+                carrier: 'https',
+                runtimeOrigin: home.serverUrl,
+            })).toBe(true);
+            active = false;
+            await vi.advanceTimersByTimeAsync(2_000);
+
+            expect(runtime.listTunnels().leases[0]?.status).toBe('stopped');
+            expect(profiles.getActiveServerSnapshot().carrier).toBe('https');
+            expect(recovery).toHaveBeenCalledTimes(0);
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
     it.each(['active', 'secondary'] as const)('requests recovery only for a degraded active publication without restarting its native handle: %s', async (publication) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const home = await profiles.upsertServerProfile({ serverUrl: 'https://degraded.example.test', source: 'manual' });

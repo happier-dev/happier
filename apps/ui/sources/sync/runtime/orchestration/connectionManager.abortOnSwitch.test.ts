@@ -340,7 +340,8 @@ describe('switchConnectionToActiveServer', () => {
     it('applies latest server generation after a switch happens during an in-flight switch', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
-        await restoreHome(homeA);
+        const originalHome = await addHome('original');
+        await restoreHome(originalHome);
         await selectHome(homeA);
         const gate = await holdDeviceRead(key => key.startsWith('device-local-settings-secret-key:v1:'));
         const first = connection.switchConnectionToActiveServer();
@@ -382,16 +383,17 @@ describe('switchConnectionToActiveServer', () => {
         }));
     });
 
-    it('publishes a same-Home applied event when its connection generation changes', async () => {
+    it('keeps the bootstrapped connection when explicitly selecting the same Home again', async () => {
         const home = await addHome('a');
         await restoreHome(home);
-        const originalGeneration = connection.getAppliedActiveServerSnapshot().generation;
-        const applied: Array<{ serverId: string; generation: number }> = [];
-        subscriptions.add(connection.subscribeAppliedActiveServer((serverId, generation) => applied.push({ serverId, generation })));
+        const original = connection.getAppliedActiveServerSnapshot();
+        const availability: boolean[] = [];
+        subscriptions.add(connection.subscribeAppliedActiveServerRuntimeAvailability(available => availability.push(available)));
         const latest = await selectHome(home);
-        expect(latest.generation).toBeGreaterThan(originalGeneration);
         await connection.switchConnectionToActiveServer();
-        expect(applied).toEqual([{ serverId: home.serverId, generation: latest.generation }]);
+        expect(availability).toEqual([]);
+        expect(connection.getAppliedActiveServerSnapshot()).toEqual(original);
+        expect(latest.generation).toBe(original.generation);
     });
 
     it('republishes the same Home when its singleton transport becomes available again', async () => {
@@ -473,7 +475,8 @@ describe('switchConnectionToActiveServer', () => {
     it('publishes only the focused Home whose full Sync application has completed', async () => {
         const homeA = await addHome('a');
         const homeB = await addHome('b');
-        await restoreHome(homeA);
+        const originalHome = await addHome('original');
+        await restoreHome(originalHome);
         const retained = connection.getAppliedActiveServerSnapshot();
         await selectHome(homeA);
         const gate = await holdDeviceRead(key => key.startsWith('device-local-settings-secret-key:v1:'));
