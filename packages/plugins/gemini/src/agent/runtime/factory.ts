@@ -11,6 +11,7 @@ import {
   AgentRuntimeJsonValueSchema,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError, isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import { isAbsolute } from 'node:path';
 
 export { geminiExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 
@@ -101,14 +102,17 @@ async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void |
   const noTools = request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length === 0;
   const providerAuth = request.providerBinding ? { type: 'gemini-api-key' as const, cwd: request.cwd } : undefined;
   const providerModel = request.providerBinding?.model;
+  const selectedHome = readGeminiNativePathEnvironment(requestedLaunchEnvironment.values, requestedLaunchEnvironment.unset, {})
+    .GEMINI_CLI_HOME?.trim();
+  const sessionHome = 'sessionId' in request && selectedHome && isAbsolute(selectedHome) ? selectedHome : undefined;
   let shaping: Awaited<ReturnType<typeof prepareGeminiNativeMcpShaping>>;
   let skillsDelivered = request.skills ? true : undefined;
   try {
-    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, request.skills, providerAuth);
+    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, request.skills, providerAuth, sessionHome);
   } catch (error) {
     if (!request.skills || (isPluginError(error) && !error.retryable)) throw error;
     // Reuse the native-home owner without the optional skills after failed delivery.
-    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, undefined, providerAuth);
+    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, undefined, providerAuth, sessionHome);
     skillsDelivered = false;
   }
   try {

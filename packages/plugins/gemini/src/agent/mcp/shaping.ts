@@ -1,6 +1,6 @@
 import { createSecureTempDirectorySync, linkDirectoryChildren } from '@happier-dev/plugin-sdk/fs';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { resolveGeminiConfigPaths, resolveGeminiNativePolicyPaths } from '../utils/configPaths.js';
 import type { AgentSessionConfigurationSnapshot, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -195,12 +195,13 @@ function prepareCopiedProviderAuthentication(params: {
   return paths;
 }
 
-/** Native sessions own this temporary home for exactly their composer lifetime. */
+/** Keep launch configuration private while using the selected Session home's native journal. */
 export async function prepareGeminiNativeMcpShaping(
   sourceEnv: EnvLike = process.env,
   configuration?: Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools' | 'nativeSandbox'>,
   skills?: AgentSessionSkillDelivery,
   providerAuth?: Readonly<{ type: 'gemini-api-key'; cwd: string }>,
+  sessionHome?: string,
 ) {
   const tempDirectory = createSecureTempDirectorySync({ prefix: 'happier-gemini-mcp-home' });
   const cliHomeDir = tempDirectory.path;
@@ -222,6 +223,18 @@ export async function prepareGeminiNativeMcpShaping(
       if (noTools) providerDefaultsPath = nativePaths.systemDefaultsPath;
     }
     scrubCopiedGeminiSettingsMcpServers(baseEnv);
+    if (sessionHome) {
+      const state = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: sessionHome }).geminiDir;
+      const target = resolveGeminiConfigPaths(baseEnv).geminiDir;
+      const journalRoot = join(state, 'tmp');
+      mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
+      mkdirSync(target, { recursive: true });
+      symlinkSync(journalRoot, join(target, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
+      // Gemini updates project mappings by rename. Seed its launch copy and
+      // let it recover newer mappings from the retained .project_root markers.
+      const projectRegistry = join(state, 'projects.json');
+      if (existsSync(projectRegistry)) copyFileSync(projectRegistry, join(target, 'projects.json'));
+    }
     if (noTools || nativeSandbox !== undefined) {
       const nativeSettings: ReturnType<typeof readJsonObjectWithComments> = nativeSandbox === undefined ? { ok: true, value: {} }
         : readJsonObjectWithComments(resolveGeminiNativePolicyPaths(sourceEnv).systemSettingsPath);

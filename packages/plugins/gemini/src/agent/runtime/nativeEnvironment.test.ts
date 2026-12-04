@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +25,9 @@ function boundary() {
     termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
     stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
   }));
-  const open = vi.fn(async () => ({ send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {} }));
+  const open = vi.fn(async (_request: AgentSessionOpenRequest) => ({
+    send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {},
+  }));
   return { run, open, context: { signal: new AbortController().signal,
     services: { exec: { run, readEnvironment: () => ({}) } }, protocols: { acp: { open } },
   } as unknown as AgentSessionRuntimeContext };
@@ -43,6 +45,32 @@ async function runtimeWithHome(platform: NodeJS.Platform) {
 }
 
 describe('Gemini native environment at the factory boundary', () => {
+  it('lets a replacement ACP process load the chat written by the previous process', async () => {
+    const { runtime, home } = await runtimeWithHome('linux');
+    const io = boundary();
+    const providerSessionId = 'retained-native-session';
+    const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-retained.jsonl'];
+    const request = {
+      sessionId: 'retained-happier-session', cwd: home,
+      launchEnvironment: { values: { HOME: home, GEMINI_CLI_HOME: join(home, 'materialized'), GEMINI_API_KEY: 'fixture' }, unset: [] },
+    };
+    const fresh = await runtime.sessions.open({ ...request, kind: 'create' }, io.context);
+    try {
+      const nativeHome = io.open.mock.lastCall?.[0].launchEnvironment?.values.GEMINI_CLI_HOME;
+      if (!nativeHome) throw new Error('Gemini process has no selected home');
+      mkdirSync(join(nativeHome, ...chat.slice(0, -1)), { recursive: true });
+      writeFileSync(join(nativeHome, ...chat), JSON.stringify({ sessionId: providerSessionId }));
+    } finally {
+      await fresh.dispose();
+    }
+
+    const resumed = await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId }, io.context);
+    cleanups.push(() => resumed.dispose());
+    const nativeHome = io.open.mock.lastCall?.[0].launchEnvironment?.values.GEMINI_CLI_HOME;
+    if (!nativeHome) throw new Error('Replacement Gemini process has no selected home');
+    expect(JSON.parse(readFileSync(join(nativeHome, ...chat), 'utf8'))).toEqual({ sessionId: providerSessionId });
+  });
+
   it('reports a missing host environment operation without reading the physical process', async () => {
     const { runtime, home } = await runtimeWithHome('linux');
     const io = boundary();
