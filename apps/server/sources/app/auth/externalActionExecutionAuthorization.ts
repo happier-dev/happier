@@ -3649,6 +3649,21 @@ function isRequesterOwnMachineRequest(verified: VerifiedExternalActionExecutionR
 }
 
 /**
+ * An Agent Session's admitted root reads its requester's own Machine inventory (the list or one
+ * exact row) as that requester, for example the target presence read before a cross-Machine send.
+ * Home decided reach and approval when it admitted the root, so this read is not a second gate
+ * (owner ruling 2026-12-04, #1060). It needs the requester's own Machine (isRequesterOwnMachineRequest);
+ * the Machine routes apply the requester's own access, so another Account's rows stay hidden.
+ */
+function isAgentRequesterMachineInventoryRead(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    if (!verified.binding.sessionActionOrigin || verified.effectActionId !== verified.binding.actionId
+        || !isRequesterOwnMachineRequest(verified)
+        || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    return proof.path === '/v1/machines' || /^\/v1\/machines\/[^/?#]+$/u.test(proof.path);
+}
+
+/**
  * A present-user read-only Account root (its ActionSpec declares sideEffectClass 'read' and the
  * effect is the root itself) makes the GET reads its effect needs with the requester's own Account
  * credential. Every route still applies the requester's own access, so this equals the requester's
@@ -5796,7 +5811,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         // read; no per-purpose table entry is needed.
     } else if (await isContributedRootEnvironmentRead(verified, proof)) {
         // Environment and Artifact routes retain the requester's access; this opens no content custody.
-    } else if (admittedReadRootRequesterGet) {
+    } else if (admittedReadRootRequesterGet || isAgentRequesterMachineInventoryRead(verified, proof)) {
         // Every route retains the requester's own access; a read root gains no mutation.
     } else if ((accountHttpPurpose = await isAccountActionHttpPurpose(verified, { ...proof,
         onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } }, snapshotBatch)) !== null) {

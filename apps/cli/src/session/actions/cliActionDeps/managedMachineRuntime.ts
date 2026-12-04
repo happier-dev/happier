@@ -1,5 +1,6 @@
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -22,7 +23,10 @@ export async function readCliManagedMachineTarget(machineId: string, context: Ac
             serverHttpBaseUrl: account.serverUrl, projection: 'hostFacts', machineIds: [machineId], signal: context.signal });
         if (!machine) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         return { reachable: isMachineReachableV1({ machine }), managedMachineRef: machine.managedMachineRef };
-    } catch {
+    } catch (error) {
+        // Home's typed refusal (for example a signed-purpose refusal) reaches the caller unchanged.
+        const failure = context.signal?.aborted ? null : parseActionExecuteFailure(error);
+        if (failure) return failure;
         const code = context.signal?.aborted ? 'cancelled' : 'machine_inventory_unavailable';
         return { ok: false, errorCode: code, error: code };
     }

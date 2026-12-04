@@ -145,3 +145,20 @@ it('opens the server-selected opaque preset read before preparing caller-owned w
     expect(plan).toMatchObject({ children: [{ action: 'machines.managed.power.set', role: 'managed-wake',
         input: { homeId: 'srv_home', managedId: 'retained', when: 'now', expectedRevision: 4, intent: 'start' } }] });
 });
+
+it("returns Home's typed signed refusal of the target presence read unchanged (#1060)", async () => {
+    // Credential Axios projects Home's signed 401 into this error at the network boundary.
+    const { SignedHomeAuthorizationHttpError } = await import('@/api/client/homeAuthorizationHttpFailure');
+    const refusal = new SignedHomeAuthorizationHttpError(401, { ok: false, errorCode: 'action_forbidden',
+        error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)' }, 'verification_purpose');
+    vi.spyOn(axios, 'get').mockRejectedValue(refusal);
+    const plan = await prepareCliManagedMachineWake({ actionId: 'session.message.send', input: { sessionId: 'target', message: 'hi' },
+        context: { surface: 'agent' as const }, machineRuntimeDemand: { target: { kind: 'session', sessionId: 'target' } } }, {
+        localMachineId: 'm1',
+        provisionerAccount: { token: 'owner-token', credentials: { token: 'owner-token', encryption: null }, serverUrl: 'https://home.test' },
+        readSessionMachineId: async () => 'm2',
+        managedMachineAction: async () => { throw new Error('unexpected managed read'); },
+    });
+    expect(plan).toMatchObject({ ok: false, errorCode: 'action_forbidden',
+        error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)' });
+});

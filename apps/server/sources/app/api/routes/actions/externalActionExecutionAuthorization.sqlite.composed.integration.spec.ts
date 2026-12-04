@@ -8065,6 +8065,108 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets a same-Account Agent Session root read its own Machine inventory, never another Account\'s (#1060)', async () => {
+        // An Agent on m1 sends into a Session on m2. Before delivery the installed host reads m2's
+        // presence (and option resolution lists Machines) under the signed root. Reach and approval
+        // were decided at admission; this read is the requester's own inventory, not a second gate.
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = fixture.account.id;
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const createMachine = async (accountId: string) => {
+            const keyPair = tweetnacl.sign.keyPair();
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
+                metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            return { id: machine.id, installationId: machine.installationId!, privateKey: keyPair.secretKey };
+        };
+        const m1 = { id: fixture.machine.id, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey };
+        const m2 = await createMachine(requester);
+        const foreign = await createMachine(outsider.id);
+        // The requester may use the outsider's Machine, so its Agent Session can run there.
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: outsider.id, machineId: foreign.id,
+            principal: { kind: 'account', accountId: requester }, level: 'admin' }));
+        const sessionMachines = new Map<string, string>();
+        const createSession = async (machineId: string) => {
+            const session = await db.session.create({ data: { accountId: requester, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: requester, machineId, sessionId: session.id, data: 'opaque-source-key' } });
+            sessionMachines.set(session.id, machineId);
+            return session.id;
+        };
+        const callerOnM1 = await createSession(m1.id);
+        const targetOnM2 = await createSession(m2.id);
+        const callerOnForeign = await createSession(foreign.id);
+        const { app } = await createApp(fixture.team.id, false, async ({ sessionId }) => sessionMachines.get(sessionId) ?? null,
+            undefined, false, undefined, true);
+        const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(requester, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const send = { actionId: 'session.message.send', input: { sessionId: targetOnM2, message: 'hello' } } as const;
+        // Option resolution for an executionTarget lists the same inventory under its own read root.
+        const options = { actionId: 'action.options.resolve',
+            input: { actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys' } } as const;
+        const mintSend = async (signer: typeof m1, callerSessionId?: string,
+            { actionId, input }: Readonly<{ actionId: string; input: ExternalActionRequestEnvelopeV1['input'] }> = send) => {
+            const requestId = crypto.randomUUID();
+            // The installed host mints the opaque send with its own Machine placement, as the daemon does.
+            const envelope = { v: 1, requestId, target: { kind: 'machine', machineId: signer.id },
+                input } satisfies ExternalActionRequestEnvelopeV1;
+            const origin = callerSessionId ? SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: callerSessionId, starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'xmach-turn',
+                callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                requestId }) : undefined;
+            const source = { machineId: signer.id, installationId: signer.installationId };
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: signer.id, envelope,
+                    ...(origin ? { sessionActionOrigin: origin, sessionActionSource: source,
+                        installationProof: signMachineInstallationProof({ privateKey: signer.privateKey, payload: { version: 1,
+                            accountId: requester, ...source, externalActionOrigin: { homeId, actionId, requestId,
+                                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } : {}) } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                installationId: signer.installationId, requestId });
+            return (path: string) => app.inject({ method: 'GET', url: path, headers: machineHeaders({
+                authorizationToken: authorization.token, effectActionId: actionId, method: 'GET', path, body: undefined,
+                privateKey: signer.privateKey }) });
+        };
+        try {
+            // (i) Same Account, Agent Session on m1: the requester's own list and exact rows.
+            const agentRead = await mintSend(m1, callerOnM1);
+            const exact = await agentRead(`/v1/machines/${m2.id}`);
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(exact.json()).toMatchObject({ machine: { id: m2.id } });
+            const list = await agentRead('/v1/machines');
+            expect(list.statusCode, list.body).toBe(200);
+            const listed = (list.json() as Array<{ id: string }>).map(row => row.id);
+            expect(listed).toEqual(expect.arrayContaining([m1.id, m2.id]));
+            // Home's Machine route still applies the requester's own access: no row of another Account.
+            const outsiderOwn = await createMachine(outsider.id);
+            expect(listed).not.toContain(outsiderOwn.id);
+            const hidden = await agentRead(`/v1/machines/${outsiderOwn.id}`);
+            expect(hidden.statusCode).toBe(404);
+            expect(hidden.body).not.toContain(outsiderOwn.id);
+            // The purpose stays a GET of the inventory routes; it grants no other Machine route or write.
+            expect((await agentRead(`/v1/machines/${m2.id}/access`)).statusCode).toBe(401);
+            const optionsList = await (await mintSend(m1, callerOnM1, options))('/v1/machines');
+            expect(optionsList.statusCode, optionsList.body).toBe(200);
+            expect((optionsList.json() as Array<{ id: string }>).map(row => row.id)).toEqual(expect.arrayContaining([m1.id, m2.id]));
+
+            // (ii) Agent Session on another Account's Machine: the foreign custodian never reads the requester's list.
+            const foreignRead = await mintSend(foreign, callerOnForeign);
+            for (const path of ['/v1/machines', `/v1/machines/${m2.id}`]) {
+                const refused = await foreignRead(path);
+                expect(refused.statusCode, path).toBe(401);
+                expect(refused.json(), path).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+            }
+
+            // (iii) A person's write root keeps its narrower purposes, unchanged.
+            const personRead = await mintSend(m1);
+            const person = await personRead(`/v1/machines/${m2.id}`);
+            expect(person.statusCode).toBe(401);
+            expect(person.json()).toEqual({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
+        } finally { await app.close(); }
+    });
+
     it('discovers, dismisses and restores Usage Sources through signed Session Agent Account KV', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
