@@ -11,7 +11,7 @@ import {
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { startPairingForHome, type StartedHomePairing, type StartPairingForHomeResult } from '@/auth/pairing/startPairingForHome';
-import { buildMachineAddCommand, resolveWebDesktopSetupHandoffTarget } from '@/components/machines/add/machineAddCommand';
+import { buildMachineAddCommand, describeMachineAddCommandUnavailable, resolveWebDesktopSetupHandoffTarget } from '@/components/machines/add/machineAddCommand';
 import { readMachineAddHomeTargetForServerId } from '@/components/machines/add/machineAddHomeTarget';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId, getActiveServerSnapshot, getServerProfileById, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
@@ -240,8 +240,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             if (!homeTarget) return { ok: false, errorCode: 'target_unavailable', error: 'Home not found' };
             const target = { ...homeTarget, remote: true, os: input.os };
             const handoff = resolveWebDesktopSetupHandoffTarget(target);
-            if (handoff.kind === 'unavailable') return { ok: false, errorCode: handoff.code, error: 'message' in handoff ? handoff.message
-                : 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.' };
+            if (handoff.kind === 'unavailable') return { ok: false, errorCode: handoff.code, error: describeMachineAddCommandUnavailable(handoff) };
             const command = buildMachineAddCommand({ ...target, ...(input.method === 'ssh' ? {
                 kind: 'sshMachine', enrollmentIdentity: input.enrollmentIdentity, sshDraft: { ...createDefaultSshCredentialsDraft(input.authMode), host: input.host,
                     username: input.username ?? '', port: input.port === undefined ? '' : String(input.port), identityFilePath: input.identityFilePath ?? '' },

@@ -10,6 +10,7 @@ import {
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import type { CustomModalChromeConfig } from '@/modal/types';
+import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 
 // Navigation is the app shell's boundary.
 installApprovalCommonModuleMocks({
@@ -39,18 +40,28 @@ type Arrived = NonNullable<
 
 async function renderSheet(
   options: Readonly<{
+    /** The Home's guest CLI declaration (its `/v1/features` capability). */
+    guestCli?: GuestCliIdentityV1;
     arrived?: Arrived;
     onUseMachine?: (
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
   }> = {},
 ) {
-  await harness.addHome({
+  const serverId = await harness.addHome({
     name: 'fathom',
     serverUrl: 'https://fathom.example',
     serverIdentityId: 'srv_fathom',
     accountId: 'owner',
   });
+  if (options.guestCli) {
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { guestCli: options.guestCli } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+  }
   const { MachineAddFlowSheet } = await import('./MachineAddFlowSheet');
   const { useMachineAddFlow } = await import('./useMachineAddFlow');
   const chromes: Card[] = [];
@@ -162,6 +173,26 @@ describe('Connect a machine, as a flow sheet', () => {
         .findAllByTestId('machine-add-sheet.choice:anotherComputer')
         .some((node) => node.props.accessibilityState?.checked === true),
     ).toBe(true);
+    await screen.unmount();
+  });
+
+  it('says why a Home gives no command, without a terminal lead, and offers the Home link it names', async () => {
+    // A source Home that installs from its own archive but shares none with other machines.
+    const { screen, chrome } = await renderSheet({
+      guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev' },
+    });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await flushHookEffects({ cycles: 5 });
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain(t('addFlows.commandPayloadNotShared')),
+    );
+    expect(chrome()).toMatchObject({ screenKey: 'connect', title: t('addFlows.connectAnotherTitle') });
+    expect(chrome().subtitle).toBeNull();
+    expect(screen.findAllByTestId('machine-add-sheet.command')).toHaveLength(0);
+    // The remedy the message names is one press away (the pairing panel it opens needs the signed-in shell).
+    expect(screen.getTextContent()).toContain(t('addFlows.useHomeLinkInstead'));
+    expect(screen.findAllByTestId('machine-add-sheet.homeUnavailable.useLink').length).toBeGreaterThan(0);
     await screen.unmount();
   });
 

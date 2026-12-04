@@ -8,6 +8,7 @@ import type { SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields'
 import { config } from '@/config';
 import { resolveAppVariant } from '@/sync/runtime/appVariant';
 import { resolvePreferredPublicReleaseRingIdForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+import { t, type TranslationKeyNoParams } from '@/text';
 import {
     buildHappierCliInstallAndRunCommand,
     buildHappierCliInstallAndRunPowershellCommand,
@@ -19,11 +20,33 @@ type AvailableSetupHandoffTarget =
     | Readonly<{ kind: 'https'; homeUrl: string; renderPayloadCommand?: (runCommand: string) => string }>
     | Readonly<{ kind: 'account_service' }>
     | Readonly<{ kind: 'descriptor_file_required' }>;
+/**
+ * Why there is no command, typed so the presenter says it in the person's language
+ * (`describeMachineAddCommandUnavailable`). `payload_needs_https`: an HTTPS address other machines can reach
+ * is the remedy (the Home's reach setting).
+ */
+export type MachineAddCommandUnavailableReason =
+    | 'home_reading' | 'home_unreadable' | 'cli_undeclared'
+    | 'payload_not_shared' | 'payload_needs_https' | 'payload_not_for_target';
 export type WebDesktopSetupHandoffTarget = AvailableSetupHandoffTarget
-    /** `homeAddress`: an HTTPS address other machines can reach is the remedy (the Home's reach setting). */
-    | Readonly<{ kind: 'unavailable'; code: 'guest_payload_missing'; message: string; repair?: 'homeAddress' }>
-    | Readonly<{ kind: 'unavailable'; code: 'guest_cli_identity_unavailable'; message: string }>
+    | Readonly<{ kind: 'unavailable'; code: 'guest_payload_missing'; reason: 'payload_not_shared' | 'payload_needs_https' | 'payload_not_for_target' }>
+    | Readonly<{ kind: 'unavailable'; code: 'guest_cli_identity_unavailable'; reason: 'home_reading' | 'home_unreadable' | 'cli_undeclared' }>
     | Readonly<{ kind: 'unavailable'; code: 'home_not_guest_reachable' }>;
+type UnavailableSetupHandoffTarget = Extract<WebDesktopSetupHandoffTarget, { kind: 'unavailable' }>;
+
+const UNAVAILABLE_REASON_TEXT_KEY = {
+    home_reading: 'addFlows.commandHomeReading',
+    home_unreadable: 'addFlows.commandHomeUnreadable',
+    cli_undeclared: 'addFlows.commandCliUndeclared',
+    payload_not_shared: 'addFlows.commandPayloadNotShared',
+    payload_needs_https: 'addFlows.homeNeedsHttpsTitle',
+    payload_not_for_target: 'addFlows.commandPayloadNotForSystem',
+} as const satisfies Readonly<Record<MachineAddCommandUnavailableReason, TranslationKeyNoParams>>;
+
+/** The one sentence a person reads for a missing command: the outcome and what still works. */
+export function describeMachineAddCommandUnavailable(target: UnavailableSetupHandoffTarget): string {
+    return 'reason' in target ? t(UNAVAILABLE_REASON_TEXT_KEY[target.reason]) : t('managedMachines.creation.homeNotGuestReachable');
+}
 export type MachineAddHomeTarget = Readonly<{
     descriptor: HomeConnectionDescriptorV1 | null;
     guestCli?: GuestCliIdentityV1;
@@ -39,16 +62,10 @@ export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget
     const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli: params.guestCli,
         ...MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES });
     if (!delivery.available && delivery.code === 'guest_cli_identity_unavailable') return {
-        kind: 'unavailable', code: delivery.code, message: params.homeFeatures === 'loading'
-            ? 'Reading how this Home installs Happier…'
-            : params.homeFeatures === 'unreadable'
-                ? 'Couldn’t reach this Home to read how it installs Happier. The command appears here once it answers.'
-                : 'This Home doesn’t say which Happier CLI its machines install, so there is no command to copy yet.',
+        kind: 'unavailable', code: delivery.code, reason: params.homeFeatures === 'loading' ? 'home_reading'
+            : params.homeFeatures === 'unreadable' ? 'home_unreadable' : 'cli_undeclared',
     };
-    if (!delivery.available) return {
-        kind: 'unavailable', code: 'guest_payload_missing',
-        message: 'This Home does not export its CLI payload to this app. Choose a connected controller to install this machine, then retry.',
-    };
+    if (!delivery.available) return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_shared' };
     let target: AvailableSetupHandoffTarget;
     if (params.remote) {
         const remote = resolveRemoteHomeApplicationCarrier(params.descriptor ?? {
@@ -64,18 +81,13 @@ export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget
         target = url ? { kind: 'https', homeUrl: url } : { kind: 'account_service' };
     }
     if (params.guestCli?.source !== 'home-payload') return target;
-    if (target.kind !== 'https' || params.os === 'windows') return {
-        kind: 'unavailable', code: 'guest_payload_missing',
-        message: 'This Home serves its CLI only over an HTTPS address other machines can reach. Add one to this Home, or install this machine over SSH from a connected controller.',
-        ...(target.kind !== 'https' ? { repair: 'homeAddress' as const } : {}),
-    };
-    const renderPayloadCommand = prepareManagedGuestCliPayloadInstallAndRunCommand({
+    if (target.kind !== 'https') return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_needs_https' };
+    // The managed archive contract supports Linux/macOS.
+    const renderPayloadCommand = params.os === 'windows' ? null : prepareManagedGuestCliPayloadInstallAndRunCommand({
         homeUrl: target.homeUrl, guestCli: params.guestCli, os: params.os === 'macos' ? 'darwin' : 'linux',
     });
-    return renderPayloadCommand ? { ...target, renderPayloadCommand } : {
-        kind: 'unavailable', code: 'guest_payload_missing',
-        message: 'This Home does not export a CLI archive for the selected setup target.',
-    };
+    return renderPayloadCommand ? { ...target, renderPayloadCommand }
+        : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' };
 }
 
 export function detectClientCommandOs(userAgent: string | null = typeof navigator === 'undefined' ? null : navigator.userAgent): MachineAddCommandOs | null {

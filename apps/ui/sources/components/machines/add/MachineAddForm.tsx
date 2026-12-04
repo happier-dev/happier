@@ -332,18 +332,17 @@ function MachineAddPane(props: Readonly<{
     }
     if (!path) return null;
     // A Home archive refusal applies to the terminal command. Pairing has its own carrier.
-    const pairingCarries = flow.commandUnavailableDetails?.[0] === 'guest_payload_missing';
+    const pairingCarries = flow.commandUnavailableLinkJoins;
     const keepsPairing = pathId === 'anotherComputer' && pairingCarries;
     // The notice pairs with its remedy (patterns: prerequisites lead there): the Home's address, and pairing
     // as Another machine wherever pairing still works.
     const needsAddress = flow.commandUnavailableNeedsHomeAddress;
     const commandUnavailable = <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
-        title={needsAddress && pairingCarries ? t('addFlows.homeNeedsHttpsTitle')
-            : flow.commandUnavailableMessage ?? t('managedMachines.creation.homeNotGuestReachable')}
+        title={flow.commandUnavailableMessage ?? t('managedMachines.creation.homeNotGuestReachable')}
         details={flow.commandUnavailableDetails}
         action={needsAddress ? { label: t('homeGovernance.reach.setAddress'), testID: `${testID}.homeUnavailable.setAddress`,
             onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
-        secondaryAction={needsAddress && pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
+        secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
             testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} />;
     if (flow.remoteHomeUnavailable && !flow.run && !keepsPairing) {
         return <PaneSection onPage={onPage}>

@@ -168,7 +168,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
     },
     // A flow sheet's footer stands on its body's gutter (`useFlowSheetGutterPx`), 24 below the last field
-    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone uses 12 above / 24 below, with the home-indicator strip
+    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone uses 12 above (after the body's own 16) / 24 below, with the home-indicator strip
     // added under it by `SheetSafeAreaFoot`.
     questionFooter: {
         paddingTop: theme.space.s24,
@@ -317,7 +317,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 // Native flex children need the exact fixed viewport, rather than their intrinsic content height.
                 style={[boundsContent && bodyHeight > 0
                     ? fixedHeight ? { height: bodyHeight, flexGrow: 0, flexShrink: 0 } : { maxHeight: bodyCap }
-                    : null, props.bodyStyle]}>
+                    : null,
+                    // A phone flow sheet's footer stands 12 under the body, so the body keeps 16 of its own below its
+                    // last field (deploy-flow-final `.wb3.p`); inside the scroll, a scrolled body shows it only at its end.
+                    sheet && props.header === 'question' ? { paddingBottom: theme.space.s16 } : null,
+                    props.bodyStyle]}>
                 <PopoverBoundaryProvider boundaryRef={ownsPopoverBoundary ? frameRef : inheritedPopoverBoundary?.ref ?? NO_POPOVER_BOUNDARY}
                     axis={ownsPopoverBoundary ? 'horizontal' : inheritedPopoverBoundary?.axis ?? 'horizontal'}>
                     <SurfaceFreshnessOnSheetProvider onSheet={framed && !fullscreen}>{props.children}</SurfaceFreshnessOnSheetProvider>

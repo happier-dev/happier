@@ -24,7 +24,8 @@ describe('machine add commands', () => {
     it.each(MACHINE_ADD_COMMAND_OS)('honors a source Home artifact identity even for a user-added address (%s)', os => {
         const target = { ...home, fallbackHomeUrl: 'http://happier-agent-qa-l12-c.localhost:3039',
             guestCli: { source: 'home-payload' as const, line: '0.3', channel: 'publicdev' as const } };
-        expect(resolveWebDesktopSetupHandoffTarget({ ...target, os })).toMatchObject({ kind: 'unavailable', code: 'guest_payload_missing' });
+        // The cause is typed: the presenter says it in the person's language.
+        expect(resolveWebDesktopSetupHandoffTarget({ ...target, os })).toEqual({ kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_shared' });
         expect(buildMachineAddCommand({ ...target, os, kind: 'joinHome' })).toBeNull();
         expect(buildMachineAddCommand({ ...target, os, remote: true, kind: 'sshMachine', sshDraft: createDefaultSshCredentialsDraft() })).toBeNull();
         // Copied setup consumes the same server-owned archive pin as managed enrollment.
@@ -33,7 +34,7 @@ describe('machine add commands', () => {
                 url: `/v1/runtime/guest-cli/payloads/${os === 'macos' ? 'darwin' : 'linux'}/x64` },
         ] } };
         expect(resolveWebDesktopSetupHandoffTarget({ ...exported, os })).toMatchObject(os === 'windows'
-            ? { kind: 'unavailable', code: 'guest_payload_missing' }
+            ? { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' }
             : { kind: 'https' });
         const command = buildMachineAddCommand({ ...exported, os, kind: 'joinHome' });
         if (os === 'windows') expect(command).toBeNull(); // The managed archive contract supports Linux/macOS.
@@ -129,13 +130,20 @@ describe('machine add commands', () => {
         expect(buildMachineAddCommand({ ...target, os, kind: 'joinHome' })).toContain('--home-url https://home.example.test');
     });
     it.each([
-        ['loading', /Reading how this Home installs Happier/],
-        ['unreadable', /Couldn’t reach this Home/],
-        ['ready', /doesn’t say which Happier CLI/],
-    ] as const)('says why no installer is offered while the Home CLI identity is unknown (%s)', (homeFeatures, message) => {
-        const handoff = resolveWebDesktopSetupHandoffTarget({ ...home, guestCli: undefined, homeFeatures, os: 'linux' });
-        expect(handoff).toMatchObject({ kind: 'unavailable', code: 'guest_cli_identity_unavailable' });
-        expect('message' in handoff ? handoff.message : null).toMatch(message);
+        ['loading', 'home_reading'],
+        ['unreadable', 'home_unreadable'],
+        ['ready', 'cli_undeclared'],
+    ] as const)('says why no installer is offered while the Home CLI identity is unknown (%s)', (homeFeatures, reason) => {
+        expect(resolveWebDesktopSetupHandoffTarget({ ...home, guestCli: undefined, homeFeatures, os: 'linux' }))
+            .toEqual({ kind: 'unavailable', code: 'guest_cli_identity_unavailable', reason });
+    });
+    it('asks for a reachable HTTPS address when the Home archive has no route other machines can download from', () => {
+        const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'http://qa.localhost:3009', revision: 1,
+            endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }] };
+        const guestCli = { source: 'home-payload' as const, line: '0.3', channel: 'publicdev' as const, payloads: [
+            { target: { os: 'linux' as const, arch: 'x64' as const }, sha256: '4b'.repeat(32), url: '/v1/runtime/guest-cli/payloads/linux/x64' }] };
+        expect(resolveWebDesktopSetupHandoffTarget({ ...home, descriptor, guestCli, remote: true, os: 'linux' }))
+            .toEqual({ kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_needs_https' });
     });
     it('does not offer a public installer while the Home artifact identity is unknown', () => {
         const target = { ...home, guestCli: undefined };

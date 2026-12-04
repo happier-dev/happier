@@ -714,10 +714,10 @@ describe('UI machine connection Actions', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'home_not_guest_reachable' });
     });
     it.each([
-        { method: 'another_computer', os: 'linux', serverUrl: 'http://source-home.localhost:3039' },
-        { method: 'ssh', os: 'linux', serverUrl: 'http://source-home.localhost:3039' },
-        { method: 'another_computer', os: 'windows', serverUrl: 'https://source-home.example' },
-    ] as const)('explains the unavailable Home archive at the public $method command entry on $os', async ({ method, os, serverUrl }) => {
+        { method: 'another_computer', os: 'linux', serverUrl: 'http://source-home.localhost:3039', reason: 'addFlows.homeNeedsHttpsTitle' },
+        { method: 'ssh', os: 'linux', serverUrl: 'http://source-home.localhost:3039', reason: 'addFlows.homeNeedsHttpsTitle' },
+        { method: 'another_computer', os: 'windows', serverUrl: 'https://source-home.example', reason: 'addFlows.commandPayloadNotForSystem' },
+    ] as const)('explains the unavailable Home archive at the public $method command entry on $os', async ({ method, os, serverUrl, reason }) => {
         const serverIdentityId = 'srv_source_home';
         const serverId = await harness.addHome({ name: 'Source Home', serverUrl, serverIdentityId, accountId: 'alice' });
         const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -732,8 +732,8 @@ describe('UI machine connection Actions', () => {
         const result = await makeExecutor().execute('machines.add.command', {
             serverId, os, ...(method === 'ssh' ? { method, host: 'nl1' } : { method }),
         }, { surface: 'ui', authority: 'present_user', serverId });
-        expect(result).toMatchObject({ ok: false, errorCode: 'guest_payload_missing',
-            error: 'This Home serves its CLI only over an HTTPS address other machines can reach. Add one to this Home, or install this machine over SSH from a connected controller.' });
+        // The typed cause reaches the caller in the person's language, not as a fixed English sentence.
+        expect(result).toMatchObject({ ok: false, errorCode: 'guest_payload_missing', error: reason });
     });
     it('prepares reviewed dedicated SSH administrator identity through the public command Action', async () => {
         const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://setup.example', accountId: 'alice' });

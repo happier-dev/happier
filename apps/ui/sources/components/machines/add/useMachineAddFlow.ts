@@ -42,7 +42,7 @@ import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import { resolveMachineAddInitialPath, type MachineAddPathId } from './machineAddPaths';
 import { useMachineAddPaths } from './useMachineAddPaths';
-import { buildMachineAddCommand, detectClientCommandOs, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget, type MachineAddCommandOs } from './machineAddCommand';
+import { buildMachineAddCommand, describeMachineAddCommandUnavailable, detectClientCommandOs, MACHINE_ADD_COMMAND_OS, resolveWebDesktopSetupHandoffTarget, type MachineAddCommandOs } from './machineAddCommand';
 import { useMachineAddHomeTarget } from './machineAddHomeTarget';
 import { discardMachineAddFlowDraft, readMachineAddFlowDraft, updateMachineAddFlowDraft, useMachineAddFlowDraft, useMachineAddFlowDraftSelector, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, hasRunningMachineAddTask as hasRunningTask } from './machineAddTaskLifetime';
@@ -173,6 +173,8 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     commandUnavailableDetails: readonly string[] | undefined;
     /** The refusal is fixed by giving this Home an address new machines can reach (its reach setting). */
     commandUnavailableNeedsHomeAddress: boolean;
+    /** Only the Home's install archive is out of reach, so a Home link still joins the machine. */
+    commandUnavailableLinkJoins: boolean;
     ssh: {
         draft: ReturnType<typeof readMachineAddFlowDraft>['sshDraft'];
         setDraft: (draft: MachineAddSshDraft) => void;
@@ -246,10 +248,10 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         && (commandTarget.code === 'home_not_guest_reachable' || paths.find(path => path.id === draft.path)?.runs === 'command');
     const commandUnavailableDetails = React.useMemo(() => commandTarget.kind === 'unavailable'
         ? [commandTarget.code] : undefined, [commandTarget]);
-    const commandUnavailableMessage = commandTarget.kind === 'unavailable' && 'message' in commandTarget
-        ? commandTarget.message : null;
+    const commandUnavailableMessage = commandTarget.kind === 'unavailable' ? describeMachineAddCommandUnavailable(commandTarget) : null;
+    const commandUnavailableLinkJoins = commandTarget.kind === 'unavailable' && commandTarget.code === 'guest_payload_missing';
     const commandUnavailableNeedsHomeAddress = commandTarget.kind === 'unavailable'
-        && (commandTarget.code === 'home_not_guest_reachable' || ('repair' in commandTarget && commandTarget.repair === 'homeAddress'));
+        && (commandTarget.code === 'home_not_guest_reachable' || ('reason' in commandTarget && commandTarget.reason === 'payload_needs_https'));
     const localTask = useThisComputerSetupTask({ runner, taskId: draft.thisComputerTask?.taskId ?? null,
         onTaskIdChange: (id) => replaceTaskId('thisComputer', draft.thisComputerTask?.taskId ?? null, id),
         ...(profile ? { authRequestApproval: { expectedRelayUrl: profile.serverUrl, serverId } } : {}),
@@ -399,7 +401,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     }, [respondSsh, sshPrompt]);
     return {
         serverId, homeName: resolveHomeDisplayName(profile) ?? t('homeSetup.thisHome'), paths, path: draft.path,
-        choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress,
+        choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress, commandUnavailableLinkJoins,
         ssh: { draft: draft.sshDraft, setDraft, ready: isSshCredentialsDraftReady(draft.sshDraft) && sshActions.ready,
             hostError: taskError && ['connection-failed', 'network-captive-portal'].includes(taskError.code) ? t('machineAdd.cannotReachHost') : null,
             suggestions, supportedAuthModes: getMachineAddSshSupportedAuthModes(runner),

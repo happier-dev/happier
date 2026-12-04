@@ -278,7 +278,12 @@ export function MachineAddFlowSheet(
     startThisComputer,
   ]);
 
-  const backToWhich = React.useCallback(() => setStep('which'), []);
+  // Another machine can join by a Home link instead of its command; the pairing panel is that carrier, in place.
+  const [useLink, setUseLink] = React.useState(false);
+  const backToWhich = React.useCallback(() => {
+    setUseLink(false);
+    setStep('which');
+  }, []);
   const arrived = flow.arrived;
   const run = flow.run;
   const { onUseMachine, purpose } = props;
@@ -295,8 +300,15 @@ export function MachineAddFlowSheet(
       : chosen === 'thisComputer'
         ? t('addFlows.connectThisMachineTitle')
         : t('addFlows.connectAnotherTitle');
+  // A lead that says "run this" belongs only above a command there is to run (null clears the merged chrome's).
+  const commandShown =
+    Boolean(flow.commands?.[flow.os]) &&
+    !flow.remoteHomeUnavailable &&
+    !(chosen === 'anotherComputer' && useLink);
   const connectSubtitle =
-    chosen === 'ssh'
+    !run && chosenPath?.runs === 'command' && !commandShown
+      ? null
+      : chosen === 'ssh'
       ? run
         ? t('addFlows.sshRunningLead')
         : t('addFlows.sshLeadCommand', { home: flow.homeName })
@@ -494,6 +506,11 @@ export function MachineAddFlowSheet(
             flow={flow}
             way={chosen}
             purpose={purpose}
+            useLink={useLink}
+            onUseLink={(next) => {
+              if (next && chosen !== 'anotherComputer') choose('anotherComputer');
+              setUseLink(next);
+            }}
           />
         )}
       </CorePluginUiPresentationScope>
@@ -508,13 +525,14 @@ function MachineAddCommandBody(
     flow: Flow;
     way: Way | null;
     purpose: MachineAddSheetPurpose;
+    /** Another machine joins by a Home link instead of its command. */
+    useLink: boolean;
+    onUseLink: (useLink: boolean) => void;
   }>,
 ) {
-  const { flow, testID } = props;
+  const { flow, testID, useLink, onUseLink: setUseLink } = props;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  // Another machine can join by a Home link instead; its pairing panel is the other carrier, in place.
-  const [useLink, setUseLink] = React.useState(false);
   const linkOffered = props.way === 'anotherComputer';
   const { startWatching } = flow;
   const commandReady =
@@ -544,6 +562,16 @@ function MachineAddCommandBody(
         t('managedMachines.creation.homeNotGuestReachable')
       }
       details={flow.commandUnavailableDetails}
+      // Only the Home's install archive is out of reach: the Home link the message names still joins.
+      action={
+        flow.commandUnavailableLinkJoins
+          ? {
+              label: t('addFlows.useHomeLinkInstead'),
+              testID: `${testID}.homeUnavailable.useLink`,
+              onPress: () => setUseLink(true),
+            }
+          : null
+      }
     />
   );
   const hint = (

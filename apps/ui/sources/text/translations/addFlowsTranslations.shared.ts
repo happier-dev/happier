@@ -97,6 +97,11 @@ export type AddFlowsTranslation = Readonly<{
     sshNeedsAddress: string;
     homeNeedsHttpsTitle: string;
     useAnotherMachine: string;
+    commandHomeReading: string;
+    commandHomeUnreadable: string;
+    commandCliUndeclared: string;
+    commandPayloadNotShared: string;
+    commandPayloadNotForSystem: string;
     sshOnServerTitle: string;
     whereHomeTitle: string;
     whereHomeSubtitle: string;
@@ -202,7 +207,7 @@ export const addFlowsTranslationsEnglish = { en: {
         moveToHome: ({ home }) => `Move it to ${home}`,
         keepOnOtherHome: 'Keep it where it is',
         sshLeadTask: ({ home }) => `A dev box, VM or cloud machine you can already reach with SSH. This machine connects to it, installs Happier and joins ${home}.`,
-        sshLeadCommand: ({ home }) => `A dev box, VM or cloud machine you can already reach with SSH. A browser can’t open that connection itself, so run the command on a machine that can reach it; it installs Happier and joins ${home}.`,
+        sshLeadCommand: ({ home }) => `Run this on a machine that can reach it over SSH. It joins ${home}.`,
         setUpHost: ({ host }) => `Set up ${host}`,
         sshSavedNote: 'The host is saved to Remote hosts; passwords never are.',
         sshRunningTitle: ({ host }) => `Setting up ${host}`,
@@ -251,6 +256,11 @@ export const addFlowsTranslationsEnglish = { en: {
         sshNeedsAddress: 'Enter the server’s address to connect.',
         homeNeedsHttpsTitle: 'New machines install Happier from this Home, so it needs an HTTPS address they can reach.',
         useAnotherMachine: 'Use Another machine',
+        commandHomeReading: 'Reading how this Home installs Happier…',
+        commandHomeUnreadable: 'Couldn’t reach this Home to read how it installs Happier. The command appears here once it answers.',
+        commandCliUndeclared: 'This Home doesn’t say which Happier version its machines install, so there’s no command to copy yet.',
+        commandPayloadNotShared: 'This Home can’t give other machines an install command yet. Join with a Home link instead, or add the machine over SSH from one that’s already connected.',
+        commandPayloadNotForSystem: 'This Home has no install command for this system yet. Choose another system, or join with a Home link instead.',
         sshOnServerTitle: 'On the server',
         whereHomeTitle: 'Where should this Home live?',
         whereHomeSubtitle: 'A Home keeps your account, sessions and settings. You can switch between them.',
