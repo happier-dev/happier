@@ -260,7 +260,6 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     growthPlacementRoutes(typed);
     const mediaDelivery = startHostedGrowthMediaDelivery();
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
-    typed.addHook('onClose', async () => mediaDelivery.close());
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
     registerDeploymentRoutes(typed);
     registerHostedAnalyticsRoutes(typed);
