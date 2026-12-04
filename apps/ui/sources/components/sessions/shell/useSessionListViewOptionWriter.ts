@@ -23,7 +23,7 @@ export function useSessionListViewOptionWriter(savedCustom?: SessionRowCustomLay
         if (key === 'preset') {
             const preset = SessionRowLayoutPresetSchema.safeParse(raw);
             if (!preset.success || (preset.data === 'custom' && !savedCustom)) return Promise.resolve(false);
-            const rowLayout = preset.data === 'custom' ? { preset: preset.data, custom: savedCustom } : { preset: preset.data };
+            const rowLayout = preset.data === 'custom' ? { preset: preset.data, custom: savedCustom! } : { preset: preset.data };
             return setSetting(collectionDisplay, { kind: 'sessionWork', rowLayout });
         }
         if (key === 'layout' && (raw === 'projects' || raw === 'recent_activity')) {

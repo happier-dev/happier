@@ -175,7 +175,7 @@ export function presentMultiProviderPoolRecovery(
         // The provider the pool was moving to never reached account selection: it says so, like every other row.
         rows.push([connectedServicePoolServiceLabel(recovery.targetServiceId), t('multiProviderPools.notReached')].join(' · '));
     }
-    return { titleKey, body: rows.join('\n'), poolId: recovery.poolId };
+    return { titleKey, body: rows.join('\n'), poolId: recovery.poolId } as const;
 }
 
 function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {

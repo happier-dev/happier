@@ -22,7 +22,7 @@ type ConsentNotice = Readonly<{ serviceKey: string; text: string; learnMoreUrl: 
 async function presentConnectedAccountStatusConsent(notices: readonly ConsentNotice[]): Promise<boolean> {
     for (const notice of notices) {
         for (;;) {
-            let answer: 'continue' | 'cancel' | 'learn_more' = 'cancel';
+            let answer = 'cancel' as 'continue' | 'cancel' | 'learn_more';
             await Modal.alertAsync(t('connectedServices.accountStatusConsent.title'), notice.text, [
                 { text: t('connectedServices.accountStatusConsent.learnMore'), onPress: () => { answer = 'learn_more'; } },
                 { text: t('common.cancel'), style: 'cancel', onPress: () => { answer = 'cancel'; } },

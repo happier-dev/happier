@@ -14,12 +14,6 @@ afterEach(() => {
   storage.setState(initial, true);
 });
 
-const lifetime = {
-  scope: null,
-  isCurrent: () => true,
-  onRetire: () => ({ dispose: () => {} }),
-} as never;
-
 async function renderEditor() {
   storage.setState((state) => ({
     settings: {
@@ -31,9 +25,8 @@ async function renderEditor() {
   }));
   return renderScreen(
     <SessionRowLayoutEditor
-      lifetime={lifetime}
+      lifetime={null}
       onClose={vi.fn()}
-      {...({} as never)}
     />,
   );
 }

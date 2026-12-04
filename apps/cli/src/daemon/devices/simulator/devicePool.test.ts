@@ -204,7 +204,7 @@ describe('Device Pool installed fixture', () => {
                 actionId: 'devices.simulator.lease.acquire', input: acquire, context: agent,
             }));
             expect(inputLease.status).toBe('accepted');
-            if (!inputLease.lease) throw new Error('Guest Session input lease missing');
+            if (inputLease.status !== 'accepted' || !inputLease.lease) throw new Error('Guest Session input lease missing');
             let leaseId = inputLease.lease.leaseId;
             const anotherPerson = { ...agent, requesterWorkAttributionV1: {
                 ...requesterWorkAttributionV1, accountId: 'another-person',
@@ -215,7 +215,7 @@ describe('Device Pool installed fixture', () => {
                 const renewed = SimulatorPreviewActionResultV1Schema.parse(await execute({ actionId: 'devices.simulator.lease.renew',
                     input: { ...acquire, type: 'simulator.lease.renew', leaseId }, context: agent }));
                 expect(renewed).toMatchObject({ status: 'accepted', lease: { streamId, sourceId, holderId: acquire.viewerId } });
-                if (!renewed.lease) throw new Error('Guest Session renewal missing');
+                if (renewed.status !== 'accepted' || !renewed.lease) throw new Error('Guest Session renewal missing');
                 leaseId = renewed.lease.leaseId;
                 const inputTarget = { v: 1, sourceId, streamId, leaseId } as const;
                 const control = { type: 'simulator.control.send', control: { ...inputTarget, kind: 'tap',

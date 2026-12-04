@@ -25597,31 +25597,33 @@ const enKeepOrLetGo = {
         leavingSessionsCount: ({ count }: { count: number }) => (count === 1 ? '1 session is leaving Happier Cloud' : `${count} sessions are leaving Happier Cloud`),
     };
 
+const enSessionRowLayout = {
+    title: "Customize rows",
+    description: "Choose what each session row shows, and where. Applies to every device.",
+    arrange: "Arrange",
+    arrangeDescription: "Drag an item along its line to reorder it, or press it to move it to another line.",
+    preset: "Preset",
+    compact: "Compact",
+    calm: "Calm",
+    detailed: "Detailed",
+    custom: "Custom",
+    top: "Top",
+    middle: "Middle",
+    bottom: "Bottom",
+    hidden: "Hidden",
+    keepLines: "Same height",
+    slotTitle: "Title",
+    slotStatus: "Status",
+    slotEngine: "Engine and model",
+    slotSpacer: "Spacer",
+    default: "Default",
+    hideAge: "Hide age",
+    hideDecoration: "Hide decoration",
+    previewTitle: "Prepare release notes",
+};
+
 export const en: TranslationStructure = {
-    sessionRowLayout: {
-        title: "Customize rows",
-        description: "Choose what each session row shows, and where. Applies to every device.",
-        arrange: "Arrange",
-        arrangeDescription: "Drag an item along its line to reorder it, or press it to move it to another line.",
-        preset: "Preset",
-        compact: "Compact",
-        calm: "Calm",
-        detailed: "Detailed",
-        custom: "Custom",
-        top: "Top",
-        middle: "Middle",
-        bottom: "Bottom",
-        hidden: "Hidden",
-        keepLines: "Same height",
-        slotTitle: "Title",
-        slotStatus: "Status",
-        slotEngine: "Engine and model",
-        slotSpacer: "Spacer",
-        default: "Default",
-        hideAge: "Hide age",
-        hideDecoration: "Hide decoration",
-        previewTitle: "Prepare release notes",
-    },
+    sessionRowLayout: enSessionRowLayout,
     keepOrLetGo: enKeepOrLetGo,
   collectionColumns: {
     title: "Columns",
@@ -26700,7 +26702,11 @@ type EnglishNamespaces27 = TranslationOverlay<
     readonly settingsMachines: typeof enSettingsMachines;
     readonly connectedServicesSettings: typeof enConnectedServicesSettings;
     readonly connectedServicesPool: typeof enConnectedServicesPool;
+    readonly sessionRowLayout: typeof enSessionRowLayout;
     readonly multiProviderPools: {
+        readonly quotaProbeDeferred: string;
+        readonly quotaEvidenceUnavailable: string;
+        readonly similarQuota: string;
         readonly title: string;
         readonly description: string;
         readonly defaultTitle: string;

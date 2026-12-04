@@ -145,7 +145,7 @@ const LANE_LABEL_STYLE = { flexShrink: 0 } as const;
 function SessionRowLayoutLane(props: Readonly<{
     lane: Lane;
     lanes: SessionRowCustomLayout;
-    scope: ScopeLifetime['scope'] | null;
+    scope: NonNullable<ScopeLifetime>['scope'] | null;
     onEdit: (custom: SessionRowCustomLayout) => void;
 }>) {
     const { theme } = useUnistyles();
