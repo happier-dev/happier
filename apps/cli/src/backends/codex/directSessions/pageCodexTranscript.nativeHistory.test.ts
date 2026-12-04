@@ -122,6 +122,58 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     expect(items.map(item => item.id)).toEqual(page.items.map(item => item.id));
   });
 
+  it('imports across pages when dates are indexed under the physical continuation UUID', async () => {
+    const thread = '01900000-1111-7222-8333-000000000001';
+    const segment = '01900000-1111-7222-8333-000000000002';
+    const entries = ['u1', 'u2'].map(id => ({ ...message(id, id, 'user'), startedAtMs: null, completedAtMs: null }));
+    const f = await fixture(entries);
+    f.params.remoteSessionId = thread;
+    const db = openSqliteDatabaseSync(join(f.codexHome, 'thread_history_1.sqlite'));
+    try {
+      db.exec('CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, created_at_ms INTEGER)');
+      entries.forEach((entry, i) => db.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?)')
+        .run(segment, entry.turnId, entry.item.id, Date.UTC(2026, 9, 5, 0, 55, 21 + i)));
+    } finally { db.close(); }
+    const sessions = join(f.codexHome, 'sessions');
+    await mkdir(sessions);
+    await writeFile(join(sessions, `rollout-2026-10-05T01-54-18-${thread}_${segment}.jsonl`),
+      paginatedLine(0, 'session_meta', { id: thread, history_mode: 'paginated',
+        history_base: { thread_id: thread, end_byte_offset: 200, end_ordinal_exclusive: 2 } }) + '\n');
+    const items = await loadDirectSessionTranscriptItems({ readPage: cursor => pageCodexTranscript({
+      ...f.params, maxItems: 1, direction: 'older', cursor,
+    }) });
+    expect(items.map(item => item.createdAtMs)).toEqual([Date.UTC(2026, 9, 5, 0, 55, 21), Date.UTC(2026, 9, 5, 0, 55, 22)]);
+  });
+
+  it('uses dates only within the inherited prefix of the recorded parent segment', async () => {
+    const child = '01900000-1111-7222-8333-000000000003';
+    const parent = '01900000-1111-7222-8333-000000000004';
+    const parentSegment = '01900000-1111-7222-8333-000000000005';
+    const entry = { ...message('u1', 'question', 'user'), startedAtMs: null, completedAtMs: null };
+    const f = await fixture([entry]);
+    const sessions = join(f.codexHome, 'sessions');
+    await mkdir(sessions);
+    const rollout = (id: string) => join(sessions, `rollout-2026-10-05T01-54-18-${id}.jsonl`);
+    const writeChild = (end: number) => writeFile(rollout(child), paginatedLine(0, 'session_meta', {
+      id: child, history_mode: 'paginated', forked_from_id: parent,
+      history_base: { thread_id: parentSegment, end_byte_offset: 200, end_ordinal_exclusive: end },
+    }) + '\n');
+    await writeFile(rollout(`${parent}_${parentSegment}`), paginatedLine(0, 'session_meta', {
+      id: parent, history_mode: 'paginated',
+    }) + '\n');
+    const date = Date.UTC(2026, 9, 5);
+    const db = openSqliteDatabaseSync(join(f.codexHome, 'thread_history_1.sqlite'));
+    try {
+      db.exec('CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, created_at_ms INTEGER, rollout_ordinal INTEGER)');
+      db.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)').run(parentSegment, entry.turnId, entry.item.id, date, 10);
+    } finally { db.close(); }
+    const readPage = () => pageCodexTranscript({ ...f.params, remoteSessionId: child, direction: 'older' });
+    await writeChild(10);
+    expect((await readPage()).items.map(item => item.createdAtMs)).toEqual([0]);
+    await writeChild(11);
+    expect((await readPage()).items.map(item => item.createdAtMs)).toEqual([date]);
+  });
+
   it('keeps readable content when the optional timestamp index is missing', async () => {
     const f = await fixture([{ ...message('u1', 'question', 'user'), startedAtMs: null, completedAtMs: null },
       message('a1', 'answer', 'agent')]);
