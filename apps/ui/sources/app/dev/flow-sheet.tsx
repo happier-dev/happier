@@ -120,7 +120,7 @@ function FlowSheet(
       kind: 'card',
       header: 'question',
       screenKey: step,
-      ...(back ? { back } : {}),
+      ...(back && !props.cancelOnly ? { back } : {}),
       title: chrome.title,
       subtitle: chrome.subtitle,
       headerTop:
