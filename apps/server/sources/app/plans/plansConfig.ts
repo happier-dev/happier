@@ -48,7 +48,7 @@ export function readAlwaysOnMonthlyOffer(config: PlansConfigV1 | null) {
  * server can still show Supporter (with the `supporter` bit on). These are public values, not a
  * limit. Amounts are minor units (USD cents).
  */
-export function defaultSupporterOffer(withCheckout: boolean): SupporterOfferV1 {
+export function defaultSupporterOffer(withCheckout = false): SupporterOfferV1 {
     return {
         suggestedMonthlyMinor: 500,
         minimumMinor: 300,

@@ -9,11 +9,13 @@ import { createCaptureRuntime } from '../runtime.js';
 import { startTelemetryCollector } from '../telemetry/collector.js';
 import { captureMigrations } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+import type { AnalyticsStore } from './types.js';
 
 async function withCollector(run: (fixture: {
     endpoint: string;
     otlp: ReturnType<typeof createCaptureSqliteFixture>;
     analytics: ReturnType<typeof createCaptureSqliteFixture>;
+    store: AnalyticsStore;
     changed: string[];
     disableEvents(): Promise<void>;
     unassign(): Promise<void>;
@@ -64,7 +66,7 @@ async function withCollector(run: (fixture: {
             const endpoint = collector.endpoint();
             if (!endpoint) throw new Error('Collector did not start');
             const source = { kind: 'environment', serverId: 'home', environmentId: 'shop' } as const;
-            await run({ endpoint, otlp, analytics, changed, async unassign() { assigned = false; await collector.refresh(); },
+            await run({ endpoint, otlp, analytics, store, changed, async unassign() { assigned = false; await collector.refresh(); },
                 async clearOrigins() { allowedOrigins = []; await collector.refresh(); }, setAnalyticsQuotaFull: full => { quotaFull = full; },
                 async captureStatus(analyticsDeferred = false) {
                     deferAnalytics = analyticsDeferred;
@@ -87,17 +89,22 @@ const otherOrigin = 'https://other.example';
 const key = 'pub_shop';
 const jsonHeaders = { authorization: 'Bearer private-bearer', 'content-type': 'application/json' };
 
-it('keeps only campaign tags and a referral host on entry, with no repeat SPA acquisition', async () => {
-    await withCollector(async ({ endpoint, analytics }) => {
+it('counts a campaign landing and same-path SPA pageview as one referral entry', async () => {
+    await withCollector(async ({ endpoint, analytics, store }) => {
         const post = (ua: string, events: unknown[]) => fetch(`${endpoint}/v1/analytics/events?key=${key}`, {
             method: 'POST', headers: { origin, 'content-type': 'text/plain', 'user-agent': ua },
             body: JSON.stringify({ events }),
         });
         const referrer = 'https://chatgpt.com/private-referral?token=private-referral';
+        const path = '/first?utm_source=url&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=docs&token=private-query#private-fragment';
+        const since = Date.now();
         expect((await post('Mozilla/5.0 (Android) SamsungBrowser/26.1 Chrome/130 Mobile private-UA', [
-            { id: 'entry', name: '$pageview', path: '/first?utm_source=url&utm_medium=social&utm_campaign=launch&utm_content=hero&utm_term=docs&token=private-query#private-fragment', referrer, utm_source: 'explicit' },
-            { id: 'spa', name: '$pageview', path: '/second', referrer, properties: { navigationType: 'spa' } },
+            { id: 'entry', name: '$pageview', path, referrer, utm_source: 'explicit' },
+            { id: 'spa', name: '$pageview', path, referrer, utm_source: 'explicit',
+                properties: { navigationType: 'spa', utm_content: 'hero', step: 'checkout' } },
         ])).status).toBe(200);
+        expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until: Date.now() + 1 }))
+            .toEqual({ rows: [{ channel: 'social_referrals', entries: 1 }] });
         expect((await post('Mozilla/5.0 Chrome/130 Googlebot/2.1 private-UA', [
             { id: 'bot', name: '$pageview', path: '/bot' },
         ])).status).toBe(200);
@@ -107,8 +114,11 @@ it('keeps only campaign tags and a referral host on entry, with no repeat SPA ac
             { id: 'entry', path: '/first', referrer: 'chatgpt.com', utm_source: 'explicit', utm_medium: 'social',
                 utm_campaign: 'launch', browser: 'Samsung Internet',
                 properties: JSON.stringify({ utm_content: 'hero', utm_term: 'docs', browserVersion: '26.1' }) },
-            { id: 'spa', referrer: null },
+            { id: 'spa', path: '/first', referrer: null, utm_source: null, utm_medium: null, utm_campaign: null },
         ]);
+        expect(rows[2]).toMatchObject({
+            properties: JSON.stringify({ navigationType: 'spa', step: 'checkout', browserVersion: '26.1' }),
+        });
         expect(JSON.stringify(rows)).not.toContain('private-');
     });
 });

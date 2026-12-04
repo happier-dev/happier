@@ -2,7 +2,16 @@ import { describe, expect, it } from "vitest";
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol";
 
 import { resolveAccountAllowances, resolveAccountPlan, resolveLimitTable } from "./accountLimits";
+import { defaultSupporterOffer } from "./plansConfig";
 import { resolvePlansFeature } from "@/app/features/plansFeature";
+
+it("offers public Supporter checkout only with explicit opt-in", () => {
+    expect(defaultSupporterOffer().checkoutUrls).toEqual({ monthly: null, once: null });
+    expect(defaultSupporterOffer(true).checkoutUrls).toEqual({
+        monthly: expect.any(String),
+        once: expect.any(String),
+    });
+});
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-12-01T00:00:00.000Z");

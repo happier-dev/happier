@@ -51,17 +51,23 @@ export function createAnalyticsEventNormalizer() {
             let referrer = event.referrer?.split(/[?#]/u, 1)[0] ?? null;
             let attribution: Pick<AnalyticsEventV1, 'utm_source' | 'utm_medium' | 'utm_campaign'> = {};
             if (event.name === pageview) {
-                // Only the browser document can distinguish a new entry from a same-document navigation.
-                referrer = context.browser && properties?.navigationType === 'spa' ? null : referrerHost(event.referrer);
-                const query = queryParameters(event.path);
-                attribution = {
-                    utm_source: campaignValue(event.utm_source, query, 'utm_source'),
-                    utm_medium: campaignValue(event.utm_medium, query, 'utm_medium'),
-                    utm_campaign: campaignValue(event.utm_campaign, query, 'utm_campaign'),
-                };
-                const content = campaignValue(properties?.utm_content, query, 'utm_content');
-                const term = campaignValue(properties?.utm_term, query, 'utm_term');
-                if (content || term) properties = { ...properties, ...(content && { utm_content: content }), ...(term && { utm_term: term }) };
+                if (properties?.navigationType === 'spa') {
+                    referrer = null;
+                    attribution = { utm_source: null, utm_medium: null, utm_campaign: null };
+                    const { utm_content: _content, utm_term: _term, ...navigationProperties } = properties;
+                    properties = navigationProperties;
+                } else {
+                    referrer = referrerHost(event.referrer);
+                    const query = queryParameters(event.path);
+                    attribution = {
+                        utm_source: campaignValue(event.utm_source, query, 'utm_source'),
+                        utm_medium: campaignValue(event.utm_medium, query, 'utm_medium'),
+                        utm_campaign: campaignValue(event.utm_campaign, query, 'utm_campaign'),
+                    };
+                    const content = campaignValue(properties?.utm_content, query, 'utm_content');
+                    const term = campaignValue(properties?.utm_term, query, 'utm_term');
+                    if (content || term) properties = { ...properties, ...(content && { utm_content: content }), ...(term && { utm_term: term }) };
+                }
             }
             if (browser?.browserVersion) properties = { ...properties, browserVersion: browser.browserVersion };
             return [{
