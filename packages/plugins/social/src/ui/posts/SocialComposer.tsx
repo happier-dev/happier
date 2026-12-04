@@ -63,6 +63,11 @@ export function socialComposerParts(draft: SocialComposerDraft) {
   return [{ text: draft.text, ...(draft.media?.length ? { media: draft.media } : {}) }];
 }
 
+/** What to attach: a file in a known project (a page has no workspace of its own), or an Artifact. */
+export type SocialMediaSource =
+  | Readonly<{ path: string; project: SocialScheduleProject }>
+  | Readonly<{ artifactId: string }>;
+
 type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed';
 export type SocialComposerSubmission = Readonly<{
   complete: boolean;
@@ -79,7 +84,7 @@ export type SocialComposerIntents = Readonly<{
   /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
   attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
-  prepareMedia?: (source: Readonly<{ path: string }> | Readonly<{ artifactId: string }>) => Promise<StoredAttachment | null>;
+  prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
   close: () => void;
 }>;
 
@@ -193,13 +198,16 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
   const [media, setMedia] = useState<readonly StoredAttachment[]>(() => props.initialMedia ?? []);
-  const [source, setSource] = useState<'path' | 'artifact'>('path');
+  const [chosenSource, setSource] = useState<'path' | 'artifact'>('path');
   const [sourceValue, setSourceValue] = useState('');
   const [preparing, setPreparing] = useState(false);
   const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>({});
   const projects = props.projects ?? [];
   const [projectId, setProjectId] = useState<string | null>(null);
   const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
+  // A project file is read from the chosen project; without one only Artifacts are reachable.
+  const source = project ? chosenSource : 'artifact';
+  const projectOptions = projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }));
   const overrides = useMemo(
     () => networkOverrides(overrideDrafts, Object.keys(overrideDrafts)),
     [overrideDrafts],
@@ -252,7 +260,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     if (!value || !props.intents.prepareMedia) return;
     setPreparing(true);
     try {
-      const prepared = await props.intents.prepareMedia(source === 'path' ? { path: value } : { artifactId: value });
+      const prepared = await props.intents.prepareMedia(
+        source === 'path' && project ? { path: value, project } : { artifactId: value },
+      );
       if (prepared) {
         setMedia((current) => [...current, prepared]);
         setSourceValue('');
@@ -390,19 +400,33 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         ) : null}
         {props.intents.prepareMedia ? (
           <Stack gap="small" testID="social.compose.attach">
-            <Select
-              label={t('plugins.social.compose.attach.source', 'Attach from')}
-              presentation="segmented"
-              options={[
-                { value: 'path', label: t('plugins.social.compose.attach.path', 'Project file') },
-                { value: 'artifact', label: t('plugins.social.compose.attach.artifact', 'Artifact') },
-              ]}
-              value={source}
-              onChange={(value) => {
-                if (value === 'path' || value === 'artifact') setSource(value);
-              }}
-              testID="social.compose.attach.source"
-            />
+            {project ? (
+              <Select
+                label={t('plugins.social.compose.attach.source', 'Attach from')}
+                presentation="segmented"
+                options={[
+                  { value: 'path', label: t('plugins.social.compose.attach.path', 'Project file') },
+                  { value: 'artifact', label: t('plugins.social.compose.attach.artifact', 'Artifact') },
+                ]}
+                value={source}
+                onChange={(value) => {
+                  if (value === 'path' || value === 'artifact') setSource(value);
+                }}
+                testID="social.compose.attach.source"
+              />
+            ) : null}
+            {source === 'path' && project && projects.length > 1 && when !== 'schedule' ? (
+              <Select
+                label={t('plugins.social.compose.attach.project', 'Project')}
+                presentation="menu"
+                options={projectOptions}
+                value={projectKey(project)}
+                onChange={(value) => {
+                  if (typeof value === 'string') setProjectId(value);
+                }}
+                testID="social.compose.attach.project"
+              />
+            ) : null}
             <Row gap="small" align="flex-end">
               <Stack grow style={{ flexBasis: 0, minWidth: 0 }}>
                 <TextField
@@ -425,6 +449,24 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 testID="social.compose.attach.add"
               />
             </Row>
+            {source === 'path' && project ? (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={t('plugins.social.compose.attach.from', 'Read from {directory} on its Machine.', { directory: project.directory })}
+                testID="social.compose.attach.from"
+              />
+            ) : project ? null : (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={t(
+                  'plugins.social.compose.attach.noProject',
+                  'Project files can be attached once a post is scheduled from a project. Until then, attach an Artifact.',
+                )}
+                testID="social.compose.attach.noProject"
+              />
+            )}
           </Stack>
         ) : null}
         {media.length > 0 ? null : props.design === 'available' ? (
@@ -609,7 +651,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             <Select
               label={t('plugins.social.compose.project', 'Send from')}
               presentation="menu"
-              options={projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }))}
+              options={projectOptions}
               value={projectKey(project)}
               onChange={(value) => {
                 if (typeof value === 'string') setProjectId(value);

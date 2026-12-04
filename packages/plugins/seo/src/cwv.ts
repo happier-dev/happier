@@ -161,7 +161,6 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
     const { url, site, factor } = await target(input, context);
     if (factor === 'TABLET') return { status: 'unavailable' as const, cause: 'unsupported_lab_form_factor' };
     const { signal, services } = context;
-    await requirePublic(url, signal);
     const strategy = factor === 'DESKTOP' ? 'desktop' : 'mobile';
     const db = await openSeoDatabase(context);
     const deploy = await readLabDeploy(site, input.deployId, db, signal);
@@ -172,6 +171,7 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
         if (!reports) return { status: 'unavailable', cause: 'managed_lab_runner_unavailable' };
         report = medianLabReport(reports);
     } else {
+        await requirePublic(url, signal);
         const endpoint = new URL('/pagespeedonline/v5/runPagespeed', PSI_ORIGIN);
         endpoint.search = new URLSearchParams({ url: url.href, strategy, category: 'performance' }).toString();
         const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();

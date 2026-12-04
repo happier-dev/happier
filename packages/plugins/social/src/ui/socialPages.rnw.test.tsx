@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import * as social from '../manifest.js';
 import {
+  createPluginTestkit,
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
@@ -884,11 +893,121 @@ describe('Growth → Social → New post', () => {
     expect(sessions[0]).toContain('post-schedule');
   });
 
+  const lumenProject = { machineId: 'machine-1', directory: '/work/lumen' };
+  /** The queue already schedules from `project`, so the page has a project to read files from. */
+  const queuedFrom = (project: Readonly<{ machineId: string; directory: string }>) => () => ({
+    items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000, parts: [{ text: 'Queued post' }], outcome: null,
+      automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project: { ...project, sessionPlacement: { kind: 'machineDefault' } } } }],
+    nextCursor: null,
+  });
+
+  /**
+   * The real `media/prepare` Action from the plugin manifest, invoked as an app page invokes it: there is no plugin
+   * workspace root (the CLI filesystem service refuses `plugin_fs_root_unavailable`), and the host's Artifact Actions
+   * read the project's file from disk. Only those host services are fakes; the Action, its schema and hashing are real.
+   */
+  async function realMediaPrepare() {
+    const artifacts = new Map<string, Uint8Array>();
+    const fromFile: unknown[] = [];
+    const noWorkspace = async (): Promise<never> => {
+      throw new PluginError({ code: 'plugin_fs_root_unavailable', message: 'Workspace root is unavailable' });
+    };
+    const execute = async (id: unknown, raw: unknown, options?: ActionExecutionOptions): Promise<unknown> => {
+      if (id === 'artifact.publish_from_file') {
+        const input = getActionSpec(id).inputSchema.parse(raw);
+        fromFile.push(input);
+        if (!input.workspace) throw new PluginError({ code: 'workspace_unavailable' });
+        const artifactId = `artifact-${artifacts.size + 1}`;
+        artifacts.set(artifactId, new Uint8Array(await readFile(join(input.workspace.rootPath, input.path))));
+        return { artifactId, revision: { bodyVersion: 1, headerVersion: 1 } };
+      }
+      if (id === 'artifact.get') {
+        const input = getActionSpec(id).inputSchema.parse(raw);
+        const bytes = artifacts.get(input.artifactId);
+        if (!bytes) return { artifact: null };
+        options?.artifactBinaryTransfer?.opened?.(input.artifactId, bytes);
+        return { artifact: { artifactId: input.artifactId, revision: { bodyVersion: 1, headerVersion: 1 } } };
+      }
+      throw new PluginError({ code: 'action_unavailable' });
+    };
+    const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      fs: { stat: noWorkspace, readFile: noWorkspace },
+      actions: { execute },
+    } as never });
+    mediaHosts.push(host);
+    const pending: Promise<unknown>[] = [];
+    return {
+      fromFile,
+      putArtifact: (artifactId: string, bytes: Uint8Array) => artifacts.set(artifactId, bytes),
+      prepare: (input: unknown) => {
+        const result = host.invokeAction('media/prepare', input as JsonValue, { surface: 'ui' });
+        pending.push(result);
+        return result;
+      },
+      /** Real file reads settle after the press; let the page take the result inside `act`. */
+      settled: () => act(async () => { await Promise.allSettled(pending); }),
+    };
+  }
+  const mediaHosts: Array<Readonly<{ dispose: () => Promise<void> }>> = [];
+  const tempDirs: string[] = [];
+  afterEach(async () => {
+    for (const host of mediaHosts.splice(0)) await host.dispose();
+    for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
+  });
+  const PNG = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82);
+  const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+  it('reads a project file from the bound project through the real media/prepare and publishes its verified digest', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'social-attach-'));
+    tempDirs.push(directory);
+    await mkdir(join(directory, 'assets'));
+    await writeFile(join(directory, 'assets', 'launch-card.png'), PNG);
+    const media = await realMediaPrepare();
+    const prepared: unknown[] = [];
+    const sent: unknown[] = [];
+    const page = await liveComposer(['x'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'scheduled-list': queuedFrom({ machineId: 'machine-1', directory }),
+      'media/prepare': (input) => { prepared.push(input); return media.prepare(input); },
+    });
+    expect(byTestId('social.compose.attach')?.textContent).toContain(directory);
+    await enterText('File path in the project', 'assets/launch-card.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await media.settled();
+    expect(prepared).toEqual([{ path: 'assets/launch-card.png', project: { machineId: 'machine-1', directory } }]);
+    expect(media.fromFile).toMatchObject([{ path: 'assets/launch-card.png', workspace: { machineId: 'machine-1', rootPath: directory } }]);
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [{
+      path: 'assets/launch-card.png', artifactId: 'artifact-1', artifactRevision: { bodyVersion: 1, headerVersion: 1 },
+      sha256: sha256(PNG), size: PNG.byteLength, mimeType: 'image/png',
+    }] }] }]);
+  });
+
+  it('offers only Artifacts when no project is bound and attaches one through the real media/prepare', async () => {
+    const media = await realMediaPrepare();
+    media.putArtifact('artifact-card', PNG);
+    const prepared: unknown[] = [];
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'media/prepare': (input) => { prepared.push(input); return media.prepare(input); },
+    });
+    expect(byTestId('social.compose.attach')).not.toBeNull();
+    expect(byTestId('social.compose.attach.source')).toBeNull();
+    expect([...document.querySelectorAll('input')].some(field => field.getAttribute('aria-label') === 'File path in the project')).toBe(false);
+    expect(byTestId('social.compose.attach.noProject')?.textContent).toContain('scheduled from a project');
+    await enterText('Artifact ID', 'artifact-card');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await media.settled();
+    expect(prepared).toEqual([{ artifactId: 'artifact-card' }]);
+    expect(media.fromFile).toEqual([]);
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+  });
+
   it('attaches a project file or an Artifact through media/prepare and publishes its verified digest', async () => {
     const prepared: unknown[] = [];
     const sent: unknown[] = [];
     const digest = { sha256: 'b'.repeat(64), size: 2048, mimeType: 'image/png' };
     const page = await liveComposer(['x'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'scheduled-list': queuedFrom(lumenProject),
       'media/prepare': (input) => {
         prepared.push(input);
         const source = input as { path?: string; artifactId?: string };
@@ -906,7 +1025,9 @@ describe('Growth → Social → New post', () => {
     await page.press(await page.getByRole('radio', { name: 'Artifact' }));
     await enterText('Artifact ID', 'artifact-card');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
-    expect(prepared).toEqual([{ path: 'missing.png' }, { path: 'assets/launch-card.png' }, { artifactId: 'artifact-card' }]);
+    expect(prepared).toEqual([
+      { path: 'missing.png', project: lumenProject }, { path: 'assets/launch-card.png', project: lumenProject }, { artifactId: 'artifact-card' },
+    ]);
     expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
     await enterText('Alt text for launch-card.png', 'Launch card');
     await page.press(await buttonNamed(page, 'Post to 1 accounts'));
@@ -921,7 +1042,7 @@ describe('Growth → Social → New post', () => {
     const page = await liveComposer(['instagram'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
       'media/prepare': () => ({ path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png' }),
     });
-    await enterText('File path in the project', 'launch-card.png');
+    await enterText('Artifact ID', 'launch-card');
     await page.press(await page.getByRole('button', { name: 'Attach' }));
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     await enterText('Public link for launch-card.png', 'https://cdn.lumen.dev/launch-card.png');

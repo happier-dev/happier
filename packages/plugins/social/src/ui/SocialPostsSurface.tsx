@@ -9,7 +9,9 @@ import { draftInput, findUnboundMedia } from '../postDraft.js';
 import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
-import { socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission } from './posts/SocialComposer.js';
+import {
+  socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission, type SocialMediaSource,
+} from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SocialPostsPage } from './posts/SocialPostsPage.js';
 import type { StoredAttachment } from '../postRecords.js';
@@ -137,7 +139,8 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     return { complete, settled };
   };
 
-  const prepareMedia = async (source: Readonly<{ path: string }> | Readonly<{ artifactId: string }>): Promise<StoredAttachment | null> => {
+  const prepareMedia = async (source: SocialMediaSource): Promise<StoredAttachment | null> => {
+    // A page has no workspace, so a project file carries the project the composer names (`media.ts` reads it there).
     const result = await prepare.execute(source);
     // The plugin's own Action result: a verified attachment (`media.ts` `prepareMedia`).
     return result.status === 'success' && result.result && typeof result.result === 'object' && 'sha256' in result.result
