@@ -11,6 +11,24 @@ const june = 'sherpa-onnx-streaming-zipformer-en-2023-06-26';
 const parakeet = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
 
 describe('Voice scalar model preference writes', () => {
+  it('selects the profile Agent when the conversation mode Action switches from the session', () => {
+    const { voiceLocalConversationBinding } = createVoiceSettingBindingsV1({ owner, registry, unavailableValue: null });
+    const voice = owner.voiceSettingsParse({});
+    expect(owner.readLocalConversationVoiceSettings(voice)).toMatchObject({
+      conversationMode: 'direct_session', agent: { agentSource: 'session' },
+    });
+
+    const mode = voiceLocalConversationBinding('conversationMode');
+    const next = mode.mutate({ voice }, 'agent')!;
+    expect(owner.readLocalConversationVoiceSettings(next.voice)).toMatchObject({
+      conversationMode: 'agent', agent: { agentSource: 'agent' },
+    });
+    const switchedBack = mode.mutate(next, 'direct_session')!;
+    expect(owner.readLocalConversationVoiceSettings(switchedBack.voice)).toMatchObject({
+      conversationMode: 'direct_session', agent: { agentSource: 'agent' },
+    });
+  });
+
   it('clears only the deliberately replaced exact role selection and retains unrelated preferences', () => {
     const { voiceLocalConversationBinding } = createVoiceSettingBindingsV1({ owner, registry, unavailableValue: null });
     const selected = { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 1,

@@ -8,6 +8,7 @@ import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workf
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { updateVoiceRoleModelChoice } from '@/voice/settings/roleModelChoice';
+import { updateVoiceLocalConversationSetting } from '@/voice/settings/voiceSettingBinding';
 import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -289,7 +290,7 @@ function VoiceThinkForm(props: Readonly<{
 
   return (
     <>
-      <HappierFieldRow>
+      <HappierFieldRow stack="narrow">
         <SettingAnchor setting={SETTINGS.conversationMode}>
           <SegmentedChoiceItem
             title={t(SETTINGS.conversationMode.titleKey)}
@@ -298,9 +299,8 @@ function VoiceThinkForm(props: Readonly<{
             value={cfg.conversationMode}
             onChange={(next) => {
               if (next === 'agent' && !voiceAgentEnabled) return;
-              // A Voice agent always has its own engine: choosing it fixes the Agent the profile names.
-              props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, conversationMode: next,
-                ...(next === 'agent' && cfg.agent.agentSource !== 'agent' ? { agent: { ...cfg.agent, agentSource: 'agent' } } : {}) }));
+              const nextVoice = updateVoiceLocalConversationSetting(voice, 'conversationMode', next);
+              if (nextVoice) props.setVoice(nextVoice);
             }}
             options={[
               { id: 'direct_session', label: t('settingsVoice.pages.conversations.talkToSession') },

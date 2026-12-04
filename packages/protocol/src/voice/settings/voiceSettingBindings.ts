@@ -302,6 +302,9 @@ function updateVoiceLocalConversationSetting(
     const parsed = parseScalar(schemaAtPath(VoiceLocalConversationSchema, segments), value);
     if (!canEditLocalConversation(voice) || !parsed.success) return null;
     const next = replacePath(readLocalConversationVoiceSettings(voice), segments, parsed.value) as VoiceLocalConversationSettings;
+    if (path === 'conversationMode' && next.conversationMode === 'agent' && next.agent.agentSource !== 'agent') {
+        return writeLocalConversationVoiceSettings(voice, { ...next, agent: { ...next.agent, agentSource: 'agent' } });
+    }
     if (path === 'agent.chatModelId' || path === 'agent.commitModelId') {
         const role = path === 'agent.chatModelId' ? 'chat' : 'commit';
         return updateVoiceRoleModelChoice(voice, role, { source: next.agent[`${role}ModelSource`], model: parsed.value });
