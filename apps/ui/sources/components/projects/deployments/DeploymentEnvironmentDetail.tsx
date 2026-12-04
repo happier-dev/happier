@@ -420,7 +420,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const pluginPageSelection = useSelectedDeploymentEnvironmentPluginPage();
     const pluginPageCatalog = useDeploymentEnvironmentPluginPages({
       target: canPresentPluginPage && (detail?.content || pluginPageSelection.destination) ? pluginTarget : null,
-      lifetime: props.lifetime,
+      lifetime: props.lifetime ?? null,
       targetPluginIdsKey: detail?.content ? targetPluginIdsKey : '',
     });
     const selectedPluginPage = pluginPageSelection.destination
