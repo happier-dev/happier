@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import type { MachineServicesListState } from './useMachineServices';
@@ -13,7 +14,12 @@ type ListQuery = Readonly<ListReference['input'] & { active: boolean }>;
 export function useMachineServicesList(input: ListQuery) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(input.serverId);
     const resolving = resolution.kind === 'resolving' || resolution.kind === 'bound' && binding === null;
-    return useAdmittedMachineServicesList(input, binding, resolving);
+    const list = useAdmittedMachineServicesList(input, binding, resolving);
+    if (!input.active || resolution.kind === 'resolving' || resolution.kind === 'bound') return list;
+    const code = resolution.kind;
+    const retryable = code === 'unavailable';
+    return { ...list, unavailable: null, error: { code, message: code, retryable },
+        refresh: retryable ? async () => { retryServerCredentialAccountScope(input.serverId); } : list.refresh };
 }
 
 /** Allows a surface that already admitted its Account scope to consume the same list Resource. */

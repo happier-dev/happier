@@ -211,6 +211,18 @@ it('SV-C15 carries the Resource refusal metadata through the Services list hook'
     } finally { await hook.unmount(); }
 });
 
+it('settles the Services list with the Home credential refusal', async () => {
+    const unsignedHome = await homes.addHome({ name: 'Signed out', serverUrl: 'https://services-signed-out.test', accountId: null });
+    const { useMachineServicesList } = await import('./useMachineServicesList');
+    const hook = await renderHook(() => useMachineServicesList({ serverId: unsignedHome, machineId, active: true }));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            rows: null, pending: false, error: { code: 'signed_out', retryable: false },
+        }));
+        expect(homes.requestsFor('/v1/actions/machines.services.list')).toHaveLength(0);
+    } finally { await hook.unmount(); }
+});
+
 it('shows a watched service in Machine Overview from the same live Resource as Services', async () => {
     // QA-B B21: the Machine inventory metadata had no usable watch, but its admitted Services list did.
     const watchId = '38e09b4f-a87e-4fe2-8a27-1e968d0bce9a';
