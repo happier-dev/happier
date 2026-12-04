@@ -29,6 +29,7 @@ import {
     type ExternalSessionHookInstallationConfigSnapshot,
     type ExternalSessionHookInstallationInventoryRecord,
     type ExternalSessionHookInstallationRecord,
+    type ExternalSessionHookJsonValue,
 } from './hookInstallationConfiguration';
 import type {
     PluginSessionHookManagementHost,
@@ -234,6 +235,13 @@ function listCurrentExternalSessionsRuntimes(
         );
 }
 
+function projectHookInstallPreviewEntry(
+    entry: Readonly<Record<string, ExternalSessionHookJsonValue>>,
+) {
+    // The preview wire format represents an unspecified native matcher with null.
+    return 'matcher' in entry ? entry : { matcher: null, ...entry };
+}
+
 function projectCustodiedEntries(
     record: ExternalSessionHookInstallationRecord,
     variant: CurrentRuntime['lease']['externalSessionHooks'][
@@ -296,7 +304,7 @@ function projectCustodiedEntries(
                 )!.collectionId,
                 eventId: entry!.eventId,
                 nativeEventName: entry!.nativeEventName,
-                entry: entry!.entry,
+                entry: projectHookInstallPreviewEntry(entry!.entry),
             })),
         })),
     });
@@ -313,7 +321,7 @@ function projectCustodiedEntries(
                     eventId: change.eventId,
                     nativeEventName: change.nativeEventName,
                     entryIndex: projected!.entryIndex,
-                    entry: change.entry,
+                    entry: projected!.entry,
                 };
             }),
         })),
@@ -728,13 +736,13 @@ async function planInstallPreview(input: Readonly<{
                     collectionId: target.collectionId,
                     eventId: event.eventId,
                     nativeEventName: event.nativeEventName,
-                    entry: input.listener.buildOwnedEntryPreview({
+                    entry: projectHookInstallPreviewEntry(input.listener.buildOwnedEntryPreview({
                         qualifiedContributionId:
                             input.resolution.current.agent,
                         hostInstallationId:
                             input.resolution.hostInstallationId,
                         event,
-                    }),
+                    })),
                 })),
         }));
         const previewId = digest('hook-install-preview:v1', [

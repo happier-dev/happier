@@ -391,7 +391,6 @@ function createFixture(input: Readonly<{
             QualifiedExternalSessionHookListener['revokeDurableCredential']
         >(async () => undefined),
         buildOwnedEntry: vi.fn(() => ({
-            matcher: null,
             hooks: [{
                 type: 'command' as const,
                 command: '/opt/happier hook --fixture',
@@ -399,7 +398,6 @@ function createFixture(input: Readonly<{
             }],
         })),
         buildOwnedEntryPreview: vi.fn(() => ({
-            matcher: null,
             hooks: [{
                 type: 'command' as const,
                 command: '/opt/happier hook --fixture',
@@ -1335,9 +1333,20 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(fixture.readInventoryPage).toHaveBeenCalledTimes(51);
     });
 
-    it('restores without file mutation on bootstrap and rotates only for a compatible plugin reload', async () => {
+    it.each([null, 'omitted'] as const)('restores and rotates an installed hook with matcher %s without changing settings', async (matcher) => {
+        const record = installationRecord();
+        const ownedEntry = record.ownedEntries[0]!;
         const fixture = createFixture({
             dependencyOverrides: {
+                readInstallationRecord: vi.fn(async () => ({
+                    ...record,
+                    ownedEntries: [{
+                        ...ownedEntry,
+                        entry: matcher === 'omitted'
+                            ? { hooks: ownedEntry.entry.hooks! }
+                            : ownedEntry.entry,
+                    }],
+                })),
                 readInventoryPage: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
