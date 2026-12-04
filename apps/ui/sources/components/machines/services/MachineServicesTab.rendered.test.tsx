@@ -1540,4 +1540,31 @@ describe('Add review → declared ports (#4)', () => {
             expect(selections).toContainEqual(expect.objectContaining({ preflight: { ports: [], nativeNames: [], displayNames: ['cedar-ridge-harbor'] } }));
         } finally { await screen.unmount(); }
     });
+
+    it('projects the colliding native name and omits unrelated incumbent ports for a no-port native-name-only collision (QA-CUT74-1202 Cut 81 R11)', async () => {
+        const incumbent = {
+            ...service('Harbor'),
+            port: 18085,
+            native: { phase: 'running' as const, readiness: 'ready' as const, displayName: 'cedar-ridge-harbor' },
+        };
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [incumbent] }), 'machines.services.list');
+        const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+        const screen = await renderScreen(
+            <ActionConfirmationReviewFacts
+                actionId="deployments.environments.create"
+                actionArgs={{ controllerMachineId: machineId, contentArtifactId: 'reviewed-content' }}
+                preview={{ summary: 'Review Deploy' }}
+                authoredCompose="services: { other: { image: nginx, container_name: cedar-ridge-harbor } }"
+                serverId={serverId}
+                testID="deploy-name-only"
+            />,
+        );
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(screen.findByTestId('deploy-name-only.ports.clash')).not.toBeNull(); });
+            const text = screen.getTextContent();
+            expect(text).toContain('Harbor');
+            expect(text).toContain('cedar-ridge-harbor');
+            expect(text).not.toContain('18085');
+        } finally { await screen.unmount(); }
+    });
 });

@@ -69,6 +69,7 @@ function DeclaredServiceMatches(props: Readonly<{
   const machine = useServerScopedMachineLabel(props.serverId, props.machineId) ?? t('projects.deployments.aMachine');
   if (list.rows && list.rows.length > 0) {
     return <DeploymentAddServiceMatches machine={machine} names={Boolean(props.query.displayNames?.length)}
+      ports={props.query.ports} displayNames={props.query.displayNames}
       rows={list.rows} testID={`${props.testID}.clash`} />;
   }
   if (list.unavailable || list.error) {
@@ -82,13 +83,38 @@ function DeclaredServiceMatches(props: Readonly<{
   return null;
 }
 
-export function DeploymentAddServiceMatches(props: Readonly<{ machine: string; names: boolean;
-  rows: readonly Readonly<{ name: string; port?: number | null }>[]; testID: string }>) {
+export function DeploymentAddServiceMatches(props: Readonly<{
+  machine: string;
+  names: boolean;
+  ports?: readonly number[];
+  displayNames?: readonly string[];
+  rows: readonly Readonly<{
+    name: string;
+    port?: number | null;
+    native?: Readonly<{ displayName?: string }> | null;
+    nativeInstance?: Readonly<{ nativeResourceId: string }> | null;
+  }>[];
+  testID: string;
+}>) {
+  const queriedPorts = props.ports !== undefined ? new Set(props.ports) : null;
+  const queriedNames = props.displayNames?.length ? new Set(props.displayNames) : null;
   return <AttentionBanner testID={props.testID} tone="warning"
     title={props.names ? t('projects.deployments.addNameOrPortClash', { machine: props.machine })
       : t('projects.deployments.addPortsClash', { machine: props.machine })}
     description={props.names ? t('projects.deployments.addNameOrPortClashBody') : t('projects.deployments.addPortsClashBody')}
-    points={props.rows.map((row) => row.port ? [row.name, ' · ', { code: String(row.port) }] : [row.name])} />;
+    points={props.rows.map((row) => {
+      const matchedPort = row.port != null && (queriedPorts === null || queriedPorts.has(row.port))
+        ? String(row.port) : null;
+      const nativeCandidates = [row.native?.displayName, row.nativeInstance?.nativeResourceId]
+        .filter((value): value is string => typeof value === 'string' && value.length > 0 && value !== row.name);
+      const matchedName = queriedNames
+        ? nativeCandidates.find((candidate) => queriedNames.has(candidate)) ?? null
+        : matchedPort === null ? nativeCandidates[0] ?? null : null;
+      const parts: Array<string | { code: string }> = [row.name];
+      if (matchedName) parts.push(' · ', { code: matchedName });
+      if (matchedPort) parts.push(' · ', { code: matchedPort });
+      return parts;
+    })} />;
 }
 
 /** A port exactly as declared: short forms verbatim, long forms as `[address:]published:target[/protocol]`. */

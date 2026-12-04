@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { projectMachineServiceName } from './machineServiceRowProjection';
+import { projectMachineServicePreflightRow } from './machineServicePreflightSelection';
 
 describe('Machine native service display projection', () => {
     const adapter = { pluginId: 'happier.machine.services', localId: 'compose' };
@@ -27,5 +29,26 @@ describe('Machine native service display projection', () => {
         }
         expect(projectMachineServiceName({ name: hash, adapter: { ...adapter, localId: 'systemd' } }))
             .toEqual({ name: hash });
+    });
+    it('projects a matched native container name onto native.displayName during preflight without altering unrelated rows (QA-CUT74-1202 Cut 81 R11)', () => {
+        const base = MachineServiceRowV1Schema.parse({
+            serviceId: 'svc-harbor',
+            name: 'Harbor',
+            authority: 'project',
+            lifecyclePurpose: 'deployment',
+            generation: 'gen-1',
+            state: 'running',
+            port: 18085,
+            accounting: {},
+            capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+        });
+        const projected = projectMachineServicePreflightRow(
+            base,
+            { ports: [], nativeNames: [], displayNames: ['cedar-ridge-harbor'] },
+            ['cedar-ridge-harbor'],
+        );
+        expect(projected.native?.displayName).toBe('cedar-ridge-harbor');
+        expect(projected.port).toBe(18085);
+        expect(projectMachineServicePreflightRow(base, { ports: [18085], nativeNames: [], displayNames: [] }, ['cedar-ridge-harbor'])).toBe(base);
     });
 });

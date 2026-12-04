@@ -18,7 +18,7 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
 import { preserveUnconfirmedNativeProcess } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId, selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import { createMachineServiceRowProjection, projectMachineServiceName } from './machineServiceRowProjection';
-import { createMachineServicePreflightMatcher } from './machineServicePreflightSelection';
+import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow } from './machineServicePreflightSelection';
 import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 
@@ -260,7 +260,10 @@ export function createMachineServicesRuntime(input: Readonly<{
                 if (!selection.preflight && request.actionId === 'machines.services.list' && !request.context?.machineServicesListResource && handle.readAccounting) {
                     await accounting(handle, request.signal);
                 }
-                return owner.machineServiceRows.read(handle);
+                const row = owner.machineServiceRows.read(handle);
+                return selection.preflight
+                    ? projectMachineServicePreflightRow(row, selection.preflight, readContainerNames(handle))
+                    : row;
             };
             const projectedRows = [...await Promise.all(handles.map(readRow)), ...failedRows];
             if (environmentId) return { rows: projectedRows, handles };
