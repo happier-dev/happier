@@ -73,8 +73,10 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
     const settled = new Map<string, 'published' | 'approvalRequested' | 'unconfirmed'>();
     if (draft.scheduledAt !== null) {
+      // post-schedule needs a project on the chosen Machine, which a page does not have. The Session schedules it;
+      // until then nothing is queued, so the composer stays open and says so.
       await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
-      return { complete: true, settled };
+      return { complete: false, settled, handoff: 'session' };
     }
     let complete = true;
     for (const account of draft.accounts) {

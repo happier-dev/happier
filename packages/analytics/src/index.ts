@@ -1,3 +1,5 @@
+import { browserReferrerHost, campaignKeys, campaignLabel, pageviewPath } from './attribution.js';
+
 export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;
 
@@ -63,7 +65,8 @@ const DEFAULT_TIMEOUT_MS = 3000;
 function extractScalars(input: AnalyticsProperties): Record<string, AnalyticsScalar> | undefined {
   const scalars: Record<string, AnalyticsScalar> = {};
   let count = 0;
-  for (const [key, value] of Object.entries(input)) {
+  for (const [key, raw] of Object.entries(input)) {
+    const value = campaignKeys.has(key) ? campaignLabel(raw) : raw;
     if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
       scalars[key] = value;
       count += 1;
@@ -75,28 +78,6 @@ function extractScalars(input: AnalyticsProperties): Record<string, AnalyticsSca
 function buildBeaconUrl(url: string, key: string): string {
   const separator = url.includes('?') ? '&' : '?';
   return `${url}${separator}key=${encodeURIComponent(key)}`;
-}
-
-const campaignKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
-
-function pageviewPath(path: string | undefined, currentLocation: Location | undefined): string | undefined {
-  const source = path ?? currentLocation?.pathname;
-  if (source === undefined) return undefined;
-  const beforeFragment = source.split('#', 1)[0]!;
-  const queryStart = beforeFragment.indexOf('?');
-  const pathname = queryStart < 0 ? beforeFragment : beforeFragment.slice(0, queryStart);
-  const search = queryStart >= 0 ? beforeFragment.slice(queryStart + 1)
-    : pathname === currentLocation?.pathname ? currentLocation.search : undefined;
-  if (!search) return pathname;
-
-  const query = new URLSearchParams(search);
-  const campaign = new URLSearchParams();
-  for (const key of campaignKeys) {
-    const value = query.get(key);
-    if (value !== null) campaign.set(key, value);
-  }
-  const retained = campaign.toString();
-  return retained ? `${pathname}?${retained}` : pathname;
 }
 
 const webVitalThresholds = {
@@ -345,7 +326,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     capture: (name, properties) => void enqueue(name, distinctId, properties),
     pageview(path, properties) {
       const resolvedPath = pageviewPath(path, typeof location === 'undefined' ? undefined : location);
-      const referrer = hasPageview ? undefined : browserDocument?.referrer.split(/[?#]/, 1)[0] || undefined;
+      const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);
       const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
       if (enqueue('$pageview', distinctId, attributes, { path: resolvedPath, referrer }) && browserDocument) {
         hasPageview = true;

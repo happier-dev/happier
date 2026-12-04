@@ -30,8 +30,36 @@ function queryParameters(path: string | null | undefined) {
     return queryStart < 0 ? undefined : new URLSearchParams(beforeFragment.slice(queryStart + 1));
 }
 
-function campaignValue(explicit: unknown, query: URLSearchParams | undefined, key: string) {
-    return (typeof explicit === 'string' ? explicit.trim() : '') || query?.get(key)?.trim() || null;
+const campaignKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
+
+function campaignLabel(value: unknown): string | undefined {
+    if (typeof value !== 'string' || value.length > 128) return undefined;
+    const label = value.trim();
+    // Keep public labels. URL and email delimiters, bearer/JWT syntax and opaque key shapes are excluded.
+    if (!/^[\p{L}\p{M}\p{N} ._-]+$/u.test(label)
+        || /\bbearer(?:[ ._-]|$)/iu.test(label)
+        || /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\./u.test(label)
+        || /(?:^|[ .])[A-Za-z0-9_-]{32,}(?=$|[ .])/u.test(label)) return undefined;
+    return label;
+}
+
+function campaignValue(explicit: unknown, query: URLSearchParams | undefined, key: typeof campaignKeys[number]) {
+    return campaignLabel(explicit) ?? campaignLabel(query?.get(key));
+}
+
+function campaignProperties(properties: AnalyticsEventV1['properties'], query: URLSearchParams | undefined, spa: boolean) {
+    if (!properties && !query) return undefined;
+    let updated: AnalyticsEventV1['properties'];
+    for (const key of campaignKeys) {
+        const explicit = properties?.[key];
+        const detail = key === 'utm_content' || key === 'utm_term';
+        const label = detail && spa ? undefined : campaignValue(explicit, detail ? query : undefined, key);
+        if (label === explicit) continue;
+        updated ??= { ...properties };
+        if (label === undefined) delete updated[key];
+        else updated[key] = label;
+    }
+    return updated ?? properties;
 }
 
 export function createAnalyticsEventNormalizer() {
@@ -47,36 +75,20 @@ export function createAnalyticsEventNormalizer() {
             const vital = event.name === webVitalEvent;
             if (vital && browser?.isBot) return [];
             const { appVersion, ...dimensions } = resolveAnalyticsDimensions(browser, event.properties);
-            let properties = event.properties;
-            let referrer = event.referrer?.split(/[?#]/u, 1)[0] ?? null;
-            let attribution: Pick<AnalyticsEventV1, 'utm_source' | 'utm_medium' | 'utm_campaign'> = {};
-            if (event.name === pageview) {
-                if (properties?.navigationType === 'spa') {
-                    referrer = null;
-                    attribution = { utm_source: null, utm_medium: null, utm_campaign: null };
-                    const { utm_content: _content, utm_term: _term, ...navigationProperties } = properties;
-                    properties = navigationProperties;
-                } else {
-                    referrer = referrerHost(event.referrer);
-                    const query = queryParameters(event.path);
-                    attribution = {
-                        utm_source: campaignValue(event.utm_source, query, 'utm_source'),
-                        utm_medium: campaignValue(event.utm_medium, query, 'utm_medium'),
-                        utm_campaign: campaignValue(event.utm_campaign, query, 'utm_campaign'),
-                    };
-                    const content = campaignValue(properties?.utm_content, query, 'utm_content');
-                    const term = campaignValue(properties?.utm_term, query, 'utm_term');
-                    if (content || term) properties = { ...properties, ...(content && { utm_content: content }), ...(term && { utm_term: term }) };
-                }
-            }
+            const isPageview = event.name === pageview;
+            const spa = isPageview && event.properties?.navigationType === 'spa';
+            const query = isPageview && !spa ? queryParameters(event.path) : undefined;
+            let properties = campaignProperties(event.properties, query, spa);
             if (browser?.browserVersion) properties = { ...properties, browserVersion: browser.browserVersion };
             return [{
                 ...event, ...dimensions,
                 id: event.id ?? (batchId ? createHash('sha256').update(JSON.stringify([batchId, index])).digest('hex') : randomUUID()),
                 at: Math.min(event.at ?? now, now),
                 path: event.path?.replace(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/iu, '').split(/[?#]/u, 1)[0] ?? null,
-                referrer,
-                ...attribution,
+                referrer: spa ? null : referrerHost(event.referrer),
+                utm_source: spa ? null : campaignValue(event.utm_source, query, 'utm_source') ?? null,
+                utm_medium: spa ? null : campaignValue(event.utm_medium, query, 'utm_medium') ?? null,
+                utm_campaign: spa ? null : campaignValue(event.utm_campaign, query, 'utm_campaign') ?? null,
                 properties,
                 device: dimensions.device ?? (vital && isWebVitalDevice(properties?.device) ? properties.device : undefined),
                 actorId: event.actorId ?? pseudonym ?? null,

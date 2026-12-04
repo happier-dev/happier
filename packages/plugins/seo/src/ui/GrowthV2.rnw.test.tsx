@@ -380,7 +380,7 @@ describe('Learning and Always-On', () => {
     },
   } satisfies Plan;
 
-  it('prices Always-On from the Home plan (Pro $19/mo, Team $24 a seat) and says when a sample is too small', async () => {
+  it('explains Always-On from the Home plan (Pro $19/mo, Team $24 a seat) without a placement choice and says when a sample is too small', async () => {
     const offer = resolveAlwaysOnOffer({
       plan,
       homeName: 'Happier Cloud',
@@ -400,8 +400,6 @@ describe('Learning and Always-On', () => {
         onToggle={() => undefined}
         offer={offer}
         seatLine={teamSeatLine(plan.offers.teams, 'en-US')}
-        placement="alwaysOn"
-        onPlacementChange={() => undefined}
         machineName="dev-box-2"
         takeaways={{
           title: 'Deploy impact takeaways',
@@ -414,6 +412,12 @@ describe('Learning and Always-On', () => {
     expect(text).toContain('$19');
     expect(text).toContain('$24 a seat');
     expect(text).not.toContain('$15');
+    const card = mounted.byTestId('seo-learning-always-on')!.textContent;
+    expect(card).toContain('Deploy reviews run on dev-box-2 today');
+    expect(card).toContain('Always-On is included in Pro at $19/mo');
+    // Nothing to pick: the deploy review always runs on the Machine, so no control pretends otherwise.
+    expect(await mounted.queryByRole('radio')).toBeUndefined();
+    expect(mounted.byTestId('seo-learning-placement:machine')).toBeNull();
     expect(mounted.byTestId('seo-learning-result')!.textContent).toContain(
       'Too few samples yet',
     );

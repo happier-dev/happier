@@ -123,6 +123,49 @@ it('counts a campaign landing and same-path SPA pageview as one referral entry',
     });
 });
 
+it('preserves public campaign labels and drops sensitive attribution before storage', async () => {
+    await withCollector(async ({ endpoint, analytics }) => {
+        const path = (parameters: Record<string, string>) => `/landing?${new URLSearchParams(parameters)}`;
+        const email = 'person@example.test';
+        const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature';
+        const secretUrl = 'https://user:pass@example.test/?token=private';
+        const hex = '0123456789abcdef0123456789abcdef';
+        const base64 = 'azE6YjI3Y0Q4ZTVGOUcxMkgyMWk3TFE3';
+        const maxLabel = `${'launch '.repeat(18)}v1`;
+        const response = await fetch(`${endpoint}/v1/analytics/events`, {
+            method: 'POST', headers: jsonHeaders,
+            body: JSON.stringify({ events: [
+                { id: 'public', name: '$pageview', referrer: 'LinkedIn.COM',
+                    path: path({ utm_source: 'linkedin', utm_medium: 'social', utm_campaign: 'launch-1-43', utm_content: 'hero' }),
+                    properties: { utm_term: maxLabel } },
+                { id: 'query', name: '$pageview', referrer: 'https://user:pass@LinkedIn.COM/private?token=private#secret',
+                    path: path({ utm_source: email, utm_medium: jwt, utm_campaign: 'x'.repeat(129),
+                        utm_content: secretUrl, utm_term: hex }) },
+                { id: 'explicit', name: '$pageview', utm_source: email, utm_medium: 'Bearer test-token', utm_campaign: base64,
+                    path: path({ utm_source: 'linkedin', utm_content: 'hero' }),
+                    properties: { utm_content: email, utm_term: secretUrl, utm_campaign: base64, placement: 'header' } },
+                { id: 'custom', name: 'buy', referrer: 'https://LinkedIn.COM/private?token=private', utm_source: hex,
+                    properties: { utm_medium: jwt, utm_campaign: 'launch-1-43', utm_term: email } },
+            ] }),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ accepted: 4 });
+        const rows = await analytics.db.query<{ properties: string | null }>(
+            'SELECT id, path, referrer, utm_source, utm_medium, utm_campaign, properties FROM analyticsEvents WHERE partition = ? ORDER BY id',
+            ['environment:shop'],
+        );
+        expect(rows.map(row => ({ ...row, properties: row.properties === null ? null : JSON.parse(row.properties) }))).toEqual([
+            { id: 'custom', path: null, referrer: 'linkedin.com', utm_source: null, utm_medium: null, utm_campaign: null,
+                properties: { utm_campaign: 'launch-1-43' } },
+            { id: 'explicit', path: '/landing', referrer: null, utm_source: 'linkedin', utm_medium: null, utm_campaign: null,
+                properties: { placement: 'header', utm_content: 'hero' } },
+            { id: 'public', path: '/landing', referrer: 'linkedin.com', utm_source: 'linkedin', utm_medium: 'social', utm_campaign: 'launch-1-43',
+                properties: { utm_term: maxLabel, utm_content: 'hero' } },
+            { id: 'query', path: '/landing', referrer: 'linkedin.com', utm_source: null, utm_medium: null, utm_campaign: null, properties: null },
+        ]);
+    });
+});
+
 it('admits typed web vital samples through the existing privacy boundary', async () => {
     await withCollector(async ({ endpoint, analytics }) => {
         const sample = { id: 'vital', name: '$web_vital', path: '/checkout?secret=value',

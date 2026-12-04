@@ -50,6 +50,8 @@ type TargetSettlement = 'published' | 'approvalRequested' | 'unconfirmed';
 export type SocialComposerSubmission = Readonly<{
   complete: boolean;
   settled: ReadonlyMap<string, TargetSettlement>;
+  /** The draft went to an agent Session to finish (scheduling needs a project); nothing is queued yet. */
+  handoff?: 'session';
 }>;
 
 export type SocialComposerIntents = Readonly<{
@@ -128,6 +130,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
+  const [handedOff, setHandedOff] = useState(false);
   const all = useMemo(
     () =>
       socialDraftTargets({
@@ -455,7 +458,16 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         </Row>
       )}
       <Row gap="small" align="center" testID="social.compose.footer">
-        <Stack grow>
+        <Stack grow gap="xsmall">
+          {handedOff ? <Text
+            variant="meta"
+            tone="warning"
+            value={t(
+              'plugins.social.compose.handoff',
+              'Opened a Session to finish scheduling. This post is not scheduled until that Session schedules it.',
+            )}
+            testID="social.compose.handoff"
+          /> : null}
           {hint === null ? null : <Text
             variant="meta"
             tone={over.length > 0 || missingRequirement ? 'danger' : 'secondary'}
@@ -472,6 +484,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               const submission = await props.intents.submit(draft);
               const next = new Map([...settled, ...submission.settled]);
               setSettled(next);
+              setHandedOff(submission.handoff === 'session');
               if (submission.complete && ![...next.values()].includes('unconfirmed')) props.intents.close();
             } finally {
               setBusy(false);

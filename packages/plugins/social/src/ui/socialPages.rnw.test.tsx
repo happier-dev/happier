@@ -745,9 +745,14 @@ describe('Growth → Social → New post', () => {
     accountId: network, service: { pluginId: 'happier.social', localId: network },
   });
 
-  async function liveComposer(networks: string[], publish: (accountId: string) => unknown) {
+  async function liveComposer(
+    networks: string[],
+    publish: (accountId: string) => unknown,
+    handlers: Omit<PluginUiTestkitHostHandlers, 'executeAction'> = {},
+  ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const page = await mountNative(surface, {
+      ...handlers,
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return { accounts: networks.map(network => ({
@@ -791,6 +796,21 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Retry 2 accounts'));
     expect(sends).toEqual(['mastodon', 'x', 'bluesky', 'bluesky', 'threads']);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+  });
+
+  it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
+    const sends: string[] = [];
+    const sessions: string[] = [];
+    const page = await liveComposer(['x'], id => { sends.push(id); return { status: 'published' }; }, {
+      openNewSession: ({ request }) => { sessions.push(request.prompt ?? ''); },
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    expect(sends).toEqual([]);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toContain('post-schedule');
+    expect(byTestId('social.compose')).not.toBeNull();
+    expect(byTestId('social.compose.handoff')?.textContent).toContain('not scheduled until');
   });
 
   it('checks the text against each network limit and will not send while one account is over', async () => {

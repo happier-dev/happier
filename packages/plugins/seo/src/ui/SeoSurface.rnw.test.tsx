@@ -412,6 +412,37 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await settle(mounted, 'Always-On on your Home');
     expect(mounted.byTestId('seo-learning')).not.toBeNull();
     expect(mounted.text()).toContain('Always-On on your Home');
+    expect(mounted.byTestId('seo-learning-always-on')!.textContent).toContain('Deploy reviews run on dev-box-2 today');
+    expect(mounted.text()).not.toContain('$15');
+    // The deploy review runs on the Machine whatever is shown, so Learning offers no placement choice to flip.
+    expect(await mounted.queryByRole('radio')).toBeUndefined();
+    await mounted.getByRole('button', { name: 'Run deploy review' });
+  });
+
+  it('explains the hosted Always-On offer as Pro $19/mo and Team $24 a seat', async () => {
+    const boundary = handlers(false, []);
+    const limits = { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
+      artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      if (call.action === 'account.plan.get') return json({
+        plan: null, limits, usage: { pinnedSessions: 0, artifactStorageBytes: null },
+        supporter: { active: false, since: null, number: null, recurringSince: null }, supporterRing: false,
+        offers: { baseLimits: limits, graceDays: 0, supporter: null, portalUrl: null,
+          plans: [{ id: 'pro', name: 'Pro', limits: { ...limits, includedManagedServers: 1, includedServerMonitors: 25 },
+            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+          teams: { freeSeats: 0, seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] } },
+      });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await settle(mounted, 'Always-On is included in Pro');
+    const card = mounted.byTestId('seo-learning-always-on')!.textContent;
+    expect(card).toContain('$19/mo');
+    expect(card).toContain('$24 a seat');
+    expect(mounted.text()).not.toContain('$15');
+    expect(await mounted.queryByRole('radio')).toBeUndefined();
   });
 
   it.each(['Overview', 'Referrals'])('shows unknown search metrics in %s without observations', async (view) => {

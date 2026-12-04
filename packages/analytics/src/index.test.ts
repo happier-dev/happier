@@ -104,7 +104,7 @@ describe('browser analytics', () => {
   function browser() {
     const window = new EventTarget();
     const document = Object.assign(new EventTarget(), {
-      referrer: 'https://referrer.example.test/entry?private=secret#fragment',
+      referrer: 'https://user:password@Referrer.Example.Test:8443/entry?private=secret#fragment',
       visibilityState: 'visible',
     });
     const location = new URL('https://site.example.test/landing?private=secret&utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two%20words&utm_content=hero#fragment');
@@ -169,7 +169,7 @@ describe('browser analytics', () => {
       expect(events).toEqual([
         { id: expect.any(String), at: expect.any(Number), name: '$pageview',
           path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two+words&utm_content=hero',
-          referrer: 'https://referrer.example.test/entry' },
+          referrer: 'referrer.example.test' },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/next?utm_content=article', properties: { navigationType: 'spa' } },
         { id: expect.any(String), at: expect.any(Number), name: '$pageview', path: '/last', properties: { navigationType: 'spa' } },
       ]);
@@ -188,8 +188,41 @@ describe('browser analytics', () => {
       expect(events).toEqual([{
         id: expect.any(String), at: expect.any(Number), name: '$pageview',
         path: '/landing?utm_source=campaign&utm_medium=social&utm_campaign=launch&utm_term=two+words&utm_content=hero',
-        referrer: 'https://referrer.example.test/entry',
+        referrer: 'referrer.example.test',
       }]);
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
+  it.each(['fetch', 'sendBeacon'])('projects only public attribution into the %s payload', async transport => {
+    const { window, location, events, fetch, sendBeacon } = browser();
+    const client = createAnalyticsClient({ ...options, fetch, captureWebVitals: false });
+    try {
+      location.search = new URLSearchParams({
+        utm_source: 'linkedin',
+        utm_campaign: 'launch-1-43',
+        utm_medium: 'person@example.test',
+        utm_term: '0123456789abcdef0123456789abcdef',
+        utm_content: 'x'.repeat(129),
+      }).toString();
+      client.pageview(undefined, { utm_content: 'Bearer test-token', placement: 'header' });
+      const query = new URLSearchParams({
+        utm_campaign: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature',
+        utm_content: 'https://user:pass@example.test/?token=private',
+        utm_medium: 'azE6YjI3Y0Q4ZTVGOUcxMkgyMWk3TFE3',
+        utm_term: 'two words',
+      });
+      client.pageview(`/next?${query}`);
+      if (transport === 'fetch') await client.flush();
+      else window.dispatchEvent(new Event('pagehide'));
+
+      expect(transport === 'fetch' ? fetch : sendBeacon).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview',
+          path: '/landing?utm_source=linkedin&utm_campaign=launch-1-43', referrer: 'referrer.example.test',
+          properties: { placement: 'header' } },
+        { id: expect.any(String), at: expect.any(Number), name: '$pageview',
+          path: '/next?utm_term=two+words', properties: { navigationType: 'spa' } },
+      ]);
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
 

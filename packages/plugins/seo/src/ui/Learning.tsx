@@ -3,7 +3,6 @@
  */
 import { useState, type ReactNode } from 'react';
 import {
-  AlwaysOnPlacementChoice,
   Button,
   ErrorState,
   Item,
@@ -13,10 +12,10 @@ import {
   Text,
   formatMinorAmount,
   resolveAlwaysOnOffer,
+  useAlwaysOnPriceUnit,
   useExecutePluginAction,
   usePluginHostApi,
   type AlwaysOnOffer,
-  type AlwaysOnPlacement,
 } from '@happier-dev/plugin-ui';
 import type { learnDeployImpact } from '../deployLearning.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -60,14 +59,46 @@ export function teamSeatLine(
     : null;
 }
 
+/**
+ * What Always-On would add, as information only. The deploy review always runs on the site's Machine, so there is
+ * nothing to choose here; the plan prices come from the Home's catalog through `resolveAlwaysOnOffer`.
+ */
+function AlwaysOnNote(
+  props: Readonly<{ offer: Exclude<AlwaysOnOffer, { kind: 'unavailable' }>; seatLine: string | null; machineName: string }>,
+) {
+  const unit = useAlwaysOnPriceUnit();
+  const { offer } = props;
+  const title = offer.kind === 'hosted' ? `Always-On on ${offer.homeName}` : 'Always-On on your Home';
+  const hosted = offer.kind === 'hosted' ? offer : null;
+  const offerLine = !hosted
+    ? 'Your Home runs Always-On on your own server. Scheduled work that supports it keeps running while your machines sleep.'
+    : hosted.status === 'active'
+      ? 'Always-On is active on this Account. Scheduled work that supports it keeps running while your machines sleep.'
+      : hosted.price
+        ? `Always-On is included in ${hosted.planName ?? 'a paid plan'} at ${hosted.price.amount}${unit}. It keeps supported scheduled work running while your machines sleep.`
+        : `Always-On is included in ${hosted.planName ?? 'a paid plan'}. It keeps supported scheduled work running while your machines sleep.`;
+  return (
+    <ItemGroup
+      title={title}
+      description={`Deploy reviews run on ${props.machineName} today, while it is online.`}
+      testID="seo-learning-always-on"
+    >
+      <Stack gap="xsmall">
+        <Text variant="meta" tone="secondary" value={offerLine} />
+        {hosted?.status === 'available' && props.seatLine ? (
+          <Text variant="meta" tone="secondary" value={props.seatLine} testID="seo-learning-seat-line" />
+        ) : null}
+      </Stack>
+    </ItemGroup>
+  );
+}
+
 export type SeoLearningProps = Readonly<{
   templates?: readonly SeoLearningTemplate[];
   onToggle?: (id: SeoLearningTemplate['id'], enabled: boolean) => void;
   reviewAction?: ReactNode;
   offer: AlwaysOnOffer;
   seatLine: string | null;
-  placement: AlwaysOnPlacement;
-  onPlacementChange: (placement: AlwaysOnPlacement) => void;
   machineName: string;
   takeaways: Readonly<{ title: string; onOpen: () => void }> | null;
   result: SeoLearningResult;
@@ -95,29 +126,7 @@ export function SeoLearning(props: SeoLearningProps) {
         ))}
       </ItemGroup> : null}
       {props.offer.kind !== 'unavailable' ? (
-      <ItemGroup
-        title="Where scheduled work can run"
-        description="Compare your Machine with the Always-On offer from this Home."
-      >
-        <AlwaysOnPlacementChoice
-          offer={props.offer}
-          value={props.placement}
-          onChange={props.onPlacementChange}
-          focus="deployments"
-          machineDescription={`Runs on ${props.machineName} when it is online.`}
-          alwaysOnDescription="Keep supported work running while your machines sleep."
-          accessibilityLabel="Compare placement options"
-          testIDPrefix="seo-learning-placement"
-        />
-        {props.offer.kind === 'hosted' && props.seatLine ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={props.seatLine}
-            testID="seo-learning-seat-line"
-          />
-        ) : null}
-      </ItemGroup>
+        <AlwaysOnNote offer={props.offer} seatLine={props.seatLine} machineName={props.machineName} />
       ) : null}
       <ItemGroup
         title="Deploy impact"
@@ -173,7 +182,6 @@ export function SeoLearning(props: SeoLearningProps) {
 
 export function SeoSiteLearning({ siteId, machineName }: Readonly<{ siteId: string; machineName: string }>) {
   const host = usePluginHostApi();
-  const [placement, setPlacement] = useState<AlwaysOnPlacement>('machine');
   const [result, setResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [planRead] = useSeoRead(
     signal => host.executeAction('account.plan.get', {}, { signal }) as Promise<
@@ -200,8 +208,6 @@ export function SeoSiteLearning({ siteId, machineName }: Readonly<{ siteId: stri
     <SeoLearning
       offer={offer}
       seatLine={teamSeatLine(plan?.offers?.teams)}
-      placement={placement}
-      onPlacementChange={setPlacement}
       machineName={machineName}
       result={result}
       takeaways={null}
