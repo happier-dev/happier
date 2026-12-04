@@ -34,6 +34,7 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     keySearch: string;
     /** The Connect sheet's Machine chip: where the sign-in runs (the account itself works on every machine). */
     signInOn: string;
+    importFrom: string;
     accountNew: string;
     accountSaved: string;
     keyTitle: string;
@@ -79,6 +80,7 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         keyUsedElsewhereForThis: 'Used elsewhere for this',
         keySearch: 'Search keys',
         signInOn: 'Sign in on',
+        importFrom: 'Import from',
         accountNew: 'Add account',
         accountSaved: 'Your accounts',
         keyTitle: 'Add a key',

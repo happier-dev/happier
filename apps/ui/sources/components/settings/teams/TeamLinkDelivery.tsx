@@ -6,6 +6,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { QRCode } from '@/components/qr/QRCode';
 import { tryCreateQRMatrix } from '@/components/qr/qrMatrix';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
+import { Text } from '@/components/ui/text/Text';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { Item } from '@/components/ui/lists/Item';
@@ -34,11 +36,14 @@ import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
  */
 
 const QR_SIZE = 180;
+/** A flow sheet's QR sits under its link field, a step smaller than a page's (lab ready-a). */
+const SHEET_QR_SIZE = 132;
 
 const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
     url: string;
     accessibilityLabel: string;
     testID: string;
+    size?: number;
 }>) {
     // The encoder owns its own capacity rule, and its shared non-throwing
     // boundary is asked *before* the renderer is mounted. Wrapping the element
@@ -66,7 +71,7 @@ const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
             accessible
             accessibilityLabel={props.accessibilityLabel}
         >
-            <QRCode data={props.url} size={QR_SIZE} />
+            <QRCode data={props.url} size={props.size ?? QR_SIZE} />
         </View>
     );
 });
@@ -75,6 +80,12 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
     url: string;
     /** Distinguishes the surfaces that hand a link over, so a test can tell them apart. */
     testIDPrefix: string;
+    /**
+     * `section` (default): a titled section on a page. `sheet`: a flow sheet's result (lab ready-a, JOURNEYS-A-ACCEPT-1204
+     * fix 7): no section box, the link in a read-only field with Copy (and Share) inside it on the body's edge, the QR
+     * centred under it, then what the link authorizes, centred and quiet.
+     */
+    presentation?: 'section' | 'sheet';
     /** The section's title; left out where the surrounding surface already names the link (the issued invitation dialog). */
     title?: string;
     copyLabel: string;
@@ -116,6 +127,19 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
         }
     }, [url]);
 
+    if (props.presentation === 'sheet') {
+        return (
+            <TeamLinkSheetDelivery
+                url={url}
+                testIDPrefix={props.testIDPrefix}
+                copyLabel={props.copyLabel}
+                share={sharingAvailable ? { label: props.shareLabel, onPress: () => void share() } : undefined}
+                qrAccessibilityLabel={props.qrAccessibilityLabel}
+                description={props.description}
+            />
+        );
+    }
+
     // The link itself, then its handover in one place (lab `tsInvites-K`): the shared composition puts
     // the QR beside the buttons that copy and share it. What the link authorizes, and that it is shown
     // once, is the section's description; the URL never leaves this adapter's props.
@@ -153,6 +177,34 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
     );
 });
 
+/** A flow sheet's handover: the link's read-only field with Copy and Share, the QR under it, the note last. */
+function TeamLinkSheetDelivery(props: Readonly<{
+    url: string;
+    testIDPrefix: string;
+    copyLabel: string;
+    share: Readonly<{ label: string; onPress: () => void }> | undefined;
+    qrAccessibilityLabel: string;
+    description: string | undefined;
+}>) {
+    const prefix = props.testIDPrefix;
+    return (
+        <View style={styles.sheet}>
+            <CopyValueField
+                value={props.url}
+                accessibilityLabel={props.copyLabel}
+                testID={`${prefix}-link`}
+                copyTestID={`${prefix}-copy-link`}
+                copyLabel={props.copyLabel}
+                {...(props.share ? { share: { ...props.share, testID: `${prefix}-share-link` } } : {})}
+            />
+            <View style={styles.sheetQr}>
+                <TeamLinkQr url={props.url} accessibilityLabel={props.qrAccessibilityLabel} testID={`${prefix}-qr`} size={SHEET_QR_SIZE} />
+            </View>
+            {props.description ? <Text variant="meta" style={styles.sheetNote}>{props.description}</Text> : null}
+        </View>
+    );
+}
+
 /** Core's controls for the shared link handover: RoundButton and the app's QR encoder. */
 const TEAM_LINK_DELIVERY_BINDINGS: HappierLinkDeliveryBindings = {
     Button: (button) => (
@@ -168,8 +220,18 @@ const TEAM_LINK_DELIVERY_BINDINGS: HappierLinkDeliveryBindings = {
     renderQr: (qr) => <TeamLinkQr url={qr.url} accessibilityLabel={qr.accessibilityLabel} testID={qr.testID} />,
 };
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
     link: {
         ...Typography.mono(),
+    },
+    sheet: {
+        gap: theme.space.s16,
+    },
+    sheetQr: {
+        alignItems: 'center',
+    },
+    sheetNote: {
+        textAlign: 'center',
+        color: theme.colors.text.secondary,
     },
 }));

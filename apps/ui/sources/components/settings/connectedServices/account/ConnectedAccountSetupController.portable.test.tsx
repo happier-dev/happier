@@ -545,6 +545,24 @@ it('clears the Connect sheet Machine chip when the selected mode is Account plac
     } finally { await screen.unmount(); }
 }));
 
+// JOURNEYS-A-ACCEPT-1204 fixes 4 and 5: the sign-in's Machine is a body field under its steps, never the footer's
+// lead, and the sheet's footer keeps Cancel while the sign-in waits for a Machine.
+it('names the sign-in Machine as a body field and keeps Cancel in the footer while none is chosen', () => withPortableSheetBrowser(async () => {
+    const fixture = await restoreClaudeBrowserMachineFixture('online', 'add');
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={claude} connectSheet initialTarget={null} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')).not.toBeNull());
+        await screen.pressByTestIdAsync('connected-service-setup:method:oauth');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup-target.chip')).not.toBeNull());
+        const footer = screen.findHostByTestId('portable-connect-sheet-header')!;
+        const inFooter = (id: string) => footer.findAll(node => node.props?.testID === id).length > 0;
+        expect(inFooter('connected-service-setup-target.chip')).toBe(false);
+        expect(inFooter('connect-sheet:cancel') || inFooter('connected-account-setup:cancel')).toBe(true);
+        expect(screen.findHostByTestId('connected-service-setup-target.chip')?.props.accessibilityLabel)
+            .toContain(t('connectedServicesSetup.signInOn'));
+    } finally { await screen.unmount(); }
+}));
+
 it.each(['add', 'reconnect'] as const)('invites choosing an online Machine before Claude browser %s', intent => withPortableSheetBrowser(async () => {
     const fixture = await restoreClaudeBrowserMachineFixture('online', intent);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={claude} connectSheet initialTarget={null}

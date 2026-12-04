@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
@@ -16,13 +16,11 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { useHappierSegmentedChoiceColors } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { formatConnectedAccountNameInline, presentConnectedAccountName, presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
-
-import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
@@ -62,23 +60,27 @@ function SheetModeSwitch(
     onChange: (mode: SheetMode) => void;
   }>,
 ) {
-  const tabs = React.useMemo(
-    () => [
-      { id: 'new' as const, label: props.newLabel },
-      { id: 'saved' as const, label: props.savedLabel },
-    ],
-    [props.newLabel, props.savedLabel],
-  );
+  const { theme } = useUnistyles();
+  const colors = useHappierSegmentedChoiceColors(theme);
+  const modes = [
+    { key: 'new' as const, label: props.newLabel },
+    { key: 'saved' as const, label: props.savedLabel },
+  ];
   return (
-    <SegmentedTabBar
-      role="radiogroup"
-      labelSize="field"
-      segmentSizing="equal"
+    <HappierSegmentedChoice
       accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
-      tabs={tabs}
-      activeTabId={props.mode}
-      onSelectTab={props.onChange}
-      testIDPrefix="connect-sheet:mode"
+      fill
+      segments={modes.map((mode) => ({
+        ...mode,
+        selected: mode.key === props.mode,
+        disabled: false,
+        testID: `connect-sheet:mode:${mode.key}`,
+      }))}
+      onSelect={(index) => {
+        const mode = modes[index];
+        if (mode && mode.key !== props.mode) props.onChange(mode.key);
+      }}
+      colors={colors}
     />
   );
 }
@@ -258,23 +260,9 @@ function ConnectAccountSheetLeaf(
     ? names.get(repairAccount.ref.accountId)
     : null;
 
-  // The machine a sign-in runs on: chosen here, so the band can show it beside the title (lab crConnect),
-  // and handed to the sign-in below. Read only while the chosen method needs a machine (58c).
+  // The machine a sign-in runs on: handed to the sign-in, whose flow names it as a field under its steps (lab
+  // connect-cli "Import from"). Read only while the chosen method needs a machine (58c).
   const targetSelection = model.targetSelection;
-  const showTargetSelector = mode === 'new' && model.machineRequired;
-  // Only a method that signs in on a machine draws the chip; one that needs none holds no empty place for it, so its
-  // subtitle takes the band's width (LABPARITY-ACCEPT-F fix 4: a rewrap between methods beats a ragged band).
-  const machineChip = React.useMemo(() => showTargetSelector ? (
-    <MachineAdministrationTargetSelector
-      selection={targetSelection}
-      resolveCandidateAvailability={model.machineAvailability}
-      disabled={Boolean(purposeRequest)}
-      presentation="chip"
-      // The account works on every machine; the chip only picks where this sign-in runs.
-      chipLabel={t('connectedServicesSetup.signInOn')}
-      testIDPrefix="connected-service-setup-target"
-    />
-  ) : null, [showTargetSelector, purposeRequest, targetSelection, model.machineAvailability]);
 
   // A repair names its account once, as the band's quiet second line under "Sign in to … again" (owner 11-01):
   // who it is, never a card of its own.
@@ -282,37 +270,33 @@ function ConnectAccountSheetLeaf(
     ? [repairName?.primaryLabel ?? serviceTitle, repairName?.identityLabel].filter(Boolean).join(' · ')
     : '';
 
-  // The sheet's footer (lab connect-*): where the sign-in runs, or where what you enter is kept, on the leading
-  // edge; Cancel and the step's one primary on the trailing edge. The flow hands its actions here.
+  // The sheet's footer (lab connect-*): where what you enter is kept on the leading edge; Cancel, always, and the
+  // step's one primary on the trailing edge. The flow hands its actions here.
   const hosted = props.setChrome !== undefined;
   const [flowFooter, setFlowFooter] = React.useState<ConnectedServiceSetupFooter | null>(null);
   const savedMode = mode === 'saved' && !purposeRequest;
-  // The machine chip keeps its own width on the footer's leading edge.
   // One footer element per change of what it shows: a host that re-renders its content on chrome must not loop.
   const chosenId = chosen?.ref.accountId ?? null;
   const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : true;
   const chosenLabel = chosen ? names.get(chosen.ref.accountId)?.primaryLabel ?? serviceTitle : null;
   const onSelectChosen = model.onSelected;
   const footer = React.useMemo(() => {
-  const machineLead = machineChip ? <View style={styles.lead}>{machineChip}</View> : null;
-  const footerLead = machineLead ?? <ConnectSheetTrustLine />;
+  const sheetCancel = { onPress: model.close, testID: 'connect-sheet:cancel' };
   return savedMode ? (
-    <ModalCardFooterActions cancel={{ onPress: model.close, testID: 'connect-sheet:cancel' }}>
+    <ModalCardFooterActions cancel={sheetCancel}>
       <RoundButton
         testID="connect-sheet:use"
-        size="small"
         title={chosenLabel ? t('connectedServicesSetup.keyUse', { name: chosenLabel }) : t('connectedServicesSetup.accountSaved')}
         disabled={chosenSignedOut}
         onPress={() => { const picked = model.savedAccounts.find((profile) => profile.ref.accountId === chosenId); if (picked) onSelectChosen(picked.ref); }}
       />
     </ModalCardFooterActions>
   ) : mode === 'new' && flowFooter ? (
-    <ModalCardFooterActions lead={footerLead}
-      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: 'connected-account-setup:cancel' } : undefined}>
+    <ModalCardFooterActions lead={<ConnectSheetTrustLine />}
+      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: 'connected-account-setup:cancel' } : sheetCancel}>
       {flowFooter.primary ? (
         <RoundButton
           testID={flowFooter.primary.testID}
-          size="small"
           leading={flowFooter.primary.opensOutside
             ? <Icon name="arrow-up-right" size={14} color={theme.colors.button.primary.tint} /> : undefined}
           title={flowFooter.primary.label}
@@ -322,8 +306,9 @@ function ConnectAccountSheetLeaf(
         />
       ) : null}
     </ModalCardFooterActions>
-  ) : machineLead ? <ModalCardFooterActions lead={machineLead} /> : null;
-  }, [savedMode, mode, flowFooter, machineChip, model.close, model.savedAccounts, onSelectChosen, chosenId, chosenSignedOut, chosenLabel, theme]);
+    // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
+  ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
+  }, [savedMode, mode, flowFooter, model.close, model.savedAccounts, onSelectChosen, chosenId, chosenSignedOut, chosenLabel, theme]);
   useConnectSheetHeading(props, {
     title,
     subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
@@ -373,8 +358,6 @@ function ConnectAccountSheetLeaf(
     // glyph under the band's text edge and its Retry on the sheet's end, like the storage line under it.
     <HappierBodyEdgeContext.Provider value>
     <View style={[styles.frame, styles.body]} testID="connect-sheet:account">
-      {/* A host without the sheet's band (an embedding with no chrome) keeps the machine at the body's top. */}
-      {props.setChrome ? null : machineChip}
       <ConnectedAccountActionApprovalNotice
         execution={purposeSetup.execution}
         testID="connect-sheet:approval-pending"
@@ -513,9 +496,6 @@ const styles = StyleSheet.create((theme) => ({
   frame: {
     paddingHorizontal: theme.space.s24,
     paddingBottom: theme.space.s8,
-  },
-  lead: {
-    alignItems: 'flex-start',
   },
   trust: {
     flexDirection: 'row',

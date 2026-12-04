@@ -16,7 +16,8 @@ import { CONTENT_SIZED_POPOVER_WIDTH } from '@/components/ui/popover/Popover';
 import { Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip, type SelectionListFilter } from '@/components/ui/selectionList';
 import type { HeaderFoldedChooser } from '@/components/ui/layout/NavigationHeaderActions';
@@ -61,9 +62,10 @@ export type MachineAdministrationTargetSelectorProps = Readonly<{
     /**
      * `section`: a titled group. `context`: a compact scope row for screens whose content already
      * provides a heading. `chip`: a compact trigger for a page header's actions slot; the same picker
-     * opens in a popover.
+     * opens in a popover. `value`: a row's compact value. `field`: a flow sheet's bordered field under its label
+     * (the Connect sheet's "Sign in on"): the Machine's mark, name and state, opening the same picker.
      */
-    presentation?: 'section' | 'context' | 'chip' | 'value';
+    presentation?: 'section' | 'context' | 'chip' | 'value' | 'field';
     /** Stable test-id prefix for the selected state, clear action, and shared picker. */
     testIDPrefix?: string;
     /** Contextual label for the machine scope this selector presents. */
@@ -355,7 +357,7 @@ export function MachineAdministrationTargetSelector(props: MachineAdministration
     if (props.presentation === 'chip') {
         return <MachineTargetChip {...props} />;
     }
-    if (props.presentation === 'value') {
+    if (props.presentation === 'value' || props.presentation === 'field') {
         return <MachineTargetValue {...props} />;
     }
     const testIDPrefix = props.testIDPrefix ?? 'machine-administration-target';
@@ -526,18 +528,36 @@ function MachineTargetValue(props: MachineAdministrationTargetSelectorProps) {
     const anchorRef = React.useRef<View>(null);
     const close = React.useCallback(() => setOpen(false), []);
     const renderContent = filter.renderPopoverContent;
+    const field = props.presentation === 'field';
+    // A field names the chosen Machine's state beside it (lab connect-cli "maya-mbp · Signed in"); a row's value is the name.
+    const state = field && !filter.muted ? presentCurrentTarget(props.selection.state, props.unselectedTitle, props.missingTargetTitle,
+        props.missingTargetSubtitle, props.resolveCandidatePresentation, props.resolveCandidateAvailability, true,
+        props.selection.pickerRows).detail ?? null : null;
     return (
         <>
-            <View ref={anchorRef} collapsable={false}>
+            <View ref={anchorRef} collapsable={false} style={field ? { alignSelf: 'stretch' } : undefined}>
                 <HappierPressable
                     testID={filter.testID}
                     accessibilityRole="button"
-                    accessibilityLabel={`${filter.label}: ${filter.valueLabel}`}
+                    accessibilityLabel={[`${filter.label}: ${filter.valueLabel}`, state].filter(Boolean).join(', ')}
                     expanded={open}
                     disabled={!renderContent}
                     onPress={() => setOpen((current) => !current)}
+                    // The field box inside draws the ring.
+                    style={field ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : undefined}
                 >
-                    {renderDropdownItemTriggerRightElement({
+                    {(pressState) => field ? renderDropdownItemTriggerRightElement({
+                        leading: filter.icon,
+                        detail: filter.muted ? null : filter.valueLabel ?? null,
+                        placeholder: filter.valueLabel,
+                        secondary: state,
+                        secondaryColor: theme.colors.text.secondary,
+                        open,
+                        detailColor: theme.colors.text.primary,
+                        chevronColor: theme.colors.text.secondary,
+                        fieldSpan: 'row',
+                        field: resolveFieldBoxColors(theme, pressState.focused ? 'focused' : 'idle'),
+                    }) : renderDropdownItemTriggerRightElement({
                         detail: filter.valueLabel ?? null,
                         open,
                         detailColor: filter.muted ? theme.colors.text.tertiary : theme.colors.text.secondary,

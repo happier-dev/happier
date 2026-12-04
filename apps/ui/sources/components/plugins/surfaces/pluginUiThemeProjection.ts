@@ -9,7 +9,7 @@ import type {
 } from '@happier-dev/plugin-ui/environment';
 import type { TextStyle } from 'react-native';
 
-import { HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT, type HappierSegmentedChoiceColors } from '@happier-dev/plugin-ui/presentation';
 import { getMonoFont, Typography } from '@/constants/Typography';
 import { resolveBundledTypefaceFace } from '@/constants/bundledFonts';
 import { DEFAULT_THEME_STYLE_SCALES } from '@/theme/themeStyleScales';
@@ -302,6 +302,21 @@ export function usePluginUiHostPalette(theme: Theme): HappierUiPalette {
     const searchFieldRadiusPx = theme.borderRadius.lg;
     return React.useMemo(() => projectPluginUiHostPalette({ colors, dark, borderRadius: { lg: searchFieldRadiusPx } }),
         [colors, dark, searchFieldRadiusPx]);
+}
+
+/** The shared segmented control in the app's segmented and focus roles: a flow sheet's few-way choice drawn by core. */
+export function useHappierSegmentedChoiceColors(theme: Theme): HappierSegmentedChoiceColors {
+    const palette = usePluginUiHostPalette(theme);
+    const { secondary, primary } = theme.colors.text;
+    const focusRing = theme.colors.border.focus;
+    return React.useMemo(() => ({
+        track: palette.segmentTrack,
+        thumb: palette.segmentThumb,
+        ...(palette.segmentThumbLift === undefined ? {} : { thumbLift: palette.segmentThumbLift }),
+        label: secondary,
+        activeLabel: primary,
+        focusRing,
+    }), [focusRing, palette, primary, secondary]);
 }
 
 /**

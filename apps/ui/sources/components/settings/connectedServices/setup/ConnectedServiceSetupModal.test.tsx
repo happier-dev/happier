@@ -189,9 +189,10 @@ it('says the caller\'s reason and leads with the service\'s declared method for 
     async ({ screen, chrome, modal, result }) => {
         const methods = () => screen.root.findAll((node) => node.props?.testIDPrefix === 'connected-service-setup:method')[0];
         await vi.waitFor(() => expect(methods(), screen.getTextContent()).toBeTruthy(), { timeout: 15_000 });
-        // The declared token method leads and is selected; the agent ranking would have led with the device code.
-        expect(methods()!.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['manual', 'device']);
-        expect(methods()!.props.activeTabId).toBe('manual');
+        // The declared token method leads and is selected; the agent ranking would have led with the device code. A code
+        // sign-in needs its sentence, so the methods are choice rows.
+        expect(methods()!.props.options.map((option: { id: string }) => option.id)).toEqual(['manual', 'device']);
+        expect(methods()!.props.value).toBe('manual');
         expect(screen.findByTestId('connected-account-device:start')).toBeNull();
         expect(chrome.at(-1)?.subtitle).toBe('Previews read pull requests on this repository.');
         modal.onRequestClose?.();

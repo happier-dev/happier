@@ -261,7 +261,9 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         <TeamInvitationReadyFooter busy={retryingDelivery} onAnother={startAnother} onDone={done} />
     ) : (
         <TeamInvitationDraftFooter
-            note={effectiveDelivery === 'link' && !linkUnavailable
+            note={effectiveDelivery === 'email'
+                ? t('teams.invitations.emailNotice')
+                : !linkUnavailable
                 ? t('teams.invitations.linkNotice', { role: teamRoleLabel(role) })
                 : null}
             status={error}
@@ -278,7 +280,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         footer,
     } : {
         title: t('teams.invitations.inviteTitle', { team }),
-        subtitle: t('teams.overview.setup.inviteBody'),
+        subtitle: t('teams.invitations.inviteLead'),
         footer,
     }), [canManageInvitations, deliveryResult?.status, footer, issued, readyFacts, team]);
     useModalCardChrome(props.setChrome, chrome);

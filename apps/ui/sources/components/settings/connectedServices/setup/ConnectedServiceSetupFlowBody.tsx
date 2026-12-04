@@ -1,16 +1,23 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierField, HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import {
+    HAPPIER_SEGMENTED_METRICS,
+    HappierField,
+    HappierRadioChoiceList,
+    HappierSegmentedChoice,
+    HappierText,
+    resolveHappierTextStepStyle,
+} from '@happier-dev/plugin-ui/presentation';
+import { useOptionalHappierUiTypography } from '@happier-dev/plugin-ui/environment';
 
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
@@ -19,13 +26,90 @@ import { useDeviceType } from '@/utils/platform/responsive';
 export type ConnectedServiceSetupMethod = Readonly<{
     id: string;
     title: string;
-    recommended: boolean;
+    /** How the method works, in one sentence ("Enter a short code on another device"), from the method's title owner. */
+    description?: string;
+    /** Its title alone does not tell it apart (a code sign-in): the choice is listed with every sentence. */
+    descriptionNeeded?: boolean;
 }>;
+
+/**
+ * Set inside a method's choice row, which already says how the method works: the flow it holds does not say it again
+ * (a browser hand-off card, a code sign-in's lead line).
+ */
+const MethodDescribedByRow = React.createContext(false);
+
+/**
+ * The method control's shape (lab coherence-map-r2 "One body, three method shapes", JOURNEYS-A-ACCEPT-1204 fix 3, UI
+ * SYSTEM ORCH ruling 12-04 02:18Z): choice rows, each with its sentence, when a method needs its sentence to be told
+ * apart (ChatGPT's code sign-in), when there are four or more, or when a label would not fit its segment at the
+ * sheet's width (a phone); otherwise one segmented choice of the few bare labels (Claude and Gemini on a wide sheet).
+ * `labelsFit` is null until the labels are measured, when the bare labels are assumed to fit.
+ */
+function methodsAsRows(methods: readonly ConnectedServiceSetupMethod[], labelsFit: boolean | null): boolean {
+    return methods.length > 3 || labelsFit === false || methods.some((method) => method.descriptionNeeded === true);
+}
+
+/** A segment's label at its chosen weight, the widest it is drawn (the segmented control's own label step). */
+function useSegmentLabelStyle() {
+    const typography = useOptionalHappierUiTypography();
+    return resolveHappierTextStepStyle({
+        fontSize: HAPPIER_SEGMENTED_METRICS.labelFontSizePx.default,
+        lineHeight: HAPPIER_SEGMENTED_METRICS.labelSlotPx.default,
+        weight: HAPPIER_SEGMENTED_METRICS.labelActiveEmphasis,
+    }, typography);
+}
+
+/**
+ * Whether every label shows whole in its share of a filled segmented track as wide as the body: each label is laid
+ * out once, unseen, at its natural width, against the room a segment leaves it (the track's inset and the segment's
+ * narrow side padding). Null until both are known.
+ */
+function useSegmentLabelsFit(labels: readonly string[]): Readonly<{ fit: boolean | null; onBodyLayout: (width: number) => void; measurers: React.ReactNode }> {
+    const labelStyle = useSegmentLabelStyle();
+    const [available, setAvailable] = React.useState(0);
+    const [widths, setWidths] = React.useState<Readonly<Record<string, number>>>({});
+    const known = labels.every((label) => widths[label] !== undefined);
+    const room = labels.length > 0
+        ? (available - HAPPIER_SEGMENTED_METRICS.trackPaddingPx * 2) / labels.length - HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx * 2
+        : 0;
+    const fit = available > 0 && known ? labels.every((label) => (widths[label] ?? 0) <= room + 0.5) : null;
+    const onBodyLayout = React.useCallback((width: number) => setAvailable((current) => current === width ? current : width), []);
+    const measurers = (
+        <View style={measureStyles.layer} pointerEvents="none" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            {labels.map((label) => (
+                <HappierText key={label} numberOfLines={1} style={[labelStyle, measureStyles.label]}
+                    onLayout={(event) => {
+                        const width = event.nativeEvent.layout.width;
+                        setWidths((current) => current[label] === width ? current : { ...current, [label]: width });
+                    }}>{label}</HappierText>
+            ))}
+        </View>
+    );
+    return { fit, onBodyLayout, measurers };
+}
+
+const measureStyles = StyleSheet.create(() => ({
+    // Laid out for its width only: no height, nothing seen, nothing pressed or announced.
+    layer: {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        height: 0,
+        overflow: 'hidden',
+        opacity: 0,
+        alignItems: 'flex-start',
+    },
+    label: {
+        alignSelf: 'flex-start',
+        flexShrink: 0,
+    },
+}));
 
 /**
  * The inside of a setup panel for one service: the ways to sign in (the recommended one first and
  * selected by default), then its Ready action or running flow — the code to enter, the steps to paste back, or the
- * key to paste — with its waiting, failure and recovery states from the controller.
+ * key to paste — with its waiting, failure and recovery states from the controller. A sign-in that runs on a
+ * Machine names it last, as a field under the steps that refer to it (lab connect-cli "Import from").
  */
 export function ConnectedServiceSetupFlowBody(props: Readonly<{
     state: 'ready' | 'preparing' | 'chooseMachine' | 'unknownService';
@@ -34,10 +118,18 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     methodsDisabled?: boolean;
     onSelectMethod?: (methodId: string) => void;
     flow?: React.ReactNode;
+    /**
+     * The Machine the chosen method runs on, as a labelled field under its steps ("Sign in on", "Import from"); the
+     * controller passes it only where its host draws the Machine in the body (the Connect sheet).
+     */
+    machineField?: Readonly<{ label: string; control: React.ReactNode }>;
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
+    const segmentColors = useHappierSegmentedChoiceColors(theme);
+    const methodTitles = (props.methods ?? []).map((method) => method.title);
+    const labels = useSegmentLabelsFit(methodTitles.length > 1 && methodTitles.length < 4 ? methodTitles : NO_LABELS);
     if (props.state === 'chooseMachine') {
         return (
             <SurfaceStateCard
@@ -62,59 +154,80 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     const activeMethodId = props.activeMethodId && methods.some((method) => method.id === props.activeMethodId)
         ? props.activeMethodId
         : methods[0]?.id ?? null;
-    // One method draws no control; two or three are one segmented choice; more are choice rows, the chosen one
-    // holding its flow in place (FLOW-GRAMMAR-DECISIONS-1203, Choices).
-    const asRows = methods.length > 3;
-    const flow = props.state === 'preparing' || !props.flow ? (
-        <SurfaceStateCard
-            testID="connected-service-setup:preparing"
-            size="line"
-            kind="loading"
-            title={t('connectedServices.deviceAuth.preparing')}
-        />
-    ) : props.flow;
+    const choosing = methods.length > 1 && activeMethodId !== null;
+    const asRows = choosing && methodsAsRows(methods, labels.fit);
+    const flow = (
+        <>
+            {props.state === 'preparing' || !props.flow ? (
+                <SurfaceStateCard
+                    testID="connected-service-setup:preparing"
+                    size="line"
+                    kind="loading"
+                    title={t('connectedServices.deviceAuth.preparing')}
+                />
+            ) : props.flow}
+            {props.machineField ? (
+                <HappierField label={props.machineField.label} theme={pluginTheme}>{props.machineField.control}</HappierField>
+            ) : null}
+        </>
+    );
+    const label = t('connectedServicesSettings.setupHowToSignIn');
     return (
-        <View style={styles.body} testID="connected-service-setup:flow">
-            {methods.length > 1 && activeMethodId ? (
-                <HappierField label={t('connectedServicesSettings.setupHowToSignIn')} theme={pluginTheme}>
+        <View style={styles.body} testID="connected-service-setup:flow"
+            onLayout={(event) => labels.onBodyLayout(event.nativeEvent.layout.width)}>
+            {choosing ? labels.measurers : null}
+            {choosing ? (
+                <HappierField label={label} theme={pluginTheme}>
                     {asRows ? (
                         <HappierRadioChoiceList
                             presentation="rows"
                             theme={pluginTheme}
                             testIDPrefix="connected-service-setup:method"
-                            accessibilityLabel={t('connectedServicesSettings.setupHowToSignIn')}
+                            accessibilityLabel={label}
                             disabled={props.methodsDisabled}
                             options={methods.map((method) => ({
                                 id: method.id,
                                 title: method.title,
-                                tag: method.recommended ? t('connectedServicesSettings.methodRecommended') : undefined,
-                                // The selected method's own first step is its flow, opened in its row.
-                                detail: method.id === activeMethodId ? <View style={styles.rowFlow}>{flow}</View> : undefined,
+                                ...(method.description ? { description: method.description } : {}),
+                                // The chosen method's own first step is its flow, opened in its row.
+                                detail: method.id === activeMethodId ? (
+                                    <MethodDescribedByRow.Provider value={Boolean(method.description)}>
+                                        <View style={styles.rowFlow}>{flow}</View>
+                                    </MethodDescribedByRow.Provider>
+                                ) : undefined,
                             }))}
                             value={activeMethodId}
                             onChange={(id) => props.onSelectMethod?.(id)}
                         />
                     ) : (
-                        <SegmentedTabBar
-                            role="radiogroup"
-                            testIDPrefix="connected-service-setup:method"
-                            accessibilityLabel={t('connectedServicesSettings.setupHowToSignIn')}
-                            labelSize="field"
-                            segmentSizing="equal"
-                            tabs={methods.map((method) => ({ id: method.id, label: method.title }))}
-                            activeTabId={activeMethodId}
+                        <HappierSegmentedChoice
+                            accessibilityLabel={label}
+                            fill
                             disabled={props.methodsDisabled}
-                            onSelectTab={(id) => props.onSelectMethod?.(id)}
+                            segments={methods.map((method) => ({
+                                key: method.id,
+                                label: method.title,
+                                selected: method.id === activeMethodId,
+                                disabled: false,
+                                testID: `connected-service-setup:method:${method.id}`,
+                            }))}
+                            onSelect={(index) => {
+                                const method = methods[index];
+                                if (method && method.id !== activeMethodId) props.onSelectMethod?.(method.id);
+                            }}
+                            colors={segmentColors}
                         />
                     )}
                 </HappierField>
             ) : null}
             {/* The selected method's own first step is the flow (its form, or its one start action); there is
                 no generic Continue between choosing a way and seeing it. */}
-            {asRows && methods.length > 1 && activeMethodId ? null : flow}
+            {asRows ? null : flow}
         </View>
     );
 }
+
+const NO_LABELS: readonly string[] = Object.freeze([]);
 
 const stylesheet = StyleSheet.create((theme) => ({
     body: {
@@ -122,6 +235,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     rowFlow: {
         paddingTop: theme.space.s12,
+        gap: theme.space.s16,
     },
 }));
 
@@ -144,6 +258,7 @@ export function ConnectedServiceBrowserHandoff(props: Readonly<{
     title: string;
     description: string;
 }>) {
+    if (React.useContext(MethodDescribedByRow)) return null;
     return (
         <ItemGroup header="none">
             <Item
@@ -184,6 +299,8 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
     const publish = React.useContext(ConnectedServiceSetupFooterSlot);
+    // A described method's row already carries its lead sentence.
+    const description = React.useContext(MethodDescribedByRow) ? undefined : props.description;
     const latest = React.useRef(props);
     latest.current = props;
     // What the footer shows; handlers read the latest props, so a re-render with new closures publishes nothing.
@@ -199,11 +316,11 @@ export function ConnectedServiceSetupFlowActions(props: Readonly<{
     }, [publish, shown]);
     React.useLayoutEffect(() => (publish ? () => publish(null) : undefined), [publish]);
     if (publish) {
-        return props.description ? <Text style={flowActionStyles.description}>{props.description}</Text> : null;
+        return description ? <Text style={flowActionStyles.description}>{description}</Text> : null;
     }
     return (
         <View style={flowActionStyles.footer}>
-            {props.description ? <Text style={flowActionStyles.description}>{props.description}</Text> : null}
+            {description ? <Text style={flowActionStyles.description}>{description}</Text> : null}
             <View style={phone ? flowActionStyles.barPhone : flowActionStyles.bar}>
                 <View style={phone ? flowActionStyles.trust : [flowActionStyles.trust, flowActionStyles.trustLead]}>
                     <Icon name="lock" size={14} color={theme.colors.text.secondary} />

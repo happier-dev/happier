@@ -32,3 +32,23 @@ export function resolveConnectedAccountSetupMethodTitle(
     if (mode.kind === 'oauthDeviceCode') return t('connectedServicesSettings.methodCode');
     return resolveConnectedAccountModeTitle(mode, localize);
 }
+
+/**
+ * How a setup method works, in one sentence under its name: a browser sign-in goes to the service's site, a code
+ * sign-in is finished on another device, a native import reads a computer's saved login; a key or token form has
+ * none, its title names what you paste. `needed`: the name alone does not tell the method apart (a code sign-in, whose
+ * code goes somewhere its title does not say), so the choice lists every method with its sentence
+ * (`ConnectedServiceSetupFlowBody`; UI SYSTEM ORCH ruling 12-04: ChatGPT as rows, Claude and Gemini segmented).
+ */
+export function resolveConnectedAccountSetupMethodDescription(
+    mode: PluginConnectedAccountAuthenticationModeV2,
+    service: string,
+): Readonly<{ text: string; needed: boolean }> | undefined {
+    if (mode.kind === 'oauthAuthorizationCode') {
+        return { text: t(mode.allowRawAuthorizationCode === true
+            ? 'connectedServicesSettings.methodBrowserPasteDescription' : 'connectedServicesSettings.methodBrowserDescription', { service }), needed: false };
+    }
+    if (mode.kind === 'oauthDeviceCode') return { text: t('connectedServicesSettings.methodCodeDescription'), needed: true };
+    if (mode.credentialOrigin === 'native_import') return { text: t('connectedServicesSettings.methodImportDescription'), needed: false };
+    return undefined;
+}

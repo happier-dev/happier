@@ -6,51 +6,127 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-installSettingsViewCommonModuleMocks({ storage: 'real' });
+const viewport = vi.hoisted(() => ({ width: 1440 }));
+installSettingsViewCommonModuleMocks({
+  storage: 'real',
+  // The method control recomposes on a phone; responsive presentation reads the OS Dimensions authority.
+  reactNative: async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Dimensions: { get: () => ({ width: viewport.width, height: 844, scale: 1, fontScale: 1 }) },
+    useWindowDimensions: () => ({ width: viewport.width, height: 844, scale: 1, fontScale: 1 }),
+  }),
+});
 
-const { ConnectedServiceSetupFlowBody } = await import('./ConnectedServiceSetupFlowBody');
-const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+const { ConnectedServiceSetupFlowBody, ConnectedServiceSetupFlowActions, ConnectedServiceBrowserHandoff } = await import('./ConnectedServiceSetupFlowBody');
+const { HappierSegmentedChoice, HappierRadioChoiceList, HappierText } = await import('@happier-dev/plugin-ui/presentation');
 const { View } = await import('react-native');
+const { act } = await import('react-test-renderer');
+
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+/** Lays the body out at a sheet's width and each method label at its natural width, as the platform would report them. */
+async function layOut(screen: Screen, bodyWidth: number, labelWidths: Readonly<Record<string, number>>) {
+  await act(async () => {
+    screen.findHostByTestId('connected-service-setup:flow')!.props.onLayout({ nativeEvent: { layout: { width: bodyWidth, height: 0, x: 0, y: 0 } } });
+    for (const node of screen.tree.findAllByType(HappierText)) {
+      const label = node.props.children;
+      if (typeof node.props.onLayout === 'function' && typeof label === 'string' && labelWidths[label] !== undefined) {
+        node.props.onLayout({ nativeEvent: { layout: { width: labelWidths[label], height: 16, x: 0, y: 0 } } });
+      }
+    }
+  });
+}
 
 function FlowMarker() {
   return <View testID="flow-marker" />;
 }
 
 afterEach(async () => {
+  viewport.width = 1440;
   await standardCleanup();
 });
 
 describe('Connected service setup flow body', () => {
-  it('offers two methods as one equal choice, without a Recommended badge', async () => {
-    const screen = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="oauth" onSelectMethod={() => {}} flow={<></>}
-      methods={[{ id: 'oauth', title: 'Sign in with Cloudflare', recommended: true }, { id: 'token', title: 'API token', recommended: false }]} />);
-    const bar = screen.tree.findByType(SegmentedTabBar);
-    expect(bar.props.segmentSizing).toBe('equal');
-    expect(bar.props.overflow).toBeUndefined();
-    expect(bar.props.tabs.map((tab: { label: string; badge?: string }) => [tab.label, tab.badge])).toEqual([['Sign in with Cloudflare', undefined], ['API token', undefined]]);
+  it('offers two short methods as one equal segmented choice on a wide sheet', async () => {
+    const screen = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="key" onSelectMethod={() => {}} flow={<></>}
+      methods={[{ id: 'key', title: 'API key' }, { id: 'account', title: 'Google service account' }]} />);
+    const choice = screen.tree.findByType(HappierSegmentedChoice);
+    expect(choice.props.fill).toBe(true);
+    expect(choice.props.segments.map((segment: { key: string; label: string; selected: boolean }) => [segment.key, segment.label, segment.selected]))
+      .toEqual([['key', 'API key', true], ['account', 'Google service account', false]]);
+    expect(screen.tree.findAllByType(HappierRadioChoiceList)).toHaveLength(0);
   });
 
-  // FLOW-GRAMMAR-DECISIONS-1203 (Choices): one method draws no control, two or three are one segmented choice, more
-  // are choice rows whose chosen row holds its flow in place.
-  it('draws no picker for one method, one equal choice for three, and choice rows holding the flow for four', async () => {
+  // JOURNEYS-A-ACCEPT-1204 fix 3 (lab "One body, three method shapes"): the shape follows what the methods say, not
+  // their count. One method draws no control; methods whose difference needs a sentence, or four and more, are choice
+  // rows whose chosen row holds its flow; a few bare labels are one segmented choice.
+  it('draws no picker for one method and choice rows, each with its sentence, once a method needs its sentence', async () => {
     const one = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="token" onSelectMethod={() => {}} flow={<></>}
-      methods={[{ id: 'token', title: 'API token', recommended: false }]} />);
-    expect(one.tree.findAllByType(SegmentedTabBar)).toHaveLength(0);
-    const three = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="code" onSelectMethod={() => {}} flow={<></>}
-      methods={[{ id: 'code', title: 'With a code', recommended: true }, { id: 'browser', title: 'With a browser', recommended: false }, { id: 'key', title: 'Paste', recommended: false }]} />);
-    const bar = three.tree.findByType(SegmentedTabBar);
-    expect(bar.props.segmentSizing).toBe('equal');
-    expect(bar.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['code', 'browser', 'key']);
+      methods={[{ id: 'token', title: 'API token' }]} />);
+    expect(one.tree.findAllByType(HappierSegmentedChoice)).toHaveLength(0);
+    expect(one.tree.findAllByType(HappierRadioChoiceList)).toHaveLength(0);
+    await one.unmount();
     const onSelectMethod = vi.fn();
-    const four = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="browser" onSelectMethod={onSelectMethod}
+    const described = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="browser" onSelectMethod={onSelectMethod}
       flow={<FlowMarker />}
-      methods={[{ id: 'code', title: 'With a code', recommended: true }, { id: 'browser', title: 'With a browser', recommended: false },
-        { id: 'key', title: 'Paste', recommended: false }, { id: 'import', title: 'Import', recommended: false }]} />);
-    expect(four.tree.findAllByType(SegmentedTabBar)).toHaveLength(0);
+      methods={[{ id: 'browser', title: 'Sign in with ChatGPT', description: 'Opens ChatGPT in a new tab.' },
+        { id: 'code', title: 'Sign in with a code', description: 'Enter a short code on another device.', descriptionNeeded: true },
+        { id: 'import', title: 'Import native login' }]} />);
+    expect(described.tree.findAllByType(HappierSegmentedChoice)).toHaveLength(0);
+    const rows = described.tree.findByType(HappierRadioChoiceList);
+    expect(rows.props.options.map((option: { id: string; description?: string }) => [option.id, option.description]))
+      .toEqual([['browser', 'Opens ChatGPT in a new tab.'], ['code', 'Enter a short code on another device.'], ['import', undefined]]);
     // The chosen row holds the flow, once; the others are one press away.
-    expect(collectRenderedTestIds(four.tree.toJSON()).filter((id) => id === 'flow-marker')).toHaveLength(1);
-    await four.pressByTestIdAsync('connected-service-setup:method:key');
-    expect(onSelectMethod).toHaveBeenCalledWith('key');
+    expect(collectRenderedTestIds(described.tree.toJSON()).filter((id) => id === 'flow-marker')).toHaveLength(1);
+    await described.pressByTestIdAsync('connected-service-setup:method:code');
+    expect(onSelectMethod).toHaveBeenCalledWith('code');
+    await described.unmount();
+    const four = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="b" onSelectMethod={() => {}} flow={<FlowMarker />}
+      methods={[{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }, { id: 'd', title: 'D' }]} />);
+    expect(four.tree.findAllByType(HappierRadioChoiceList)).toHaveLength(1);
+  });
+
+  // UI SYSTEM ORCH ruling 12-04 02:18Z (lab connect-cli): Claude's browser · token · import read whole in a wide sheet's
+  // segments, sentences or not; R1: at a phone's width the same labels would not fit their segments, so they are rows.
+  it('keeps bare labels segmented where they fit the sheet and lists them where a label would not fit its segment', async () => {
+    const methods = [
+      { id: 'browser', title: 'Sign in with Claude', description: 'Opens Claude in a new tab.' },
+      { id: 'token', title: 'Setup token' },
+      { id: 'import', title: 'Import native login', description: 'Use a saved login.' },
+    ];
+    const natural = { 'Sign in with Claude': 128, 'Setup token': 76, 'Import native login': 124 };
+    const wide = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="browser" onSelectMethod={() => {}} flow={<FlowMarker />}
+      methods={methods} />);
+    await layOut(wide, 512, natural);
+    expect(wide.tree.findAllByType(HappierSegmentedChoice)).toHaveLength(1);
+    expect(wide.tree.findAllByType(HappierRadioChoiceList)).toHaveLength(0);
+    await wide.unmount();
+    viewport.width = 390;
+    const phone = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="browser" onSelectMethod={() => {}} flow={<FlowMarker />}
+      methods={methods} />);
+    await layOut(phone, 342, natural);
+    expect(phone.tree.findAllByType(HappierSegmentedChoice)).toHaveLength(0);
+    const rows = phone.tree.findByType(HappierRadioChoiceList);
+    expect(rows.props.options.map((option: { description?: string }) => option.description))
+      .toEqual(['Opens Claude in a new tab.', undefined, 'Use a saved login.']);
+  });
+
+  // The chosen row already says how the method works: the flow inside it does not say it again.
+  it('keeps a described method\'s own lead sentence out of its row, which already carries it', async () => {
+    const flow = (
+      <>
+        <ConnectedServiceBrowserHandoff mark={null} title="ChatGPT" description="handoff-sentence" />
+        <ConnectedServiceSetupFlowActions description="device-sentence" />
+      </>
+    );
+    const inRow = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="browser" onSelectMethod={() => {}} flow={flow}
+      methods={[{ id: 'browser', title: 'Sign in with ChatGPT', description: 'Opens ChatGPT.' },
+        { id: 'code', title: 'Sign in with a code', description: 'Enter a code.', descriptionNeeded: true }]} />);
+    expect(inRow.getTextContent()).not.toContain('handoff-sentence');
+    expect(inRow.getTextContent()).not.toContain('device-sentence');
+    await inRow.unmount();
+    const bare = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="key" onSelectMethod={() => {}} flow={flow}
+      methods={[{ id: 'key', title: 'Key' }]} />);
+    expect(bare.getTextContent()).toContain('handoff-sentence');
+    expect(bare.getTextContent()).toContain('device-sentence');
   });
 
   it('draws no generic Continue: a selected method without its own step yet waits quietly', async () => {
@@ -58,7 +134,7 @@ describe('Connected service setup flow body', () => {
     const screen = await renderScreen(
       <ConnectedServiceSetupFlowBody
         state="ready"
-        methods={[{ id: 'oauth', title: 'Sign in with Acme', recommended: true }]}
+        methods={[{ id: 'oauth', title: 'Sign in with Acme' }]}
         activeMethodId="oauth"
         onSelectMethod={onSelectMethod}
       />,
@@ -72,7 +148,7 @@ describe('Connected service setup flow body', () => {
     const screen = await renderScreen(
       <ConnectedServiceSetupFlowBody
         state="ready"
-        methods={[{ id: 'manual', title: 'With a code', recommended: true }]}
+        methods={[{ id: 'manual', title: 'With a code' }]}
         activeMethodId="manual"
         onSelectMethod={vi.fn()}
         flow={<React.Fragment />}

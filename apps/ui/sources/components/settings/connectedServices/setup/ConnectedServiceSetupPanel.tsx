@@ -33,7 +33,9 @@ import { ConnectedServiceMark, formatAgentNames } from '../ConnectedServiceMark'
 import type { ConnectedServicesIndexSection } from '../model/buildConnectedServicesIndexModel';
 import { connectedServiceSetupCategory, connectedServiceSetupCategoryTitle, type ConnectedServiceSetupCategory } from './buildConnectedServiceSetupCatalog';
 import type { ConnectedServiceRegistryEntry, ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { ConnectedServiceCatalogBlock } from './ConnectedServiceCatalogBlock';
+import { ConnectedServiceCatalogBlock, describeConnectedServiceCatalogEntry } from './ConnectedServiceCatalogBlock';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
 import { namedByWhatYouPaste, presentNewConnectedAccountDraftTitle, signsInWithAnAccount } from './connectMoreBlocks';
 import type { ConnectedServiceSetupTarget } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
@@ -191,6 +193,7 @@ function ConnectedServiceSetupGroup(props: Readonly<{
 export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSetupPanel(props: ConnectedServiceSetupPanelProps) {
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
     const accountScope = useActiveServerAccountScope();
@@ -276,6 +279,8 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         }
     }, [onConnected, selectedKey]);
     const reconnectAccountId = target.kind === 'reconnect' ? target.accountId : null;
+    const onPageChrome = props.chrome === 'page';
+    const targetLocked = props.targetLocked === true;
     const controllerPanel = React.useMemo(() => ({
         intent: reconnectAccountId ? { kind: 'reconnect' as const, accountId: reconnectAccountId } : { kind: 'add' as const },
         onConnected: handleConnected,
@@ -285,7 +290,9 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         onMachineRequirementChange: reportMachineRequirement,
         // Cancel leaves the sign-in where it stands: back to the services, or closed.
         onCancel: back,
-    }), [back, handleConnected, props.methodOrder, reconnectAccountId, reportMachineRequirement, selectMode, selectedModeId]);
+        // A sheet names the sign-in's Machine as a field under the steps; a page keeps it in its header.
+        ...(onPageChrome ? {} : { machineField: { disabled: targetLocked } }),
+    }), [back, handleConnected, onPageChrome, props.methodOrder, reconnectAccountId, reportMachineRequirement, selectMode, selectedModeId, targetLocked]);
 
     const renderFlow = (entry: ConnectedServiceSetupCatalogEntry) => (
         <View style={styles.flow} testID="connected-service-setup:service-flow">
@@ -334,10 +341,35 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
 
     // Only a catalog with nothing else on it shows its one group bare, without a disclosure to open.
     const soleGroup = agentItems.length === 0 && groups.length === 1;
+    // A flow sheet holds no grid of cards (FLOW-GRAMMAR-DECISIONS-1203 §7, JOURNEYS-A-ACCEPT-1204 fix 10): the services
+    // are choice rows, each its mark, name, what it offers and how many you have, in the page catalog's order;
+    // choosing one opens its sign-in in the sheet.
+    const sheetCatalog = props.chrome !== 'page' ? (
+        <HappierRadioChoiceList<string>
+            presentation="rows"
+            theme={pluginTheme}
+            testIDPrefix="connected-service-setup:service"
+            accessibilityLabel={title}
+            options={[...blocks, ...groups.flatMap((group) => group.entries)].map((candidate) => {
+                const description = candidate.statusLine ?? describeConnectedServiceCatalogEntry(candidate, localizePluginText);
+                return {
+                    id: candidate.serviceKey,
+                    title: candidate.label,
+                    leading: <ConnectedServiceMark legacyServiceId={candidate.legacyServiceId} service={candidate.service} size="row" />,
+                    ...(description ? { description } : {}),
+                    ...(candidate.connectedCount > 0
+                        ? { trailing: t('connectedServicesSettings.setupConnectedCount', { count: candidate.connectedCount }) } : {}),
+                    disabled: !candidate.canAdd,
+                };
+            })}
+            value={null}
+            onChange={(serviceKey) => onTargetChange({ kind: 'service', serviceKey })}
+        />
+    ) : null;
     // A sheet's sign-in form takes the configuration rows' anatomy (label and helper beside a bordered field), as on a page.
     const body = direct && selected ? (props.chrome !== 'page'
         ? <ListPresentationProvider value="page" pageInsets="contained">{renderFlow(selected)}</ListPresentationProvider>
-        : renderFlow(selected)) : (
+        : renderFlow(selected)) : sheetCatalog ?? (
         <>
             {!selectedGroup && agentItems.length > 0 ? (
                 <View style={styles.section}>
@@ -386,7 +418,6 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         : node;
     const bodyBlock = (
         <View style={onPage ? styles.pageBody : styles.sheetBody}>
-            {/* In a sheet the machine a sign-in runs on stands in the sheet's footer (ConnectSheetContent). */}
             {body}
         </View>
     );

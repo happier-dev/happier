@@ -239,6 +239,18 @@ describe('TeamInvitationCreateScreen', () => {
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
     });
 
+    // JOURNEYS-A-ACCEPT-1204 fix 6: an emailed invitation's footer says what the person receives, as a link's says what it gives away.
+    it('says what the person gets when the invitation goes by email', async () => {
+        const serverId = await addManagedHome();
+
+        const screen = await renderCreateScreen(serverId);
+        await waitForTestId(screen, 'team-invite-submit');
+        act(() => screen.pressByTestId('team-invite-delivery:email'));
+
+        expect(screen.getTextContent()).toContain('teams.invitations.emailNotice');
+        expect(screen.getTextContent()).not.toContain('teams.invitations.linkNotice');
+    });
+
     it('says there is no shareable link at all, before and after creating, when this Home publishes no join target', async () => {
         const serverId = await addManagedHome('unavailable', 'unavailable');
         harness.answer(serverId, INVITATION_CREATE_PATH, {

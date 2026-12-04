@@ -35,6 +35,18 @@ export function describeConnectedServiceSignIn(entry: ConnectedServiceRegistryEn
     return t('connectedServicesSettings.catalogPasteKey');
 }
 
+/** What a catalog entry offers, in its declaration's words, else how it signs in. */
+export function describeConnectedServiceCatalogEntry(
+    entry: ConnectedServiceSetupCatalogEntry,
+    localizePluginText?: PluginLocalizedTextResolver,
+): string | null {
+    const presentation = getConnectedServiceSetupPresentation(entry.service, entry.entry);
+    return resolveProjectedLocalizedText(presentation?.catalogDescription,
+        entry.service && localizePluginText
+            ? (value) => localizePluginText(entry.service!.pluginId, value)
+            : undefined) || describeConnectedServiceSignIn(entry.entry);
+}
+
 /**
  * One service in the catalog (lab `csvc` A1, P0, H2c), a choice on the action-tile paper (as "Add a
  * machine"'s ways to add one): its mark and how many accounts you have, its name, how it signs in, and
@@ -50,12 +62,7 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
 }>) {
     const { entry } = props;
     const card = props.layout === 'card';
-    const presentation = getConnectedServiceSetupPresentation(entry.service, entry.entry);
-    const localizePluginText = props.localizePluginText;
-    const signIn = resolveProjectedLocalizedText(presentation?.catalogDescription,
-        entry.service && localizePluginText
-            ? (value) => localizePluginText(entry.service!.pluginId, value)
-            : undefined) || describeConnectedServiceSignIn(entry.entry);
+    const signIn = describeConnectedServiceCatalogEntry(entry, props.localizePluginText);
     const count = props.showCount && entry.connectedCount > 0
         ? t('connectedServicesSettings.setupConnectedCount', { count: entry.connectedCount })
         : null;

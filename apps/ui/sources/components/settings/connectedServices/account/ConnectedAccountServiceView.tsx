@@ -55,7 +55,11 @@ import {
     CONNECTED_ACCOUNTS_SETTINGS_ROUTE,
     resolveQualifiedConnectedAccountSettingsRoute,
 } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
-import { resolveConnectedAccountModeTitle, resolveConnectedAccountSetupMethodTitle } from '../model/resolveConnectedAccountModeTitle';
+import {
+    resolveConnectedAccountModeTitle,
+    resolveConnectedAccountSetupMethodDescription,
+    resolveConnectedAccountSetupMethodTitle,
+} from '../model/resolveConnectedAccountModeTitle';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
@@ -296,6 +300,11 @@ export type ConnectedAccountSetupPanelIntent = Readonly<{
     onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => void;
     /** Cancel was pressed: the sign-in has already left; the panel steps back or closes. */
     onCancel?: () => void;
+    /**
+     * Set by a host that draws the sign-in's Machine in the body (the Connect sheet): the flow names it as a field
+     * under its steps. `disabled`: the host's request fixed the Machine.
+     */
+    machineField?: Readonly<{ disabled: boolean }>;
 }>;
 
 const ConnectedAccountServiceController = React.memo(
@@ -2115,6 +2124,24 @@ const ConnectedAccountServiceController = React.memo(
                 primary={{ ...startPrimary, label: resolveConnectedAccountModeTitle(startableMode, localizeServiceText) }}
             />
         ) : null;
+        // The sheet names the sign-in's Machine under the steps: where a native login is read, or where the sign-in runs.
+        const machineFieldHost = controllerProps.panel.machineField;
+        const machineFieldMode = descriptorModes.find(mode => mode.id === selectedAuthenticationModeId);
+        const machineFieldLabel = machineFieldMode?.kind === 'manual' && machineFieldMode.credentialOrigin === 'native_import'
+            ? t('connectedServicesSetup.importFrom') : t('connectedServicesSetup.signInOn');
+        const machineField = machineFieldHost && (machineRequired || machineInstallationPending) ? {
+            label: machineFieldLabel,
+            control: (
+                <MachineAdministrationTargetSelector
+                    selection={targetSelection}
+                    resolveCandidateAvailability={machineInstallationPending ? undefined : browserMachineAvailability}
+                    disabled={machineFieldHost.disabled}
+                    presentation="field"
+                    chipLabel={machineFieldLabel}
+                    testIDPrefix="connected-service-setup-target"
+                />
+            ),
+        } : undefined;
         // Nothing else is under way and the chosen method signs in on a Machine that is not chosen yet.
         const awaitsMachineChoice = machineRequired && !machineId && !flowActive && !choosingMethod;
         const installation = machineInstallationPending && machineSetupDeclaration ? (
@@ -2134,11 +2161,14 @@ const ConnectedAccountServiceController = React.memo(
                 state={waitingForReconnectMethods || browserMachineInventoryLoading && !installation ? 'preparing'
                     : installation || browserMachineUnavailableCode || choosingMethod || offersFreshOAuth || flowActive || awaitsMachineChoice
                     || hasAccountDirectSetup && !machineId ? 'ready' : description === null && !errorCode ? 'preparing' : 'ready'}
-                methods={ranked.map((entry) => ({
-                    id: entry.mode.id,
-                    title: resolveConnectedAccountSetupMethodTitle(entry.mode, localizeServiceText),
-                    recommended: entry.recommended,
-                }))}
+                methods={ranked.map((entry) => {
+                    const description = resolveConnectedAccountSetupMethodDescription(entry.mode, brand);
+                    return {
+                        id: entry.mode.id,
+                        title: resolveConnectedAccountSetupMethodTitle(entry.mode, localizeServiceText),
+                        ...(description ? { description: description.text, descriptionNeeded: description.needed } : {}),
+                    };
+                })}
                 activeMethodId={offersFreshOAuth ? reconnectOAuthMode?.id : activeMode?.id ?? activeModeId}
                 methodsDisabled={busy}
                 onSelectMethod={(modeId) => {
@@ -2150,6 +2180,7 @@ const ConnectedAccountServiceController = React.memo(
                     setActiveModeId(modeId === reconnectOAuthMode?.id ? null : modeId);
                     panelRef.current?.onModeChange?.(modeId);
                 }}
+                machineField={machineField}
                 flow={installation ?? (browserMachineUnavailableCode ? machineRequirement : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart)}
             />
             </>

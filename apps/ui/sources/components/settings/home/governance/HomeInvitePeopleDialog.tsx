@@ -108,10 +108,10 @@ const HomeInvitePeopleChooser = React.memo(function HomeInvitePeopleChooser(prop
     const footer = selected ? undefined : (
         <ModalCardFooterActions cancel={{ onPress: onClose, testID: 'home-invite-people-cancel' }}>
             {nothingToInvite && creation.kind === 'refused' && creation.retry ? (
-                <RoundButton testID="home-invite-people-eligibility-retry" size="small" title={t('common.retry')} onPress={creation.retry} />
+                <RoundButton testID="home-invite-people-eligibility-retry" title={t('common.retry')} onPress={creation.retry} />
             ) : nothingToInvite && creation.kind === 'can_create' ? (
                 // Nothing to invite to here: the next step is a Team of the viewer's own.
-                <RoundButton testID="home-invite-people-create-team" size="small" title={t('homeGovernance.invite.createTeam')} onPress={createTeam} />
+                <RoundButton testID="home-invite-people-create-team" title={t('homeGovernance.invite.createTeam')} onPress={createTeam} />
             ) : null}
         </ModalCardFooterActions>
     );

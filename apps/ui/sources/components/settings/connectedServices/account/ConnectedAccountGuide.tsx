@@ -2,8 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -40,9 +39,6 @@ function ConsoleStep(props: Readonly<{ step: string; wholeLine: boolean; linkLab
     if (props.wholeLine) return <Text style={styles.stepText}>{link(props.step)}</Text>;
     return <Text style={styles.stepText}>{props.step}{' '}{link(stripConsoleMarks(props.linkLabel))}</Text>;
 }
-
-/** The copy value's field is read-only; the field owner still takes a change handler. */
-const READ_ONLY = () => {};
 
 /** How to create a credential, as its declaration says; presentation only, the owner still validates it. */
 export type ConnectedAccountGuideContent = Readonly<{
@@ -82,10 +78,8 @@ export function ConnectedAccountGuide(props: Readonly<{ guide: ConnectedAccountG
             {guide.copyValue ? (
                 <View style={styles.copy} testID="connected-account-manual:copy-value">
                     <Text style={styles.copyLabel}>{guide.copyValue.label}</Text>
-                    {/* The field box owner, read-only: the value can be selected, and the button copies it. */}
-                    <FieldTextInput value={guide.copyValue.value} onChangeText={READ_ONLY} editable={false} monospace accessibilityLabel={guide.copyValue.label}
-                        testID="connected-account-manual:copy-value:field"
-                        trailing={<CopyIconButton text={guide.copyValue.value} testID="connected-account-manual:copy-value:copy" />} />
+                    <CopyValueField value={guide.copyValue.value} accessibilityLabel={guide.copyValue.label}
+                        testID="connected-account-manual:copy-value:field" copyTestID="connected-account-manual:copy-value:copy" />
                 </View>
             ) : null}
             {guide.permissions?.length ? (

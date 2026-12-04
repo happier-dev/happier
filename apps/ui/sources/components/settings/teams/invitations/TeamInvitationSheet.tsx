@@ -6,6 +6,7 @@ import {
   HappierFieldRow,
   HappierInlineStateRow,
   HappierRadioChoiceList,
+  HappierSegmentedChoice,
 } from '@happier-dev/plugin-ui/presentation';
 import type {
   SessionHistoryAccessV1,
@@ -13,11 +14,10 @@ import type {
 } from '@happier-dev/protocol/teams';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
@@ -110,17 +110,7 @@ export function TeamInvitationDraftBody(
 ) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
-  const deliveryTabs = React.useMemo(
-    () =>
-      DELIVERIES.map((option) => ({
-        id: option,
-        label:
-          option === 'email'
-            ? t('teams.invitations.byEmail')
-            : t('teams.invitations.byLink'),
-      })),
-    [],
-  );
+  const segmentColors = useHappierSegmentedChoiceColors(theme);
   const roleOptions = React.useMemo(
     () =>
       ROLES.map((role) => ({
@@ -138,15 +128,21 @@ export function TeamInvitationDraftBody(
   const sendAs =
     props.email.kind === 'choice' ? (
       <HappierField label={t('teams.invitations.sendAs')} theme={pluginTheme}>
-        <SegmentedTabBar<TeamInvitationDelivery>
-          role="radiogroup"
-          labelSize="field"
-          segmentSizing="equal"
+        <HappierSegmentedChoice
           accessibilityLabel={t('teams.invitations.sendAs')}
-          tabs={deliveryTabs}
-          activeTabId={props.delivery}
-          onSelectTab={props.onDelivery}
-          testIDPrefix="team-invite-delivery"
+          fill
+          segments={DELIVERIES.map((option) => ({
+            key: option,
+            label: option === 'email' ? t('teams.invitations.byEmail') : t('teams.invitations.byLink'),
+            selected: option === props.delivery,
+            disabled: false,
+            testID: `team-invite-delivery:${option}`,
+          }))}
+          onSelect={(index) => {
+            const option = DELIVERIES[index];
+            if (option && option !== props.delivery) props.onDelivery(option);
+          }}
+          colors={segmentColors}
         />
       </HappierField>
     ) : null;
@@ -209,15 +205,21 @@ export function TeamInvitationDraftBody(
         {props.history ? (
           <HappierField label={t('teams.history.label')} theme={pluginTheme}>
             <View style={styles.choice}>
-              <SegmentedTabBar<SessionHistoryAccessV1>
-                role="radiogroup"
-                labelSize="field"
-                segmentSizing="equal"
+              <HappierSegmentedChoice
                 accessibilityLabel={t('teams.history.label')}
-                tabs={historyOptions}
-                activeTabId={props.history.value}
-                onSelectTab={props.history.onChange}
-                testIDPrefix="team-invite-history"
+                fill
+                segments={historyOptions.map((option) => ({
+                  key: option.id,
+                  label: option.label,
+                  selected: option.id === props.history?.value,
+                  disabled: false,
+                  testID: `team-invite-history:${option.id}`,
+                }))}
+                onSelect={(index) => {
+                  const option = historyOptions[index];
+                  if (option && option.id !== props.history?.value) props.history?.onChange(option.id);
+                }}
+                colors={segmentColors}
               />
               {historyChosen?.description ? (
                 <Text variant="meta" style={styles.lineText}>
@@ -258,14 +260,12 @@ export function TeamInvitationDraftFooter(
       {props.signIn ? (
         <RoundButton
           testID={props.signIn.testID}
-          size="small"
           title={props.signIn.label}
           onPress={props.signIn.onPress}
         />
       ) : (
         <RoundButton
           testID="team-invite-submit"
-          size="small"
           title={t('teams.invitations.create')}
           loading={props.busy}
           disabled={props.submit.disabled}
@@ -370,6 +370,7 @@ export function TeamInvitationReadyBody(
         <TeamLinkDelivery
           url={props.joinUrl}
           testIDPrefix="team-invite"
+          presentation="sheet"
           copyLabel={t('teams.invitations.copyLink')}
           shareLabel={t('teams.invitations.shareLink')}
           qrAccessibilityLabel={t('teams.invitations.qrLabel')}
@@ -394,7 +395,6 @@ export function TeamInvitationReadyFooter(
     <ModalCardFooterActions>
       <RoundButton
         testID="team-invite-another"
-        size="small"
         display="inverted"
         title={t('teams.invitations.inviteAnother')}
         disabled={props.busy}
@@ -402,7 +402,6 @@ export function TeamInvitationReadyFooter(
       />
       <RoundButton
         testID="team-invite-done"
-        size="small"
         title={t('common.done')}
         disabled={props.busy}
         onPress={props.onDone}

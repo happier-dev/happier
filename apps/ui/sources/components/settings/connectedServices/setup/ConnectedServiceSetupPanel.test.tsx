@@ -299,7 +299,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             label: 'Claude', usedBy: ['Claude'], usedByAgentIds: ['claude'], section: 'agents' };
         const screen = await renderScreen(<ConnectedServiceSetupPanel
             target={{ kind: 'catalog' }}
-            chrome="sheet"
+            chrome="page"
             catalog={[agentService, tool]}
             onTargetChange={() => {}}
             onClose={() => {}}
@@ -311,6 +311,26 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         await screen.pressByTestIdAsync('connected-service-setup:group:code-tools');
         expect(screen.findHostByTestId('connected-service-setup:group:code-tools')?.props.accessibilityState?.expanded).toBe(false);
         expect(screen.findByTestId('connected-service-setup:group-catalog:code-tools')).toBeTruthy();
+    });
+    // FLOW-GRAMMAR-DECISIONS-1203 §7, JOURNEYS-A-ACCEPT-1204 fix 10: the Connect sheet holds no grid of cards.
+    it('lists the sheet\'s services as choice rows with their marks and counts, choosing one opening its sign-in', async () => {
+        const agentService: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.agent.claude/claude-subscription',
+            service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, legacyServiceId: 'claude-subscription',
+            label: 'Claude', usedBy: ['Claude'], usedByAgentIds: ['claude'], section: 'agents', connectedCount: 2 };
+        const onTargetChange = vi.fn();
+        const screen = await renderScreen(<ConnectedServiceSetupPanel target={{ kind: 'catalog' }} chrome="sheet"
+            catalog={[tool, agentService]} onTargetChange={onTargetChange} onClose={() => {}} renderServiceFlow={() => null} />);
+        expect(screen.findByTestId('connected-service-setup:catalog')).toBeNull();
+        expect(screen.findByTestId('connected-service-setup:group:code-tools')).toBeNull();
+        expect(screen.findByTestId('connected-service-setup:tile:happier.agent.claude/claude-subscription')).toBeNull();
+        // Agent sign-in first, then the other groups, in the page catalog's order.
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        const rows = screen.root.findByType(HappierRadioChoiceList);
+        expect(rows.props.options.map((option: { id: string; trailing?: string }) => [option.id, option.trailing]))
+            .toEqual([[agentService.serviceKey, 'connectedServicesSettings.setupConnectedCount(count=2)'], [tool.serviceKey, undefined]]);
+        await screen.pressByTestIdAsync(`connected-service-setup:service:${tool.serviceKey}`);
+        expect(onTargetChange).toHaveBeenCalledWith({ kind: 'service', serviceKey: tool.serviceKey });
+        await screen.unmount();
     });
     it('offers the agent\'s own login only while an agent uses a listed service', async () => {
         const agentService: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.agent.claude/claude-subscription',
