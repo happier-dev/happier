@@ -51,7 +51,7 @@ import { collectPluginUnionChanges, unionMemberKey } from './projectionUnionChan
 import { derivePluginUiExecutionOriginCandidateFacts, type PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 export type { PluginUiExecutionOriginCandidateFacts } from './projectionUnionCandidates';
 import { DECLARATION_MAP_KEYS, UNION_MAP_KEYS, pluginSliceKeys, prepareProjectionPluginIndex,
-    publishProjectionPluginIndex, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
+    publishProjectionPluginIndex, publishProjectionWithInstalledPackages, readPublishedInstalledProjectionDeclaration, readPublishedProjectionPluginIndex,
     type PublishedProjectionPluginIndex, type UnionMapKey } from './projectionUnionIndex';
 import {
     hasCurrentPluginUiProjectionOccurrence as entryHasCurrentOccurrence,
@@ -388,13 +388,14 @@ export function createInstalledPluginUiProjectionDeclarationBatch() {
             // Only package facts differ. Currentness and supply continue to
             // bind to this Machine's exact installation and its own report.
             const model = Object.freeze({ ...held.model, installedPackagesById: mergeInstalledPackageProjections(installed, null) });
-            return publishProjectionPluginIndex(model, prepareProjectionPluginIndex(model, held.index, held.model));
+            return publishProjectionWithInstalledPackages(model, held.index);
         }
         const model = deriveInstalledPluginUiProjection(installed, null, undefined, undefined, createDeclarationComparisons());
         if (!model) return null;
-        const index = prepareProjectionPluginIndex(model);
-        prepared.set(key, { model, index });
-        return publishProjectionPluginIndex(model, index);
+        const declarations = Object.freeze({ ...model, installedPackagesById: EMPTY_PLUGIN_UI_PROJECTION.installedPackagesById });
+        const index = prepareProjectionPluginIndex(declarations);
+        prepared.set(key, { model: declarations, index });
+        return publishProjectionWithInstalledPackages(model, index);
     };
 }
 

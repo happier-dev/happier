@@ -46,6 +46,27 @@ export function publishProjectionPluginIndex(model: PluginUiProjectionModel, ind
     return Object.freeze(owned);
 }
 
+const EMPTY_DECLARATION_ENTRIES: readonly unknown[] = Object.freeze([]);
+
+/** Attach exact packages to a projection whose other families already have a declaration index. */
+export function publishProjectionWithInstalledPackages(model: PluginUiProjectionModel, declarationIndex: PublishedProjectionPluginIndex,
+    installedDeclaration?: PluginUiProjectionModel): PluginUiProjectionModel {
+    const packages = model.installedPackagesById;
+    const ids = Object.keys(packages);
+    if (ids.length === 0) return publishProjectionPluginIndex(model, declarationIndex, installedDeclaration);
+    const slices = { ...declarationIndex.slices };
+    Object.setPrototypeOf(slices, null);
+    for (const id of ids) {
+        const declaration = slices[id];
+        const installedPackagesById = ids.length === 1 ? packages : Object.freeze({ [id]: packages[id]! });
+        slices[id] = Object.freeze({
+            model: Object.freeze({ ...(declaration?.model ?? EMPTY_PLUGIN_UI_PROJECTION), installedPackagesById }),
+            entries: declaration?.entries ?? EMPTY_DECLARATION_ENTRIES,
+        });
+    }
+    return publishProjectionPluginIndex(model, Object.freeze({ slices: Object.freeze(slices) }), installedDeclaration);
+}
+
 function entryPluginId(key: UnionMapKey, entryId: string, entry: unknown): string | null {
     if (key === 'installedPackagesById') return entryId;
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !('pluginId' in entry)) return null;

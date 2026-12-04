@@ -36,7 +36,7 @@ import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/proto
 import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { prepareProjectionPluginIndex, publishProjectionPluginIndex, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
+import { prepareProjectionPluginIndex, publishProjectionWithInstalledPackages, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
 import { projectPluginRegistrySourceDeclarationV1 } from '@happier-dev/protocol/registries';
 import { projectPluginSkillDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/skills';
 import { projectPluginSubjectKindDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
@@ -1164,8 +1164,7 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
             uiModel = retainIfEqual(incumbent?.uiModel, installationModel);
             if (uiModel === installationModel) {
                 // Only the installed-package dictionary differs from the shared declarations.
-                uiModel = publishProjectionPluginIndex(installationModel,
-                    prepareProjectionPluginIndex(installationModel, declarations.index, declarations.model), declarations.model);
+                uiModel = publishProjectionWithInstalledPackages(installationModel, declarations.index, declarations.model);
             }
         }
         // Portable declarations can arrive from the immutable release reader.
