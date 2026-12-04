@@ -1,3 +1,4 @@
+import './sources/boot/installDemoStorageAtEntry';
 import './sources/boot/configureZodLocale';
 import '@expo/metro-runtime';
 import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSignalThrowIfAborted';
@@ -82,7 +83,18 @@ try {
 require('./sources/unistyles');
 // Publish the single sync runtime before Router mounts consumers (including
 // native headless tasks). Lazy screens import only its narrow public handle.
-require('./sources/sync/syncEngine');
+let demoBoot: Promise<unknown> | undefined;
+if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+    const { bootDemoRuntime } = require('./sources/demoMode/runtime/demoBoot') as typeof import('./sources/demoMode/runtime/demoBoot');
+    const url = new URL(window.location.href);
+    demoBoot = bootDemoRuntime(url).then(({ featuredRoute }) => {
+        if (window.location.href === url.href && featuredRoute.href !== url.href) {
+            window.history.replaceState(window.history.state, '', featuredRoute.href);
+        }
+    });
+} else {
+    require('./sources/sync/syncEngine');
+}
 // Android action broadcasts start the main React host without mounting Router.
 // Define the existing notification task before either headless or UI delivery.
 try {
@@ -114,5 +126,6 @@ function mountRouter() {
     require('expo-router/entry');
 }
 
-if (desktopStartupRoute) void desktopStartupRoute.then(mountRouter, mountRouter);
+if (demoBoot) void demoBoot.then(mountRouter);
+else if (desktopStartupRoute) void desktopStartupRoute.then(mountRouter, mountRouter);
 else mountRouter();

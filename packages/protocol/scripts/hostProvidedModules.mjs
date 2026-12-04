@@ -25,6 +25,7 @@ export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolMo
 export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
 const generatedSources = new Set([HOST_PROVIDED_SUBPATHS_FILE, HOST_PROVIDED_MODULES_FILE, HOST_PROVIDED_MODULE_LOADERS_FILE]
   .map(file => file.slice('src/'.length, -'.ts'.length)));
+const isHostCandidate = source => !generatedSources.has(source) && source !== 'demo/story';
 const cacheFile = 'node_modules/.cache/happier-protocol-host-provided-modules.json';
 const analyzerIdentity = createHash('sha256')
   .update(await readFile(fileURLToPath(import.meta.url))).update(esbuildVersion).digest('hex');
@@ -47,12 +48,12 @@ const specifierOf = key => `@happier-dev/protocol/${key.slice(2)}`;
 function readCandidates(publicSources, exports) {
   const candidates = new Map();
   for (const source of publicSources) {
-    if (!generatedSources.has(source)) candidates.set(specifierOf(`./${source}`), source);
+    if (isHostCandidate(source)) candidates.set(specifierOf(`./${source}`), source);
   }
   for (const [key, entry] of Object.entries(exports)) {
     if (key === '.' || key === './package.json' || key.includes('*') || !entry || typeof entry !== 'object') continue;
     const source = String(entry['happier-source'] ?? '').replace(/^\.\/src\//, '').replace(/\.ts$/, '');
-    if (publicSources.has(source) && !generatedSources.has(source)) candidates.set(specifierOf(key), source);
+    if (publicSources.has(source) && isHostCandidate(source)) candidates.set(specifierOf(key), source);
   }
   return new Map([...candidates].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 }

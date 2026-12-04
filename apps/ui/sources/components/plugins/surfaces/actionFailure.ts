@@ -1,6 +1,7 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
-import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,
     PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE,
@@ -23,7 +24,7 @@ import {
     createPluginSurfaceHostApiPluginErrorData,
     readPluginSurfaceHostApiFailureMetadata,
 } from './createPluginSurfaceHostApi';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type PluginSurfaceActionDispatchOutcome = Pick<ActionExecuteResult, 'automationNotices'> & (
     | Readonly<{ ok: true; result: PluginUiJsonValueV1 }>
@@ -140,11 +141,16 @@ export function actionOutcomeUnknownFailure(
 
 export function clientActionFailure(code: string, author?: FailureMetadata): Failure {
     return actionDeclinedFailure(code, author) ?? createPluginSurfaceActionFailure(
-        author?.layer || author?.failureCause ? code : code === 'plugin_action_generation_retired' ? 'stale_surface' : 'unavailable', code, author);
+        isDemoUnavailable(code) || author?.layer || author?.failureCause ? code : code === 'plugin_action_generation_retired' ? 'stale_surface' : 'unavailable', code, author);
 }
 
 /** Lazy preparation can refuse before invocation; retain the same authored recovery. */
 export function clientActionPreparationFailure(error: unknown): Failure {
+    if (isDemoUnavailable(error)) {
+        const failure = parseActionExecuteFailure(error);
+        return projectPluginActionFailure({ ...failure, code: DEMO_UNAVAILABLE,
+            details: StrictJsonValueSchema.safeParse(failure?.details).data });
+    }
     const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
         ? error.code : 'activation_failed';
     const metadata = readPluginSurfaceHostApiFailureMetadata(error);

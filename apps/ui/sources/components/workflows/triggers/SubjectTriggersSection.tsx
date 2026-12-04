@@ -26,6 +26,7 @@ import { t } from '@/text';
 import type { WorkflowSentenceEditorIntent } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import { WorkflowSentenceBuilder } from '@/components/workflows/sentence/WorkflowSentenceBuilder';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areExactTurnAutomationPrefillsEqual, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import type { SessionWorkflowSentenceOptions } from '@/components/workflows/authoring/workflowSentenceAuthoring';
@@ -325,6 +326,7 @@ export const SubjectTriggersSectionContent = React.memo(
     // page does not move when the rows land. With nothing retained, a failed read says so in place, with Retry.
     const held = !empty || props.hasRetainedContent === true;
     const unsettled = !held && status !== 'ready';
+    const refusal = unsettled && status === 'failed' && isDemoUnavailable(read.failure);
     // Settled with nothing to show (no rows, no starter, nothing broader): say what belongs here in one line, never a blank sheet.
     const nothingHere = !held && !unsettled && !starters.some(starterAvailable) && also.length === 0 && skippedNotSharedCount === 0;
     const widget = props.presentation === 'widget';
@@ -332,7 +334,9 @@ export const SubjectTriggersSectionContent = React.memo(
     const revealedRow = rows.find(row => !row.readOnly && row.automationId === props.revealAutomationId
       && (props.revealTriggerId === undefined || row.triggerId === props.revealTriggerId));
     const openFailedRun = props.showFailedRunLinks && serverId ? openRun : undefined;
-    const sectionRows = unsettled ? undefined : empty
+    const sectionRows = refusal ? <SurfaceStateCard testID="subject-triggers-read" size="line" kind="unavailable"
+      title={t('workflows.triggers.section.automationsLoadFailed')} diagnosticCode={DEMO_UNAVAILABLE} />
+      : unsettled ? undefined : empty
       ? starters.filter(starterAvailable).map((starter) => (
           <StarterRow key={starter} starter={starter} onOpen={openStarter} />
         ))
@@ -362,7 +366,7 @@ export const SubjectTriggersSectionContent = React.memo(
             link: canLink ? { kind: 'offered', expanded: linkExpanded, onPress: openLink } : null,
           }}
           leading={props.leading}
-          readState={unsettled ? describeReadState({ status: status === 'failed' ? 'failed' : 'loading',
+          readState={unsettled && !refusal ? describeReadState({ status: status === 'failed' ? 'failed' : 'loading',
             onRetry: read.retryable === false ? undefined : read.retry }) : undefined}
           rows={sectionRows}
           persistentStarters={empty ? null : persistentStarters.filter(starterAvailable).map((starter) => (

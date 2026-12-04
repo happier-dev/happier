@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
   callSocketRpc,
   createSocketRpcAbortError,
@@ -189,6 +190,9 @@ export async function sessionRpcWithServerScope<R, A>(params: Readonly<{
   transferRouting?: SessionTransferRoutingV1;
 }>): Promise<R> {
   if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
+  const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: params.sessionId }, method: params.method,
+    payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued });
+  if (local) return local;
   const sessionId = normalizeId(params.sessionId);
   const context = await resolveServerAccountRequestContext({
     serverId: params.serverId,
@@ -262,6 +266,9 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   transferRouting?: SessionTransferRoutingV1;
 }>): Promise<R> {
   if (params.signal?.aborted) throw markRpcRequestDisposition(createSocketRpcAbortError(), 'notSent');
+  const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: params.sessionId }, method: params.method,
+    payload: params.payload, serverId: params.scope.serverId, signal: params.signal, onIssued: params.onIssued });
+  if (local) return local;
   const context = await resolveServerAccountRequestContext({
     serverId: params.scope.serverId,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),

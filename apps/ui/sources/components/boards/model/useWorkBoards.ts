@@ -22,16 +22,49 @@ import { createWorkBoardUiActionPort, type WorkBoardEntityContext } from './work
 import { createWorkBoardAccountStore, type WorkBoardRetainedSummaries } from './workBoardAccountStore';
 import { loadWorkBoardSummariesWarmCache, saveWorkBoardSummariesWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { projectDisplayedWorkBoards, type WorkBoardSaveOutcome, type WorkBoardSaveQueue, type WorkBoardSaveState } from './workBoardSaveQueue';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 export type WorkBoardUiSaveQueue = Omit<WorkBoardSaveQueue, 'dispatch'> & Readonly<{
     dispatch(intent: WorkBoardIntentV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<WorkBoardSaveOutcome>;
 }>;
 
-type MountedBoards = ReturnType<typeof createWorkBoardAccountStore> & Readonly<{ retain(demand: string): () => void; isCurrent(): boolean }>;
+type MountedBoards = ReturnType<typeof createWorkBoardAccountStore> & Readonly<{
+    retain(demand: string): () => void;
+    isCurrent(): boolean;
+    acceptActionAcknowledgement?: (board: WorkBoardV1) => void;
+}>;
 const stores = new WeakMap<ActiveServerAccountScopeLifetime, WeakMap<AuthCredentials, MountedBoards>>();
+const demoStores = new WeakMap<ActiveServerAccountScopeLifetime, MountedBoards>();
 const refuse = async (): Promise<never> => { throw new Error('Board Account unavailable'); };
-const unavailable = createWorkBoardAccountStore({ read: refuse, list: refuse, create: refuse, update: refuse, delete: refuse }, () => false);
+const unavailableTransport = { read: refuse, list: refuse, create: refuse, update: refuse, delete: refuse };
+const unavailable = createWorkBoardAccountStore(unavailableTransport, () => false);
+
+function getDemoBoardStore(lifetime: ActiveServerAccountScopeLifetime): MountedBoards {
+    const existing = demoStores.get(lifetime);
+    if (existing) return existing;
+    const executor = createDefaultActionExecutor();
+    const { serverId, accountId } = lifetime.scope;
+    const domain = createWorkBoardAccountStore(unavailableTransport, lifetime.isCurrent, undefined, async () => {
+        const result = await executor.execute('boards.list', {}, { serverId, expectedAccountId: accountId, surface: 'ui' });
+        if (!result.ok) throw createActionExecuteFailureError(result);
+        return WorkBoardActionOutputSchemasV1['boards.list'].parse(result.result).boards;
+    });
+    let reading: Promise<void> | undefined;
+    const mounted: MountedBoards = { ...domain, isCurrent: lifetime.isCurrent, acceptActionAcknowledgement: domain.acknowledgeProjectedBoard, retain(demand) {
+        const release = domain.retainView(() => () => {}, demand);
+        if (!reading && domain.getReadState().status === 'loading') {
+            reading = domain.refresh().finally(() => { reading = undefined; });
+        }
+        return release;
+    } };
+    lifetime.onRetire(domain.retire);
+    demoStores.set(lifetime, mounted);
+    return mounted;
+}
 
 /** The device's last-read Board headers for this Account, through the warm-cache owner. */
 function retainedWorkBoardSummaries(serverId: string, accountId: string): WorkBoardRetainedSummaries {
@@ -58,7 +91,9 @@ function useBoardStore(bodyDemand = 'headers') {
     let accountId: string | null = null;
     try { if (credentials) accountId = parseToken(credentials.token); } catch { /* No Account identity can be established. */ }
     // Session-index readiness does not govern this Account Artifact reader.
-    if (credentials && scope && lifetime && accountId === scope.accountId
+    if (lifetime && isDemoRuntimeInstalled()) {
+        store = getDemoBoardStore(lifetime);
+    } else if (credentials && scope && lifetime && accountId === scope.accountId
         && scope.serverId === server.serverId && server.serverUrl) {
         let byCredentials = stores.get(lifetime);
         if (!byCredentials) { byCredentials = new WeakMap(); stores.set(lifetime, byCredentials); }
@@ -201,9 +236,17 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
                 // Approval owns the request now; no optimistic or persisted acknowledgement is fabricated.
                 return { status: 'pending', code: 'approval_required' };
             }
-            if (sizeOutcome?.kind === 'applied' || !sizeOutcome && result.ok && WorkBoardActionOutputSchemasV1['boards.apply'].safeParse(result.result).success)
+            const applied = !sizeOutcome && result.ok ? WorkBoardActionOutputSchemasV1['boards.apply'].safeParse(result.result) : null;
+            if (sizeOutcome?.kind === 'applied' || applied?.success) {
+                if (applied?.success && applied.data.board && isCurrent() && 'acceptActionAcknowledgement' in store)
+                    store.acceptActionAcknowledgement?.(applied.data.board);
                 return { status: 'applied', boards: store.getBoards() };
+            }
             const code = sizeOutcome?.kind === 'refused' ? sizeOutcome.errorCode : result.ok ? 'approval_required' : result.errorCode ?? 'board_action_refused';
+            if (isDemoUnavailable(code)) {
+                if (isCurrent()) presentDemoUnavailableNotice();
+                return { status: 'refused', code };
+            }
             const unknown = code === 'outcome_unknown' || code === 'approval_execution_outcome_unknown';
             if (isCurrent() && queue.getState().failure === previousFailure) queue.recordFailure(intent, code === 'board_not_found' ? 'not_found'
                 : code === 'invalid_parameters' || code === 'widget_inputs_invalid' ? 'invalidValue' : 'unavailable');

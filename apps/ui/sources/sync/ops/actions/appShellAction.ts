@@ -28,6 +28,28 @@ import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/new
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+export async function openMaterializedNewSessionDraft(
+    draftId: string, lifetime: ServerAccountScopeLifetime, signal?: AbortSignal,
+) {
+    if (!getSessionDraftSnapshot(lifetime.scope, { kind: 'newSession', draftId })) return { status: 'missing' as const };
+    const opened = await navigateToSavedNewSessionDraft(draftId, lifetime.scope, () => lifetime.isCurrent() && !signal?.aborted);
+    return opened ? { status: 'opened' as const, draftId } : { status: 'unavailable' as const };
+}
+
+export async function appendToActiveSessionDraft(
+    { sessionId, text, discussionSource }: ReturnType<typeof AppShellActionInputSchemas['session.draft.append']['parse']>,
+    lifetime: ServerAccountScopeLifetime, createdAtMs: number, signal?: AbortSignal, assertCurrent?: () => void,
+) {
+    await sync.materializeExistingSessionDraft(sessionId, lifetime);
+    signal?.throwIfAborted();
+    if (assertCurrent) assertCurrent();
+    else if (!lifetime.isCurrent()) return { status: 'unavailable' as const };
+    const appended = await appendToSessionDraft({ sessionTarget: { ...lifetime.scope, sessionId },
+        items: [{ kind: 'text', text }], discussionSource });
+    return appended.status === 'applied' ? { status: 'appended' as const, sessionId, createdAtMs } : { status: 'unavailable' as const };
+}
 
 /** Thin projection of the incumbent bulk-acknowledgement and draft-repository owners. */
 export function createAppShellAction(accountContext?: LazyActionAccountContext): NonNullable<ActionExecutorDeps['appShellAction']> {
@@ -95,12 +117,8 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                             return { status: 'appended' as const, sessionId, createdAtMs };
                         } }) ?? { status: 'unavailable' };
                 }
-                await sync.materializeExistingSessionDraft(sessionId, account.accountOnlyLifetime);
-                account.assertAccountCurrent();
-                const appended = await appendToSessionDraft({ sessionTarget: { serverId: account.serverId,
-                    accountId: account.accountId, sessionId }, items: [{ kind: 'text', text }], discussionSource });
-                if (appended.status !== 'applied') return { status: 'unavailable' };
-                return { status: 'appended', sessionId, createdAtMs };
+                return await appendToActiveSessionDraft({ sessionId, text, discussionSource },
+                    account.accountOnlyLifetime, createdAtMs, context.signal, account.assertAccountCurrent);
             } finally { if (!accountContext) account.dispose(); }
         }
         if (actionId === 'session.work.get' || actionId === 'inbox.get') {
@@ -188,9 +206,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                     if (materialized !== true) return { status: 'unavailable' };
                 }
                 account.assertCurrent();
-                if (!getSessionDraftSnapshot(scope, address)) return { status: 'missing' };
-                const opened = await navigateToSavedNewSessionDraft(draftId, scope, () => account.accountLifetime.isCurrent() && context.signal?.aborted !== true);
-                return opened ? { status: 'opened', draftId } : { status: 'unavailable' };
+                return await openMaterializedNewSessionDraft(draftId, account.accountLifetime, context.signal);
             }
             const disposition = () => {
                 account.assertCurrent();

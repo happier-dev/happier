@@ -1,3 +1,5 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
 import { PluginServiceListFieldResourceInputV1Schema } from '@happier-dev/plugin-sdk/ui';
@@ -1146,7 +1148,14 @@ export async function machinePluginStructuredMessageActionExecute(
             if (refusal.success && !refusal.data.ok) return { supported: true, result: refusal.data };
         }
         return { supported: true, result: projectMachinePluginActionExecutionResponse(terminal) };
-    } catch {
+    } catch (error) {
+        if (isDemoUnavailable(error)) {
+            const failure = parseActionExecuteFailure(error);
+            return { supported: true, result: projectMachinePluginActionExecutionResponse({
+                ...failure, ok: false, errorCode: DEMO_UNAVAILABLE, error: DEMO_UNAVAILABLE,
+                requestId: failure?.requestId ?? opts.requestId,
+            }) };
+        }
         return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
     }
 }

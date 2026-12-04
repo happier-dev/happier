@@ -1,3 +1,4 @@
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
 import {
     readWorkflowOperationProblemCopyV1,
@@ -46,7 +47,7 @@ export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
     missingDefinition?: true;
     /** The closed Workflow Protocol code, or `null` for other failures. */
-    code: WorkflowOperationErrorCodeV1 | null;
+    code: WorkflowOperationErrorCodeV1 | typeof DEMO_UNAVAILABLE | null;
     technicalDetails?: readonly TechnicalDetailsLine[];
     title: string;
     /** Localized copy. Never a raw code and never the server's own sentence. */
@@ -286,6 +287,10 @@ function resolveWorkflowProblemCopy(
      */
     scope?: 'run',
 ): WorkflowProblemPresentation {
+    if (isDemoUnavailable(error)) return {
+        code: DEMO_UNAVAILABLE, title: t('common.demo.notInDemo'), message: t('common.demo.notInDemoReason'),
+        repair: 'none', repairLabel: null, accessibilitySemantics: 'status',
+    };
     const code = error instanceof WorkflowActionError && isWorkflowOperationErrorCode(error.code) ? error.code : null;
     if (code === null && error instanceof WorkflowActionError) {
         const discussionCode = DiscussionErrorCodeV1Schema.safeParse(error.rawCode);

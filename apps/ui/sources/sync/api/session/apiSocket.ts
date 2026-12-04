@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
@@ -777,6 +778,9 @@ class ApiSocket {
         params: A,
         options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1 },
     ): Promise<R> {
+        const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: sessionId }, method,
+            payload: params, signal: options?.signal, onIssued: options?.onIssued });
+        if (local) return local;
         const releaseRequestLease = userRequestLeaseOwner.acquire();
         try {
             if (options?.signal?.aborted) throw createSocketRpcAbortError();
@@ -905,6 +909,9 @@ class ApiSocket {
             accountId?: string;
         },
     ): Promise<R> {
+        const local = dispatchDemoRpc<R>({ target: { kind: 'machine', id: machineId }, method,
+            payload: params, signal: options?.signal, onIssued: options?.onIssued }, options?.decodeResult);
+        if (local) return local;
         const releaseRequestLease = userRequestLeaseOwner.acquire();
         let physicalReadOwnsCustody = false;
         try {

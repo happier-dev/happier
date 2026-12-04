@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
     callSocketRpc,
     isSocketIoAckTimeoutError,
@@ -726,6 +727,9 @@ async function machineRpcWithServerTransport<R, A>(
 }
 
 export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachineRpcParams<A, R>): Promise<R> {
+    const local = dispatchDemoRpc<R>({ target: { kind: 'machine', id: params.machineId }, method: params.method,
+        payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued }, params.decodeResult);
+    if (local) return local;
     // One caller budget covers route discovery, setup, fallback and retries.
     // Caller-owned operation lifetimes still bound setup but not the RPC reply.
     const timeoutBudget = createMachineRpcTimeoutBudget({

@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -354,6 +355,11 @@ export async function executeOriginalAccountActionTransport(params: OriginalAcco
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
     admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>): Promise<ActionExecuteResult> {
     const { account, binding } = params;
+    if (params.onHostResourceFrame && binding.target.kind === 'machine') {
+        const local = dispatchDemoRpc<ActionExecuteResult>({ target: { kind: 'machine', id: binding.target.machineId },
+            method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW, payload: params.input, signal: params.signal });
+        if (local) return local;
+    }
     const headers = { 'Content-Type': 'application/json',
         ...(params.reviewedChild ? { [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: binding.actionId,
             [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(params.reviewedChild) } : {}),

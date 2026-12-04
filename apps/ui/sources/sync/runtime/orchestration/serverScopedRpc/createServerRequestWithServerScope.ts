@@ -1,4 +1,6 @@
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import {
     areServerAccountScopesEqual,
     createServerAccountScope,
@@ -135,6 +137,7 @@ export function createServerRequestWithServerScope(params: Readonly<{
     activeRequest: RawServerAccountRequest;
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
     return async (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => {
+        if (isDemoRuntimeInstalled()) return runtimeFetch(path, init);
         const context = await resolveServerAccountRequestContext({
             serverId: params.serverId ?? null,
             ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),

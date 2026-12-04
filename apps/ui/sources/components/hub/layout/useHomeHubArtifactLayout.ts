@@ -20,11 +20,44 @@ import { router } from 'expo-router';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { HomeHubLayoutResultSchema } from '@happier-dev/protocol/actions/specs/homeHub';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type Store = ReturnType<typeof createHomeHubAccountStore> & { retain(): () => void; isCurrent(): boolean };
 const stores = new WeakMap<ActiveServerAccountScopeLifetime, WeakMap<AuthCredentials, Store>>();
+const demoStores = new WeakMap<ActiveServerAccountScopeLifetime, Store>();
 const refuse = async (): Promise<never> => { throw new Error('Home Account unavailable'); };
 const unavailable = createHomeHubAccountStore({ accountId: 'unavailable', transport: { read: refuse, create: refuse, update: refuse }, isCurrent: () => false, execute: refuse });
+
+function getDemoHomeHubStore(lifetime: ActiveServerAccountScopeLifetime): Store {
+    const existing = demoStores.get(lifetime);
+    if (existing) return existing;
+    const scope = lifetime.scope;
+    const controller = new AbortController();
+    const transport = { read: refuse, create: refuse, update: refuse };
+    const domain = createHomeHubAccountStore({ accountId: scope.accountId, transport, isCurrent: lifetime.isCurrent,
+        read: async () => {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const result = await createDefaultActionExecutor().execute('home.hub.layout.get', {},
+                { serverId: scope.serverId, expectedAccountId: scope.accountId, signal: controller.signal, surface: 'ui' });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return HomeHubLayoutResultSchema.parse(result.result).layout;
+        },
+        execute: async intent => {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            return executeHomeHubLayoutIntent({ intent, scope, transport, execute: createDefaultActionExecutor().execute,
+                signal: controller.signal, onApprovalPending: () => {} });
+        },
+    });
+    lifetime.onRetire(() => { controller.abort(); domain.retire(); });
+    const mounted: Store = { ...domain, isCurrent: lifetime.isCurrent, retain() {
+        if (domain.getSnapshot().status === 'loading') void domain.refresh();
+        return () => {};
+    } };
+    demoStores.set(lifetime, mounted);
+    return mounted;
+}
 
 function useHomeHubAccountStore(enabled = true) {
     const credentials = useOptionalAuth()?.credentials ?? null;
@@ -34,7 +67,9 @@ function useHomeHubAccountStore(enabled = true) {
     let store: Store | typeof unavailable = unavailable;
     let accountId: string | null = null;
     try { if (credentials) accountId = parseToken(credentials.token); } catch { /* Authentication has not established an Account. */ }
-    if (enabled && credentials && scope && lifetime && accountId === scope.accountId && scope.serverId === server.serverId && server.serverUrl) {
+    if (enabled && lifetime && isDemoRuntimeInstalled()) {
+        store = getDemoHomeHubStore(lifetime);
+    } else if (enabled && credentials && scope && lifetime && accountId === scope.accountId && scope.serverId === server.serverId && server.serverUrl) {
         let byCredentials = stores.get(lifetime);
         if (!byCredentials) { byCredentials = new WeakMap(); stores.set(lifetime, byCredentials); }
         let mounted = byCredentials.get(credentials);

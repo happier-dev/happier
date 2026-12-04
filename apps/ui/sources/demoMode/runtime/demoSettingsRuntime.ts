@@ -1,0 +1,64 @@
+import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { AccountProfileResponse } from '@happier-dev/protocol/account/profile';
+import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
+import { resolveSettingsHost, settingsHosts } from '@/components/settings/catalog/settingDeclarations';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { storage } from '@/sync/domains/state/storage';
+import { createSettingsDeclarationAction } from '@/sync/ops/actions/settingsDeclarationAction';
+import { demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { DemoBackend } from './demoBackend';
+import type { createDemoFeaturesResponse } from './demoFeatures';
+
+export function registerDemoSettings(backend: DemoBackend, scope: ServerAccountScope, profile: AccountProfileResponse,
+    features: ReturnType<typeof createDemoFeaturesResponse>) {
+    backend.registerHttp('/v1/account/profile', (url, init, input) => {
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        if (method.toUpperCase() !== 'GET') throw demoUnavailableError(url.pathname);
+        return Response.json(profile);
+    });
+    const host = resolveSettingsHost();
+    const invokeSetting = createSettingsDeclarationAction({
+        host, tauriDesktop: settingsHosts.tauriDesktop(host), serverId: scope.serverId,
+        accountScope: scope,
+        readPageGate: readSettingsPageGate,
+        isFeatureEnabled: async feature => readServerEnabledBit(features, feature) === true,
+        readAccountSettings: async () => storage.getState().settings,
+        readAccountSettingsSnapshot: async () => {
+            const { settings, settingsVersion } = storage.getState();
+            return { raw: settings, version: settingsVersion ?? 0 };
+        },
+        writeAccountSettings: async delta => storage.getState().applySettingsLocal(delta),
+        mutateAccountSettings: async mutate => {
+            const state = storage.getState();
+            state.applySettingsLocal(settingsParse(mutate(state.settings)));
+        },
+        readLocalSettings: () => storage.getState().localSettings,
+        writeLocalSettings: delta => storage.getState().applyLocalSettings(delta, { source: 'ui' }),
+    });
+    backend.registerAction('settings.get', async (input, context) => {
+        const request = SettingsDeclarationActionInputSchemasV1['settings.get'].parse(input);
+        const declaration = readBuiltInSettingDeclarationV1(request.anchor);
+        const binding = declaration?.storage;
+        if (!binding || (binding.scope !== 'account' && binding.scope !== 'local')
+            || declaration.sensitive || request.target) return demoUnavailableResult();
+        const result = await invokeSetting({ actionId: 'settings.get', input: request, context });
+        return 'ok' in result && result.ok === false && 'errorCode' in result && 'error' in result
+            ? result : { ok: true, result };
+    });
+    backend.registerAction('settings.set', async (input, context) => {
+        const request = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+        const declaration = readBuiltInSettingDeclarationV1(request.anchor);
+        const binding = declaration?.storage;
+        if (!declaration || !binding || binding.access !== 'read_write'
+            || (binding.scope !== 'account' && binding.scope !== 'local')
+            || declaration.sensitive || declaration.permissionChanging || declaration.operation
+            || (declaration.agentSafety !== 'safe' && !(binding.scope === 'local' && declaration.pageId === 'appearance'))
+            || request.target || request.reversal || request.expectedSettingsVersion !== undefined) return demoUnavailableResult();
+        const result = await invokeSetting({ actionId: 'settings.set', input: request, context });
+        return 'ok' in result && result.ok === false && 'errorCode' in result && 'error' in result
+            ? result : { ok: true, result };
+    });
+}

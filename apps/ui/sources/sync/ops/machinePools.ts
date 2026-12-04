@@ -16,7 +16,8 @@ import type {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { randomUUID } from '@/platform/randomUUID';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { isActionAccountScopeChangedError, withDefaultActionExecuteContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { executeBeforeDefaultActionCapture, isActionAccountScopeChangedError, withDefaultActionExecuteContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import {
     createMachinePoolPrivateLabelClientForAccount,
@@ -67,7 +68,6 @@ function machinePoolActionRequestId<TActionId extends MachinePoolActionIdV1>(
 type MachinePoolActionConsumeContext = Readonly<{
     sourceServerId: string;
     sourceAccountId: string;
-    labels: ReturnType<typeof createMachinePoolPrivateLabelClientForAccount>;
     assertCurrent: () => void;
 }>;
 
@@ -82,7 +82,22 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
 ): Promise<TResult> {
     const normalizedServerId = serverId.trim();
     if (!normalizedServerId) throw new Error('action_home_not_found');
-    return await withDefaultActionExecuteContext(undefined, {
+    return executeBeforeDefaultActionCapture(actionId, input, { surface: 'ui', serverId: normalizedServerId, expectedAccountId },
+        async outcome => {
+            if (!outcome.ok) throw new MachinePoolActionRefusedError(outcome.errorCode ?? 'unsupported_action');
+            const binding = await resolveServerCredentialAccountScope(normalizedServerId);
+            if (binding.kind !== 'bound' || !binding.lifetime || expectedAccountId !== undefined && binding.scope.accountId !== expectedAccountId) {
+                throw new Error('action_account_scope_changed');
+            }
+            const { scope: { serverId: sourceServerId, accountId: sourceAccountId }, lifetime } = binding;
+            storage.getState().beginMachinePoolAccountScope(sourceServerId, sourceAccountId);
+            onStart?.(sourceServerId, sourceAccountId);
+            return consume(outcome.result as MachinePoolActionOutputV1<TActionId>, {
+                sourceServerId, sourceAccountId, assertCurrent: () => {
+                    if (!lifetime.isCurrent()) throw new Error('action_account_scope_changed');
+                },
+            });
+        }, () => withDefaultActionExecuteContext(undefined, {
         serverId: normalizedServerId,
         ...(expectedAccountId !== undefined ? { expectedAccountId } : {}),
         ...(onCurrentError !== undefined ? { onCurrentError } : {}),
@@ -116,10 +131,9 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
         return await consume(result, {
             sourceServerId: account.serverId,
             sourceAccountId: account.accountId,
-            labels,
             assertCurrent: () => account.assertCurrent(),
         });
-    });
+    }));
 }
 
 export type MachinePoolCreateDraftV1 = Omit<MachinePoolCreateInputV1, 'poolId' | 'name' | 'description'> & Readonly<{

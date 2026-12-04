@@ -3,6 +3,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { projectMachineActionRpcFailure as projectPublicMachineFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
 const accountModeRecovery = {
     kind: 'needs_recovery',
@@ -29,7 +30,7 @@ export function readMachineDaemonRpcFailureEnvelope(value: unknown): ActionExecu
     if (!value || typeof value !== 'object' || ('ok' in value && value.ok === true)) return null;
     const returnedFailure = readActionFailureEnvelope(value, { treatReturnedErrorEnvelopeAsFailure: true });
     if (returnedFailure) return returnedFailure;
-    const errorCode = readRpcErrorCode(value);
+    const errorCode = readRpcErrorCode(value) ?? (isDemoUnavailable(value) ? DEMO_UNAVAILABLE : undefined);
     return errorCode ? readActionFailureEnvelope({
         ...value, ok: false, errorCode, ...(value instanceof Error ? { message: value.message } : {}),
     }) : null;

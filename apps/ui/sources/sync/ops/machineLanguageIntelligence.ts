@@ -71,36 +71,42 @@ export async function machineLanguageIntelligenceApplyAction(machineId: string, 
             ? { ...target, operation: { kind: 'apply', files: payload.operation.files } } : { ...target, files: payload.operation.files };
     const serverId = options?.serverId ?? captureActiveServerAccountScopeLifetime()?.scope.serverId;
     if (!serverId) return { ok: false, errorCode: 'action_home_not_found', error: 'action_home_not_found' };
-    // Like replace: the Home admits the original Account's write to this exact Machine.
-    const account = await captureLazyActionAccountContext(serverId);
-    try {
-        const { executeDefaultActionInCapturedAccount } = await import('./actions/defaultActionExecutor');
-        const requestId = randomUUID();
-        const execution = await executeDefaultActionInCapturedAccount(account, actionId, actionInput, {
-            surface: 'ui', authority: 'present_user', expectedAccountId: options?.accountId ?? account.accountId,
-            actionRequestId: requestId,
-            externalActionTarget: { kind: 'machine', machineId }, ...(options?.signal ? { signal: options.signal } : {}),
-        });
+    const { executeBeforeDefaultActionCapture, executeDefaultActionInCapturedAccount } = await import('./actions/defaultActionExecutor');
+    const context = { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: options?.accountId ?? undefined,
+        externalActionTarget: { kind: 'machine', machineId }, signal: options?.signal } as const;
+    const project = (execution: Awaited<ReturnType<typeof executeDefaultActionInCapturedAccount>>): DaemonLspApplyResponse | ActionExecuteFailure => {
         if (!execution.ok) return execution;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
-        if (approval.success) {
-            if (!options?.onApprovalPending) return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: approval.data };
-            return await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.continuationSignal, async signal => {
-                const resumed = await resumeActionExecutionResult({ result: execution, actionId, actionInput,
-                    scope: { serverId: account.serverId, accountId: account.accountId }, requestId, signal,
-                    onApprovalPending: options.onApprovalPending!,
-                });
-                return resumed.ok ? settleUiLanguageIntelligenceApplyResult(account, { machineId, rootPath: payload.rootPath }, resumed.result) : resumed;
-            });
-        }
         const parsed = DaemonLspApplyResponseSchema.safeParse(execution.result);
         return parsed.success ? parsed.data : { status: 'unavailable', reason: 'invalid_response' };
-    } catch (error) {
-        if (options?.signal?.aborted) throw error;
-        // A changed Account is refused before dispatch; anything else may have reached the Machine.
-        if (isActionAccountScopeChangedError(error)) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-        return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
-    } finally { account.dispose(); }
+    };
+    return executeBeforeDefaultActionCapture(actionId, actionInput, context, project, async () => {
+        // Like replace: the Home admits the original Account's write to this exact Machine.
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const requestId = randomUUID();
+            const execution = await executeDefaultActionInCapturedAccount(account, actionId, actionInput, {
+                ...context, expectedAccountId: options?.accountId ?? account.accountId, actionRequestId: requestId,
+            });
+            if (!execution.ok) return execution;
+            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+            if (approval.success) {
+                if (!options?.onApprovalPending) return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: approval.data };
+                return await withActionAccountRequestSignal({ accountLifetime: account.accountOnlyLifetime }, options.continuationSignal, async signal => {
+                    const resumed = await resumeActionExecutionResult({ result: execution, actionId, actionInput,
+                        scope: { serverId: account.serverId, accountId: account.accountId }, requestId, signal,
+                        onApprovalPending: options.onApprovalPending!,
+                    });
+                    return resumed.ok ? settleUiLanguageIntelligenceApplyResult(account, { machineId, rootPath: payload.rootPath }, resumed.result) : resumed;
+                });
+            }
+            return project(execution);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            // A changed Account is refused before dispatch; anything else may have reached the Machine.
+            if (isActionAccountScopeChangedError(error)) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+        } finally { account.dispose(); }
+    });
 }
 /** File-page semantic previews read through the same Actions agents use (disk text, hash-guarded). */
 export type CodeIntelligencePreviewActionId = 'code.rename.preview' | 'code.file.rename.preview' | 'code.codeActions.list'

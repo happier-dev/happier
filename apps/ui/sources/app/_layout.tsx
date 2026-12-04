@@ -15,7 +15,7 @@ import {
     PUSH_NOTIFICATION_BUNDLED_SOUND_FILES, PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS, resolveAndroidNotificationSoundName, } from '@happier-dev/protocol/push/pushNotificationActions';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { isWelcomeRoute } from '@/auth/routing/authRouting';
-import { AuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
+import { AuthProvider, InjectedAuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
 import { WebServerOverrideGate } from '@/components/navigation/root/RootLayoutRedirectGate';
 import { OrganizationPolicyDiagnostic } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -809,8 +809,10 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         let cancelled = false;
         let releaseOpening: ReturnType<typeof admitOpening>;
         const runBoot = nativeSecondaryWindow ? runDesktopAppWindowBootSequence : runAppBootSequence;
+        const context = process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1'
+            ? 'demo' : isDesktopOverlayWindow ? 'presenter' : 'app';
         void runBoot({
-            context: isDesktopOverlayWindow ? 'presenter' : 'app',
+            context,
             onPhase: (phase) => {
                 reportDesktopAppBootPhase(phase);
                 // Phases passed within one task batch into one render: only a phase that is
@@ -910,7 +912,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     const appShellWithRootDesktopDragSurface = (
         <RootShellChromeFrame
             onLayout={onShellLayout}
-            isAuthenticated={initState?.credentials != null}
+            isAuthenticated={initState?.authenticatedDisplay ?? (initState?.credentials != null)}
             fullChrome={fullChrome}
             isTerminalConnectRoute={isTerminalConnectRoute}
         >
@@ -930,6 +932,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                         ? <SignedInNewSessionDockedHost>{appShellWithRootDesktopDragSurface}</SignedInNewSessionDockedHost>
                         : appShellWithRootDesktopDragSurface}
                 </BrowserPresentationRetentionProvider>
+                {DEMO_ROOT_CHROME}
             </HorizontalSafeAreaRoot>
         </ThemePreferenceTransitionHost>
     );
@@ -956,7 +959,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                                 <HorizontalSafeAreaRoot><Slot /></HorizontalSafeAreaRoot>
                             </ModalProvider>
                         </GlassNavigationThemeProvider>
-                    ) : <AuthProvider initialCredentials={initState?.credentials ?? null}>
+                    ) : <RootBootAuthProvider state={initState}>
                         <GlassNavigationThemeProvider>
                             <StatusBarProvider />
                             <AppPaneModalProvider>
@@ -985,7 +988,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                                 </WebServerOverrideGate>
                             </AppPaneModalProvider>
                         </GlassNavigationThemeProvider>
-                    </AuthProvider>}
+                    </RootBootAuthProvider>}
                     </WindowFoldMetricsProvider>
                 </GestureHandlerRootView>
             </KeyboardProvider>
@@ -1011,7 +1014,22 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     );
 }
 
+// The demo root projection's own presentation (Try this progress and its desktop card), above the shell.
+// The literal flag keeps demo bytes out of every other build.
+let DEMO_ROOT_CHROME: React.ReactNode = null;
+if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+    const { DemoRootChrome } = require('../demoMode/ui/DemoRootChrome') as typeof import('../demoMode/ui/DemoRootChrome');
+    DEMO_ROOT_CHROME = <DemoRootChrome />;
+}
+
 /** Sidebar and global Voice share the same authenticated personal-session census. */
+function RootBootAuthProvider({ state, children }: { state: AppBootReadyState | null; children: React.ReactNode }) {
+    if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+        return <InjectedAuthProvider credentials={null} authenticatedDisplay={state?.authenticatedDisplay}>{children}</InjectedAuthProvider>;
+    }
+    return <AuthProvider initialCredentials={state?.credentials ?? null}>{children}</AuthProvider>;
+}
+
 function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
     const { isAuthenticated } = useAuth();
     const WorkSources = Platform.OS === 'ios' || isDesktopHost() ? InboxWorkSourcesBoundary : React.Fragment;

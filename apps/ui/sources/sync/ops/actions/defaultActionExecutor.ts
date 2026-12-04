@@ -1,3 +1,5 @@
+import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
+import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
@@ -6038,7 +6040,7 @@ function deferActionPort<T>(create: () => T): () => T {
 }
 
 
-type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
+export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionExecutor>[0];
 /** UI-only projection qualifier; the captured Account owner enforces it before admission. */
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & Readonly<{
   expectedAccountId?: string;
@@ -6388,6 +6390,38 @@ async function readActionAdmissionSettings(account: LazyActionAccountContext) {
   }
 }
 
+function readPreCaptureDemoExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor | null {
+  const dispatch = readDemoActionDispatch();
+  if (!dispatch) return null;
+  const execute: DefaultActionExecutor['execute'] = async (actionId, input, context) => {
+    context?.signal?.throwIfAborted();
+    const author = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
+    return dispatch(actionId, author ? author() : input, context, opts);
+  };
+  return {
+    execute,
+    executeConfirmed: execute,
+    previewSessionTargets: async () => ({ coverage: 'unavailable', addresses: [], error: DEMO_UNAVAILABLE }),
+    prepare: async (actionId, input, context) => {
+      let result: ReturnType<typeof execute> | undefined;
+      return { kind: 'ready', invocation: { run: () => result ??= execute(actionId, input, context) } };
+    },
+    replayApprovedApprovalRequest: async () => ({ ...demoUnavailableResult(), effectAttempted: false }),
+  };
+}
+
+/** Run the same front door before acquiring custody for a specialized live Action. */
+export async function executeBeforeDefaultActionCapture<TResult>(
+  actionId: ActionId,
+  input: unknown,
+  context: UiActionExecutorContext,
+  consume: (result: ActionExecuteResult) => TResult | Promise<TResult>,
+  live: () => Promise<TResult>,
+): Promise<TResult> {
+  const facade = readPreCaptureDemoExecutor();
+  return facade ? consume(await facade.execute(actionId, input, context)) : live();
+}
+
 export async function withDefaultActionExecuteContext<TResult>(
   opts: DefaultActionExecutorOptions,
   context: DefaultActionExecuteContext,
@@ -6396,6 +6430,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   executedActionId?: ActionId,
   followReadInputs?: SessionFollowReadInputs,
 ): Promise<TResult> {
+  if (readPreCaptureDemoExecutor(opts)) throw demoUnavailableError(executedActionId ?? 'Action Account context');
   // A retained host invocation may withdraw its pending approval after its
   // intent signal ends. Its captured Account still owns that final Artifact
   // CAS; actual credential/Account retirement continues to revoke the carrier.
@@ -6446,9 +6481,19 @@ export async function readArtifactViewThroughAction(
 ): Promise<ArtifactViewRead | null> {
   const { serverId, accountId } = scope;
   const opened: { artifact?: ArtifactViewRead['artifact'] | null } = {};
-  return withDefaultActionExecuteContext({
+  const options: DefaultActionExecutorOptions = {
     artifactView: { artifactId, capture: artifact => { opened.artifact = artifact; } },
-  }, { serverId, expectedAccountId: accountId, signal }, async (executor, account) => {
+  };
+  const local = readPreCaptureDemoExecutor(options);
+  if (local) {
+    const result = await local.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
+    if (!result.ok) {
+      if (result.errorCode === 'not_found') return null;
+      throw createActionExecuteFailureError(result);
+    }
+    return opened.artifact ? { artifact: opened.artifact } : null;
+  }
+  return withDefaultActionExecuteContext(options, { serverId, expectedAccountId: accountId, signal }, async (executor, account) => {
     const result = await executor.execute('artifact.get', { artifactId }, { surface: 'ui', serverId, runtimeAccountId: accountId, signal });
     const artifact = opened.artifact;
     if (!result.ok) {
@@ -6467,6 +6512,8 @@ export async function executeAdmittedDesktopAppWindowAction(
   context: UiActionExecutorContext & Readonly<{ serverId: string }>,
   options: import('./desktopAppWindowActionDispatch').DesktopAppWindowActionOptions = {},
 ): Promise<ActionExecuteResult> {
+  const local = readPreCaptureDemoExecutor(options);
+  if (local) return local.execute(actionId, input, context);
   return withDefaultActionExecuteContext({ ...options, admittedClientActionId: actionId }, { ...context, serverId: context.serverId },
     (executor, account) => executor.executeAdmittedClientAction(actionId, input,
       { ...context, runtimeAccountId: account.accountId }), actionId);
@@ -6479,6 +6526,8 @@ export async function executeDefaultActionInCapturedAccount(
   input: unknown,
   context?: UiActionExecutorContext,
 ) {
+  const local = readPreCaptureDemoExecutor();
+  if (local) return local.execute(actionId, input, context);
   const execute = async (signal?: AbortSignal) => {
     assertExpectedActionAccount(account, context);
     const settings = await readActionAdmissionSettings(account);
@@ -6614,6 +6663,8 @@ function executeManagedNativeActionWithApprovalObservation(params: Readonly<{
 }
 
 export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions): DefaultActionExecutor {
+  const local = readPreCaptureDemoExecutor(opts);
+  if (local) return local;
   let unscoped: ReturnType<typeof buildDefaultActionExecutor> | undefined;
   const ordinary = () => unscoped ?? (unscoped = buildDefaultActionExecutor(opts));
   const apiTokenTransport = async (context?: ActionExecutorContext) => {

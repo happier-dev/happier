@@ -81,8 +81,15 @@ function ShellTitleStrip(props: Readonly<{
         trailing={TITLE_STRIP_TRAILING} />;
 }
 
+// The demo build's quiet Demo control ends the strip; the literal flag keeps demo bytes out of every other build.
+let DEMO_TITLE_STRIP_TRAILING: React.ReactNode = null;
+if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+    const { DemoChromeButton } = require('../../../demoMode/ui/DemoChromeButton') as typeof import('../../../demoMode/ui/DemoChromeButton');
+    DEMO_TITLE_STRIP_TRAILING = <DemoChromeButton placement="titleStrip" />;
+}
+
 const TITLE_STRIP_TRAILING_ROW = { flexDirection: 'row', alignItems: 'center' } as const;
-const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot />{VOICE_TOP_BAR_TRAILING}</View>;
+const TITLE_STRIP_TRAILING = <View style={TITLE_STRIP_TRAILING_ROW}><AppShellTitleMoreSlot />{VOICE_TOP_BAR_TRAILING}{DEMO_TITLE_STRIP_TRAILING}</View>;
 
 /** Sessions is the column people return to most: once shown it stays mounted, hidden while another destination is open. */
 const SESSIONS_COLUMN: AppShellColumnModel = { kind: 'builtin', id: 'sessions' };

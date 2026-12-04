@@ -2,6 +2,8 @@ import { Modal } from '@/modal';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { type ActionFailureCauseV1, ActionRefusalDiagnosticV1Schema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 
 export type ActionFailureContext = Readonly<Record<string, string | number | boolean | null>>;
 
@@ -99,6 +101,11 @@ export function alertActionFailure(failure: Readonly<{
     const code = failure.code;
     if (!code) {
         Modal.alert(t('common.error'), failure.reason);
+        return;
+    }
+    // The demo's definite refusal is not an error: a calm notice says so and offers Get Happier.
+    if (code === DEMO_UNAVAILABLE) {
+        presentDemoUnavailableNotice();
         return;
     }
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code);

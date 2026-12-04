@@ -54,6 +54,9 @@ import { encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
 import { requestDiscussionHttp } from './discussionHttp';
+import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { publishRecipientKeyEnvelopes } from '@/sync/api/recipientKeyEnvelopePublication';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -105,8 +108,10 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
         : await requestDiscussionHttp(options, path, init);
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
+        const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+        if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
         const parsed = DiscussionErrorResponseV1Schema.safeParse(payload);
-        const transient = readTransientAvailabilityFailure(payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined);
+        const transient = readTransientAvailabilityFailure(cause);
         throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
             { status: response.status });
     }
@@ -562,7 +567,7 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
             discussions, nextCursor: page.nextCursor, incomplete: page.incomplete || discussions.some(entry => entry.discussion.title === null
                 || entry.occurrences.some(occurrence => occurrence.message.content === null)) }) };
     } catch (error) {
-        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
             : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
     }
 }
@@ -592,7 +597,7 @@ export async function readDiscussionExactMessages(options: AdapterOptions, messa
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: { discussions } };
     } catch (error) {
-        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
             : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
     }
 }
@@ -687,6 +692,13 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
     /** A batch codec read on the captured Account: its requests and encryption stay that Account's for the whole read. */
     const readOnAccount = async <T,>(signal: AbortSignal | undefined,
         read: (adapter: AdapterOptions) => Promise<DiscussionClientOutcome<T>>): Promise<DiscussionClientOutcome<T>> => {
+        const demo = readDemoServerCredentialAccountScope(options.scope.serverId);
+        if (demo) {
+            if (demo.kind !== 'bound' || demo.scope.accountId !== options.scope.accountId) {
+                return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : DEMO_UNAVAILABLE };
+            }
+            return read({ ...options, request: runtimeFetch, encryption: null });
+        }
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         try {
@@ -699,8 +711,10 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                     captured.assertCurrent(); return value.encryption; } });
             captured.assertCurrent();
             return result;
-        } catch { return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : 'discussion_read_denied' }; }
-        finally { account?.dispose(); }
+        } catch (error) {
+            return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+                : isDemoUnavailable(error) ? DEMO_UNAVAILABLE : 'discussion_read_denied' };
+        } finally { account?.dispose(); }
     };
     return {
         attention: (input: DiscussionAttentionQueryV1 = {}, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>> =>

@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -19,6 +20,12 @@ export async function replayLiveCliApproval(params: ReplayInput & Readonly<{
     const { request, account, context } = params;
     const originScope = request.v === 2 ? readLiveCliApprovalOriginScope(request) : null;
     if (request.v !== 2 || params.decision === 'reject' || params.decision === 'cancel' || !originScope) return null;
+    const local = dispatchDemoRpc<ActionExecuteResult>({
+        target: { kind: 'machine', id: originScope }, method: LIVE_CLI_APPROVAL_DECIDE_METHOD,
+        payload: { artifactId: params.artifactId, decision: 'approve', serverIdentityId: request.executionOriginV1.serverIdentityId,
+            originServerId: request.executionOriginV1.serverId }, signal: params.signal, onIssued: params.onReplayDispatched,
+    });
+    if (local) return local;
     if (!account || account.credentialAuthorityKind !== 'account'
         || (context.surface !== 'ui' && context.surface !== 'voice') || context.authority !== 'present_user'
         || context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization

@@ -16,6 +16,7 @@ import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
@@ -42,7 +43,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
     const { executeValue: executeAction } = useMountedActionExecution(accountLifetime?.scope);
     const [settings, setSettings] = React.useState<AutomationV3Settings | null>(null);
     const [loading, setLoading] = React.useState(true);
-    const [loadFailed, setLoadFailed] = React.useState(false);
+    const [loadFailure, setLoadFailure] = React.useState<{ diagnosticCode?: string } | null>(null);
     const [saving, setSaving] = React.useState(false);
     const requestEpochRef = React.useRef(0);
     // This ref only decides whether a route-local refresh should replace the
@@ -54,16 +55,16 @@ export function AutomationSettingsScreen(): React.ReactElement {
         const requestAccountLifetime = accountLifetime;
         const requestEpoch = requestEpochRef.current + 1;
         requestEpochRef.current = requestEpoch;
-        setLoadFailed(false);
+        setLoadFailure(null);
         if (!hasLoadedSettingsRef.current) setLoading(true);
         try {
             const next = await sync.getAutomationSettings();
             if (requestEpoch !== requestEpochRef.current || requestAccountLifetime?.isCurrent() === false) return;
             hasLoadedSettingsRef.current = true;
             setSettings(next);
-        } catch {
+        } catch (cause) {
             if (requestEpoch !== requestEpochRef.current || requestAccountLifetime?.isCurrent() === false) return;
-            setLoadFailed(true);
+            setLoadFailure({ diagnosticCode: isDemoUnavailable(cause) ? DEMO_UNAVAILABLE : undefined });
         } finally {
             if (requestEpoch === requestEpochRef.current && requestAccountLifetime?.isCurrent() !== false) {
                 setLoading(false);
@@ -76,14 +77,14 @@ export function AutomationSettingsScreen(): React.ReactElement {
         hasLoadedSettingsRef.current = false;
         setSettings(null);
         setLoading(true);
-        setLoadFailed(false);
+        setLoadFailure(null);
         setSaving(false);
         const retirement = accountLifetime?.onRetire(() => {
             requestEpochRef.current += 1;
             hasLoadedSettingsRef.current = false;
             setSettings(null);
             setLoading(true);
-            setLoadFailed(false);
+            setLoadFailure(null);
             setSaving(false);
         });
         void refresh();
@@ -178,6 +179,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
                 <SurfaceStateCard
                     testID="automation-settings-load-error"
                     kind="error"
+                    diagnosticCode={loadFailure?.diagnosticCode}
                     title={t('common.error')}
                     reason={t('automations.settings.failedToLoad')}
                     action={{
@@ -193,7 +195,7 @@ export function AutomationSettingsScreen(): React.ReactElement {
     return (
         <ItemList>
             {header}
-            {loadFailed ? (
+            {loadFailure ? (
                 <AttentionBanner
                     testID="automation-settings-stale-load-error"
                     title={t('automations.settings.failedToLoad')}

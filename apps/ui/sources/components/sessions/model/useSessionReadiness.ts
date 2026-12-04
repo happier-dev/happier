@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { SessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
-import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusActionResultV1Schema, type SessionStatusActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readUiSessionStatus } from '@/sync/ops/actions/sessionStatusAction';
@@ -67,16 +67,25 @@ export function useSessionReadiness(input: Readonly<{
                     loading: true, unavailableReason: null }));
                 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
                 try {
-                    account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, controller.signal);
-                    if (!current()) return;
-                    if (!areServerAccountScopesEqual(account.accountLifetime.scope, accountLifetime.scope)) {
-                        throw new Error('action_account_scope_changed');
-                    }
-                    const result = SessionStatusActionResultV1Schema.parse(await readUiSessionStatus(account, {
-                        sessionId, serverId: accountLifetime.scope.serverId, readiness: true, operation,
-                        ...(credentialPurpose ? { credentialPurpose } : {}), signal: controller.signal,
-                        ...(credentialTeamSelection ? { credentialTeamSelection } : {}),
-                    }, { refreshReadiness, readAdmittedInventory }));
+                    const { executeBeforeDefaultActionCapture } = await import('@/sync/ops/actions/defaultActionExecutor');
+                    const input = { sessionId, serverId: accountLifetime.scope.serverId, readiness: true, operation,
+                        ...(credentialPurpose ? { credentialPurpose } : {}),
+                        ...(credentialTeamSelection ? { credentialTeamSelection } : {}) };
+                    const result = await executeBeforeDefaultActionCapture<SessionStatusActionResultV1>(
+                        'session.status.get', input, {
+                            surface: 'ui', authority: 'present_user', serverId: input.serverId,
+                            expectedAccountId: accountLifetime.scope.accountId, signal: controller.signal,
+                        }, outcome => outcome.ok ? SessionStatusActionResultV1Schema.parse(outcome.result)
+                            : { ok: false, code: outcome.errorCode ?? 'unavailable' }, async () => {
+                            account = await captureLazyActionAccountContext(input.serverId, controller.signal);
+                            if (!current() || !areServerAccountScopesEqual(account.accountLifetime.scope, accountLifetime.scope)) {
+                                throw new Error('action_account_scope_changed');
+                            }
+                            return SessionStatusActionResultV1Schema.parse(await readUiSessionStatus(account, {
+                                ...input, signal: controller.signal,
+                            }, { refreshReadiness, readAdmittedInventory }));
+                        },
+                    );
                     if (!current()) return;
                     const requested = result.ok !== false && result.readiness?.operation === operation;
                     const machine = requested ? result.readiness?.machine : null;

@@ -10,6 +10,15 @@ export type NormalizedSessionAccessProjection = Readonly<{
     primaryTeamId?: SessionEffectiveAccessV1['primaryTeamId'];
 }>;
 
+export function projectSessionEffectiveAccess(access: NormalizedSessionAccessProjection | null | undefined): SessionEffectiveAccessV1 | null {
+    if (!access) return null;
+    return {
+        v: 1, level: access.level, sources: access.sources ?? [], capabilities: access.capabilities,
+        ...(access.audienceContext !== undefined ? { audienceContext: access.audienceContext } : {}),
+        ...(access.primaryTeamId !== undefined ? { primaryTeamId: access.primaryTeamId } : {}),
+    };
+}
+
 // The access has already passed the strict schema at its input boundary.
 export function projectAdmittedSessionAccess(access: SessionEffectiveAccessV1): NormalizedSessionAccessProjection {
     return {

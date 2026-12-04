@@ -1,5 +1,5 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
     API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -29,7 +29,7 @@ import { deriveDocCommentDiscussionCreationLocalIdV1, DocEditAcceptTransportInpu
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DiscussionDocEditProposalContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -51,10 +51,22 @@ import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol
 
 // Only HTTP, device credentials and Socket.IO network acknowledgements are replaced.
 // Home/Account policy, Sync, scoped RPC, the Artifact codec and versioned CAS remain real.
+const persistedStorage = installLocalStorageMock();
+persistedStorage.store.set('demo-profile', 'Northstar');
+persistedStorage.store.set('demo-tab', 'checkout');
+afterAll(persistedStorage.restore);
+vi.stubEnv('EXPO_PUBLIC_HAPPIER_DEMO_BUILD', '0');
+try {
+    await import('@/boot/installDemoStorageAtEntry');
+    expect(globalThis.localStorage.getItem('demo-profile')).toBe('Northstar');
+} finally {
+    vi.unstubAllEnvs();
+}
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { Modal } = await import('@/modal');
 const outgoing: SocketRpcRequestPayload[] = [];
+const rpcUsedRestoredCredential: boolean[] = [];
 let rpcResult: unknown = { ok: true };
 let rpcAcknowledgement: unknown;
 let rpcResponder: ((payload: SocketRpcRequestPayload) => unknown | Promise<unknown>) | null = null;
@@ -64,7 +76,11 @@ installDisconnectedServerSocketBoundary((socket) => {
     vi.spyOn(socket, 'timeout').mockReturnValue(socket);
     socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: SocketRpcRequestPayload) => {
         // Sync also acknowledges subscriptions; only RPC envelopes are Action effects.
-        if (event === SOCKET_RPC_EVENTS.CALL) outgoing.push(payload);
+        if (event === SOCKET_RPC_EVENTS.CALL) {
+            outgoing.push(payload);
+            const auth = socket.auth;
+            rpcUsedRestoredCredential.push(typeof auth === 'object' && auth.token === connection.credentials.token);
+        }
         if (event === SOCKET_RPC_EVENTS.CALL && rpcAcknowledgement instanceof Error) throw rpcAcknowledgement;
         if (event === SOCKET_RPC_EVENTS.CALL && rpcAcknowledgement !== undefined) return rpcAcknowledgement;
         return { ok: true, result: decisionReceiver && payload.method.endsWith(':' + RPC_METHODS.APPROVAL_REQUEST_DECIDE)
@@ -421,7 +437,7 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
     });
 
-    it.each(['ui', 'voice'] as const)('delivers a live CLI confidential approval to its request-bound origin from %s', async surface => {
+    it.each(['ui', 'voice'] as const)('replays a live CLI approval from %s in a normal build with retained Demo keys', async surface => {
         const { liveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
         const artifactId = 'live-cli-confidential';
         const originRequestId = 'cli-private-request';
@@ -439,6 +455,8 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(persistedApproval(artifactId)).toMatchObject({ status: 'approved',
             decision: { kind: 'approve', authority: 'present_user' } });
         expect(persistedApproval(artifactId).execution).toBeUndefined();
+        expect(rpcUsedRestoredCredential).toEqual([true]);
+        expect(globalThis.localStorage.getItem('demo-profile')).toBe('Northstar');
     });
 
     it.each(['reject', 'cancel'] as const)('settles live CLI %s through the incumbent Artifact owner without origin RPC', async decision => {
@@ -1402,6 +1420,8 @@ describe('createDefaultActionExecutor approvals', () => {
         homes.answer(homeId, '/v2/cursor', { body: { cursor: '0' } });
         const accountCredential = homes.findByServerUrl('https://approval-actions.test')?.token;
         if (!accountCredential) throw new Error('missing_current_account_credential');
+        globalThis.localStorage.setItem('demo-profile', 'Northstar');
+        globalThis.localStorage.setItem('demo-tab', 'checkout');
         connection = await restoreServerAccountForTest({ serverUrl: 'https://approval-actions.test',
             serverIdentityId: 'srv_approval_home', accountId: 'account-a', request: homes.request,
             additionalRequestOrigins: ['https://post-actions.test'],
@@ -1422,6 +1442,7 @@ describe('createDefaultActionExecutor approvals', () => {
         await seedApproval('artifact-1', approvalRequest());
         homes.requests.length = 0;
         outgoing.length = 0;
+        rpcUsedRestoredCredential.length = 0;
         rpcResult = { ok: true };
         rpcAcknowledgement = undefined;
         rpcResponder = null;

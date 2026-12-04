@@ -1,3 +1,4 @@
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { ManagedInstallationResponseV1Schema, type ManagedInstallationResponseV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -16,6 +17,11 @@ export async function invokeManagedInstallationResponse(params: Readonly<{
     const { account } = params;
     const input = ManagedInstallationResponseV1Schema.parse(params.input);
     const controller = input.controller;
+    const local = dispatchDemoRpc<CapabilitiesInvokeResponse>({
+        target: { kind: 'machine', id: controller?.machineId ?? '' }, method: RPC_METHODS.CAPABILITIES_INVOKE,
+        payload: { id: 'tool.systemTasks', method: 'respond', params: input }, signal: params.signal,
+    });
+    if (local) return local;
     account.assertCurrent();
     if (!controller || account.credentialAuthorityKind !== 'account' || !account.credentials || account.serverIdentityId !== input.homeId) {
         return { ok: false, error: { code: 'permission_denied', message: 'Managed installation purpose is unavailable' } };

@@ -3,8 +3,16 @@ import type { ServerAccountScopeLifetime } from './domains/scope/serverAccountSc
 // The public sync handle stays independent of the implementation's graph:
 // Metro retains a separate transitive graph for every requested lazy entry.
 // The app entry loads syncEngine once, before Router or background tasks run.
-type SyncRuntime = Pick<typeof import('./syncEngine'),
-    'sync' | 'syncCreate' | 'syncHydrateLocalState' | 'syncRestore' | 'syncSwitchServer'>;
+type EngineRuntime = typeof import('./syncEngine');
+type EngineSync = EngineRuntime['sync'];
+
+export type SyncPublic = Pick<EngineSync, keyof EngineSync>;
+export type SyncNonAsyncKeys<T> = {
+    [K in keyof T]-?: T[K] extends (...args: never[]) => PromiseLike<unknown> ? never : K;
+}[keyof T];
+
+export type SyncRuntime = Pick<EngineRuntime, 'syncCreate' | 'syncHydrateLocalState' | 'syncRestore' | 'syncSwitchServer'>
+    & Readonly<{ sync: SyncPublic }>;
 
 export type {
     LoadTargetWindowMessagesTarget,

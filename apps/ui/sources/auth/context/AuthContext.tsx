@@ -99,6 +99,7 @@ export type AuthCredentialPersistenceOptions = Readonly<{
     }>;
 
 export interface AuthContextType {
+    /** Signed-in presentation does not imply credentials !== null. */
     isAuthenticated: boolean;
     credentials: AuthCredentials | null;
     credentialAuthorityKind: CredentialAuthorityKind;
@@ -128,17 +129,18 @@ async function keepInjectedCredential(): Promise<void> {}
 /** Bridge-owned credentials use the same auth projection without the Account persistence lifecycle. */
 export function InjectedAuthProvider(props: Readonly<{
     credentials: AuthCredentials | null;
+    authenticatedDisplay?: boolean;
     children: ReactNode;
 }>) {
     const value = React.useMemo<AuthContextType>(() => ({
-        isAuthenticated: props.credentials !== null,
+        isAuthenticated: props.authenticatedDisplay ?? (props.credentials !== null),
         credentials: props.credentials,
         credentialAuthorityKind: readCredentialAuthorityKind(props.credentials?.token),
         login: refuseInjectedCredentialMutation,
         loginWithCredentials: refuseInjectedCredentialMutation,
         logout: refuseInjectedCredentialMutation,
         refreshFromActiveServer: keepInjectedCredential,
-    }), [props.credentials]);
+    }), [props.credentials, props.authenticatedDisplay]);
     useEffect(() => {
         setCurrentAuth(value);
         return () => {

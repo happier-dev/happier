@@ -1,3 +1,4 @@
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
 import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
@@ -509,7 +510,13 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
         } catch (error) {
             // The response may already be applied when its result was lost: withhold both decisions
             // for this request, even if the footer that sent it is gone, instead of inviting a blind resend.
-            if (readPermissionActionDisposition(error) === 'outcomeUnknown') markPermissionAnswerUnconfirmed(requestKey, error);
+            const disposition = readPermissionActionDisposition(error);
+            if (disposition === 'demoUnavailable') {
+                if (propagateFailure) throw error;
+                if (isMounted.current) presentDemoUnavailableNotice();
+                return;
+            }
+            if (disposition === 'outcomeUnknown') markPermissionAnswerUnconfirmed(requestKey, error);
             if (isMounted.current && permissionActionInFlight.current?.token === token) {
                 setStoredActionFailure((previousDisplay) => ({
                     requestIdentity,

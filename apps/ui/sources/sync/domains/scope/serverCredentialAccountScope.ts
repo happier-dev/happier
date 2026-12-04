@@ -1,3 +1,4 @@
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
@@ -28,8 +29,24 @@ const accountLifetimes = new Map<string, Readonly<{
     retire(): void;
 }>>();
 
+let demoScope: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }> | null = null;
+
+export function registerDemoServerCredentialAccountScope(lifetime: ServerAccountScopeLifetime, revision: number): void {
+    demoScope = { kind: 'bound', scope: lifetime.scope, lifetime: { ...lifetime, revision } };
+}
+
+const DEMO_SCOPE_UNAVAILABLE = Object.freeze({ kind: 'unavailable' } as const);
+
+export function readDemoServerCredentialAccountScope(serverId: string) {
+    if (!isDemoRuntimeInstalled()) return null;
+    return demoScope && areServerProfileIdentifiersEquivalent(demoScope.scope.serverId, serverId) && demoScope.lifetime?.isCurrent()
+        ? demoScope : DEMO_SCOPE_UNAVAILABLE;
+}
+
 /** The last resolved credential still owns its display projections while a reader binds. */
 export function readCurrentServerCredentialAccountScopeLifetime(serverId: string): ServerAccountScopeLifetime | null {
+    const local = readDemoServerCredentialAccountScope(serverId);
+    if (local) return local.kind === 'bound' ? local.lifetime ?? null : null;
     if (isEmbedWindowContext()) return null;
     const lifetime = accountLifetimes.get(resolveServerProfileScopeIdForIdentifier(serverId))?.lifetime;
     return lifetime?.isCurrent() ? lifetime : null;
@@ -171,6 +188,8 @@ subscribeHomeCredentialMutations(() => inFlightCredentialReads.clear());
 export function resolveServerCredentialAccountScope(
     serverId: string,
 ): Promise<SettledServerCredentialAccountScopeResolution> {
+    const local = readDemoServerCredentialAccountScope(serverId);
+    if (local) return Promise.resolve(local);
     if (isEmbedWindowContext()) {
         return Promise.resolve(resolveAdmittedEmbedServerCredentialAccountScope(serverId));
     }

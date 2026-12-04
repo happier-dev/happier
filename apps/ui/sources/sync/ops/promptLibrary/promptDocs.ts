@@ -69,7 +69,14 @@ export async function updatePromptDoc(
 export async function duplicatePromptDoc(artifactId: string, options?: Readonly<{
   serverId?: string | null; expectedAccountId?: string; signal?: AbortSignal; executeAction?: MountedAuthoringActionExecute;
 }>): Promise<string> {
-  return await withUiPromptLibraryArtifactStore(async (store, account) => {
+  const { executeBeforeDefaultActionCapture } = await import('@/sync/ops/actions/defaultActionExecutor');
+  return executeBeforeDefaultActionCapture('prompt_doc.create', {}, {
+    surface: 'ui', serverId: options?.serverId ?? undefined, expectedAccountId: options?.expectedAccountId,
+    signal: options?.signal,
+  }, result => {
+    readPromptDocActionOutput(result);
+    throw new Error('prompt_doc_duplicate_receipt_unavailable');
+  }, () => withUiPromptLibraryArtifactStore(async (store, account) => {
     const existing = await store.read(artifactId, { signal: options?.signal });
     if (existing?.header?.kind !== 'prompt_doc.v2')
       throw new Error('prompt_doc_invalid_kind');
@@ -100,5 +107,5 @@ export async function duplicatePromptDoc(artifactId: string, options?: Readonly<
         });
       }),
     });
-  }, options);
+  }, options));
 }

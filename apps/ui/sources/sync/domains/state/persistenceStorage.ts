@@ -1,5 +1,12 @@
 import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
+
+export { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
+
+export function usesVolatileBrowserStorage(): boolean {
+    return isDemoRuntimeInstalled() || isEmbedWindowContext();
+}
 
 type PersistenceStorage = Pick<MMKV, 'set' | 'getString' | 'delete' | 'getAllKeys' | 'clearAll'>;
 
@@ -67,7 +74,7 @@ export { getPersistenceStorageWebKey } from './persistenceStorageKeys';
 
 export function getPersistenceStorage(): PersistenceStorage {
     if (persistedStorage) return persistedStorage;
-    if (isEmbedWindowContext()) {
+    if (usesVolatileBrowserStorage()) {
         persistedStorage = createMemoryStorage();
         return persistedStorage;
     }

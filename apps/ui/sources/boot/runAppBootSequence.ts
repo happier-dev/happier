@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
 export type AppBootReadyState = Readonly<{
     credentials: AuthCredentials | null;
+    authenticatedDisplay?: true;
 }>;
 
 export type AppBootPhase = 'session-drafts' | 'credentials' | 'crypto' | 'translations' | 'ready';
@@ -15,7 +16,7 @@ export function reportDesktopAppBootPhase(phase: AppBootPhase): void {
 }
 
 export type AppBootSequence = Readonly<{
-    context?: 'app' | 'embed' | 'presenter';
+    context?: 'app' | 'embed' | 'presenter' | 'demo';
     loadFonts: () => Promise<unknown>;
     sodiumReady: PromiseLike<unknown>;
     resolveCredentials: () => Promise<AuthCredentials | null>;
@@ -102,7 +103,7 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     // Thin desktop presenters dispatch Account work to the main realm. Reading its
     // credential here enters the Home mutation lock and can prevent the presenter
     // from mounting while another realm holds that lock.
-    const credentialsResolved: Promise<CredentialOutcome> = sequence.context === 'presenter'
+    const credentialsResolved: Promise<CredentialOutcome> = (sequence.context === 'presenter' || sequence.context === 'demo')
         ? Promise.resolve({ credentials: null })
         : start(sequence.resolveCredentials).then(
             (credentials) => ({ credentials }),
@@ -115,7 +116,7 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
             sequence.onAuthResolved?.(outcome.credentials !== null);
             return outcome;
         });
-    if (sequence.context !== 'presenter') {
+    if (sequence.context !== 'presenter' && sequence.context !== 'demo') {
         void start(sequence.prepareWarmCache).then(
             () => {},
             (error: unknown) => {
@@ -146,5 +147,7 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
     sequence.onPhase?.('translations');
     await start(sequence.prepareTranslations);
     sequence.onPhase?.('ready');
-    sequence.onReady({ credentials: initialCredentials });
+    sequence.onReady(sequence.context === 'demo'
+        ? { credentials: null, authenticatedDisplay: true }
+        : { credentials: initialCredentials });
 }

@@ -143,8 +143,8 @@ export function useMemoryDocument(
     pending.current?.controller.abort();
     const controller = new AbortController();
     const currentness = captureActiveServerAccountScopeCurrentness();
-    let account: LazyActionAccountContext | null = null;
-    const isReadCurrent = () => currentness.isCurrent() && (account?.accountOnlyLifetime.isCurrent() ?? true);
+    const custody: { account: LazyActionAccountContext | null } = { account: null };
+    const isReadCurrent = () => currentness.isCurrent() && (custody.account?.accountOnlyLifetime.isCurrent() ?? true);
     const successorRead = async (): Promise<MemoryDocumentTarget | null> => {
       const successor = pending.current;
       // An Artifact wake may supersede the post-write read while its caller is
@@ -171,33 +171,47 @@ export function useMemoryDocument(
     });
     const promise = (async () => {
       try {
-        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        account = await captureLazyActionAccountContext(homeId, controller.signal);
-        const { executeDefaultActionInCapturedAccount } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const readAccount = { ...account };
-        const readArtifactContent = account.readArtifactContent;
-        // Observe the admitted Action's existing read, rather than fetching the body again for audience metadata.
-        const observed: { artifact: Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>> } = { artifact: null };
-        readAccount.readArtifactContent = async (requestedArtifactId, options) => {
-          const artifact = await readArtifactContent(requestedArtifactId, options);
-          if (requestedArtifactId === artifactId) observed.artifact = artifact;
-          return artifact;
+        const { executeBeforeDefaultActionCapture, executeDefaultActionInCapturedAccount, readArtifactViewThroughAction } =
+          await import('@/sync/ops/actions/defaultActionExecutor');
+        const actionInput = { ref: { kind: 'doc', artifactId, serverId: homeId },
+          ...(topic === undefined ? {} : { topic }) };
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: homeId,
+          signal: controller.signal, expectedAccountId: credentialLifetime.scope.accountId };
+        const readResult = (result: Awaited<ReturnType<typeof executeDefaultActionInCapturedAccount>>) => {
+          if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+          return MemoryDocReadResultV1Schema.parse(result.result);
         };
-        const result = await executeDefaultActionInCapturedAccount(readAccount, 'memory.read', {
-          ref: { kind: 'doc', artifactId, serverId: homeId },
-          ...(topic === undefined ? {} : { topic }),
-        }, { surface: 'ui', authority: 'present_user', serverId: homeId,
-          expectedAccountId: account.accountId, signal: controller.signal });
-        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-        const read = MemoryDocReadResultV1Schema.parse(result.result);
-        const artifact = observed.artifact;
-        if (!artifact) throw Object.assign(new Error('memory_doc_not_found'), { code: 'memory_doc_not_found' });
-        const access = artifact.access ?? null;
-        // Finite observations must not prepare/publish the Artifact and invalidate their own read.
-        const accessGrants = createArtifactAccessApi(account.credentials, { request: account.request });
-        const audience = await readArtifactAudience({ current: artifact, signal: controller.signal,
-          readGrants: () => accessGrants.list({ artifactId }, controller.signal),
-        }).catch(() => null);
+        const { read, access, audience } = await executeBeforeDefaultActionCapture<{
+          read: ReturnType<typeof readResult>; access: ArtifactCallerAccessV1 | null; audience: ArtifactAudience | null;
+        }>('memory.read', actionInput, context, async result => {
+          const read = readResult(result);
+          const artifact = await readArtifactViewThroughAction(artifactId, credentialLifetime.scope, controller.signal);
+          return { read, access: artifact?.artifact.access ?? null, audience: null };
+        }, async () => {
+          const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+          const captured = await captureLazyActionAccountContext(homeId, controller.signal);
+          custody.account = captured;
+          const readAccount = { ...captured };
+          const readArtifactContent = captured.readArtifactContent;
+          // Collect the admitted read for the audience projection.
+          const observed: { artifact: Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>> } = { artifact: null };
+          readAccount.readArtifactContent = async (requestedArtifactId, options) => {
+            const artifact = await readArtifactContent(requestedArtifactId, options);
+            if (requestedArtifactId === artifactId) observed.artifact = artifact;
+            return artifact;
+          };
+          const read = readResult(await executeDefaultActionInCapturedAccount(readAccount, 'memory.read', actionInput, {
+            ...context, expectedAccountId: captured.accountId,
+          }));
+          const artifact = observed.artifact;
+          if (!artifact) throw Object.assign(new Error('memory_doc_not_found'), { code: 'memory_doc_not_found' });
+          // Finite observations must not prepare/publish the Artifact and invalidate their own read.
+          const accessGrants = createArtifactAccessApi(captured.credentials, { request: captured.request });
+          const audience = await readArtifactAudience({ current: artifact, signal: controller.signal,
+            readGrants: () => accessGrants.list({ artifactId }, controller.signal),
+          }).catch(() => null);
+          return { read, access: artifact.access ?? null, audience };
+        });
         const shared = audience?.shared ?? null;
         if (!isReadCurrent()) return null;
         if (controller.signal.aborted) return await successorRead();
@@ -227,21 +241,19 @@ export function useMemoryDocument(
                 topics: read.body.topics,
                 topic: null,
               };
-        // Keep the displayed Account/material lifetime alive across ordinary refreshes,
-        // so retained drafts keep observing its canonical retirement after bearer renewal.
-        if (!displayedAccount.current?.accountOnlyLifetime.isCurrent()
-          || !areServerAccountScopesEqual(displayedAccount.current.accountOnlyLifetime.scope, account.accountOnlyLifetime.scope)) {
+        const captured = custody.account;
+        if (captured && (!displayedAccount.current?.accountOnlyLifetime.isCurrent()
+          || !areServerAccountScopesEqual(displayedAccount.current.accountOnlyLifetime.scope, captured.accountOnlyLifetime.scope))) {
           displayedAccount.current?.dispose();
-          displayedAccount.current = account;
+          displayedAccount.current = captured;
         }
-        const capturedDisplay = displayedAccount.current;
-        const capturedLifetime = capturedDisplay.accountOnlyLifetime;
-        const isCurrent = () => displayedAccount.current === capturedDisplay
+        const capturedDisplay = captured ? displayedAccount.current : null;
+        const capturedLifetime = capturedDisplay?.accountOnlyLifetime ?? credentialLifetime;
+        const accountId = capturedLifetime.scope.accountId;
+        const isCurrent = () => (!capturedDisplay || displayedAccount.current === capturedDisplay)
           && isReadCurrent() && capturedLifetime.isCurrent();
-        setLoaded({ key, identity, accountId: account.accountId,
-          isCurrent,
-          status: 'ready', view, stale: false });
-        return isCurrent() ? reviewedWriteTarget(view, homeId, { accountId: account.accountId, isCurrent }, topic) : null;
+        setLoaded({ key, identity, accountId, isCurrent, status: 'ready', view, stale: false });
+        return isCurrent() ? reviewedWriteTarget(view, homeId, { accountId, isCurrent }, topic) : null;
       } catch (error) {
         if (!isReadCurrent()) return null;
         if (controller.signal.aborted) return await successorRead();
@@ -271,7 +283,7 @@ export function useMemoryDocument(
         }
         return null;
       } finally {
-        if (account && displayedAccount.current !== account) account.dispose();
+        if (custody.account && displayedAccount.current !== custody.account) custody.account.dispose();
         if (pending.current?.controller === controller) pending.current = null;
       }
     })();

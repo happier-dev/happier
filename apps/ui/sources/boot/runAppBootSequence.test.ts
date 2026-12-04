@@ -495,3 +495,21 @@ describe('runAppBootSequence', () => {
         expect(ready).toEqual([{ credentials: CREDENTIALS }]);
     });
 });
+
+it('publishes an authenticated demo display after drafts and translations without resolving credentials', async () => {
+    const events: string[] = [];
+    const onReady = vi.fn();
+    await runAppBootSequence({
+        context: 'demo',
+        loadFonts: async () => {},
+        sodiumReady: Promise.resolve(),
+        resolveCredentials: async () => { events.push('credentials'); return CREDENTIALS; },
+        prepareWarmCache: async () => { events.push('cache'); },
+        prepareSessionDrafts: async () => { events.push('drafts'); },
+        prepareTranslations: async () => { events.push('translations'); },
+        restoreSync: async () => { events.push('restore'); },
+        onReady,
+    });
+    expect(events).toEqual(['drafts', 'translations']);
+    expect(onReady).toHaveBeenCalledWith({ credentials: null, authenticatedDisplay: true });
+});

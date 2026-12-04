@@ -1,3 +1,5 @@
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -144,6 +146,7 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
 }
 
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
+    if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
@@ -383,6 +386,7 @@ function isFailedResult(value: unknown): boolean {
 /** Both thrown adapters and returned Action envelopes use the cause owner's title. */
 export function resolveActionExecutionFailureTitle(value: unknown, fallbackTitle: string): string {
     const failure = readActionExecutionFailureRecord(value) ?? asRecord(value);
+    if (isDemoUnavailable(failure)) return t('common.demo.notInDemo');
     return readTransientFailure(failure)?.title ?? fallbackTitle;
 }
 
@@ -444,6 +448,10 @@ export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, op
     fallbackMessage?: string;
     recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
 }>): void {
+    if (isDemoUnavailable(failure)) {
+        presentDemoUnavailableNotice();
+        return;
+    }
     alertActionFailure({
         reason: presentActionExecutionFailure(failure, options?.fallbackMessage).reason,
         code: failure.errorCode,
