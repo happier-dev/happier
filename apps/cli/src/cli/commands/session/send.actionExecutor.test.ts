@@ -555,6 +555,25 @@ describe('happier session send truthfulness over the canonical admission status'
     } finally { output.restore(); }
   });
 
+  it('retains the typed withdrawal when an accepted input fails its turn', async () => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+      code: 'session_team_credential_binding_rejected', occurredAt: 2, failureCause: {
+        code: 'session_team_credential_binding_rejected', phase: 'turn_start', failureReason: 'permission_denied',
+        providerErrorCode: 'access_removed',
+      } };
+    execute.mockResolvedValueOnce({ ok: true, result: {
+      status: 'failed', localId: 'local-9', code: 'session_input_turn_failed', runtimeIssueV1,
+    } });
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--wait', '--json'], credentials);
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: 'session_input_turn_failed', details: { runtimeIssueV1 },
+      } });
+    } finally { output.restore(); }
+  });
+
   it('shows the missing folder and Re-queue recovery for a refused wake', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     const errorDetail = { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: 'The Session folder is missing.' };

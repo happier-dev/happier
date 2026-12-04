@@ -7,6 +7,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -31,15 +32,19 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'team_access_removed', uncertain: true },
     { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true },
     { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true, refusalDuringRead: true },
+    { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true, exactWithdrawal: true },
     { target: 'execution_run', reason: 'team_access_removed', uncertain: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
     const { target, reason, uncertain } = row;
     const inputDeliveryIssue: SessionRuntimeIssueV1 | undefined = 'committedRefusal' in row ? {
-      v: 1, scope: 'primary_session', status: 'failed', code: 'team_access_removed',
+      v: 1, scope: 'primary_session', status: 'failed',
+      code: 'exactWithdrawal' in row ? 'session_team_credential_binding_rejected' : 'team_access_removed',
       source: 'team_credential', occurredAt: 2,
-      failureCause: { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'team_access_removed' },
+      failureCause: 'exactWithdrawal' in row ? new SessionTurnPublicationRejectedError({
+        code: 'session_team_credential_binding_rejected', reason: 'access_removed',
+      }).failureCause : { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'team_access_removed' },
     } : undefined;
     const app = fastify();
     const origin = 'http://send-blocked.test';
@@ -132,7 +137,9 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         expect.soft(sent).toMatchObject({ settlementResult });
         if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
-        expect.soft(action, JSON.stringify(action)).toMatchObject({ ok: true, result: { ...admissionResult, settlementResult } });
+        expect.soft(action, JSON.stringify(action)).toMatchObject({ ok: true,
+          result: 'exactWithdrawal' in row ? settlementResult : { ...admissionResult, settlementResult },
+        });
       }
       if (!recipient) {
         for (const observeReply of [false, true]) {

@@ -28,6 +28,12 @@ function readRejectionDiagnostic(value: unknown): SessionTurnMutationRejectionDi
     return { code: record.code, ...(reason.success ? { reason: reason.data } : {}) };
 }
 
+/** Reads the archived/withdrawn binding reason carried by Home's Turn publication refusal. */
+export function isWithdrawnTeamTurnPublication(cause: SessionRuntimeIssueV1['failureCause']): boolean {
+    return cause?.phase === 'turn_start' && cause.code === 'session_team_credential_binding_rejected'
+        && cause.providerErrorCode === 'access_removed';
+}
+
 /** Home's final refusal ends publication; it is not a retryable missing acknowledgement. */
 export class SessionTurnPublicationRejectedError extends Error {
     readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> & Readonly<{ code: string }>;

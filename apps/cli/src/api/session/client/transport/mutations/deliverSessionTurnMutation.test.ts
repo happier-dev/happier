@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTHORITY_CEILING_HEADER_V1, SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 
 import { configuration } from '@/configuration';
-import { deliverSessionTurnMutation } from './deliverSessionTurnMutation';
+import { deliverSessionTurnMutation, SessionTurnPublicationRejectedError } from './deliverSessionTurnMutation';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
@@ -18,10 +18,17 @@ it.each(['http', 'socket'] as const)('retains the Home Team withdrawal cause at 
     vi.mocked(axios.post).mockRejectedValue({ response: { status: 400, data: rejection } });
     const socket = transport === 'socket' ? { connected: true, emit: vi.fn(), emitWithAck: async () => ({ result: 'error', ...rejection }) } : null;
     try {
-        await expect(deliverSessionTurnMutation({ token: 'token', socket, mutation: {
+        const result = await deliverSessionTurnMutation({ token: 'token', socket, mutation: {
             v: 1, sessionId: 'session-1', mutationId: 'withdrawn-begin', action: 'begin', turnId: 'turn-1', observedAt: 200,
-        } })).resolves.toMatchObject({ delivered: false, reason: 'session_turn_mutation_rejected',
+        } });
+        expect(result).toMatchObject({ delivered: false, reason: 'session_turn_mutation_rejected',
             diagnostic: { code: 'session_team_credential_binding_rejected', reason: 'access_removed' } });
+        if (result.delivered || result.reason !== 'session_turn_mutation_rejected' || !('diagnostic' in result)) {
+            throw new Error('Missing Home Turn refusal');
+        }
+        const issue = classifyPrimarySessionRuntimeIssue({ provider: 'pi', cause: 'session_error',
+            occurredAt: 200, error: new SessionTurnPublicationRejectedError(result.diagnostic) });
+        expect(issue).toMatchObject({ source: 'team_credential', failureCause: { code: 'access_removed' } });
         if (transport === 'socket') expect(axios.post).not.toHaveBeenCalled();
     } finally { vi.mocked(axios.post).mockReset(); }
 });

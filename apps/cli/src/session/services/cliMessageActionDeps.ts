@@ -21,6 +21,7 @@ import type { projectSessionAttachmentInputV1 } from '@/session/attachments/proj
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isWithdrawnTeamTurnPublication } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import type { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -61,8 +62,10 @@ function projectSessionMessageSendActionResult(
   result: SendSessionMessageResult,
 ): SessionMessageSendResultV1 | null {
   if (!result.ok && result.settlementResult) {
+    // Home's exact withdrawal settles the wait even if Pending cannot establish native effects.
     if (result.admissionResult?.status === 'outcomeUnknown'
-      && result.settlementResult.code === 'session_input_turn_failed') {
+      && result.settlementResult.code === 'session_input_turn_failed'
+      && !isWithdrawnTeamTurnPublication(result.settlementResult.runtimeIssueV1?.failureCause)) {
       return { ...result.admissionResult, settlementResult: result.settlementResult };
     }
     return result.settlementResult;

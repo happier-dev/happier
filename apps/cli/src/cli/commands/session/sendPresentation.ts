@@ -93,7 +93,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : `${UNDELIVERED_SEND_MESSAGES[status]} (${code}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
-        ...(result.errorDetail !== undefined ? { errorDetail: result.errorDetail } : {}) },
+        ...(result.errorDetail !== undefined ? { errorDetail: result.errorDetail } : {}),
+        ...(result.runtimeIssueV1 !== undefined ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) },
     };
   },
   presentSuccess: async (payload, context) => {
