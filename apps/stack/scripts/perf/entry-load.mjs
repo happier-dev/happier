@@ -20,6 +20,14 @@ export async function loadEntryGraph(graph, { signal, repoDir = repo, env = proc
     // Release between graphs so a queued refresh can publish before the next.
     return await withDependencyConsumption({ installDir: repoDir, env, signal }, async readerEnv => {
       const ui = graph.id === 'ui-catalog';
+      if (ui) {
+        // Exact trees contain source inputs, not the ignored worklet/locale outputs.
+        // Use the UI's source producer before Vitest traverses the native graph.
+        const { prepareSourceUiAssets } = await import(pathToFileURL(join(repoDir,
+          'apps/ui/scripts/prepareSourceUiAssets.mjs')).href);
+        await prepareSourceUiAssets({ uiPackageDir: join(repoDir, 'apps/ui'),
+          outputDir: join(home, 'source-ui'), recordPath: join(home, 'source-ui-assets.json') });
+      }
       let nodeArgs = ui ? [] : ['--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...(graph.conditions ?? []).map(condition => `--conditions=${condition}`)];
       let sourceEnv = {};

@@ -136,6 +136,23 @@ test('pre-publish refuses stale SDK projections from the exact candidate', { tim
   assert.ok(dtoResult.findings.includes(dto), JSON.stringify(dtoResult));
 });
 
+test('the catalog entry prepares ignored UI assets from the captured source before importing native leaves', async t => {
+  const c = await sharedCheckout(t);
+  const { ENTRY_GRAPHS, loadEntryGraph } = await import('../../apps/stack/scripts/perf/entry-load.mjs');
+  const graph = ENTRY_GRAPHS.find(graph => graph.id === 'ui-catalog');
+  assert.ok(graph);
+  // Match the exact-tree harness's existing Protocol input preparation.
+  const { writeEmbeddedFeaturePolicies } = await import(path.join(c.dir,
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs'));
+  await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
+  assert.equal(fs.existsSync(path.join(c.dir,
+    'apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js')), false);
+  // Voice has its own registry assertions; this regression exercises the catalog import graph.
+  const result = await loadEntryGraph({ ...graph, testFiles: ['sources/agents/catalog/catalog.test.ts'] },
+    { repoDir: c.dir, signal: t.signal });
+  assert.equal(result.status, 'passed', JSON.stringify(result));
+});
+
 async function sharedCheckout(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-tree-checkout-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
