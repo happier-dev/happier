@@ -652,7 +652,7 @@ function buildPromptDeliveryWatch(sessionId: string, localId: string): SessionEv
   return {
     sessionUpdates: false,
     pendingChanges: true,
-    messages: true,
+    messages: body => body.message.localId === localId,
     ephemerals: event => event.type === 'session-message-reply-pending-v1'
       && event.sessionId === sessionId && event.requestLocalId === localId,
   };

@@ -145,7 +145,7 @@ export function observeSessionSocketEvents(
 export type SessionEventSourceWatch = Readonly<{
     sessionUpdates?: boolean | ((body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => boolean);
     pendingChanges?: boolean;
-    messages?: boolean;
+    messages?: boolean | ((body: Extract<UpdateContainer['body'], { t: 'new-message' | 'message-updated' }>) => boolean);
     ephemerals?: boolean | ((event: EphemeralUpdate) => boolean);
 }>;
 
@@ -224,7 +224,8 @@ export function openSessionEventSource(opts: {
         }
         if ((body.t === 'new-message' || body.t === 'message-updated')
             && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) {
-            if (currentWatch?.messages !== false) changed();
+            const rule = currentWatch?.messages;
+            if (typeof rule === 'function' ? rule(body) : rule !== false) changed();
         }
     };
     const onEphemeral = (raw: unknown) => {

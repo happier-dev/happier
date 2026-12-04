@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createDeferred } from '@/testkit/async/deferred';
 import axios from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -297,6 +298,47 @@ describe('waitForSessionInputResult', () => {
       expect(observed).not.toHaveProperty('replyOutcome');
     }
     if (status === 'answer') expect(observed).toMatchObject({ replyOutcome: outcome });
+  });
+
+  it('rechecks delivery on the exact input hint and ignores other messages', async () => {
+    const { httpGet, inputRow, waitWithObservation } = await arrange({
+      rowsAfterInput: () => [rawAssistantText('answer'), rawLifecycle('task_complete')],
+    });
+    const read = httpGet.getMockImplementation()!;
+    const firstInputRead = createDeferred<void>();
+    let reads = 0;
+    let materialized = false;
+    httpGet.mockImplementation(async (url, config) => {
+      if (!url.includes('/messages/by-local-id/')) return read(url, config);
+      reads += 1;
+      firstInputRead.resolve();
+      if (materialized) return read(url, config);
+      return { status: 404, data: { error: 'not_found' } };
+    });
+    const pushInputHint = (localId: string, sequence: number) => observationSocket.emit('update', {
+      id: `input-observation-${sequence}`, seq: sequence, createdAt: sequence,
+      body: { t: 'new-message', sid: sessionId, delivery: 'hint', message: {
+        id: `message-${sequence}`, localId, seq: sequence, createdAt: sequence, updatedAt: sequence,
+        attentionImpact: SESSION_MESSAGE_USER_ATTENTION_IMPACT,
+      } },
+    });
+    const cancellation = new AbortController();
+    const waiting = waitWithObservation({ kind: 'absolute_deadline', deadlineMs: Date.now() + 1_000 }, cancellation.signal);
+    try {
+      await firstInputRead.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      pushInputHint('unrelated-input', 10);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(reads).toBe(1);
+      materialized = true;
+      pushInputHint(inputRow.localId, 11);
+      await expect(waiting).resolves.toMatchObject({
+        ok: true, inputMessageRef, result: { kind: 'final_text', text: 'answer' },
+      });
+    } finally {
+      cancellation.abort();
+      await waiting;
+    }
   });
 
   it('rejoins original reply custody after native Workflow completion', async () => {
