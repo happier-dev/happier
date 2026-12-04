@@ -49,8 +49,13 @@ export async function resolveActionAgentMachineReachTargetV1(
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
     if (!policy.success) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'spawn_policy_invalid');
     if (!requirePlacement && readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
-    const resolved = 'machineId' in target ? { ok: true as const, machineId: target.machineId }
-        : await resolveSessionControlTarget(deps, context, target.sessionId);
+    if ('machineId' in target) return { ok: true as const, policy: policy.data, machineId: target.machineId };
+    // The admitted caller baseline already locates its own Session. Other
+    // Sessions need their own placement, and an exact target witness takes precedence.
+    const targetContext = !context.expectedSessionMachineId
+        && caller.caller.kind === 'session' && caller.caller.sessionId === target.sessionId
+        ? { ...context, expectedSessionMachineId: caller.baseline.machineId } : context;
+    const resolved = await resolveSessionControlTarget(deps, targetContext, target.sessionId);
     if (!resolved.ok) return resolved;
     return { ok: true as const, policy: policy.data, machineId: resolved.machineId };
 }

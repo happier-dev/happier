@@ -129,6 +129,27 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(effects).toEqual([]);
   });
 
+  it('admits a Run on its own Session Machine without requiring a Session status route', async () => {
+    const startedOn: (string | null | undefined)[] = [];
+    const executor = createActionExecutor({
+      executionRunStart: async (_sessionId, _input, options) => {
+        startedOn.push(options?.targetMachineId);
+        return { runId: 'run', callId: 'call', sidechainId: 'call' };
+      },
+    });
+    const item = cases.find(item => item.actionId === 'execution.run.start')!;
+    const input = { ...item.input, sessionId: source };
+    const context: ActionExecutorContext = {
+      ...agent, sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } },
+    };
+
+    const ownSession = await executor.execute(item.actionId, input, context);
+    expect(ownSession, JSON.stringify(ownSession)).toMatchObject({ ok: true });
+    const movedSession = await executor.execute(item.actionId, input, { ...context, expectedSessionMachineId: 'other' });
+    expect(movedSession).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: refusalDetails(item.actionId) });
+    expect(startedOn).toEqual(['own']);
+  });
+
   it('carries attached Run placement even with unrestricted reach', async () => {
     const { executor, placementReads } = fixture('other');
     const item = cases.find(item => item.actionId === 'execution.run.start')!;
