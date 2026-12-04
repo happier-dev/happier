@@ -40,7 +40,7 @@ it("admits and settles a hosted voice burst without replaying local writes", asy
         const internalApi = callbacks;
         const { startApi } = await import("@/app/api/api");
         const app = await startApi();
-        const tokens = [];
+        const tokens: string[] = [];
         for (let index = 0; index < 17; index++) {
             const account = await db.account.create({ data: { encryptionMode: "plain" } });
             tokens.push(await auth.createToken(account.id, undefined, {
