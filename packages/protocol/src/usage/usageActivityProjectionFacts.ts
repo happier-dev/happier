@@ -72,11 +72,10 @@ export function projectUsageRecordedActivity(rows: readonly Pick<UsageAnalyticsC
     const days = new Map<string, number>();
     const hours = new Map<string, { weekday: number; hour: number; eventCount: number }>();
     for (const row of rows) {
-        const start = resolveUsageBucketBounds('day', row.observedAtMs, timeZoneOffsetMinutes).bucketStartMs;
-        const date = new Date(start + timeZoneOffsetMinutes * 60_000).toISOString().slice(0, 10);
+        const { bucketStartMs, weekday, hour } = resolveUsageCalendarInstant(row.observedAtMs, timeZoneOffsetMinutes);
+        const date = new Date(bucketStartMs + timeZoneOffsetMinutes * 60_000).toISOString().slice(0, 10);
         const count = row.eventCount ?? 1;
         days.set(date, (days.get(date) ?? 0) + count);
-        const { weekday, hour } = resolveUsageCalendarInstant(row.observedAtMs, timeZoneOffsetMinutes);
         const key = `${weekday}:${hour}`;
         const bucket = hours.get(key) ?? { weekday, hour, eventCount: 0 };
         bucket.eventCount += count;

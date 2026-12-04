@@ -222,10 +222,15 @@ export function resolveUsageContributionCosts(rows: readonly { id?: string; cost
         return cost;
     });
     if (mode !== 'auto' && mode !== 'reported') return rows.map(row => row.cost);
+    const scopedTotals: Array<{ id: string; members: readonly string[] }> = [];
+    for (const row of rows) {
+        const members = row.cost.reportedTotalContributionIds;
+        if (members && row.id) scopedTotals.push({ id: row.id, members });
+    }
+    if (scopedTotals.length === 0) return rows.map(row => row.cost);
     const ids = new Set(rows.flatMap(row => row.id ? [row.id] : []));
-    const completeTotals = new Map(rows.filter(row => row.id && row.cost.reportedTotalContributionIds
-        && row.cost.reportedTotalContributionIds.every(id => ids.has(id)))
-        .map(row => [row.id!, new Set(row.cost.reportedTotalContributionIds)]));
+    const completeTotals = new Map(scopedTotals.filter(({ members }) => members.every(id => ids.has(id)))
+        .map(({ id, members }) => [id, new Set(members)]));
     return rows.map(row => {
         const total = row.cost.reportedTotalId && completeTotals.get(row.cost.reportedTotalId);
         if (total && row.id && total.has(row.id)) {

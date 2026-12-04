@@ -186,9 +186,10 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
     const publicPopulation = request.population === 'public_eligible_personal';
     const population = publicPopulation ? resolved.totalContributions.filter(isPublicEligibleUsageRow) : resolved.totalContributions;
     const costMode = resolveUsageCostMode(request.costMode);
-    const totalContributions = population.filter(row => matchesUsageFilters(row, request.filters));
+    const filters = request.filters;
+    const totalContributions = filters ? population.filter(row => matchesUsageFilters(row, filters)) : population;
     let evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[] = prepared.evidenceRows ?? scopedRows;
-    if (publicPopulation || request.filters?.execution !== undefined) {
+    if (publicPopulation || filters?.execution !== undefined) {
         const selectedEventIds = new Set(totalContributions.flatMap(row => row.contributingEventIds));
         const start = request.dateRange?.startMs;
         evidenceRows = evidenceRows.filter(row => (!publicPopulation || isPublicEligibleUsageRow(row))
@@ -196,15 +197,15 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
                 // A reconciled keyed source witnesses its own window even with zero usage.
                 || (resolved.reconciledEvidenceIds?.has(row.id)
                     && (start === undefined || row.observedAt.getTime() >= start)
-                    && matchesUsageFilters(row, request.filters))));
-    } else {
+                    && matchesUsageFilters(row, filters))));
+    } else if (filters) {
         // Replay admission already established every captured event's identity.
         // Only newly derived report contributions lack an admitted event key.
         const subjectFor = (row: Parameters<typeof usageAccountingSubjectKey>[0]) =>
             prepared.replayContext?.subjects.get(row.id) ?? usageAccountingSubjectKey(row);
         const selectedSubjects = new Set(totalContributions.map(subjectFor));
         evidenceRows = evidenceRows.filter(row => selectedSubjects.has(subjectFor(row))
-            || matchesUsageFilters(row, request.filters));
+            || matchesUsageFilters(row, filters));
     }
     return { totalContributions, evidenceRows, costMode };
 }

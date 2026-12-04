@@ -167,6 +167,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
   const pricing = deferred ? reuse() : reuse;
   if (value.summary && !value.contributions) return repriceUsageAnalyticsSummary(value, catalog, overrides, mode, pricing);
   if (!value.contributions) return { ...value, priceCatalog: catalog };
+  const completeCostEvidence = hasCompleteUsageCostEvidence(value);
   const facts = createUsageSourceCostFacts();
   let cacheSavings = usageMoneyFromNumber(0);
   let cacheSavingsComplete = true;
@@ -179,7 +180,7 @@ export function* repriceUsageAnalyticsResponseSteps(value: UsageAnalyticsQueryRe
     cacheSavings = addUsageMoney(cacheSavings, readUsageMoney(estimate?.breakdown ?? {}, 'cacheSavingsUsd', estimate?.breakdown?.cacheSavingsUsd ?? 0));
     const existing = resolveUsageCostFacts(cost);
     const base = { tokens: row.tokens, eventCount: row.eventCount ?? 1, asOfMs: row.observedAtMs,
-      complete: row.eventCount !== undefined && hasCompleteUsageCostEvidence(value) };
+      complete: row.eventCount !== undefined && completeCostEvidence };
     for (const fact of existing) facts.add({ ...base, ...fact, currency: fact.kind === 'api_equivalent' ? 'USD' : fact.currency });
     if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
       source: categories ? 'model_price_unknown' : 'token_categories_unknown', complete: false });

@@ -1,12 +1,12 @@
 import { withUsageMoney, readUsageMoney } from './usageMoney.js';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { admitUsageAnalyticsServerPrices, projectUsageAnalyticsSummary, projectUsagePageCost, repriceUsageAnalyticsResponse, repriceUsageAnalyticsResponseSteps, repriceUsageObservationCost, resolveUsageCostFacts, resolveUsageCostBasis, resolveEffectiveUsageCostUsd } from './usageCost.js';
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 import { projectUsageCostBucket, serializeUsageCostBasis } from './usageCostFacts.js';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageObservationCostSchema, type UsageAnalyticsQueryResponse, type UsageObservationCost } from './usageAnalyticsContracts.js';
-import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens } from './usageAggregation.js';
+import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
 import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
-import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFacts, projectUsageActivitySubjectProjectionFacts, projectUsageContributionTotals } from './usageActivityProjectionFacts.js';
+import { mergeUsageActivityProjectionFacts, projectUsageActivityProjectionDayFacts, projectUsageActivitySubjectProjectionFacts, projectUsageContributionTotals, projectUsageRecordedActivity } from './usageActivityProjectionFacts.js';
 import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
@@ -17,6 +17,55 @@ function finishProjection<T>(steps: Generator<void, T, void>): T {
   while (!next.done) next = steps.next();
   return next.value;
 }
+
+it('skips contribution identity reads when no whole reported total can cover the population', () => {
+  let identities = 0;
+  const cost = { reportedUsd: 1.25, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+  const rows = Array.from({ length: 64 }, (_, index) => ({
+    get id() { identities++; return String(index); },
+    cost: index === 0 ? { ...cost, reportedTotalId: 'report-outside-this-bucket' } : cost,
+  }));
+  const result = resolveUsageContributionCosts(rows, 'auto');
+  expect(result).toEqual(rows.map(row => row.cost));
+  expect(identities).toBe(0);
+});
+
+it('admits shared coverage once for all individual price facts', () => {
+  const count = 64;
+  const tokens = { ...createEmptyUsageTokens(), input: 1, total: 1 };
+  const cost = { reportedUsd: 1, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' as const };
+  const coverage: NonNullable<UsageAnalyticsQueryResponse['coverage']> = {
+    status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], range: { complete: true }, ranked: [], sources: [],
+  };
+  const baseline = UsageAnalyticsQueryResponseSchema.parse({ v: 1, coverage,
+    totals: { eventCount: count, tokens, cost },
+    contributions: Array.from({ length: count }, (_, index) => ({
+      id: `row-${index}`, observedAtMs: index, eventCount: 1, tokens, cost, modelId: null,
+      sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+    })),
+  });
+  const reasons = vi.spyOn(baseline.coverage!.reasons, 'every');
+  const result = repriceUsageAnalyticsResponse(baseline, bundledUsageModelPriceCatalog);
+  expect(result.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', complete: true, eventCount: count }));
+  // The aggregate coverage reuses the same reasons once when it projects the result.
+  expect(reasons).toHaveBeenCalledTimes(2);
+});
+
+it('derives each recorded event’s weekday and day bounds together across local midnight', () => {
+  const earlier = Date.parse('2026-12-03T22:59:00Z');
+  const later = Date.parse('2026-12-03T23:00:00Z');
+  const rows = Array.from({ length: 64 }, (_, index) => ({ observedAtMs: index % 2 ? later : earlier, eventCount: 1 }));
+  const utc = vi.spyOn(Date, 'UTC');
+  let activity: ReturnType<typeof projectUsageRecordedActivity>;
+  let conversions: number;
+  try {
+    activity = projectUsageRecordedActivity(rows, 'both', 60);
+    conversions = utc.mock.calls.length;
+  } finally { utc.mockRestore(); }
+  expect(activity).toEqual({ calendarDays: [{ date: '2026-12-03', eventCount: 32 }, { date: '2026-12-04', eventCount: 32 }],
+    weekdayHourBuckets: [{ weekday: 4, hour: 23, eventCount: 32 }, { weekday: 5, hour: 0, eventCount: 32 }] });
+  expect(conversions).toBe(rows.length * 2);
+});
 
 it('reuses grouped observed money while selecting each priced operand in witnessed order', () => {
   const count = 128;
