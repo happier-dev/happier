@@ -224,7 +224,7 @@ function StartBody(
               <HappierField label="Machine" theme={pluginTheme}>
                 <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
                   options={[{ value: 'vps-1', label: 'vps-1' }, { value: 'vps-ams', label: 'vps-ams' }]}
-                  leading={<BrandMark brand="hetzner" size={16} />} theme={pluginTheme} />
+                  leading={<BrandMark brand="hetzner" size={16} />} fact={{ text: 'Online', state: 'success' }} theme={pluginTheme} />
               </HappierField>
             ),
           },
@@ -269,7 +269,7 @@ function SetupBody(
       <HappierFieldRow>
         <HappierField label="Branch" theme={pluginTheme}>
           <HappierChoiceField label="Branch" value="main" onChange={() => undefined}
-            options={[{ value: 'main', label: 'main' }]} leading={glyph('git-branch')} theme={pluginTheme} />
+            options={[{ value: 'main', label: 'main' }]} leading={glyph('git-branch')} fact={{ text: 'default' }} theme={pluginTheme} />
         </HappierField>
         <HappierField label="Build with" theme={pluginTheme}>
           <HappierSegmentedChoice accessibilityLabel="Build with" fill
@@ -307,11 +307,12 @@ function SetupBody(
       <HappierFieldRow>
         <HappierField label="Machine" theme={pluginTheme}>
           <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
-            options={[{ value: 'vps-1', label: 'vps-1' }]} leading={<BrandMark brand="hetzner" size={16} />} theme={pluginTheme} />
+            options={[{ value: 'vps-1', label: 'vps-1' }]} leading={<BrandMark brand="hetzner" size={16} />}
+            fact={{ text: 'Online', state: 'success' }} theme={pluginTheme} />
         </HappierField>
         <HappierField label="Looked after by" theme={pluginTheme}>
           <HappierChoiceField label="Looked after by" value="maya-mbp" onChange={() => undefined}
-            options={[{ value: 'maya-mbp', label: 'maya-mbp' }]} leading={glyph('laptop')} theme={pluginTheme} />
+            options={[{ value: 'maya-mbp', label: 'maya-mbp' }]} leading={glyph('laptop')} fact={{ text: 'Free' }} theme={pluginTheme} />
         </HappierField>
       </HappierFieldRow>
       <HappierFieldRow>
