@@ -1,8 +1,12 @@
 import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import type { PluginTranslate } from '@happier-dev/plugin-ui';
-import { projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import {
+    projectPluginActionControlExecutionV1,
+    projectPluginActionRejectionV1,
+    type PluginActionExecution,
+    type PluginTranslate,
+} from '@happier-dev/plugin-ui/actionSettlement';
 
 const text: PluginTranslate = (key, fallback) => fallback ?? key;
 /** The host owns transport uncertainty and approval; this only opens its business result. */

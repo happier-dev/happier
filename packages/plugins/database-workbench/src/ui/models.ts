@@ -25,7 +25,8 @@ import type { DatabaseSelectedRowsExportInputV1 } from '@happier-dev/database-pr
 import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ConsoleDeviceStorage } from './consoleState.js';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
-import type { HostDatabaseActivityResource, HostDatabaseLastLook, PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
+import type { HostDatabaseActivityResource, HostDatabaseLastLook } from '@happier-dev/plugin-ui/databaseWorkbench';
 
 /** Spread on the existing Action.Control; it contains preparation and settlement, never an executor. */
 export type WorkbenchControlBinding = Readonly<{ action: string; controller: PluginUiActionControlController; signal?: AbortSignal }>;
