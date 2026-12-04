@@ -307,7 +307,8 @@ async function renderDatabase(
       ...(input.movePickerScope ? { projectSourceId: 'source-dedicated' } : {}) },
     // The live #204 managed shape: the App keeps its own-server runtime and adds a retained provider data link.
     targetLinks: [...detail.targetLinks.filter(row => row.targetLink.role === 'runtime').map(row => ({ ...row, targetLink: { ...row.targetLink,
-      id: 'target-database-dedicated', environmentId: 'database-dedicated', activeDeploymentId: 'deployment-dedicated' } })),
+      id: 'target-database-dedicated', environmentId: 'database-dedicated', activeDeploymentId: 'deployment-dedicated',
+      contentArtifactId: 'artifact-database-dedicated-link' } })),
     ...(input.moveManagedDestination ? [{ targetLink: createDeploymentTargetLinkHeaderV1({
       id: 'data-database-dedicated', environmentId: 'database-dedicated', role: 'data', targetKind: 'neon', machines: [], members: [],
       source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } },
@@ -362,9 +363,9 @@ async function renderDatabase(
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.content.name }, body: JSON.stringify(environment.content) });
       for (const row of environment.targetLinks) {
         // Selected platform details open their private method through the same Artifact boundary.
-        if (row.targetLink.source.kind === 'plugin' && row.content) await account.createArtifactDocument({
+        if ((row.targetLink.source.kind === 'plugin' && row.content) || row.targetLink.id === 'target-database-dedicated') await account.createArtifactDocument({
           artifactId: row.targetLink.contentArtifactId,
-          header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: environment.content.name }, body: JSON.stringify(row.content),
+          header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: environment.content.name }, body: JSON.stringify(row.content ?? {}),
         });
       }
       homes.answer(serverId, `GET /v1/deployments/environments/${environment.environment.id}`, { body: {
@@ -769,6 +770,7 @@ async function renderDatabase(
         typeof href === 'string' && href.includes('deploymentPluginPage=') ? [new URL(href, 'https://workbench.test')] : []);
     },
     descriptor, scope,
+    clientServerId: serverId,
     environmentId,
     serverIdentityId,
     machineId,
@@ -1469,6 +1471,66 @@ describe('Environment → Database → Move', () => {
         && getActionSpec(effect.actionId)?.sideEffectClass !== 'read')).toEqual([]);
       expect(routerMock.spies.push).toHaveBeenCalledWith(expect.stringContaining(String(admitted?.runId)));
     } finally { await view.dispose(); }
+  });
+
+  it('offers source Guests individually and leaves their destination access unchecked', async () => {
+    const view = await renderDatabase({ moveDestination: true, storedDefinition: true });
+    const grants = ['guest-a', 'guest-b'].map(accountId => ({
+      principal: { kind: 'account', accountId }, display: { name: accountId },
+      accessLevel: 'view', createdByAccountId: view.accountId, createdAt: 1,
+    }));
+    const settled = createDeferred<void>();
+    const storageRoute = '/v3/automations/runs/workflow-storage';
+    const destinationArtifactId = 'artifact-database-dedicated-link';
+    const grantsRoute = `/v1/artifacts/${destinationArtifactId}/access/grants`;
+    const destinationWrites = () => homes.requestsFor(grantsRoute).filter(request => request.method === 'PUT');
+    try {
+      const sourceArtifactId = createDeploymentEnvironmentDetailV1().targetLinks[0]!.targetLink.contentArtifactId;
+      homes.answer(view.clientServerId, `GET /v1/artifacts/${sourceArtifactId}/access/grants`, {
+        body: { artifactId: sourceArtifactId, ownerAccountId: view.accountId, access: 'owner', grants },
+      });
+      homes.answer(view.clientServerId, `PUT ${grantsRoute}`, {
+        body: { artifactId: destinationArtifactId, ownerAccountId: view.accountId, access: 'owner', grants: [grants[0]], changed: true },
+      });
+      homes.answer(view.clientServerId, `POST ${storageRoute}`, { select: raw => {
+        if (!raw || typeof raw !== 'object' || !('operation' in raw) || raw.operation !== 'wait'
+          || !('runId' in raw) || typeof raw.runId !== 'string') return { status: 501, body: { error: 'test_unanswered_storage_operation' } };
+        return { respondAfter: settled.promise, body: { observation: 'terminal', matchedCondition: 'terminal',
+          run: createWorkflowRunSummaryFixture({ id: raw.runId, ownerAccountId: view.accountId, machineId: view.machineId,
+            origin: { kind: 'direct' }, state: 'succeeded' }),
+          result: { copyRestoreSealSucceeded: { snapshots: [{ status: 'completed', index: 0, results: { selectedSnapshot: {
+            destinationHealth: { targetLinkId: 'target-database-dedicated' }, destinationHealthSucceeded: {
+              cutoverSucceeded: { deploySucceeded: { appServicesSucceeded: { appHealth: { health: 'healthy', freshness: 'current' } } } },
+            },
+          } } }] } },
+        } };
+      } });
+      await view.settle(`${page}.menu.trigger`);
+      await chooseMoveFromHeaderMenu(view);
+      await view.settle('project-deployments.move.destination:database-dedicated');
+      await view.screen.pressByTestIdAsync('project-deployments.move.destination:database-dedicated');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.move.copy')?.props.disabled).toBe(false));
+      await view.screen.pressByTestIdAsync('project-deployments.move.copy');
+      const guestAId = 'project-deployments.move.guest.account:guest-a';
+      const guestBId = 'project-deployments.move.guest.account:guest-b';
+      await waitForHomeGovernance(() => {
+        expect(view.screen.findByTestId(guestAId)?.props.accessibilityState.checked).toBe(false);
+        expect(view.screen.findByTestId(guestBId)?.props.accessibilityState.checked).toBe(false);
+      });
+      await view.screen.pressByTestIdAsync(guestAId);
+      expect(view.screen.findByTestId(guestAId)?.props.accessibilityState.checked).toBe(true);
+      expect(view.screen.findByTestId(guestBId)?.props.accessibilityState.checked).toBe(false);
+      await view.screen.pressByTestIdAsync('project-deployments.move.save');
+      await waitForHomeGovernance(() => expect(homes.requestsFor(storageRoute).some(request =>
+        (request.input as { operation?: string }).operation === 'wait')).toBe(true));
+      expect(destinationWrites()).toEqual([]);
+      settled.resolve();
+      const result = await view.settle('project-deployments.move.guest.result.account:guest-a');
+      expect(result, JSON.stringify(view.requests().map(request => [request.method, request.path, request.input]))).not.toBeNull();
+      const writes = destinationWrites();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toMatchObject({ serverId: view.clientServerId, input: { principal: { kind: 'account', accountId: 'guest-a' }, accessLevel: 'view' } });
+    } finally { settled.resolve(); await view.dispose(); }
   });
 
   it('requires writer review when the native service cannot be identified and starts no backup', async () => {

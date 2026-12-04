@@ -12,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -19,7 +20,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 import type { createDeploymentActions } from './deploymentActions';
@@ -31,6 +32,7 @@ import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetShe
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DEPLOYMENT_DATABASE_CATALOG_FILTER, deploymentEnvironmentRoute } from './deploymentNavigation';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { DeploymentMoveGuestChoices, finishDeploymentMoveGuestSharing } from './DeploymentDatabaseMoveGuestAccess';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentAccountController } from './useDeploymentProject';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -175,6 +177,8 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
       showDeploymentSheet({ component: DeploymentDatabaseMoveCutoverSheet,
         props: { prepared, writers, input, lifetime: props.lifetime, projectSourceId: environment.projectSourceId,
           controllerMachineId, name: destination.content.name, sourceService: props.data.service,
+          sourceLinkArtifactId: props.source.runtimeTargetLink?.contentArtifactId,
+          destinationLinkArtifactId: destination.runtimeTargetLink?.contentArtifactId,
           title: `${props.source.content.name} · ${t('projects.deployments.databaseMoveTitle')}` },
         title: t('projects.deployments.databaseMoveReview'), testID: 'project-deployments.move.review.modal', closeOnBackdrop: false });
     } catch (error) {
@@ -286,10 +290,12 @@ function MoveWriterItem(props: Readonly<{ serverId: string; writer: Writers['wri
 
 function DeploymentDatabaseMoveCutoverSheet(props: Readonly<{ prepared: Prepared; writers: Writers; input: MoveInput;
   lifetime: ServerAccountScopeLifetime; projectSourceId: string; controllerMachineId: string;
-  name: string; sourceService: string; title: string }> & CustomModalInjectedProps) {
+  name: string; sourceService: string; title: string;
+  sourceLinkArtifactId?: string; destinationLinkArtifactId?: string }> & CustomModalInjectedProps) {
   const router = useRouter();
   const move = useDeploymentMoveWorkflow(props.lifetime, props.projectSourceId, props.input.cutover.environmentId);
   const [starting, setStarting] = React.useState(false);
+  const [chosenGuests, setChosenGuests] = React.useState<readonly SharePrincipalPresentation[]>([]);
   const busy = starting || move.pending;
   const confirm = async () => {
     if (busy) return;
@@ -299,6 +305,10 @@ function DeploymentDatabaseMoveCutoverSheet(props: Readonly<{ prepared: Prepared
       if (accepted) {
         props.onClose();
         router.push(createWorkflowRunRoute(accepted.run.id, props.lifetime.scope.serverId) as never);
+        if (props.destinationLinkArtifactId && chosenGuests.length > 0) void finishDeploymentMoveGuestSharing({
+          runId: accepted.run.id, move: props.input, lifetime: readServerAccountScopeOwnerLifetime(props.lifetime),
+          artifactId: props.destinationLinkArtifactId, destination: props.name, guests: chosenGuests,
+        });
       }
     } finally { setStarting(false); }
   };
@@ -330,6 +340,10 @@ function DeploymentDatabaseMoveCutoverSheet(props: Readonly<{ prepared: Prepared
       <ItemGroup title={t('projects.deployments.databaseMoveDestination')}>
         <Item title={props.name} mode="info" />
       </ItemGroup>
+      {props.sourceLinkArtifactId && props.destinationLinkArtifactId ? <DeploymentMoveGuestChoices
+        lifetime={props.lifetime} sourceArtifactId={props.sourceLinkArtifactId} destination={props.name}
+        chosen={chosenGuests} disabled={busy} toggle={guest => setChosenGuests(current =>
+          current.some(row => row.key === guest.key) ? current.filter(row => row.key !== guest.key) : [...current, guest])} /> : null}
       {/* Each variable says what it becomes: every one is added and reads its value from the destination. */}
       <ItemGroup title={t('projects.deployments.databaseMoveBindings')}>
         {props.prepared.patch.bindings.set.map(binding => <Item key={binding.name} testID={`project-deployments.move.variable:${binding.name}`}

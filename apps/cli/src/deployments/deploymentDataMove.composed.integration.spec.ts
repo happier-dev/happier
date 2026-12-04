@@ -7,7 +7,7 @@ import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentUpdateInputV1Sche
 import { DeploymentDeployIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { createDeploymentDataMoveWorkflowV1, type StatefulDeploymentMoveWorkflowInputV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
+import { createDeploymentDataMoveWorkflowV1, readCompletedDeploymentDataMoveTargetV1, type StatefulDeploymentMoveWorkflowInputV1 } from '@happier-dev/protocol/workflows/builtins/deploymentMoveV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
@@ -198,7 +198,9 @@ function fixture(options: Options = {}) {
 describe('Data Move through the existing Workflow and Action owners', () => {
     it('quiesces every reviewed writer, restores only the selected final snapshot, then cuts over and checks the app', async () => {
         const f = fixture();
-        expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        const outcome = await f.run();
+        expect(outcome, f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        expect(readCompletedDeploymentDataMoveTargetV1(outcome.state === 'succeeded' ? outcome.finalOutput : undefined, reviewed)).toBe('data-link');
         expect(f.calls.map(call => call.phase)).toEqual(['copyRestoreSeal', 'quiesce', 'stopped', 'quiesce', 'stopped', 'backup', 'verify',
             'prepareRestore', 'restore', 'destinationServices', 'destinationHealth', 'cutover', 'deploy', 'appServices', 'appHealth']);
         // The destination's data installation receives its own seal of the source backup credential first.
@@ -293,7 +295,9 @@ describe('Data Move through the existing Workflow and Action owners', () => {
         expect(await f.run(), f.diagnostics()).toMatchObject({ state: 'waiting_for_review' });
         expect(f.calls.some(call => call.phase === 'cutover')).toBe(true);
         expect(f.calls.some(call => call.input.operation === 'start')).toBe(false);
-        expect(await f.completeReview(), f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        const recovered = await f.completeReview();
+        expect(recovered, f.diagnostics()).toMatchObject({ state: 'succeeded' });
+        expect(readCompletedDeploymentDataMoveTargetV1(recovered.state === 'succeeded' ? recovered.finalOutput : undefined, reviewed)).toBeNull();
         expect(f.calls.some(call => call.input.operation === 'start')).toBe(false);
     });
 

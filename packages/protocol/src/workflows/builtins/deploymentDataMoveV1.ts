@@ -1,5 +1,6 @@
 import type { WorkflowActionFieldBindingV1, WorkflowBlock, WorkflowDefinitionV1 } from '../workflowV1.js';
-import type { WorkflowCondition, WorkflowValueReference } from '../workflowReferenceV1.js';
+import { readWorkflowValuePathV1, type WorkflowCondition, type WorkflowValueReference } from '../workflowReferenceV1.js';
+import type { JsonValue } from '../../json/strictJsonValue.js';
 import { document, input, literal, result } from './definitionParts.js';
 import { DeploymentBackupRunInputV1Schema, type DeploymentBackupRunInputV1 } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentBackupRestorePrepareInputV1Schema, type DeploymentBackupRestorePrepareInputV1,
@@ -223,4 +224,29 @@ export function createDeploymentDataMoveWorkflowV1(reviewed?: StatefulDeployment
       { kind: 'wait', id: 'operationRecovery', name: 'Needs decision', runWhen: 'failure',
         document: document('Inspect the exact retained child operations. Before cutover explicitly resume the reviewed source writers through machines.services.control. After acknowledged or unknown cutover, inspect the actual configuration before deciding; never blindly resume the old writer or replay an unknown restore. All source bytes remain retained.') }],
     finalOutput: result('reviewedWriters') };
+}
+
+/** Project the completed Move from its selected-snapshot result. A recovery review can also
+ * end the Run successfully. Its final phase's recovery frame is present, whereas the successful
+ * final phase skips that frame. Intermediate success frames contain the next phase. */
+export function readCompletedDeploymentDataMoveTargetV1(
+  value: JsonValue | undefined,
+  move: Pick<StatefulDeploymentMoveWorkflowInputV1, 'appHealth' | 'teardown'>,
+): string | null {
+  const finalPhase = move.teardown ? 'teardown' : move.appHealth ? 'appHealth' : 'deploy';
+  function completed(frame: JsonValue | undefined, targetLinkId: string | null): string | null {
+    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return null;
+    const healthTarget = readWorkflowValuePathV1(frame, ['destinationHealth', 'targetLinkId']);
+    if (typeof healthTarget === 'string') targetLinkId = healthTarget;
+    if (targetLinkId && frame[finalPhase] !== undefined && frame[`${finalPhase}Succeeded`] === undefined) return targetLinkId;
+    if (Array.isArray(frame.snapshots)) {
+      for (const item of frame.snapshots) {
+        const target = completed(readWorkflowValuePathV1(item, ['results', 'selectedSnapshot']), null);
+        if (target) return target;
+      }
+    }
+    const next = Object.keys(frame).find(key => key.endsWith('Succeeded'));
+    return next === undefined ? null : completed(frame[next], targetLinkId);
+  }
+  return completed(value, null);
 }

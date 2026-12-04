@@ -673,6 +673,67 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(healthEnvelope),
                 deploymentReadAdmission: projectDeploymentReadAdmissionV1('deployments.health.current', healthInput),
             })).resolves.toMatchObject({ binding: { actionId: 'deployments.health.current' } });
+
+            // After a database Move to a separate Environment, the Owner uses the ordinary
+            // Link grant route for the chosen Group. The second source Guest stays behind.
+            const destinationLinkContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+                DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'destination-link');
+            const destinationReceiptContent = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+                DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'destination-receipt');
+            const destinationLink = await db.deploymentTargetLink.create({ data: {
+                environmentId: siblingEnv.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', state: 'deployed', createdByAccountId: owner.id, ...destinationLinkContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            } });
+            const destinationReceipt = await db.deployment.create({ data: {
+                environmentId: siblingEnv.id, targetLinkId: destinationLink.id, operation: 'deploy', state: 'succeeded',
+                requestKey: crypto.randomUUID(), requestedByAccountId: owner.id, actionOperationId: crypto.randomUUID(),
+                ...destinationReceiptContent.ref,
+            } });
+            await db.deploymentEnvironment.update({ where: { id: siblingEnv.id }, data: { runtimeTargetLinkId: destinationLink.id, dataEditorMode: 'chosen' } });
+            await db.deploymentTargetLink.update({ where: { id: destinationLink.id }, data: { activeDeploymentId: destinationReceipt.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: linkAContent.id,
+                accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            const destinationDbTarget = { ...linkADbTarget, environment: { ...linkADbTarget.environment, environmentId: siblingEnv.id },
+                targetLinkId: destinationLink.id, deploymentId: destinationReceipt.id };
+            const mintDestination = (actor: typeof guest, input: typeof writeInput | typeof readInput) => {
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                return auth.mintExternalActionExecutionAuthorization({
+                    accountId: actor.id, serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                    actionId: 'action.invoke', machineId: machine.id, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', input),
+                });
+            };
+            const destinationRead = { ...readInput, input: { ...readInput.input, target: destinationDbTarget } };
+            await expect(mintDestination(outsider, readInput)).resolves.toMatchObject({ binding: {
+                deploymentDatabaseAccess: { summary: { canRead: true, canWrite: false } },
+            } });
+            await expect(mintDestination(guest, destinationRead)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            const reShare = (actorId: string) => app.inject({ method: 'PUT',
+                url: `/v1/artifacts/${destinationLinkContent.id}/access/grants`,
+                headers: { 'x-test-user-id': actorId, ...protocolHeaders },
+                payload: { artifactId: destinationLinkContent.id, principal: { kind: 'group', teamId: guestTeam.id, groupId: guestGroup.id }, accessLevel: 'view' } });
+            const denied = await reShare(outsider.id);
+            expect(denied.statusCode, denied.body).toBe(404);
+            expect(denied.json()).toMatchObject({ error: 'artifact_not_found' });
+            const granted = await reShare(owner.id);
+            expect(granted.statusCode, granted.body).toBe(200);
+            await expect(mintDestination(guest, destinationRead)).resolves.toMatchObject({ binding: {
+                deploymentDatabaseAccess: { summary: { canRead: true, canWrite: false } },
+            } });
+            const automationCarrier = (actor: typeof guest) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: actor.id, machineId: machine.id, actionId: 'action.invoke',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target, input: destinationRead },
+                authentication: { authenticationAuthority: 'account_automation' },
+            }));
+            await expect(automationCarrier(guest)).resolves.toMatchObject({ kind: 'admitted', actorAccountId: guest.id });
+            await expect(automationCarrier(outsider)).resolves.toMatchObject({ kind: 'denied', code: 'access_denied' });
+            await expect(mintDestination(outsider, destinationRead)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            await expect(mintDestination(guest, { ...writeInput, input: { ...writeInput.input, target: destinationDbTarget } }))
+                .resolves.toMatchObject({ binding: { deploymentDatabaseAccess: { summary: {
+                    canRead: true, canWrite: false, reason: 'database_not_an_editor',
+                } } } });
         });
     });
 
