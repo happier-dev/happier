@@ -1,3 +1,5 @@
+import { clearInterval as clearNodeInterval, setInterval as setNodeInterval } from 'node:timers';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -40,6 +42,12 @@ import {
   removeSessionMarkerIfOwned,
 } from '../sessionRegistry';
 
+function createInactiveInterval(): NodeJS.Timeout {
+  const interval = setNodeInterval(() => undefined);
+  clearNodeInterval(interval);
+  return interval;
+}
+
 describe('startDaemonHeartbeatLoop process-missing delegation', () => {
   beforeEach(() => {
     process.env.HAPPIER_DAEMON_HEARTBEAT_INTERVAL = '1';
@@ -73,7 +81,7 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
     // Clock adapter captures one observation without running a real interval.
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       tick = async () => { await handler(); };
-      return 1;
+      return createInactiveInterval();
     });
     const completion = observer === 'visible_console'
       ? waitForVisibleConsoleSessionWebhook({
@@ -216,7 +224,7 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
     let tick: (() => Promise<void>) | undefined;
     vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
       tick = async () => { await handler(); };
-      return 1;
+      return createInactiveInterval();
     });
     vi.spyOn(process, 'kill').mockImplementation(((targetPid: number, signal?: NodeJS.Signals | number) => {
       if (targetPid === pid && signal === 0) return true;
