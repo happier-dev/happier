@@ -2,10 +2,10 @@ import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema as preparation, PluginError,
   type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { ScmHostingRepositoryIdentityV1ProtocolSchema, projectNativeJsonValueForTransport, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isObject } from '../connectedAccounts/probe.js';
 import { targetProductSchema } from './targetOptions.js';
-import { cloudflareAccountIo as pagesIo, request } from './deploymentHttp.js';
+import { cloudflareAccountIo as pagesIo, request, type CloudflareAccountIo } from './deploymentHttp.js';
 import { pagesRepositoryAccess } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
@@ -19,8 +19,9 @@ export const pagesLinkSchema: PluginJsonSchema = { type: 'object', additionalPro
 export const pagesCommon = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [], hostAccess: ['cloudflare-pages', 'deploy.manage'],
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }] } as const;
-type PreparationAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
-  run(value: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
+type PreparationAction = Omit<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>, 'inputSchema'> & {
+  inputSchema: PluginJsonSchema;
+  run(value: JsonValue, context: CloudflareAccountIo): Promise<JsonValue>;
 };
 export { pagesIo };
 function invalid(): never { throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'link' } }); }
@@ -43,7 +44,7 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
   dangerLevel: 'safe', readOnly: true,
   inputSchema: pagesPrepareInput,
   resultSchema: pagesLinkSchema,
-  async run(value: JsonValue, context: PluginAccountActionContext) {
+  async run(value: JsonValue, context: CloudflareAccountIo) {
     const input = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, PagesSelection> & {
       repository: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>;
     };

@@ -2,8 +2,8 @@ import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentTargetPreparationBaseV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, ScmHostingRepositoryIdentityV1ProtocolSchema, projectNativeJsonValueForTransport, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
-import { prepareVercelProject, readVercelProjectCoordinates } from './operations.js';
+import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
+import { prepareVercelProject, readVercelProjectCoordinates, type VercelAccountIo } from './operations.js';
 import { targetInputHints } from './options.js';
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 
@@ -22,8 +22,9 @@ export const projectPrepareResultSchema: PluginJsonSchema = { type: 'object', ad
     repositoryAccess: base.properties!.repositoryAccess!, preparedNative: base.properties!.preparedNative! },
   required: ['credentialPrincipal', 'providerIdentity', 'providerEnvironment', 'preparedNative'] };
 
-type ProjectAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
-  run(input: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
+type ProjectAccountAction = Omit<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>, 'inputSchema'> & {
+  inputSchema: PluginJsonSchema;
+  run(input: JsonValue, context: VercelAccountIo): Promise<JsonValue>;
 };
 
 /** Connect and Check again consume this same finite provider preparation. */
@@ -36,7 +37,7 @@ export const projectPrepareAction: ProjectAccountAction = {
   connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'safe', readOnly: true, inputSchema: projectPrepareInputSchema, resultSchema: projectPrepareResultSchema,
   inputHints: targetInputHints,
-  async run(input: JsonValue, context: PluginAccountActionContext) {
+  async run(input: JsonValue, context: VercelAccountIo) {
     // Canonical shared custody and product input were validated by Action admission.
     const request = input as unknown as VercelRoleInput<Omit<DeploymentTargetPreparationBaseV1, 'providerIdentity' | 'providerAccountId'>> & {
       repository?: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>;

@@ -1,13 +1,13 @@
 import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
-import { coreActions, railwayLifecycleActions } from './coreActions.js';
+import { railwayInspectAction, railwayLifecycleActions } from './coreActions.js';
 import { variableActions } from './variables.js';
 
 type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
 const roles = {
-  inspect: coreActions['targets-inspect-v1'],
+  inspect: railwayInspectAction,
   deploy: railwayLifecycleActions.deploy,
   observe: railwayLifecycleActions.observe,
   rollback: railwayLifecycleActions.rollback,

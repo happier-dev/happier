@@ -22,8 +22,8 @@ import { DeploymentFailureRecoveryV1Schema } from './deploymentFailureFactsV1.js
 import { DeploymentReviewRevisionV1Schema } from './deploymentSourceLabelV1.js';
 import { DeploymentReceiptOperationV1Schema, DeploymentStateV1Schema } from './deploymentStateV1.js';
 import * as receiptResult from './deploymentReceiptResultV1.js';
-import { DeploymentFolderSourceIntentV1Schema, DeploymentRepositorySourceIntentV1Schema,
-  DeploymentStoredDefinitionV1Schema, type DeploymentSourceIntentV1 } from './storedAppInputV1.js';
+import { DeploymentFolderSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
+  DeploymentRepositorySourceIntentV1Schema, DeploymentStoredDefinitionV1Schema, type DeploymentSourceIntentV1 } from './storedAppInputV1.js';
 
 // Fast Refresh enumerates these exports while the cyclic result module is still
 // loading. Forward on use so enumeration never reads its uninitialized exports.
@@ -109,17 +109,24 @@ export type DeploymentReceiptInvestigationV1 = z.infer<typeof DeploymentReceiptI
 
 /** Only the Account-opened exact receipt owner supplies these private evidence facts. */
 export function projectDeploymentReceiptInvestigationV1(content: Readonly<{
-  sourceIntent?: DeploymentSourceIntentV1; failure?: DeploymentReceiptFailureV1;
+  sourceIntent?: DeploymentSourceIntentV1 | z.infer<typeof DeploymentHostedRepositorySourceIntentV1Schema>;
+  failure?: DeploymentReceiptFailureV1;
   platform?: Readonly<{ observation: Pick<DeploymentTargetRoleResultV1, 'builtSha'> & Pick<DeploymentReceiptInvestigationV1, 'volumeRemoval'> }>;
 }>): DeploymentReceiptInvestigationV1 {
   const source = content.sourceIntent;
   const volumeRemoval = content.platform?.observation.volumeRemoval;
-  return {
-    ...(source ? { source: source.kind === 'repository'
+  const refSha = source?.kind === 'repositoryRef' ? (content.platform?.observation.builtSha ?? source.commitSha) : undefined;
+  const projectedSource: DeploymentReceiptInvestigationV1['source'] = !source ? undefined
+    : source.kind === 'repository'
       ? { kind: source.kind, projectSourceId: source.projectSourceId, sourceRevision: source.sourceRevision, sha: source.sha,
           ...(content.platform?.observation.builtSha ? { builtSha: content.platform.observation.builtSha } : {}) }
-      : source.kind === 'folder' ? { kind: source.kind, manifestFingerprint: source.manifestFingerprint }
-        : { kind: source.kind, contentRevision: source.contentRevision, composeDigest: source.composeDigest } } : {}),
+      : source.kind === 'repositoryRef'
+        ? (refSha ? { kind: 'repository', projectSourceId: source.projectSourceId, sourceRevision: source.sourceRevision, sha: refSha,
+            ...(content.platform?.observation.builtSha ? { builtSha: content.platform.observation.builtSha } : {}) } : undefined)
+        : source.kind === 'folder' ? { kind: source.kind, manifestFingerprint: source.manifestFingerprint }
+          : { kind: source.kind, contentRevision: source.contentRevision, composeDigest: source.composeDigest };
+  return {
+    ...(projectedSource ? { source: projectedSource } : {}),
     ...(content.failure ? { failure: content.failure } : {}),
     ...(volumeRemoval ? { volumeRemoval } : {}),
   };

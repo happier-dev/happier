@@ -40,8 +40,9 @@ export const workerLinkSchema: PluginJsonSchema = { type: 'object', additionalPr
     sourceMethod: base.properties!.sourceMethod!,
     providerEnvironment: base.properties!.providerEnvironment!, repositoryAccess: base.properties!.repositoryAccess!, preparedNative: base.properties!.preparedNative! },
   required: ['credentialPrincipal', 'providerIdentity', 'providerEnvironment', 'preparedNative'] };
-type PreparationAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
-  run(input: JsonValue, context: PluginAccountActionContext): Promise<JsonValue>;
+type PreparationAction = Omit<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>, 'inputSchema'> & {
+  inputSchema: PluginJsonSchema;
+  run(input: JsonValue, context: CloudflareAccountIo): Promise<JsonValue>;
 };
 
 const common = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
@@ -74,7 +75,7 @@ function previewDeployment(input: Pick<CloudflareRoleInput<DeploymentTargetPrepa
 /** Connect / Check again is the only native trigger/repository inspection. */
 export const workersPrepare: PreparationAction = { ...common, title: 'Prepare the selected Cloudflare Worker', dangerLevel: 'safe', readOnly: true,
   inputSchema: workerPrepareInput, resultSchema: workerLinkSchema,
-  async run(value: JsonValue, context: PluginAccountActionContext) {
+  async run(value: JsonValue, context: CloudflareAccountIo) {
     const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection> & {
       repository: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>; triggerUuid?: string;
     } & ({ providerIdentity: NonNullable<DeploymentTargetPreparationBaseV1['providerIdentity']> }
@@ -146,7 +147,7 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
 const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflare Worker', dangerLevel: 'writesRemote', readOnly: false,
   confirmation: { title: 'Link this Cloudflare Worker?' }, inputSchema: { ...base, properties: { ...base.properties,
     buildTokenChoice: { type: 'string', pattern: '^[A-Za-z0-9_-]{43}$' } } }, resultSchema: workerLinkSchema,
-  async run(value: JsonValue, context: PluginAccountActionContext) {
+  async run(value: JsonValue, context: CloudflareAccountIo) {
     const request = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, WorkerSelection>
       & { buildTokenChoice?: string };
     if (request.providerEnvironment.selection.kind === 'script') {

@@ -17,7 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { ScmHostingRepositoryIdentityV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ScmHostingRepositoryIdentityV1ProtocolSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
 import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayCreateSelectorSchema, railwayRoleInput, readRailwayCoordinates, type RailwayCreateEnvironment, type RailwayEnvironment } from './coordinates.js';
@@ -140,7 +140,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext) {
   }
 }
 
-async function inspect(value: JsonValue, context: PluginAccountActionContext) {
+async function inspect(value: JsonValue, context: RailwayAccountIo) {
   const input = value as unknown as Preparation;
   const { repository } = input;
   if (!repository) throw new PluginError({ code: 'repository_required' });
@@ -318,6 +318,19 @@ export const railwayLifecycleActions = {
     run: (value: JsonValue, context: RailwayAccountIo) => rollback(value as unknown as DeploymentTargetRollbackInputV1, context) },
 } as const;
 
+type RailwayInspectAction = Omit<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>, 'inputSchema'> & {
+  inputSchema: PluginJsonSchema;
+  run(value: JsonValue, context: RailwayAccountIo): Promise<JsonValue>;
+};
+
+export const railwayInspectAction: RailwayInspectAction = { ...railwayAccountAction, title: 'Check the selected Railway service',
+  description: "Read the selected Railway service and verify its repository and environment before linking it for deploys.",
+  surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
+  dangerLevel: 'safe', readOnly: true, inputSchema: { ...preparation, properties: {
+    ...preparation.properties, repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema,
+    railwayEnvironmentId: railwayEnvironmentOptionSchema,
+  } }, inputHints: optionsInputHints, resultSchema: railwayLinkContentSchema, run: inspect };
+
 /** Annotated with the public declaration type so declaration emit names only SDK exports. */
 export const coreActions: Readonly<Record<
   'service-create' | 'targets-inspect-v1' | 'service-link' | keyof typeof railwayLifecycleActions | 'cancel' | 'teardown',
@@ -334,13 +347,7 @@ export const coreActions: Readonly<Record<
     resultSchema: railwayLinkContentSchema,
     inputHints: createOptionsInputHints,
     run: (value: JsonValue, context: PluginAccountActionContext) => create(value as unknown as CreateInput, context) },
-  'targets-inspect-v1': { ...railwayAccountAction, title: 'Check the selected Railway service',
-  description: "Read the selected Railway service and verify its repository and environment before linking it for deploys.",
-    surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'],
-    dangerLevel: 'safe', readOnly: true, inputSchema: { ...preparation, properties: {
-      ...preparation.properties, repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema,
-      railwayEnvironmentId: railwayEnvironmentOptionSchema,
-    } }, inputHints: optionsInputHints, resultSchema: railwayLinkContentSchema, run: inspect },
+  'targets-inspect-v1': railwayInspectAction,
   'service-link': { ...railwayAccountAction, title: 'Link the prepared Railway service', dangerLevel: 'writesLocal', readOnly: false,
     confirmation: { title: 'Link this Railway service?' }, inputSchema: preparation, resultSchema: railwayLinkContentSchema,
     async run(value: JsonValue) {
