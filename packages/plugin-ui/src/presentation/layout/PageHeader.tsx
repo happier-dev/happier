@@ -735,6 +735,8 @@ function PageHeaderMetaLine(props: Readonly<{
   // instruments (machine-surfaces-1204 header): the glyph parts them, so no "·" is drawn and the gap is wider. A wrapped
   // line starts on the first glyph's edge.
   const glyphed = props.facts.length > 1 && props.facts.every((fact) => fact.icon != null);
+  // Only a drawn separator needs the line's geometry; without one, flex wrap alone places the facts.
+  const separated = props.facts.length > 1 && !glyphed;
   const textRole = 'meta';
   const endsLine = (index: number) => {
     const here = centres[props.facts[index]!.key];
@@ -744,10 +746,10 @@ function PageHeaderMetaLine(props: Readonly<{
   return (
     <View
       testID={props.testID}
-      onLayout={(event: HappierLayoutChangeEvent) => {
+      onLayout={separated ? (event: HappierLayoutChangeEvent) => {
         const width = Math.round(event.nativeEvent.layout.width);
         setLineWidth((current) => (current === width ? current : width));
-      }}
+      } : undefined}
       style={[
         { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start',
           columnGap: glyphed ? HAPPIER_SPACE_STEPS.s16 : 6, ...(glyphed ? { rowGap: HAPPIER_SPACE_STEPS.s4 } : null),
@@ -759,7 +761,8 @@ function PageHeaderMetaLine(props: Readonly<{
       {props.facts.map((fact, index) => (
         // A fact and the separator that closes it wrap as one group: the fact's words never break
         // across lines, so a line never ends on a lone "·" after half a fact.
-        <View key={`${fact.key}@${lineWidth}@${factsSignature}`} testID={fact.testID} onLayout={measureFact(fact.key)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
+        <View key={separated ? `${fact.key}@${lineWidth}@${factsSignature}` : fact.key} testID={fact.testID}
+          onLayout={separated ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
           {fact.pending === true ? (
             <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               {glyphed ? fact.icon : null}
@@ -794,7 +797,7 @@ function PageHeaderMetaLine(props: Readonly<{
             </HappierPressable>
             </>
           )}
-          {index < props.facts.length - 1 && !glyphed ? (
+          {separated && index < props.facts.length - 1 ? (
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden style={endsLine(index) ? { opacity: 0 } : undefined}>
               {props.renderText({ role: 'meta', text: '·', header: false })}
             </View>

@@ -172,8 +172,9 @@ describe('page header facts line', () => {
       useEffect(() => { mounted.add(props.id); }, [props.id]);
       return null;
     }
+    // A mixed line (not every fact carries a glyph) keeps its "·" separators.
     const facts = (uptime: string) => ['presence', 'uptime', 'cores'].map(key => ({
-      key, testID: `fact-${key}`, icon: <Glyph id={key} />, text: key === 'uptime' ? uptime : key,
+      key, testID: `fact-${key}`, ...(key === 'uptime' ? {} : { icon: <Glyph id={key} /> }), text: key === 'uptime' ? uptime : key,
     }));
     let renderer!: ReactTestRenderer;
     act(() => {
@@ -198,6 +199,33 @@ describe('page header facts line', () => {
 
     expect(separatorHidden('presence')).toBe(false);
     expect(separatorHidden('uptime')).toBe(true);
+  });
+
+  it('lets all-glyph facts wrap without separator geometry, keeping each fact mounted across a resize or a changed fact', () => {
+    // Glyphs part these facts, so no separator is drawn and nothing needs to know where a line ends.
+    let mounts = 0;
+    function Glyph() {
+      useEffect(() => { mounts += 1; }, []);
+      return null;
+    }
+    const facts = (uptime: string) => ['presence', 'uptime', 'cores'].map(key => ({
+      key, testID: `fact-${key}`, icon: <Glyph />, text: key === 'uptime' ? uptime : key,
+    }));
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 min')} />);
+    });
+    onTestFinished(() => { act(() => renderer.unmount()); });
+    const line = renderer.root.findAll(node => node.props.testID === 'header-meta' && typeof node.type === 'string')[0]!;
+    const factNodes = () => ['presence', 'uptime', 'cores'].map(key => renderer.root.findAllByType('View').find(node => node.props.testID === `fact-${key}`)!);
+    // F facts plus their line: zero layout probes (was F + 1).
+    expect([line, ...factNodes()].filter(node => typeof node.props.onLayout === 'function')).toHaveLength(0);
+    expect(mounts).toBe(3);
+    const before = factNodes();
+    act(() => renderer.update(<HappierPageHeader testID="header" title="leeroy-mbp" meta={facts('Up 5 hours 19 minutes')} />));
+    expect(mounts).toBe(3);
+    expect(factNodes().every((node, index) => node === before[index])).toBe(true);
+    expect(factNodes()[1]!.findAll(node => node.props.children === 'Up 5 hours 19 minutes').length).toBeGreaterThan(0);
   });
 
   it('holds a pending fact\'s place with its representative words hidden, before the facts that follow it', () => {
