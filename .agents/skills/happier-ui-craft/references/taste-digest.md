@@ -23,7 +23,7 @@ Sources: `DESIGN.md`; `happier-ui-craft/SKILL.md`; `design-taste-frontend/SKILL.
 
 - Use position, scale, weight, spacing, and contrast before adding boxes, color, icons, or labels.
 - Give each surface one typographic anchor. Step section titles, row titles, and metadata down clearly.
-- Use the eight owned roles: `display`, `title`, `heading`, `label`, `reading`, `body`, `meta`, `micro`.
+- Use the nine owned roles: `display`, `title`, `lead`, `heading`, `label`, `reading`, `body`, `meta`, `micro`.
 - Read roles from `packages/plugin-ui/src/presentation/text/typeScale.ts#HAPPIER_TYPE_SCALE`; apply
   them through app `Text`/`TextInput` `variant` + `emphasis` or `Typography.variant(...)`.
 - Inter and its faces are owned by `apps/ui/sources/constants/Typography.ts` and `bundledFonts.ts`

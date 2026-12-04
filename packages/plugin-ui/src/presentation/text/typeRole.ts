@@ -39,7 +39,7 @@ export function resolveHappierTypeRoleStyle(
   const metric = resolveHappierTypeScale(role, Platform.OS, emphasis);
   const projected = role === 'display' || role === 'title' || role === 'heading'
     ? theme?.typography.title : role === 'meta' || role === 'micro'
-      ? theme?.typography.caption : theme?.typography[role];
+      ? theme?.typography.caption : role === 'lead' ? theme?.typography.reading : theme?.typography[role];
   const family = projected?.fontFamily ?? theme?.typography.body.fontFamily;
   return {
     fontSize: metric.fontSize,

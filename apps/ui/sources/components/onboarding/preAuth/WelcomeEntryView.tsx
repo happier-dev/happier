@@ -44,8 +44,8 @@ export type WelcomeEntryViewInteraction = Readonly<{
     policySupportUrl?: string;
 }>;
 
-/** The subline wraps to two short balanced lines under the headline. */
-const WELCOME_INTRO_WIDTH_PX = 300;
+/** The lead wraps to two balanced lines under the headline, a little narrower than the doors. */
+const WELCOME_INTRO_WIDTH_PX = 360;
 
 const noAction = () => {};
 const inertAdmission: WelcomeActionAdmission = { pendingActionId: null, run: async () => {} };
@@ -532,9 +532,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'space-between',
         gap: 0,
     },
-    // The headline's lead reads one step above the doors' subtitles and the trust line (`body`).
+    // The headline's own sentence (`lead`), well above the doors' subtitles and the trust line (`body`).
     intro: {
-        ...Typography.variant('reading'),
+        ...Typography.variant('lead'),
         color: theme.colors.text.secondary,
         textAlign: 'center',
         maxWidth: WELCOME_INTRO_WIDTH_PX,

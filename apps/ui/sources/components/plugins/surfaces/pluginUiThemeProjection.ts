@@ -146,6 +146,7 @@ export function readPluginUiHostTypography(theme?: Pick<Theme, 'typography'>): H
     const projected = Object.freeze({
         display: projectTypeRoleStyle('display', family),
         title: projectTypeRoleStyle('title', family),
+        lead: projectTypeRoleStyle('lead', family),
         heading: projectTypeRoleStyle('heading', family),
         label: projectTypeRoleStyle('label', family),
         body: projectTypeRoleStyle('body', family),

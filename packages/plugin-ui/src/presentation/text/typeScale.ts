@@ -1,5 +1,5 @@
 /** Interface typography. Transcript, code and terminal text keep their domain scales. */
-export type HappierTypeRole = 'display' | 'title' | 'heading' | 'label' | 'reading' | 'body' | 'meta' | 'micro';
+export type HappierTypeRole = 'display' | 'title' | 'lead' | 'heading' | 'label' | 'reading' | 'body' | 'meta' | 'micro';
 export type HappierTypeEmphasis = 'regular' | 'medium' | 'semiBold';
 export type HappierTypeScaleStep = Readonly<{
   fontSize: number;
@@ -13,6 +13,9 @@ export type HappierTypeScaleStep = Readonly<{
 export const HAPPIER_TYPE_SCALE = Object.freeze({
   display: { fontSize: 28, lineHeight: 34, weight: 'semiBold', letterSpacing: -0.56 },
   title: { fontSize: 22, lineHeight: 28, weight: 'semiBold', letterSpacing: -0.4 },
+  // The lead line under a display headline (a Welcome or landing title): regular running text two steps over
+  // `reading`, so it reads as the headline's sentence rather than as fine print under it.
+  lead: { fontSize: 16, lineHeight: 24, weight: 'regular', letterSpacing: -0.16, ios: { fontSize: 17, lineHeight: 24 } },
   heading: { fontSize: 15, lineHeight: 20, weight: 'semiBold', letterSpacing: -0.15, ios: { fontSize: 16, lineHeight: 21 } },
   // Interface text at 13–14px tracks in by 1% (−0.01em, as Capy sets it): Inter at 450 and its optical sizes read
   // a touch wide at these sizes without it.
