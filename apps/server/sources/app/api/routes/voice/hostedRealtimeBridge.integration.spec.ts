@@ -152,6 +152,7 @@ it("reserves and settles monthly seconds before spending the immutable pack cred
 
 it.each([
     { billingState: "past_due", monthlySeconds: 120 },
+    { billingState: "past_due after retention grace", monthlySeconds: 0 },
     { billingState: "scheduled cancellation", monthlySeconds: 120 },
     { billingState: "retention grace", monthlySeconds: 0 },
 ] as const)("preserves Voice Pack credit through $billingState", async ({ billingState, monthlySeconds }) => {
@@ -199,9 +200,12 @@ it.each([
         const packEntries = () => db.voicePackCreditEntry.findMany({
             where: { accountId: account.id }, orderBy: { seconds: "desc" }, select: { seconds: true },
         });
-        if (billingState === "past_due") {
+        const graceElapsed = billingState === "past_due after retention grace";
+        if (billingState === "past_due" || graceElapsed) {
             subscription.status = "past_due";
+            if (graceElapsed) subscription.current_period_end = new Date(Date.now() - 91 * 86_400_000).toISOString();
             await reconcile();
+            if (graceElapsed) expect(await balance()).toMatchObject({ planId: null, packRemainingSeconds: 60 });
             for (const url of ["/v1/voice/token", "/v1/voice/lease/mint"]) {
                 const refusal = await app.inject({ method: "POST", url, headers, payload: { purpose: "dictation" } });
                 expect(refusal.statusCode, refusal.body).toBe(403);
@@ -211,6 +215,7 @@ it.each([
                 packRemainingSeconds: 60, canPurchaseTopUp: false });
             expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
             expect(await packEntries()).toEqual([{ seconds: 60 }]);
+            if (graceElapsed) return;
 
             subscription.status = "active";
         } else {

@@ -382,8 +382,7 @@ export async function readHostedAccountLimitsInTx(
         selfHosted,
         plan: entitlement.resolved.plan,
         inGrace: entitlement.resolved.graceEndsAt !== null,
-        voiceBillingBlocked: entitlement.resolved.plan !== null
-            && (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
+        voiceBillingBlocked: (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
         team: entitlement.team,
         limits,
         allowances: resolveAccountAllowances(limits, { selfHosted }),
