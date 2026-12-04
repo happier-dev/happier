@@ -4204,6 +4204,56 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         ]);
     });
 
+    it('does not publish deferred rows after an awaited required row fails', async () => {
+        const { encryption, decryptAgentState } = createEncryptionHarness();
+        const failRequired = createDeferred<void>();
+        const releaseBackground = createDeferred<void>();
+        decryptAgentState.mockImplementation(async (_version: number, value: string) => {
+            if (value === 'metadata-s_required_failed') {
+                await failRequired.promise;
+                throw new Error('Required document could not be opened');
+            }
+            return null;
+        });
+        const applySessions = vi.fn();
+        const sessionListBackgroundHydrationYield = vi.fn(() => releaseBackground.promise);
+        const result = fetchAndApplySessions({
+            credentials: { token: 't', secret: 's' },
+            encryption,
+            sessionDataKeys: new Map(),
+            request: async () => jsonResponse({
+                sessions: [
+                    buildHydrationSchedulingRow({ id: 's_required_failed', dataEncryptionKey: 'required-key' }),
+                    buildHydrationSchedulingRow({ id: 's_background_late', dataEncryptionKey: 'background-key' }),
+                ],
+                nextCursor: null,
+                hasNext: false,
+            }),
+            applySessions,
+            applySessionListRenderables: vi.fn(),
+            awaitSessionListHydration: true,
+            requiredHydrationSessionIds: ['s_required_failed'],
+            sessionListBackgroundHydrationMaxRows: 1,
+            sessionListBackgroundHydrationConcurrencyLimit: 2,
+            sessionListBackgroundHydrationApplyFlushDelayMs: 0,
+            sessionListBackgroundHydrationYield,
+            log: { log: () => {} },
+        });
+
+        const requiredFailure = expect(result).rejects.toThrow('Required session hydration failed');
+        try {
+            await expect.poll(() => sessionListBackgroundHydrationYield.mock.calls.length).toBe(1);
+            failRequired.resolve();
+            await requiredFailure;
+        } finally {
+            failRequired.resolve();
+            releaseBackground.resolve();
+        }
+        // The released worker can open and publish the document within this turn.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(applySessions).not.toHaveBeenCalled();
+    });
+
     it('does not throw required hydration failure when the caller supersedes the request', async () => {
         const firstRequest = vi.fn(async () =>
             jsonResponse({

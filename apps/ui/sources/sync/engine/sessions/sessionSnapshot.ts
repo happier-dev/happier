@@ -1537,8 +1537,9 @@ export async function fetchAndApplySessions(params: {
     const dataKeyHydrationAbortController = params.signal ? null : new AbortController();
     const dataKeyHydrationSignal = params.signal ?? dataKeyHydrationAbortController!.signal;
     const rawShouldContinue = params.shouldContinue ?? (() => true);
+    let requiredHydrationFailed = false;
     const shouldContinue = () => {
-        if (dataKeyHydrationSignal.aborted) return false;
+        if (requiredHydrationFailed || dataKeyHydrationSignal.aborted) return false;
         const canContinue = rawShouldContinue();
         if (!canContinue) {
             dataKeyHydrationAbortController?.abort();
@@ -2699,32 +2700,37 @@ export async function fetchAndApplySessions(params: {
             fireAndForget(hydrationPromise, { tag: 'sessionsSnapshot.backgroundHydration' });
 
             if (params.awaitSessionListHydration === true) {
-                const hydratedSessions = await syncPerformanceTelemetry.measureAsync(
-                    'sync.sessions.snapshot.requiredHydration.wait',
-                    {
-                        requiredRows: requiredRowsNeedingHydration.length,
-                        hydrationRows: rowsNeedingHydration.length,
-                    },
-                    async () => requiredHydrationPromise,
-                );
-                if (!shouldContinue()) {
-                    return buildFetchResult();
-                }
-                hydratedSessionBatcher.flush('required');
-                // List projections settle unreadable summaries as unavailable;
-                // they do not require an opened Session entity. A containing
-                // hydration owner decides which full-document failures reject
-                // its operation; standalone document reads stay strict.
-                if (!isListProjectionDemand && requiredRowsNeedingHydration.length > 0 && !params.hydrateRequiredSessions) {
-                    const hydratedSessionIds = new Set(
-                        hydratedSessions
-                            .filter((session): session is HydratedSession => Boolean(session))
-                            .map((session) => session.id),
+                try {
+                    const hydratedSessions = await syncPerformanceTelemetry.measureAsync(
+                        'sync.sessions.snapshot.requiredHydration.wait',
+                        {
+                            requiredRows: requiredRowsNeedingHydration.length,
+                            hydrationRows: rowsNeedingHydration.length,
+                        },
+                        async () => requiredHydrationPromise,
                     );
-                    const missingRequiredHydration = requiredRowsNeedingHydration.find((row) => isSessionCurrent(row.id) && !hydratedSessionIds.has(row.id));
-                    if (missingRequiredHydration) {
-                        throw new Error(`Required session hydration failed for ${missingRequiredHydration.id}`);
+                    if (!shouldContinue()) {
+                        return buildFetchResult();
                     }
+                    hydratedSessionBatcher.flush('required');
+                    // List projections settle unreadable summaries as unavailable;
+                    // they do not require an opened Session entity. A containing
+                    // hydration owner decides which full-document failures reject
+                    // its operation; standalone document reads stay strict.
+                    if (!isListProjectionDemand && requiredRowsNeedingHydration.length > 0 && !params.hydrateRequiredSessions) {
+                        const hydratedSessionIds = new Set(
+                            hydratedSessions
+                                .filter((session): session is HydratedSession => Boolean(session))
+                                .map((session) => session.id),
+                        );
+                        const missingRequiredHydration = requiredRowsNeedingHydration.find((row) => isSessionCurrent(row.id) && !hydratedSessionIds.has(row.id));
+                        if (missingRequiredHydration) {
+                            throw new Error(`Required session hydration failed for ${missingRequiredHydration.id}`);
+                        }
+                    }
+                } catch (error) {
+                    requiredHydrationFailed = true;
+                    throw error;
                 }
             }
         }

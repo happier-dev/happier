@@ -1811,6 +1811,46 @@ describe('sync socket offline tracking', () => {
     });
   });
 
+  it('keeps the refreshed ordinary Session-list frontier when an older append returns', async () => {
+    const appendStarted = createDeferred<void>();
+    const releaseAppend = createDeferred<void>();
+    let firstPageReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      if (url.pathname !== '/v2/sessions') return defaultHomeResponse(url.pathname);
+
+      const isAppend = url.searchParams.has('cursor');
+      let nextCursor: string | null;
+      if (isAppend) {
+        appendStarted.resolve();
+        await releaseAppend.promise;
+        nextCursor = null;
+      } else {
+        firstPageReads += 1;
+        nextCursor = firstPageReads === 1 ? 'original-page-2' : 'refreshed-page-2';
+      }
+      return new Response(JSON.stringify({ sessions: [], nextCursor, hasNext: nextCursor !== null }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    routeApiSocketRequestsThroughFetch(fetchMock);
+
+    await (sync as any).fetchSessions();
+    expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'original-page-2' });
+    const append = sync.fetchMoreSessions();
+    onTestFinished(async () => {
+      releaseAppend.resolve();
+      await append;
+    });
+    await appendStarted.promise;
+
+    await (sync as any).fetchSessions();
+    expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'refreshed-page-2' });
+    releaseAppend.resolve();
+    await append;
+    expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'refreshed-page-2', hasNext: true });
+  });
+
   it.each([
     [
       'delete-session',

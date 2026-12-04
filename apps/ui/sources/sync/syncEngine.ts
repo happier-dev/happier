@@ -1485,11 +1485,7 @@ class Sync {
         promise: Promise<FetchSessionsResult | undefined>;
     } | null = null;
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
-    private sessionListNextCursor: string | null = null;
-    private sessionListHasMore = false;
-    private sessionListAttentionNextCursor: string | null = null;
-    private sessionListAttentionHasMore = false;
-    private sessionListMetadataUpgradeRequiredCount = 0;
+    private ordinarySessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
     private sessionListScrollActiveUntilMs = 0;
     private sessionListScrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
     private sessionListScrollIdleResolvers: Array<() => void> = [];
@@ -3802,11 +3798,7 @@ class Sync {
         this.hasFetchedSessionsSnapshotForActiveServer = false;
         this.sessionListPageOne.clear();
         this.fetchMoreSessionsInFlight = null;
-        this.sessionListNextCursor = null;
-        this.sessionListHasMore = false;
-        this.sessionListAttentionNextCursor = null;
-        this.sessionListAttentionHasMore = false;
-        this.sessionListMetadataUpgradeRequiredCount = 0;
+        this.ordinarySessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
         this.metadataUpgradeDiscovery = new SessionMetadataUpgradeDiscovery();
         this.clearSessionListScrollActivity();
         this.sessionDataKeys.clear();
@@ -7650,10 +7642,14 @@ class Sync {
         if (!appliedTransportTarget) return;
         const serverScopeGeneration = this.serverScopeGeneration;
         const snapshotGeneration = this.sessionListSnapshotGeneration;
+        // A pending append belongs to the frontier that admitted it. After its
+        // page commits, later cursors may advance while its rows finish hydrating.
+        let pendingAppendFrontier = options?.mode === 'append' ? this.ordinarySessionListFrontier : null;
         const shouldContinue = () => (
             this.serverScopeGeneration === serverScopeGeneration
             && this.sessionListSnapshotGeneration === snapshotGeneration
             && this.isAppliedTransportTargetCurrent(appliedTransportTarget)
+            && (pendingAppendFrontier === null || this.ordinarySessionListFrontier === pendingAppendFrontier)
         );
         if (canShareFetchSessionsInFlight(options)) {
             const existing = this.fetchSessionsInFlight;
@@ -7680,6 +7676,7 @@ class Sync {
             appliedTransportTarget,
             credentials,
             shouldContinue,
+            () => { pendingAppendFrontier = null; },
         ).finally(() => {
             this.sessionListSnapshotReadsInFlight -= 1;
         }).catch((error): undefined => {
@@ -7755,6 +7752,7 @@ class Sync {
         appliedTransportTarget: SyncServerTarget,
         credentials: AuthCredentials,
         shouldContinue: () => boolean,
+        onFrontierCommitted: () => void,
     ) => {
         const initialState = storage.getState();
         const activeServerId = appliedTransportTarget.serverId || null;
@@ -8035,11 +8033,8 @@ class Sync {
             continuation,
             result,
         });
-        this.sessionListNextCursor = frontier.nextCursor;
-        this.sessionListHasMore = frontier.hasNext;
-        this.sessionListAttentionNextCursor = frontier.attentionNextCursor;
-        this.sessionListAttentionHasMore = frontier.attentionHasNext;
-        this.sessionListMetadataUpgradeRequiredCount = frontier.metadataUpgradeRequiredCount ?? 0;
+        this.ordinarySessionListFrontier = frontier;
+        onFrontierCommitted();
         if (!isAppend && isOrdinarySessionListFrontierExhausted(frontier)) {
             this.publishActiveSessionListObservation('ready', Date.now(), activeServerId ?? undefined);
         }
@@ -8246,13 +8241,7 @@ class Sync {
      * Sync is its single owner: the filter's ordinary corpus on this Home reads
      * this rather than opening a second paginator over `/v2/sessions`.
      */
-    public readOrdinarySessionListFrontier = (): OrdinarySessionListFrontier => ({
-        nextCursor: this.sessionListNextCursor,
-        hasNext: this.sessionListHasMore,
-        attentionNextCursor: this.sessionListAttentionNextCursor,
-        attentionHasNext: this.sessionListAttentionHasMore,
-        metadataUpgradeRequiredCount: this.sessionListMetadataUpgradeRequiredCount,
-    });
+    public readOrdinarySessionListFrontier = (): OrdinarySessionListFrontier => this.ordinarySessionListFrontier;
 
     public fetchMoreSessions = async (): Promise<void> => {
         if (!this.credentials
