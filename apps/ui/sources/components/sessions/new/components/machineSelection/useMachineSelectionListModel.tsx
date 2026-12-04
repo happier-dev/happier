@@ -69,7 +69,8 @@ import {
     temporaryComputerTargetOptionKey,
 } from './temporaryComputerTargetIdentity';
 import { showTemporaryComputerExpiryModal } from './TemporaryComputerExpiryModal';
-import { foldOfflineWorkers, useOfflineWorkerSectionState, type LazyFoldedOfflineSection } from './foldOfflineWorkers';
+import { foldOfflineWorkers, type LazyFoldedOfflineSection } from './foldOfflineWorkers';
+import { useSelectionListSectionDisclosures } from '@/components/ui/selectionList/selectionListSectionDisclosure';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { getMachineDisplayName, isMachineDisplayNamePending, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
@@ -1431,8 +1432,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         machinesByEnrolledMachineIdByServerId,
         params.selectedManagedMachine,
         params.managedPlacementPreset,
-        hasSelectManagedMachine,
         params.managedPlacementSourceLabel,
+        hasSelectManagedMachine,
         hasOpenManagedPresets,
         pendingExpiry,
         theme.colors.text.secondary,
@@ -1449,7 +1450,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         }
         return model.resolveDeferredSelectedOption?.() ?? null;
     }, [model]);
-    const offlineStateForSection = useOfflineWorkerSectionState();
+    const offlineStateForSection = useSelectionListSectionDisclosures();
     const rootStep = React.useMemo(() => {
         const offlineIds = new Set(Object.entries(offlineOnlyMachineIdsByServerId).flatMap(([serverId, ids]) =>
             ids.flatMap(id => [id, `${serverId}::${id}`])));
