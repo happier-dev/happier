@@ -1,3 +1,4 @@
+import { buildHydratedSessionFromRowState, normalizeAccessLevel, normalizePlainSessionRow, normalizeSessionListSeq } from '@/sync/domains/session/normalizePlainSessionRow';
 import { normalizeSessionAccessProjection, readSessionAccessRole } from './normalizeSessionAccessProjection';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SessionSnapshotObservation } from './snapshotMembership';
@@ -6,7 +7,6 @@ import {
     captureSessionListRetirementFence,
     wasSessionRetiredSinceFence,
 } from '@/sync/store/domains/sessions';
-import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
 import { admitReportedSessionMode } from '@happier-dev/sync-client';
@@ -45,7 +45,6 @@ import type {
     SessionListRenderableSession,
     SessionListRenderableSource,
 } from '@/sync/domains/session/listing/sessionListRenderable';
-import { preserveSessionRuntimeLocalMetadata } from '@/sync/domains/session/preserveSessionRuntimeLocalMetadata';
 import {
     buildSessionListRenderableFromSession,
     applySessionListRenderablePatch,
@@ -54,9 +53,7 @@ import {
     type SessionListDocumentAdmission,
     areSessionListDocumentAdmissionsEqual,
 } from '@/sync/domains/session/listing/sessionListRenderable';
-import { resolveSessionRuntimePresenceFields } from '@/sync/domains/session/attention/runtimePresentation';
 import { areCollectionSessionRequestIdentitiesEqual } from '@/components/ui/lists/collection/collectionRequestRef';
-import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
 import type { SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import { buildSessionListRenderableFromCacheEntry, readSessionListWarmCacheDisplay } from '@/sync/domains/state/warmCacheAdapters';
 import {
@@ -263,47 +260,6 @@ function buildSessionListInitialPath(params: {
     return query.length > 0 ? `/v2/sessions?${query.join('&')}` : undefined;
 }
 
-function normalizeAccessLevel(accessLevel: unknown): 'view' | 'edit' | 'admin' | undefined {
-    return accessLevel === 'view' || accessLevel === 'edit' || accessLevel === 'admin' ? accessLevel : undefined;
-}
-
-function normalizeLastViewedSessionSeq(value: number | null | undefined): number | null {
-    return normalizeSessionListSeq(value);
-}
-
-function normalizeSessionListSeq(value: number | null | undefined): number | null {
-    return typeof value === 'number' && Number.isFinite(value)
-        ? Math.max(0, Math.trunc(value))
-        : null;
-}
-
-function normalizeSessionListTimestamp(value: number | null | undefined): number | null {
-    return typeof value === 'number' && Number.isFinite(value)
-        ? Math.max(0, Math.trunc(value))
-        : null;
-}
-
-function readCompleteRuntimeActivityProjection(
-    value: unknown,
-): Partial<Pick<
-    SessionListRenderableSession,
-    'runtimeActivityState'
-    | 'runtimeActivityActiveCount'
-    | 'runtimeActivityScheduledWake'
-    | 'runtimeActivityObservedAt'
-    | 'runtimeActivityRevision'
->> {
-    const parsed = parseSessionRuntimeActivityProjectionFields(value);
-    if (parsed.kind !== 'valid') return {};
-    return {
-        runtimeActivityState: parsed.projection.state,
-        runtimeActivityActiveCount: parsed.projection.activeCount,
-        runtimeActivityScheduledWake: parsed.projection.scheduledWake,
-        runtimeActivityObservedAt: parsed.projection.observedAt,
-        runtimeActivityRevision: parsed.projection.revision,
-    };
-}
-
 function isSessionListRowAttentionHydrationPriority(row: SessionListRow): boolean {
     if ((row.pendingPermissionRequestCount ?? 0) > 0 || (row.pendingUserActionRequestCount ?? 0) > 0) {
         return true;
@@ -314,91 +270,6 @@ function isSessionListRowAttentionHydrationPriority(row: SessionListRow): boolea
     const latestReadyEventSeq = normalizeSessionListSeq(row.latestReadyEventSeq);
     return latestReadyEventSeq !== null
         && latestReadyEventSeq > (normalizeSessionListSeq(row.lastViewedSessionSeq) ?? 0);
-}
-
-function buildHydratedSessionFromRowState(params: {
-    row: V2SessionRecord;
-    encryptionMode: 'e2ee' | 'plain';
-    metadata: any;
-    agentState: any;
-    ownerMetadataView?: Session['ownerMetadataView'];
-    ownerMetadataProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
-    composerOptionsInput?: Session['composerOptionsInput'];
-    cachedEntry?: SessionListCacheEntryV1;
-    serverId?: string | null;
-    encryptedContentAvailability?: SessionContentAvailability;
-}): HydratedSession {
-    const { row, cachedEntry } = params;
-    const {
-        ownerMetadata: _ownerMetadataEnvelope,
-        // This title is produced only by the in-process Session store after an authorized read.
-        // The HTTP schema preserves additive fields, but a plaintext wire value is not provenance.
-        lockedDisplayTitle: _wireLockedDisplayTitle,
-        ...sessionRow
-    } = row;
-    const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
-    const mergedMetadata = metadataLayoutVersion === 1
-        ? params.metadata
-        : preserveSessionRuntimeLocalMetadata(
-            cachedEntry
-                ? {
-                    path: cachedEntry.path,
-                    homeDir: cachedEntry.homeDir ?? undefined,
-                    host: cachedEntry.host ?? undefined,
-                    machineId: cachedEntry.machineId ?? undefined,
-                    flavor: cachedEntry.flavor ?? undefined,
-                    externalSessionV1: cachedEntry.externalSessionV1 ?? undefined,
-                }
-                : null,
-            params.metadata,
-        );
-
-    const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
-    const latestTurnStatus = row.latestTurnStatus;
-    const latestTurnStatusObservedAt = row.latestTurnStatusObservedAt;
-    const runtimePresence = resolveSessionRuntimePresenceFields({
-        thinking: row.thinking === true,
-        thinkingAt: normalizeSessionListTimestamp(row.thinkingAt) ?? 0,
-        ...(latestTurnStatus !== undefined ? { latestTurnStatus } : {}),
-        ...(latestTurnStatusObservedAt !== undefined ? { latestTurnStatusObservedAt } : {}),
-    });
-
-    return {
-        ...sessionRow,
-        serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0
-            ? params.serverId.trim()
-            : undefined,
-        encryptionMode: params.encryptionMode,
-        encryptedContentAvailability: params.encryptedContentAvailability
-            ?? (params.encryptionMode === 'plain' ? 'ready' : undefined),
-        ...(metadataLayoutVersion > 0 ? { metadataLayoutVersion } : {}),
-        thinking: runtimePresence.thinking,
-        thinkingAt: runtimePresence.thinkingAt,
-        metadata: mergedMetadata,
-        metadataProjection: undefined,
-        ownerMetadataView: metadataLayoutVersion === 0 ? undefined : params.ownerMetadataView ?? null,
-        [SESSION_OWNER_METADATA_PROJECTION]: params.ownerMetadataProjection ?? null,
-        composerOptionsInput: params.composerOptionsInput ?? (metadataLayoutVersion === 0 && mergedMetadata
-            ? projectComposerOptionsInputV1(mergedMetadata) : null),
-        agentState: params.agentState,
-        agentStateVersion: readSessionListRowAgentStateVersion(row),
-        metadataUnavailable: row.metadata != null && mergedMetadata == null,
-        access,
-        ...('responsibleAccountId' in row ? { responsibleAccountId: row.responsibleAccountId } : {}),
-        ...('responsibleAccount' in row ? { responsibleAccount: (row as { responsibleAccount?: unknown }).responsibleAccount as never } : {}),
-        accessLevel: normalizeAccessLevel(access?.level),
-        canApprovePermissions: access?.capabilities.approveRuntimePermissions,
-        ...(latestTurnStatus !== undefined ? { latestTurnStatus } : {}),
-        ...(latestTurnStatusObservedAt !== undefined ? { latestTurnStatusObservedAt } : {}),
-        lifecycleStateReason: row.lifecycleStateReason,
-        ...readCompleteRuntimeActivityProjection(row),
-        latestReadyEventSeq: normalizeLastViewedSessionSeq(row.latestReadyEventSeq),
-        latestReadyEventAt: normalizeSessionListTimestamp(row.latestReadyEventAt),
-        rollbackEligibleTurnStarts: readRollbackEligibleTurnStarts(
-            (row as Record<string, unknown>).rollbackEligibleTurnStarts,
-        ) ?? null,
-        pendingRequestObservedAt: normalizeSessionListTimestamp(row.pendingRequestObservedAt),
-    };
 }
 
 function readSessionListRowOwnerMetadata(params: Readonly<{
@@ -452,42 +323,7 @@ function buildPlainHydratedSessionFromRow(
     serverId?: string | null,
     ownerMetadataRead: SessionLayout1OwnerMetadataRead | null = readSessionListRowOwnerMetadata({ row, credentials, accountCurrentness }),
 ): HydratedSession {
-    const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
-    const metadata = parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion);
-    const sharedMetadata = metadataLayoutVersion === 1
-        ? StoredSessionSharedMetadataV1Schema.safeParse(metadata)
-        : null;
-    const ownerProjection = sharedMetadata?.success && ownerMetadataRead
-        ? projectSessionLayout1OwnerMetadata({
-            sharedMetadata: sharedMetadata.data,
-            ownerMetadataRead,
-            metadataVersion: row.metadataVersion,
-        })
-        : null;
-    const isOwner = ownerProjection?.kind === 'owner';
-    const readableMetadata = ownerProjection?.kind === 'unavailable'
-        ? null
-        : metadata;
-    const hydratedSession = buildHydratedSessionFromRowState({
-        row,
-        encryptionMode: 'plain',
-        metadata: readableMetadata,
-        ownerMetadataView: isOwner ? ownerProjection.ownerMetadataView : null,
-        ownerMetadataProjection: isOwner ? ownerProjection : null,
-        composerOptionsInput: isOwner ? ownerProjection.composerOptionsInput : null,
-        agentState: row.agentState == null
-            ? null
-            : metadataLayoutVersion === 1
-                ? isOwner
-                    ? parsePlainSessionAgentState(row.agentState)
-                    : null
-                : parsePlainSessionAgentState(row.agentState),
-        cachedEntry,
-        serverId,
-    });
-    return ownerProjection?.kind === 'unavailable'
-        ? buildSessionOwnerMetadataUnavailableShell(hydratedSession)
-        : hydratedSession;
+    return normalizePlainSessionRow(row, { cachedEntry, serverId, ownerMetadataRead });
 }
 
 export function buildRenderableFromRowAndCache(

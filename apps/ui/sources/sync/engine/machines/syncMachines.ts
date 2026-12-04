@@ -1,25 +1,23 @@
+import { haveSameMachineContentAuthority } from '@/sync/domains/machines/machineContentAuthority';
+import { canRetainOpenedMachineContent, createLockedMachineView, decodePlainMachineDaemonState, decodePlainMachineMetadata, normalizePlainMachineRow, readMachineIdentityFields, readMachinePublishedContext, type FetchedMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
+export type { FetchedMachineRow } from '@/sync/domains/machines/normalizePlainMachineRow';
 import { isMachineRetiredForKeyPreparationV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import { readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
 import { log } from '@/log';
-import type { Machine, MachineLockedReason } from '@/sync/domains/state/storageTypes';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { serverFetch, StaleServerGenerationError } from '@/sync/http/client';
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { buildMachineDisplayRenderableFromMachine, type MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
-import { MachineKindFromLegacyProjectionSchema } from '@happier-dev/protocol/machines/machineKind';
-import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { decodePlainMachineStoredContent, isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { isPlainMachineDataKeyMarker, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import type { MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccessibleMachineAccessStoredReadV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
-import { encodeBase64 } from '@/encryption/base64';
+import { projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { hasCurrentMachineContent, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -28,7 +26,7 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isMachineActivityPlaceholder, readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { areStoredMachineSemanticsEqual, haveSameMachineContentAuthority } from '@/sync/store/domains/areStoredMachinesEqual';
+import { areStoredMachineSemanticsEqual } from '@/sync/store/domains/areStoredMachinesEqual';
 import { createHydrationPublication } from './hydrationPublication';
 
 type MachineEncryption = {
@@ -56,67 +54,6 @@ type SyncEncryption = {
 export type MachineDataKeyCacheEntry = Readonly<{
     envelope: string;
     dataKey: Uint8Array;
-}>;
-
-type MachineIdentityFields = Pick<
-    Machine,
-    | 'kind'
-    | 'presenceProtocolVersion'
-    | 'presenceTransitions'
-    | 'replacedByMachineId'
-    | 'replacedAt'
-    | 'replacementReason'
-    | 'replacementSource'
-    | 'replacementActorUserId'
-    | 'installationId'
-    | 'installationPublicKey'
-    | 'contentPublicKeyFingerprint'
-    | 'operationProtocolCapabilities'
-    | 'operationProtocolCapabilitiesRevision'
->;
-
-type MachineIdentityFieldSource = Readonly<Partial<Omit<MachineIdentityFields, 'operationProtocolCapabilities'>> & {
-    operationProtocolCapabilities?: unknown;
-}>;
-
-export type FetchedMachineRow = Readonly<{
-    id: string;
-    managedMachineRef?: Machine['managedMachineRef'];
-    managedInputRuntime?: Machine['managedInputRuntime'];
-    deploymentApp?: Machine['deploymentApp'];
-    devcontainerChild?: DevcontainerChildProjectionV1 | null;
-    kind?: Machine['kind'];
-    metadata: string | null;
-    historicalContentOmitted?: true;
-    metadataVersion: number;
-    daemonState?: string | null;
-    daemonStateVersion?: number;
-    dataEncryptionKey?: string | null;
-    keyBasis?: Machine['keyBasis'];
-    access?: Machine['access'];
-    isShared?: boolean;
-    recipientWorkPending?: boolean;
-    recipientWorkCursor?: number;
-    storageMode?: Machine['storageMode'];
-    runnerContentKeyBinding?: unknown;
-    seq: number;
-    active: boolean;
-    activeAt: number;
-    presenceProtocolVersion?: 1;
-    presenceTransitions?: Machine['presenceTransitions'];
-    revokedAt?: number | null;
-    replacedByMachineId?: string | null;
-    replacedAt?: number | string | null;
-    replacementReason?: string | null;
-    replacementSource?: string | null;
-    replacementActorUserId?: string | null;
-    installationId?: string | null;
-    installationPublicKey?: string | null;
-    contentPublicKeyFingerprint?: string | null;
-    operationProtocolCapabilities?: unknown;
-    operationProtocolCapabilitiesRevision?: number | null;
-    createdAt: number;
-    updatedAt: number;
 }>;
 
 /** A row is the viewer's own unless its published access names another custodian. */
@@ -172,40 +109,6 @@ function fetchMachineCensus(params: MachineCensusRequest, validator?: string) {
     });
 }
 
-function readMachineIdentityFields(source: MachineIdentityFieldSource): MachineIdentityFields {
-    const installationPublicKey = readMachineInstallationPublicKey(source.installationPublicKey);
-    const capabilities = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(source.operationProtocolCapabilities);
-    const revision = source.operationProtocolCapabilitiesRevision;
-    const accepted = capabilities.success && typeof revision === 'number' && Number.isInteger(revision) && revision > 0;
-    return {
-        kind: MachineKindFromLegacyProjectionSchema.parse(source.kind),
-        ...(source.presenceProtocolVersion === 1 ? { presenceProtocolVersion: 1 as const } : {}),
-        ...(source.presenceTransitions !== undefined ? { presenceTransitions: source.presenceTransitions } : {}),
-        replacedByMachineId: source.replacedByMachineId ?? null,
-        replacedAt: source.replacedAt ?? null,
-        replacementReason: source.replacementReason ?? null,
-        replacementSource: source.replacementSource ?? null,
-        replacementActorUserId: source.replacementActorUserId ?? null,
-        installationId: source.installationId ?? null,
-        installationPublicKey: installationPublicKey ? encodeBase64(installationPublicKey, 'base64') : null,
-        contentPublicKeyFingerprint: source.contentPublicKeyFingerprint ?? null,
-        operationProtocolCapabilities: accepted ? capabilities.data : null,
-        operationProtocolCapabilitiesRevision: accepted ? revision : null,
-    };
-}
-
-function readMachinePublishedContext(machine: FetchedMachineRow) {
-    return {
-        ...(machine.managedMachineRef !== undefined ? { managedMachineRef: machine.managedMachineRef } : {}),
-        ...(machine.managedInputRuntime !== undefined ? { managedInputRuntime: machine.managedInputRuntime } : {}),
-        ...(machine.deploymentApp !== undefined ? { deploymentApp: machine.deploymentApp } : {}),
-        dataEncryptionKey: machine.dataEncryptionKey ?? null,
-        ...(machine.keyBasis !== undefined ? { keyBasis: machine.keyBasis } : {}),
-        ...(machine.access !== undefined ? { access: machine.access } : {}),
-        ...(machine.isShared !== undefined ? { isShared: machine.isShared } : {}),
-    };
-}
-
 /**
  * A hydrating row's daemon-state version names the daemon state it holds opened. Before an encrypted
  * daemon state opens, the display shell holds none: the published revision stays a hint (`keyBasis`)
@@ -214,77 +117,6 @@ function readMachinePublishedContext(machine: FetchedMachineRow) {
  */
 function readUnopenedDaemonStateVersion(machine: FetchedMachineRow): number {
     return typeof machine.daemonState === 'string' && machine.daemonState.length > 0 ? 0 : machine.daemonStateVersion ?? 0;
-}
-
-function createLockedMachineView(
-    machine: FetchedMachineRow,
-    reason: MachineLockedReason,
-    storageMode: 'plain' | 'e2ee' = 'e2ee',
-    _previous?: Machine | null,
-): Machine {
-    return {
-        id: machine.id,
-        seq: machine.seq,
-        createdAt: machine.createdAt,
-        updatedAt: machine.updatedAt,
-        active: machine.active,
-        activeAt: machine.activeAt,
-        revokedAt: machine.revokedAt ?? null,
-        metadata: null,
-        metadataVersion: machine.metadataVersion,
-        daemonState: null,
-        // Nothing is opened under a locked view; the published revision stays in `keyBasis`.
-        daemonStateVersion: 0,
-        ...readMachineIdentityFields(machine),
-        ...readMachinePublishedContext(machine),
-        storageMode,
-        availability: {
-            kind: 'locked',
-            reason,
-        },
-    };
-}
-
-function createReadablePlainMachineView(machine: FetchedMachineRow, previous?: Machine | null): Machine {
-    // Versions identify already admitted content, not access. Callers resolve
-    // the current mode/key/access first; absent content still withdraws a field.
-    const canReuse = previous?.storageMode === 'plain' && canRetainOpenedMachineContent(machine, previous);
-    let metadata = machine.metadata && canReuse && previous.metadataVersion === machine.metadataVersion
-        ? previous.metadata : null;
-    if (machine.metadata && !metadata) {
-        const parsed = StoredMachinePublishedMetadataV1Schema.safeParse(decodePlainMachineStoredContent(machine.metadata));
-        metadata = parsed.success ? parsed.data : null;
-    }
-    if (!metadata) return createLockedMachineView(machine, 'content_unreadable', 'plain', previous);
-    let daemonState = machine.daemonState && canReuse && previous.daemonStateVersion === (machine.daemonStateVersion ?? 0)
-        ? previous.daemonState : null;
-    if (machine.daemonState && daemonState == null) {
-        const parsed = StoredMachinePublishedDaemonStateV1Schema.safeParse(decodePlainMachineStoredContent(machine.daemonState));
-        daemonState = parsed.success ? parsed.data : null;
-    }
-    return {
-        id: machine.id,
-        seq: machine.seq,
-        createdAt: machine.createdAt,
-        updatedAt: machine.updatedAt,
-        active: machine.active,
-        activeAt: machine.activeAt,
-        revokedAt: machine.revokedAt ?? null,
-        metadata: projectMachinePublishedMetadataFromRowV1(metadata, machine.devcontainerChild),
-        metadataVersion: machine.metadataVersion,
-        daemonState,
-        daemonStateVersion: machine.daemonStateVersion ?? 0,
-        storageMode: 'plain',
-        availability: { kind: 'available' },
-        ...readMachineIdentityFields(machine),
-        ...readMachinePublishedContext(machine),
-    };
-}
-
-/** Same-key pending content retains presentation, never fresh execution authority. */
-function canRetainOpenedMachineContent(machine: Parameters<typeof haveSameMachineContentAuthority>[0], incumbent: Machine | null | undefined): boolean {
-    return incumbent?.availability?.kind === 'available'
-        && haveSameMachineContentAuthority(incumbent, machine);
 }
 
 const warnedMachineDataEncryptionKeyFailuresByEncryption = new WeakMap<SyncEncryption, Set<string>>();
@@ -393,9 +225,8 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
             && metadataUpdate.version > (existingMachine.metadataVersion ?? 0)
         ) {
             try {
-                const parsed = StoredMachinePublishedMetadataV1Schema.safeParse(decodePlainMachineStoredContent(metadataUpdate.value));
-                updatedMachine.metadata = parsed.success ? parsed.data : null;
-                if (!parsed.success) contentUnreadable = true;
+                updatedMachine.metadata = decodePlainMachineMetadata(metadataUpdate.value);
+                if (!updatedMachine.metadata) contentUnreadable = true;
                 updatedMachine.metadataVersion = metadataUpdate.version;
             } catch (error) {
                 contentUnreadable = true;
@@ -410,8 +241,7 @@ export async function buildUpdatedMachineFromSocketUpdate(params: {
                 || daemonStateUpdate.version === existingMachine.daemonStateVersion && existingMachine.offlineDaemonStateOmitted)
         ) {
             try {
-                const parsed = StoredMachinePublishedDaemonStateV1Schema.safeParse(decodePlainMachineStoredContent(daemonStateUpdate.value));
-                updatedMachine.daemonState = parsed.success ? parsed.data : null;
+                updatedMachine.daemonState = decodePlainMachineDaemonState(daemonStateUpdate.value);
                 updatedMachine.daemonStateVersion = daemonStateUpdate.version;
                 delete updatedMachine.offlineDaemonStateOmitted;
             } catch (error) {
@@ -977,7 +807,7 @@ export async function fetchAndApplyMachines(params: {
         }
         if (plainMachineIds.has(machine.id)) {
             try {
-                const normalized = createReadablePlainMachineView(machine, existingMachine);
+                const normalized = normalizePlainMachineRow(machine, existingMachine);
                 return normalized.availability?.kind === 'available'
                     ? { ...normalized, ...readProjectedDaemonState(machine, existingMachine, 'plain') }
                     : normalized;

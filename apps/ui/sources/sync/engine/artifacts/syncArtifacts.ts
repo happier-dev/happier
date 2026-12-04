@@ -40,7 +40,12 @@ import {
 } from '@/sync/api/artifacts/apiArtifacts';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
-import { ArtifactEncryption, projectArtifactHeaderForDisplay } from '@/sync/encryption/artifactEncryption';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
+import {
+    artifactAccessProjection, artifactStorageIdentity, decodePlainArtifactBody, decodePlainArtifactHeader,
+    decodePlainArtifactHeaderRaw, normalizePlainArtifactRow, requireArtifactBodyKind,
+} from '@/sync/domains/artifacts/normalizePlainArtifactRow';
 import { HappyError } from '@/utils/errors/errors';
 import { parseToken } from '@/utils/auth/parseToken';
 import type {
@@ -78,12 +83,6 @@ function prepareArtifactBody(input: ArtifactBodyInput): ArtifactBodyV1 | null {
     return input === null ? null : ArtifactBodyV1Schema.parse(input);
 }
 
-function requireArtifactBodyKind(header: Readonly<Record<string, unknown>>, body: ArtifactBodyV1 | null): void {
-    if (body !== null && typeof body !== 'string' && artifactKindRequiresTextBodyV1(header.kind)) {
-        throw new HappyError('This Artifact kind requires text content', false, { code: 'artifact_invalid_body' });
-    }
-}
-
 async function requireArtifactHtmlWriteContent(params: Readonly<{
     header: Readonly<Record<string, unknown>>;
     body: ArtifactBodyInput;
@@ -101,24 +100,6 @@ async function requireArtifactHtmlWriteContent(params: Readonly<{
         throwIfAborted(params.signal);
         throw new HappyError('HTML Artifact content is invalid', false, { code: 'artifact_html_content_invalid' });
     }
-}
-
-function artifactStorageIdentity(artifact: Pick<Artifact, 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'header'>) {
-    return { contentKeyEnvelope: artifact.dataEncryptionKey,
-        provenanceKeyEnvelope: artifact.provenanceDataEncryptionKey ?? null, header: artifact.header };
-}
-
-function artifactAccessProjection(artifact: Artifact, previous?: DecryptedArtifact) {
-    const identity = previous?.storageIdentity;
-    return { kind: artifact.kind, ...(Object.hasOwn(artifact, 'kindHint') ? { kindHint: artifact.kindHint } : {}),
-        access: artifact.access, ownerAccountId: artifact.ownerAccountId,
-        ...(artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes }),
-        ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
-        ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
-        publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(artifact.publicAudience),
-        storageIdentity: identity?.contentKeyEnvelope === artifact.dataEncryptionKey
-            && identity.provenanceKeyEnvelope === (artifact.provenanceDataEncryptionKey ?? null)
-            && identity.header === artifact.header ? identity : artifactStorageIdentity(artifact) };
 }
 
 async function sharedArtifactWriteContext(params: Readonly<{
@@ -257,26 +238,6 @@ function requireArtifactEncryption(encryption: Encryption | null): Encryption {
         throw new Error('Account encryption material is unavailable for an encrypted artifact');
     }
     return encryption;
-}
-
-function decodePlainArtifactHeaderRaw(value: string): Readonly<Record<string, unknown>> {
-    const decoded = decodePlainArtifactStoredContent(value);
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-        throw new Error('Invalid plaintext artifact header');
-    }
-    return decoded as Readonly<Record<string, unknown>>;
-}
-
-function decodePlainArtifactHeader(value: string): ArtifactHeader {
-    return projectArtifactHeaderForDisplay(decodePlainArtifactHeaderRaw(value));
-}
-
-function decodePlainArtifactBody(value: string): ArtifactBodyEnvelopeV1 {
-    const decoded = decodePlainArtifactStoredContent(value);
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-        throw new Error('Invalid plaintext artifact body');
-    }
-    return ArtifactBodyEnvelopeV1StoredSchema.parse(decoded);
 }
 
 function artifactRevisionProvenance(credentials: AuthCredentials, savedBy?: ArtifactSavedByV1 | null,
@@ -527,27 +488,10 @@ async function buildDecryptedArtifactListItem(params: {
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
         try {
-            const retained = readReusableArtifactHeader({ ...params, previous, storageMode: 'plain' });
-            const rawHeader = retained?.rawHeader ?? decodePlainArtifactHeaderRaw(artifact.header);
-            const header = retained?.header ?? projectArtifactHeaderForDisplay(rawHeader);
-            return retainArtifactListProjection(previous, {
-                id: artifact.id,
-                header,
-                rawHeader,
-                title: header.title,
-                sessions: previous?.header === header ? previous.sessions : header.sessions,
-                draft: header.draft,
-                body: undefined,
-                ...(params.includeProvenance === false ? {} : { provenance: await openArtifactProvenance({ ...params, mode: 'plain' }) }),
-                headerVersion: artifact.headerVersion,
-                bodyVersion: artifact.bodyVersion,
-                seq: artifact.seq,
-                createdAt: artifact.createdAt,
-                updatedAt: artifact.updatedAt,
-                isDecrypted: true,
-                storageMode: 'plain',
-                ...artifactAccessProjection(artifact, previous),
-            });
+            const retainedHeader = readReusableArtifactHeader({ ...params, previous, storageMode: 'plain' });
+            return retainArtifactListProjection(previous, normalizePlainArtifactRow(artifact, {
+                previous, retainedHeader, includeBody: false, includeProvenance: params.includeProvenance,
+            }));
         } catch {
             return createLockedArtifactView({
                 artifact,
@@ -626,29 +570,8 @@ export async function decryptArtifactWithBody(params: {
 
     if (isPlainArtifactDataKeyMarker(artifact.dataEncryptionKey)) {
         try {
-            const retained = readReusableArtifactHeader({ ...params, previous, dataKey: null, storageMode: 'plain' });
-            const rawHeader = retained?.rawHeader ?? decodePlainArtifactHeaderRaw(artifact.header);
-            const header = retained?.header ?? projectArtifactHeaderForDisplay(rawHeader);
-            const body = artifact.body ? decodePlainArtifactBody(artifact.body) : null;
-            requireArtifactBodyKind(rawHeader, body?.body ?? null);
-            return {
-                id: artifact.id,
-                header,
-                rawHeader,
-                title: header.title,
-                sessions: previous?.header === header ? previous.sessions : header.sessions,
-                draft: header.draft,
-                body: body?.body ?? null,
-                provenance: await openArtifactProvenance({ ...params, mode: 'plain' }),
-                headerVersion: artifact.headerVersion,
-                bodyVersion: artifact.bodyVersion,
-                seq: artifact.seq,
-                createdAt: artifact.createdAt,
-                updatedAt: artifact.updatedAt,
-                isDecrypted: true,
-                storageMode: 'plain',
-                ...artifactAccessProjection(artifact, previous),
-            };
+            const retainedHeader = readReusableArtifactHeader({ ...params, previous, dataKey: null, storageMode: 'plain' });
+            return normalizePlainArtifactRow(artifact, { previous, retainedHeader, includeBody: true });
         } catch {
             return createLockedArtifactView({
                 artifact,
@@ -2102,32 +2025,9 @@ export async function decryptSocketNewArtifactUpdate(params: {
 
     if (isPlainArtifactDataKeyMarker(dataEncryptionKey)) {
         try {
-            const rawHeader = decodePlainArtifactHeaderRaw(header);
-            const decryptedHeader = projectArtifactHeaderForDisplay(rawHeader);
-            const openedBody = body && bodyVersion !== undefined
-                ? decodePlainArtifactBody(body)
-                : undefined;
-            const decryptedBody = openedBody?.body;
-            requireArtifactBodyKind(rawHeader, decryptedBody ?? null);
-            return {
-                id: artifactId,
-                header: decryptedHeader,
-                rawHeader,
-                title: decryptedHeader.title,
-                sessions: decryptedHeader.sessions,
-                draft: decryptedHeader.draft,
-                body: decryptedBody,
-                provenance: await openArtifactProvenance({ ...params, mode: 'plain', artifact: {
-                    id: artifactId, bodyVersion, provenance: params.provenance, provenanceDataEncryptionKey: params.provenanceDataEncryptionKey } }),
-                headerVersion,
-                bodyVersion,
-                seq,
-                createdAt,
-                updatedAt,
-                isDecrypted: true,
-                storageMode: 'plain',
-                storageIdentity: artifactStorageIdentity(params),
-            };
+            return normalizePlainArtifactRow({
+                ...params, id: artifactId, body: bodyVersion === undefined ? undefined : body ?? undefined,
+            });
         } catch {
             return createLockedArtifactView({
                 artifact: {

@@ -1,6 +1,7 @@
+import { projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+export { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
-    projectAdmittedSessionOwnerCompatibilityViewV1,
     StoredSessionSharedMetadataV1Schema,
     validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
     validateSessionOwnerMetadataEnvelopeForAccountModeV1,
@@ -38,66 +39,6 @@ export function isSessionAgentStateVisible(params: Readonly<{
         && params.ownerMetadataAvailable
         && isSessionContentReadable(params.contentAvailability);
 }
-
-/** One safe outcome when the layout-1 owner view cannot be opened or projected. */
-export function buildSessionOwnerMetadataUnavailableShell<T extends Readonly<{
-    metadata: unknown;
-    ownerMetadataView?: unknown;
-    composerOptionsInput?: unknown;
-    agentState: unknown;
-    encryptedContentAvailability?: SessionContentAvailability | null;
-    [SESSION_OWNER_METADATA_PROJECTION]?: unknown;
-}>>(session: T): Omit<T, 'metadata' | 'ownerMetadataView' | 'composerOptionsInput' | 'agentState' | 'encryptedContentAvailability' | typeof SESSION_OWNER_METADATA_PROJECTION> & Readonly<{
-    [SESSION_OWNER_METADATA_PROJECTION]: null;
-    metadata: null;
-    ownerMetadataView: null;
-    composerOptionsInput: null;
-    agentState: null;
-    encryptedContentAvailability: 'encrypted_content_unavailable';
-}> {
-    const {
-        metadata: _metadata,
-        ownerMetadataView: _ownerMetadataView,
-        composerOptionsInput: _composerOptionsInput,
-        agentState: _agentState,
-        encryptedContentAvailability: _contentAvailability,
-        [SESSION_OWNER_METADATA_PROJECTION]: _ownerMetadataProjection,
-        ...safeSession
-    } = session;
-    return {
-        ...safeSession,
-        [SESSION_OWNER_METADATA_PROJECTION]: null,
-        metadata: null,
-        ownerMetadataView: null,
-        composerOptionsInput: null,
-        agentState: null,
-        encryptedContentAvailability: 'encrypted_content_unavailable',
-    };
-}
-
-export type SessionLayout1OwnerProjection =
-    | Readonly<{ kind: 'recipient' }>
-    | Readonly<{ kind: 'composer'; ownerMetadataView: null; composerOptionsInput: ComposerOptionsInputV1 | null }>
-    | Readonly<SessionOwnerMetadataProjection & {
-        ownerMetadataView: Metadata;
-        composerOptionsInput: ComposerOptionsInputV1;
-      }>
-    | Readonly<{
-        kind: 'unavailable';
-        reason:
-            | 'access_unavailable'
-            | 'invalid_envelope'
-            | 'account_mode_mismatch'
-            | 'account_currentness_unavailable'
-            | 'material_unavailable'
-            | 'invalid_ciphertext';
-      }>;
-
-export type SessionLayout1OwnerMetadataRead =
-    | Readonly<{ kind: 'recipient' }>
-    | Extract<SessionLayout1OwnerProjection, { kind: 'composer' }>
-    | SessionOwnerMetadataProjection
-    | Extract<SessionLayout1OwnerProjection, { kind: 'unavailable' }>;
 
 /**
  * Owner-private identity/visibility that remains usable when the Session DEK is unavailable.
@@ -242,43 +183,6 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
                 && 't' in envelope && envelope.t === 'encrypted'
                 && 'c' in envelope && envelope.c === ciphertext;
         } }),
-    };
-}
-
-function hasProjectedOwnerMetadata(read: SessionOwnerMetadataProjection): read is Extract<SessionLayout1OwnerProjection, { kind: 'owner' }> {
-    return read.ownerMetadataView !== undefined && read.composerOptionsInput !== undefined;
-}
-
-export function projectSessionLayout1OwnerMetadata(params: Readonly<{
-    sharedMetadata: SessionSharedMetadataV1;
-    ownerMetadataRead: SessionLayout1OwnerMetadataRead;
-    metadataVersion?: number;
-}>): SessionLayout1OwnerProjection {
-    if (params.ownerMetadataRead.kind !== 'owner') {
-        return params.ownerMetadataRead;
-    }
-    const sharedMetadataSignature = JSON.stringify(params.sharedMetadata);
-    // The existing owner read already admitted this envelope under current access,
-    // mode and credentials. Reuse its full projection only for the same shared
-    // content and tuple, not merely the presence of its Symbol.
-    if (hasProjectedOwnerMetadata(params.ownerMetadataRead)
-        && params.ownerMetadataRead.admittedMetadataVersion === params.metadataVersion
-        && params.ownerMetadataRead.sharedMetadataSignature === sharedMetadataSignature) return params.ownerMetadataRead;
-    const ownerMetadataView = MetadataSchema.safeParse(
-        projectAdmittedSessionOwnerCompatibilityViewV1({
-            sharedMetadata: params.sharedMetadata,
-            ownerMetadata: params.ownerMetadataRead.ownerMetadata,
-        }),
-    );
-    if (!ownerMetadataView.success) {
-        return { kind: 'unavailable', reason: 'invalid_envelope' };
-    }
-    return {
-        ...params.ownerMetadataRead,
-        sharedMetadataSignature,
-        admittedMetadataVersion: params.metadataVersion,
-        ownerMetadataView: ownerMetadataView.data,
-        composerOptionsInput: projectComposerOptionsInputV1(ownerMetadataView.data),
     };
 }
 
