@@ -126,7 +126,6 @@ model Account {
 
     SupporterRecord        SupporterRecord?
     voicePackCreditEntries VoicePackCreditEntry[]
-    ContributorRecord     ContributorRecord?
     Session                Session[]
     responsibleSessions    Session[]                  @relation("SessionResponsibleAccount")
     AccountPushToken       AccountPushToken[]
