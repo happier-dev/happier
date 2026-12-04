@@ -618,10 +618,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const { t } = await import('@/text');
       const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
-      // Under deploy-flow-final-1203 (f-c1), Where uses target-only choice rows with the Machine picker in place
-      // and a quiet More platforms link beneath the list.
+      // Under deploy-flow-final-1203 (f-c1), Where uses target-only choice rows with the Machine picker in place,
+      // the canonical connect-a-server path, and a quiet More platforms link beneath the list.
       expect(choices()?.props.presentation).toBe('rows');
-      expect(choices()?.props.options.map((option: { id: string }) => option.id)).toEqual(['own-server']);
+      expect(choices()?.props.options.map((option: { id: string }) => option.id)).toEqual(['own-server', 'connect-server']);
       expect(screen.findByTestId('project-deployments.draft.morePlatforms')).not.toBeNull();
       // The Machine is Setup's choice now: Where continues, and Setup waits for an answering Machine.
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
@@ -637,6 +637,45 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frames[frames.length - 1]!.waitingFor).not.toBe(t('newApp.deploy.waitMachine'));
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it('offers Your own server (connect-server) in stepped Where, hands off to MachineAddFormWithFlow (canCreate=false), and advances to Setup on arrival', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy connect step', serverUrl: 'https://draft-steps-connect-server.test', accountId: 'alice',
+      serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
+        definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+      const { MachineAddFormWithFlow } = await import('@/components/machines/add/MachineAddForm');
+      const { MachineCreationContinuation } = await import('@/components/machines/add/MachineCreationContinuation');
+      const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
+      expect(choices()?.props.options.map((option: { id: string }) => option.id)).toContain('connect-server');
+      await act(async () => choices()!.props.onChange('connect-server'));
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
+      await act(async () => frames[frames.length - 1]!.press());
+      expect(screen.findAllByType(MachineAddFormWithFlow)).toHaveLength(1);
+      expect(screen.findAllByType(MachineCreationContinuation)).toHaveLength(0);
+      expect(screen.findAllByType(MachineAddFormWithFlow)[0]!.props.canCreate).toBe(false);
+      await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'connected-vps', installationId: 'connected-vps-installation', activeAt: Date.now() }),
+      ]));
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(MachineAddFormWithFlow)).toHaveLength(0); });
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.step).toBe('configure'); });
+      expect(screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')?.props.machineId).toBe('connected-vps');
+      await screen.unmount();
+    } finally {
+      const { discardMachineAdd } = await import('@/components/machines/add/useMachineAddFlow');
+      await act(async () => discardMachineAdd());
+      standardCleanup(); account.dispose(); storage.setState(previous);
+    }
   });
 
   it('Configure says what its Review waits for, first empty field first: the image, its port, then the new Project’s name (DESIGN-ACCEPT-3)', async () => {

@@ -328,6 +328,44 @@ describe('Environment draft Machine Home', () => {
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
+
+  it('connects a server through MachineAddForm (intent connect) while keeping the Environment draft and returning to that exact Machine', async () => {
+    const serverId = await homes.addHome({ name: 'Publish connect', serverUrl: 'https://publish-connect-machine.test', accountId: 'alice',
+      serverIdentityId: `srv_${'b'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
+        id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      const header = () => screen.findAllByType(PageHeader)[0]!;
+      await act(async () => header().props.titleEditor.onChangeText('My connected app'));
+      await screen.pressByTestIdAsync('project-deployments.draft.noMachine.connect');
+      const { MachineAddFormWithFlow } = await import('@/components/machines/add/MachineAddForm');
+      const { MachineCreationContinuation } = await import('@/components/machines/add/MachineCreationContinuation');
+      expect(screen.findAllByType(MachineAddFormWithFlow)).toHaveLength(1);
+      expect(screen.findAllByType(MachineCreationContinuation)).toHaveLength(0);
+      expect(screen.findAllByType(MachineAddFormWithFlow)[0]!.props.canCreate).toBe(false);
+      await act(async () => screen.findAllByType(MachineAddFormWithFlow)[0]!.props.onClose());
+      expect(header().props.titleEditor.value).toBe('My connected app');
+      await screen.pressByTestIdAsync('project-deployments.draft.noMachine.connect');
+      await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'connected-srv', installationId: 'connected-installation', activeAt: Date.now() }),
+      ]));
+      await waitForTestEvent(screen.subscribe, () => screen.findAllByType(MachineAddFormWithFlow).length, count => count === 0);
+      expect(header().props.titleEditor.value).toBe('My connected app');
+      expect(screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')?.props.machineId).toBe('connected-srv');
+      await waitForTestEvent(screen.subscribe, () => header().props.primaryAction.disabled, value => value === false);
+      await screen.unmount();
+    } finally {
+      const { discardMachineAdd } = await import('@/components/machines/add/useMachineAddFlow');
+      await act(async () => discardMachineAdd());
+      standardCleanup(); account.dispose(); storage.setState(previous);
+    }
+  });
   it.each(['team', 'account-shared'] as const)('edits draft deployers through the shared choices and retains them in the creating Action (%s)', async (sourceKind) => {
     const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
     const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
