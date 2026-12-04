@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
+import { formatVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
@@ -19,9 +21,12 @@ import { projectRetainedExecutionRunState } from './retainedState';
 import type { ExecutionRunState } from './executionRunTypes';
 
 describe('Voice Team model launch composition', () => {
-  it('opens independent brokered chat and commit bindings and retains both exact selections', async () => {
+  it('streams and cancels Broker chat turns while retaining the independent commit binding', async () => {
     const worker = await createManagedRunLaunchFixture({ readUpstreamAnswer: true,
       catalogModels: [{ id: 'model-a' }, { id: 'model-b' }] });
+    const directBodies: Record<string, unknown>[] = [];
+    const finishFirstResponse = Promise.withResolvers<void>();
+    const interruptedResponseClosed = Promise.withResolvers<boolean>();
     const endpoint = createServer(async (request, response) => {
       if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
         response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
@@ -32,6 +37,28 @@ describe('Voice Team model launch composition', () => {
         const input: unknown = JSON.parse(body);
         if (!input || typeof input !== 'object' || !('model' in input)) {
           response.writeHead(400).end();
+          return;
+        }
+        if ('stream' in input && input.stream === true) {
+          directBodies.push(input);
+          const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
+          const tool = { type: 'function_call', call_id: 'call_1', name: getVoiceActionFunctionTool().name,
+            arguments: JSON.stringify({ t: 'listSessions', args: {} }) };
+          response.writeHead(200, { 'content-type': 'text/event-stream' });
+          if (directBodies.length === 1) {
+            response.write(event({ type: 'response.output_text.delta', delta: 'Let me check. One moment.' }));
+            await finishFirstResponse.promise;
+            response.end(event({ type: 'response.completed', response: { output: [tool] } }));
+          } else if (directBodies.length === 3) {
+            response.once('close', () => interruptedResponseClosed.resolve(response.writableEnded));
+            response.write(event({ type: 'response.output_text.delta', delta: 'An interrupted sentence. One moment.' }));
+          } else {
+            const text = directBodies.length === 2 ? 'There are two sessions.' : 'Welcome back.';
+            response.end(event({ type: 'response.output_text.delta', delta: text })
+              + event({ type: 'response.completed', response: { output: [
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+              ] } }));
+          }
           return;
         }
         response.setHeader('content-type', 'application/json');
@@ -58,7 +85,17 @@ describe('Voice Team model launch composition', () => {
     const opened: Array<{ resourceId: string; modelId: string }> = [];
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
-    const manager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Expected launch-bound factory'); } });
+    let instructions = 'Original Voice instructions.';
+    const instructionsTarget = { serverId: 'home', sessionId: 'parent' };
+    const manager = new VoiceAgentManager({
+      createRuntime: () => { throw new Error('Expected launch-bound factory'); },
+      resolvePromptPreparation: async () => ({
+        systemAppendBlocks: [instructions],
+        memoryRecallGuidanceEnabled: false,
+        disabledActionIds: [],
+        preparedInstructionsFor: instructionsTarget,
+      }),
+    });
     try {
       const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: worker.lease.registry });
       const session = createMutableApiSessionClientFixture({ sessionId: 'parent', metadata: createTestMetadata({ path: worker.happyHomeDir }),
@@ -121,7 +158,57 @@ describe('Voice Team model launch composition', () => {
       });
       expect(runs.get(started.runId)?.error).toBeUndefined();
       expect(opened).toEqual([{ resourceId: 'chat-resource', modelId: 'model-a' }]);
-      expect(await manager.sendTurn({ voiceAgentId: started.runId, userText: 'Hello' })).toMatchObject({ assistantText: 'Answer from model-a' });
+      const voiceAgentId = started.runId;
+      const readSettledTurn = async (streamId: string) => {
+        const read = (cursor: number) => manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+        let result = await read(0);
+        while (!result.done) {
+          const next = await read(result.nextCursor);
+          result = { ...next, events: [...result.events, ...next.events] };
+        }
+        return result;
+      };
+      const stream = await manager.startTurnStream({ voiceAgentId, userText: 'How many sessions are there?' });
+      try {
+        await expect(manager.readTurnStream({ voiceAgentId, streamId: stream.streamId, cursor: 0, waitForEvents: true }))
+          .resolves.toMatchObject({ done: false, events: [{ t: 'voice_output', output: { kind: 'speech_segment', text: 'Let me check.' } }] });
+      } finally {
+        finishFirstResponse.resolve();
+      }
+      await expect(readSettledTurn(stream.streamId)).resolves.toMatchObject({ events: expect.arrayContaining([
+        { t: 'voice_output', output: expect.objectContaining({ kind: 'side_effect', action: { t: 'listSessions', args: {} } }) },
+      ]) });
+      instructions = 'Updated Voice instructions.';
+      const instruction = `${VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX} Report the actual outcome.`;
+      const followUp = await manager.startTurnStream({ voiceAgentId, userText: [formatVoiceToolResultsFollowUp({
+        toolResults: [{ t: 'listSessions', args: {}, result: { count: 2 } }],
+      }), instruction].join('\n') });
+      const followUpRead = await readSettledTurn(followUp.streamId);
+      expect(followUpRead).toMatchObject({ events: expect.arrayContaining([
+        { t: 'voice_output', output: expect.objectContaining({ kind: 'turn_final', text: 'There are two sessions.' }) },
+      ]) });
+      expect(followUpRead).not.toHaveProperty('preparedInstructionsFor');
+      expect(directBodies).toHaveLength(2);
+      expect(directBodies[1]).toMatchObject({ input: expect.arrayContaining([
+        { type: 'function_call_output', call_id: 'call_1', output: '{"count":2}' },
+        { role: 'user', content: instruction },
+      ]) });
+      expect(JSON.stringify(directBodies[1])).not.toContain(instructions);
+      const interrupted = await manager.startTurnStream({ voiceAgentId, userText: 'A cancelled question' });
+      const partial = await manager.readTurnStream({ voiceAgentId, streamId: interrupted.streamId, cursor: 0, waitForEvents: true });
+      expect(partial).toMatchObject({ done: false, events: [{ t: 'voice_output', output: { kind: 'speech_segment', text: 'An interrupted sentence.' } }] });
+      const interruptedTerminal = manager.readTurnStream({ voiceAgentId, streamId: interrupted.streamId, cursor: partial.nextCursor, waitForEvents: true });
+      await expect(manager.cancelTurnStream({ voiceAgentId, streamId: interrupted.streamId })).resolves.toEqual({ ok: true });
+      await expect(interruptedTerminal).resolves.toMatchObject({ done: true, terminalEvent: { t: 'voice_output', output: { kind: 'turn_cancelled' } } });
+      await expect(interruptedResponseClosed.promise).resolves.toBe(false);
+
+      const recovered = await manager.startTurnStream({ voiceAgentId, userText: 'A new question' });
+      await expect(readSettledTurn(recovered.streamId)).resolves
+        .toMatchObject({ preparedInstructionsFor: instructionsTarget,
+          terminalEvent: { t: 'voice_output', output: { kind: 'turn_final', text: 'Welcome back.' } } });
+      expect(JSON.stringify(directBodies[3])).toContain(instructions);
+      expect(JSON.stringify(directBodies[3])).not.toContain('A cancelled question');
+      expect(JSON.stringify(directBodies[3])).not.toContain('An interrupted sentence.');
       expect(await manager.commit({ voiceAgentId: started.runId })).toMatchObject({ commitText: 'Answer from model-b' });
       expect(opened).toEqual([{ resourceId: 'chat-resource', modelId: 'model-a' },
         { resourceId: 'commit-resource', modelId: 'model-b' }]);
@@ -130,6 +217,7 @@ describe('Voice Team model launch composition', () => {
       const retained = projectRetainedExecutionRunState({ ...runs.get(started.runId)!, status: 'cancelled', resumeHandle });
       expect(retained.voiceAgentConfig).toMatchObject({ chatTeamCredentialModel: chat, commitTeamCredentialModel: commit });
     } finally {
+      endpoint.closeAllConnections();
       await manager.dispose();
       await worker.cleanup();
       await new Promise<void>((resolve, reject) => endpoint.close(error => error ? reject(error) : resolve()));

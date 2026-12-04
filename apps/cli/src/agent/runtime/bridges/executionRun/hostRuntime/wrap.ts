@@ -10,6 +10,7 @@ export type ExecutionRunHostRuntimeWrapper = Readonly<{
   readPermissionCapability: () => ExecutionRunPermissionCapability | undefined;
   readPendingPermissionRequests: () => ExecutionRunHostRuntime['readPendingPermissionRequests'];
   readInteraction: () => ExecutionRunInteractionV1 | undefined;
+  readDirectVoiceTurn?: () => ExecutionRunHostRuntime['streamDirectVoiceTurn'];
   readExecuteAction: () => ExecutionRunHostRuntime['executeAction'];
   readToolNormalizationSource: () => ExecutionRunHostRuntime['toolNormalizationSource'];
   readResumeSupport: ExecutionRunHostRuntime['readResumeSupport'];
@@ -47,6 +48,9 @@ export function wrapExecutionRunHostRuntime(
     },
     get interaction() {
       return wrapper.readInteraction();
+    },
+    get streamDirectVoiceTurn() {
+      return wrapper.readDirectVoiceTurn?.();
     },
     get executeAction() {
       return wrapper.readExecuteAction();

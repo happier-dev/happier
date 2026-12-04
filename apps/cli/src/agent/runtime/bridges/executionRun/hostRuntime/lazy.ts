@@ -179,6 +179,7 @@ export function createLazyExecutionRunHostRuntime(params: Readonly<{
     readPermissionCapability: () => permissionCapability ?? undefined,
     readPendingPermissionRequests: () => resolvedRuntime?.readPendingPermissionRequests?.bind(resolvedRuntime),
     readInteraction: () => resolvedRuntime?.interaction,
+    readDirectVoiceTurn: () => resolvedRuntime?.streamDirectVoiceTurn,
     readExecuteAction: () => async (actionId, input, actionRequestId) => {
       const runtime = await resolveRuntime();
       return runtime.executeAction

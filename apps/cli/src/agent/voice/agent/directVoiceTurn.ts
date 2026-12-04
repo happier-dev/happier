@@ -1,5 +1,5 @@
 import { decodeVoiceAssistantActions, getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
-import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
+import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import type { GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { VoiceAgentError } from './voiceAgentTypes';
@@ -9,7 +9,7 @@ export type DirectVoiceTurn = (input: Readonly<{
   prompt: string;
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
-}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[] }>>;
+}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>;
 
 /** Correlate client-owned Action outcomes with the provider's original tool call IDs. */
 export function bindDirectVoiceTurn(
@@ -33,7 +33,9 @@ export function bindDirectVoiceTurn(
         }
         return { id, output: JSON.stringify(result.result ?? null) };
       });
-      turn = { toolResults, signal, onTextDelta };
+      const followUpInstruction = userText.split('\n')
+        .find(line => line.startsWith(VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX))?.trimEnd();
+      turn = { toolResults, followUpInstruction, signal, onTextDelta };
     } else {
       pending = [];
     }
@@ -46,6 +48,6 @@ export function bindDirectVoiceTurn(
       }
       return { id: call.id, action };
     });
-    return { text: result.text, actions: pending.map(entry => entry.action) };
+    return { text: result.text, actions: pending.map(entry => entry.action), sentPreparedPrompt: 'text' in turn };
   };
 }

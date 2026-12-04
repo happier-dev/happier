@@ -15,7 +15,7 @@ type ToolArguments = Readonly<{ id: string; name: string; arguments: string }>;
 type StreamTurnInput = Readonly<{
     signal: AbortSignal;
     onTextDelta?: (delta: string) => void;
-}> & (Readonly<{ text: string }> | Readonly<{ toolResults: readonly ToolResult[] }>);
+}> & (Readonly<{ text: string }> | Readonly<{ toolResults: readonly ToolResult[]; followUpInstruction?: string }>);
 
 export type StreamBackgroundTaskTurn = (turn: StreamTurnInput) => Promise<Readonly<{
     text: string;
@@ -99,15 +99,19 @@ async function* readEventData(response: Response, signal: AbortSignal): AsyncGen
 
 function projectTurnInput(protocol: GenerationProtocol, input: StreamTurnInput): JsonObject[] {
     if ('text' in input) return [{ role: 'user', content: input.text }];
-    if (protocol === 'openai_responses') {
-        return input.toolResults.map(result => ({ type: 'function_call_output', call_id: result.id, output: result.output }));
+    const { toolResults, followUpInstruction } = input;
+    if (protocol === 'anthropic_messages') {
+        const content: JsonObject[] = toolResults.map(result => ({
+            type: 'tool_result', tool_use_id: result.id, content: result.output,
+        }));
+        if (followUpInstruction) content.push({ type: 'text', text: followUpInstruction });
+        return [{ role: 'user', content }];
     }
-    if (protocol === 'openai_chat_completions') {
-        return input.toolResults.map(result => ({ role: 'tool', tool_call_id: result.id, content: result.output }));
-    }
-    return [{ role: 'user', content: input.toolResults.map(result => ({
-        type: 'tool_result', tool_use_id: result.id, content: result.output,
-    })) }];
+    const messages: JsonObject[] = protocol === 'openai_responses'
+        ? toolResults.map(result => ({ type: 'function_call_output', call_id: result.id, output: result.output }))
+        : toolResults.map(result => ({ role: 'tool', tool_call_id: result.id, content: result.output }));
+    if (followUpInstruction) messages.push({ role: 'user', content: followUpInstruction });
+    return messages;
 }
 
 function projectTools(protocol: GenerationProtocol, tools: readonly BackgroundTaskTool[]): JsonObject[] {

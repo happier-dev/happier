@@ -61,6 +61,8 @@ export function toRuntimePermissionResponseOutcome(
 }
 
 export type ExecutionRunHostRuntime = Readonly<{
+    /** Available after Provider admission, without starting an Agent. */
+    streamDirectVoiceTurn?: import('@/agent/voice/agent/directVoiceTurn').DirectVoiceTurn;
     /** Host-bound Session Action transport; the provider call id is the Action request identity. */
     executeAction?: (actionId: string, input: unknown, actionRequestId: string) => Promise<ActionExecuteResult>;
     /** Actual opened Agent transport, reported by the admitted host composition. */

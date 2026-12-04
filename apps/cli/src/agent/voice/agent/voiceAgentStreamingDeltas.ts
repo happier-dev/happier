@@ -52,6 +52,20 @@ export function flushVoiceAgentStreamingSpeech(
     const segmentLength = resolveVoiceAgentOutputSpeechSegmentLength(stream.outputSpeechBuffer, { force, firstSegment: stream.outputSegmentIndex === 0, targetChars: stream.targetChars });
     if (segmentLength === 0) return;
     const candidateText = stream.outputSpeechBuffer.slice(0, segmentLength);
+    patch({ outputSpeechBuffer: stream.outputSpeechBuffer.slice(segmentLength) });
+    publishVoiceAgentSpeechSegment(stream, patch, candidateText);
+  }
+}
+
+/** Admit speech from either a native snapshot or the shared direct-stream chunker. */
+export function publishVoiceAgentSpeechSegment(
+  stream: VoiceStreamingOutputState,
+  patch: VoiceStreamingOutputPatch,
+  candidateText: string,
+  separator = '',
+): void {
+    if (stream.done || stream.outputIncomplete) return;
+    const prefix = stream.outputSpeechText ? stream.outputSpeechText + separator : '';
     const candidate = {
       v: 1,
       kind: 'speech_segment',
@@ -60,7 +74,7 @@ export function flushVoiceAgentStreamingSpeech(
       segmentId: `${stream.id}:segment:${stream.outputSegmentIndex}`,
       text: candidateText,
     } satisfies VoiceOutputDeltaEvent['output'];
-    const text = fitVoiceAgentOutputTextV1(stream.outputBudget, candidate, stream.outputSpeechText);
+    const text = fitVoiceAgentOutputTextV1(stream.outputBudget, candidate, prefix);
     const incomplete = text.length < candidateText.length;
     if (!text) {
       patch({ outputSpeechBuffer: '', outputIncomplete: true });
@@ -71,15 +85,14 @@ export function flushVoiceAgentStreamingSpeech(
     stream.events.push({ t: 'voice_output', output } satisfies VoiceOutputDeltaEvent);
     if (stream.outputSegmentIndex === 0) stream.trace?.({ phase: 'first_speakable_segment' });
     patch({
-      outputSpeechBuffer: incomplete ? '' : stream.outputSpeechBuffer.slice(segmentLength),
-      outputSpeechText: `${stream.outputSpeechText}${text}`,
+      ...(incomplete ? { outputSpeechBuffer: '' } : {}),
+      outputSpeechText: prefix + text,
       outputBudget: ingestVoiceAgentOutputEventV1(stream.outputBudget, output).state,
       outputIncomplete: incomplete,
       outputSeq: stream.outputSeq + 1,
       outputSegmentIndex: stream.outputSegmentIndex + 1,
     });
     stream.onEventsChanged?.();
-  }
 }
 
 export function finalizeVoiceAgentStreamingSpeech(

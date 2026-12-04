@@ -29,6 +29,7 @@ const claudeDelta = (index: number, delta: object) => ({ type: 'content_block_de
 const claudeStart = (index: number, content_block: object) => ({ type: 'content_block_start', index, content_block });
 const call = { type: 'function_call', id: 'item_1', call_id: 'call_1', name: 'action_execute', arguments: '' };
 const tool = { name: 'action_execute', description: 'Execute a voice tool', inputSchema: { type: 'object' } };
+const followUpInstruction = 'Report the actual tool outcome.';
 const fixtures = [
     {
         protocol: 'openai-chat', path: '/v1/chat/completions',
@@ -43,6 +44,7 @@ const fixtures = [
             { role: 'assistant', content: 'Café is ready. Next.', tool_calls: [{ id: 'call_1', type: 'function',
                 function: { name: tool.name, arguments: '{"value":42}' } }] },
             { role: 'tool', tool_call_id: 'call_1', content: '{"ok":true}' },
+            { role: 'user', content: followUpInstruction },
         ]) },
     },
     {
@@ -61,6 +63,7 @@ const fixtures = [
         toolResult: { store: false, input: expect.arrayContaining([
             { ...call, arguments: '{"value":42}' },
             { type: 'function_call_output', call_id: 'call_1', output: '{"ok":true}' },
+            { role: 'user', content: followUpInstruction },
         ]) },
     },
     {
@@ -76,7 +79,8 @@ const fixtures = [
         toolResult: { messages: expect.arrayContaining([
             { role: 'assistant', content: [{ type: 'text', text: 'Café is ready. Next.' },
                 { type: 'tool_use', id: 'call_1', name: tool.name, input: { value: 42 } }] },
-            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: '{"ok":true}' }] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: '{"ok":true}' },
+                { type: 'text', text: followUpInstruction }] },
         ]) },
     },
 ] as const;
@@ -134,11 +138,15 @@ describe('Broker streaming generation', () => {
             }
             const result = await pending;
             expect(result).toEqual({ text: 'Café is ready. Next.', toolCalls: [{ id: 'call_1', name: tool.name, args: { value: 42 } }] });
-            await expect(send({ toolResults: [{ id: 'call_1', output: '{"ok":true}' }], signal }))
+            await expect(send({ toolResults: [{ id: 'call_1', output: '{"ok":true}' }], followUpInstruction, signal }))
                 .resolves.toEqual({ text: 'Done.', toolCalls: [] });
             await expect(send({ text: 'Next utterance', signal })).resolves.toEqual({ text: 'Done.', toolCalls: [] });
             expect(bodies[0]).toMatchObject({ model: 'selected-model', stream: true, tools: [expect.objectContaining({})] });
             expect(bodies[1]).toMatchObject(fixture.toolResult);
+            const followUpBody = bodies[1] as { input?: unknown[]; messages?: unknown[] };
+            if (fixture.protocol !== 'anthropic') {
+                expect((followUpBody.input ?? followUpBody.messages)?.at(-1)).toEqual({ role: 'user', content: followUpInstruction });
+            }
             expect(JSON.stringify(bodies[2])).toContain('First turn');
             expect(JSON.stringify(bodies[2])).toContain('Next utterance');
             expect(requests).toEqual(Array(3).fill({ path: fixture.path, credential }));
