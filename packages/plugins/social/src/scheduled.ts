@@ -10,7 +10,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import {
     campaignFields, closed, collection, hashContent, historyError, jsonValue, parts, postRefs, recordedPosts,
-    recordPublication, scheduledPublicationClaim, providerOperand, sha256, text, timestamp,
+    recordPublication, scheduledProject, scheduledPublicationClaim, providerOperand, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
 import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
@@ -18,7 +18,6 @@ import { hashParts, localParts, requireMediaDigest, snapshotParts } from './medi
 import { publishThread, validateParts } from './providers.js';
 import { asObject, refusal, type Post } from './providers/contract.js';
 
-export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 export const scheduleInput = defineProtocolObject({
     ...providerOperand, parts, ...draftOverrideFields, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
     project: scheduledProject,

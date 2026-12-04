@@ -4,7 +4,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { findUnboundMedia } from './postDraft.js';
-import { artifactRevision, closed, hashBytes, text, type StoredAttachment, type StoredPart } from './postRecords.js';
+import { artifactRevision, closed, hashBytes, scheduledProject, text, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { refusal, type Media } from './providers/contract.js';
 
 const mediaTypes = new Map<string, Media['type']>([
@@ -39,13 +39,15 @@ const mediaSuffix = { 'image/png': 'png', 'image/jpeg': 'jpg', 'video/mp4': 'mp4
 
 export const prepareMediaInput = defineProtocolObject({
     path: text.optional(), altText: text.optional(), artifactId: text.optional(), artifactRevision: artifactRevision.optional(),
+    /** Where `path` lives when the caller has no workspace (an app page): the file is captured as an Artifact from there. */
+    project: scheduledProject.optional(),
 }, closed);
 
 export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.parse>, context: PluginInvocationContext) {
-    const { path, artifactId, altText } = input;
+    const { path, artifactId, altText, project } = input;
     if ((!path && !artifactId) || (input.artifactRevision && !artifactId)) throw refusal('invalid_input');
     const artifact = artifactId ? await readArtifact(input, context) : undefined;
-    const source = artifact ? undefined : await localMedia({ path: path! }, context);
+    const source = artifact ? undefined : await localMedia({ path: path! }, context, false, project);
     const bytes = artifact?.bytes ?? await source!.read(0, source!.size);
     const mimeType = detectMediaType(bytes);
     if (!mimeType) throw refusal('media_invalid');
@@ -54,6 +56,8 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
         path: path ?? ('attachment.' + mediaSuffix[mimeType]),
         ...(altText === undefined ? {} : { altText }),
         ...(artifact ? { artifactId: artifactId!, artifactRevision: artifact.revision } : {}),
+        // A file read through its project's Artifact stays pinned to it, so the page can publish it without a workspace.
+        ...source?.snapshot,
         sha256: hashBytes(bytes), size: bytes.byteLength, mimeType,
     };
 }

@@ -14,6 +14,8 @@ export const closed = { policy: 'closed' } as const;
 export const jsonValue = defineProtocolJsonValue();
 export const sha256 = defineProtocolString({ pattern: '^[a-f0-9]{64}$' });
 export const artifactRevision = defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed);
+/** A project on a Machine: where a scheduled post's Automation runs and where an app page reads attached files. */
+export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
 const attachment = defineProtocolObject({
     path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),

@@ -6,11 +6,11 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/conne
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { closed, collection, part, parts, recordedPosts, text } from './postRecords.js';
+import { closed, collection, part, parts, recordedPosts, scheduledProject, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
-import { assertScheduledProject, savedPost, scheduledProject } from './scheduled.js';
+import { assertScheduledProject, savedPost } from './scheduled.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
