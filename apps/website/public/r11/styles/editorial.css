@@ -387,6 +387,9 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 .ed-specs dt { color: var(--fg-3); }
 .ed-specs dd { margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
 .ed-specs code, .ed-qa code { padding: 1px 5px; border-radius: 5px; font-size: .9em; color: var(--fg); background: var(--fill-2); }
+/* Inline code in a spec or an answer can be one long token (a path, a JSON example): it wraps inside the text column, each
+   line keeping its own pill, so an opened answer never widens the page. */
+.ed-specs code, .ed-qa code { overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .ed-lg__fig { display: none; margin: 0 0 22px; }
 .ed-lg__proof { position: sticky; top: 92px; min-width: 0; }
 .ed-lg__proof .ed-cap { min-height: 1.45em; }

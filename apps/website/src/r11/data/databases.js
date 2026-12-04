@@ -126,7 +126,7 @@ const topology = {
       label: 'Workbench & agents',
       icon: 'review',
       title: 'Workbench & agent guardrails',
-      say: 'Open tables, run EXPLAIN ANALYZE, and set deployed databases to Agent Read so Claude Code, Codex, or Antigravity inspect schemas and Stats while any write receives a typed refusal. Switch to Read and write (asks first) when you want SQL changes to wait for your approval with exact SQL shown.',
+      say: 'Open tables, run EXPLAIN ANALYZE, and set deployed databases to Agent Read: Claude Code, Codex or Antigravity inspect schemas and Stats, and any write gets a typed refusal. With Read and write (asks first), SQL changes wait for your approval, exact SQL shown.',
       focus: ['you', 'agent', 'priv', 'db'],
       flows: [
         { link: 'lap', dir: 1, kind: 'talk', at: 0.2, label: 'EXPLAIN ANALYZE' },

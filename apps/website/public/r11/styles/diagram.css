@@ -414,3 +414,12 @@
   .ed-dg .dg__shot > .dg-pic.only-narrow { display: grid !important; } /* editorial.css shows .only-narrow as a block */
   .ed-dg .ed-stop canvas, .ed-dg .ed-stop em { display: none; }
 }
+
+/* R20 QA-FIX · Narrow phones (360): the step's words set a little tighter and the stage's top and bottom padding and the
+   rail's top gap shrink, so a whole walkthrough (words, board, proof) stays within 1.2 screens there. The board's crop and
+   the proof frame keep their sizes (crop.js, --sha), so no picture is cut and nothing moves between steps or on arrival. */
+@media (max-width: 380px) {
+  .ed-dg .dg__say { font-size: 14px; line-height: 1.45; }
+  .ed-dg .dg--stage { padding-top: 14px; padding-bottom: 14px; }
+  .ed-dg .dg > .ed-loop__rail { margin-top: 12px; }
+}

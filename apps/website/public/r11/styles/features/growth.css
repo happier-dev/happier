@@ -1900,3 +1900,16 @@
 @media (max-width: 720px) {
   .ed--growth #deploy-crawls :is(.gr-diff__rows > li.is-warn, .gr-diff__f small), .ed--growth #social-approval :is(.gr-post__say, .gr-media) { display: none; }
 }
+
+/* R20 QA-FIX · #deploy-crawls: the window's title shares its row with "3 critical" and what it was compared with runs the
+   full width under them, on one line; the rocket mark returns on wider screens. #social-queue: the queue shows what goes out and when, and Reschedule or Cancel; the
+   post's media thumbnails and the window's "Social" title return on wider screens (the tabs already name the view).
+   Every tab is then the same height, which the body's reserve keeps, so switching tabs still never moves the page. */
+@media (max-width: 720px) {
+  .ed--growth #deploy-crawls .gr-diff__ic, .ed--growth #social-queue :is(.gr-queue__h, .gr-qcard__media) { display: none; }
+  .ed--growth #social-queue .gr-queue__tabs { margin-top: 12px; }
+  .ed--growth #deploy-crawls .gr-diff__h { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; }
+  .ed--growth #deploy-crawls .gr-diff__h p { display: contents; }
+  .ed--growth #deploy-crawls .gr-diff__h small { grid-column: 1 / -1; }
+  .ed--growth #deploy-crawls .gr-diff__h em { grid-area: 1 / 2; }
+}

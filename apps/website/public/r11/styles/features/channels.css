@@ -1788,3 +1788,9 @@ html.light .ed--channels .dg--stage .dg__map::before {
   .ed--channels #verified-email .che__log ~ .chr__label, .ed--channels #verified-email .che__rows,
   .ed--channels #delivery-honesty .ed-channel-recovery > :nth-child(3) { display: none; }
 }
+
+/* R20 QA-FIX · #link-flow on phones: the rail right above already names the step in view, so the step's own title goes and
+   its words lead the panel; the title returns on wider screens, where the rail and the panel sit further apart. */
+@media (max-width: 720px) {
+  .ed--channels .clf__copy > h3 { display: none; }
+}
