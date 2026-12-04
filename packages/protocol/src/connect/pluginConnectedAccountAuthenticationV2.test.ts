@@ -21,6 +21,21 @@ it('preserves an explicitly declared API-key mode through the public catalog des
   for (const mode of projection.authentication.modes) expect(mode).not.toHaveProperty('machineSetup');
 });
 
+it('preserves a native import command through the public catalog', () => {
+  const command = { label: { key: 'connect.runLocally', fallback: 'Run locally' }, value: 'vendor login' };
+  const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+    id: 'vendor', title: 'Vendor', authentication: { defaultModeId: 'native', modes: [{
+      id: 'native', kind: 'manual', credentialOrigin: 'native_import', outcomeReconciliation: 'none', fields: [],
+      setup: { url: 'https://vendor.example/docs', checklist: [], command },
+    }] },
+  });
+  const projection = ConnectedAccountUiProjectionEntryV1Schema.parse(projectConnectedAccountDescriptorV1({
+    descriptor, serviceId: 'vendor', pluginId: 'acme.vendor', provenance: 'external', sourceKind: 'installed',
+    availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+  }));
+  expect(projection.authentication.modes[0]).toMatchObject({ setup: { command } });
+});
+
 it('preserves manual credential-check reachability through the UI projection', () => {
   const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
     id: 'vendor', title: 'Vendor', authentication: { defaultModeId: 'token', modes: [{

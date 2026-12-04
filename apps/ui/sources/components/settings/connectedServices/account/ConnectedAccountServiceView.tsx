@@ -1796,6 +1796,8 @@ const ConnectedAccountServiceController = React.memo(
     const presentSetup = (setup: NonNullable<Extract<typeof activeMode, { kind: 'manual' }>['setup']>) => ({
         consoleUrl: setup.url,
         steps: setup.checklist.map(step => resolveProjectedLocalizedText(step, localizeServiceText)),
+        copyValue: setup.command && { label: resolveProjectedLocalizedText(setup.command.label, localizeServiceText),
+            value: setup.command.value },
         permissions: setup.permissions?.map(entry => ({ feature: resolveProjectedLocalizedText(entry.feature, localizeServiceText),
             items: entry.items.map(item => resolveProjectedLocalizedText(item, localizeServiceText)) })),
         createKeyTitle: resolveProjectedLocalizedText(setup.createKeyTitle, localizeServiceText),

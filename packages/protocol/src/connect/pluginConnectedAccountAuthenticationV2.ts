@@ -232,6 +232,8 @@ export type PluginConnectedAccountDirectExportV2 = z.infer<
 export const PluginConnectedAccountSetupGuideV2Schema = lazyZodSchema(() => z.strictObject({
   url: ConnectedAccountBillingUrlSchema,
   checklist: z.array(PluginLocalizedStringV2Schema),
+  /** A setup command the person runs on their chosen computer. */
+  command: z.optional(z.strictObject({ label: PluginLocalizedStringV2Schema, value: z.string() })),
   /** What the credential must allow, per feature: a list to pick from, not more steps. */
   permissions: z.optional(z.array(z.strictObject({
     feature: PluginLocalizedStringV2Schema,

@@ -11616,6 +11616,11 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a Connected Account setup guide may declare a localized
+`command.label` and a literal `command.value`. Claude Code and Codex native
+import show the command through the existing copy field. Use matching 0.3
+Protocol, manifest and app builds. Older guides omit the field.
+
 In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
 `laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic` and `grid`. They are optional
 presentation tokens; surfaces that do not use them keep their earlier marks.

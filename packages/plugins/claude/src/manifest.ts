@@ -269,6 +269,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
               checklist: ['On the computer you will import from, run claude auth login and sign in with your Claude subscription.', 'Choose that computer in Happier to import its saved Claude Code login.'],
+              command: { label: 'Run this once on that computer', value: 'claude auth login' },
               createKeyTitle: 'Read Claude Code login instructions',
             },
             credentialOrigin: 'native_import',

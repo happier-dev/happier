@@ -153,6 +153,7 @@ export const CODEX_PLUGIN = definePlugin({
             setup: {
               url: 'https://developers.openai.com/codex/auth',
               checklist: ['On the computer you will import from, run codex login and complete the ChatGPT sign-in.', 'Choose that computer in Happier to import its saved Codex login.'],
+              command: { label: 'Run this once on that computer', value: 'codex login' },
               createKeyTitle: 'Read Codex login instructions',
             },
             credentialOrigin: 'native_import',

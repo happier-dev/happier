@@ -1449,7 +1449,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
     it.each([false, true])('shows the single manual draft immediately and waits for its submit before beginning native authentication (configuration %s)', async configurationRequired => {
         const draftService = service;
         const manualMode = { ...authentication.modes[0]!,
-            setup: { url: 'https://provider.example/keys', checklist: ['Create a key'] },
+            setup: { url: 'https://provider.example/keys', checklist: ['Create a key'],
+                command: { label: 'Run locally', value: 'vendor login' } },
             ...(configurationRequired ? { configuration: configuredMode.configuration } : {}) };
         const manualTarget = { ...configurationTarget, service: draftService, modeId: manualMode.id };
         installDescription({ ...described, service: draftService, descriptor: { ...described.descriptor,
@@ -1522,6 +1523,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             screen = await renderScreen(element(selection, draftService));
             await vi.waitFor(() => expect(screen!.findHostByTestId('connected-account-manual:token'), screen!.getTextContent()).not.toBeNull());
             expect(screen.findHostByTestId('connected-service-setup:method-continue')).toBeNull();
+            expect(screen.getTextContent()).toContain('Run locally');
+            expect(screen.findHostByTestId('connected-account-manual:copy-value:field')?.props.value).toBe('vendor login');
+            expect(screen.findHostByTestId('connected-account-manual:copy-value:copy')).not.toBeNull();
             expect(screen.findHostByTestId('connected-account:error:retry'), JSON.stringify({
                 rendered: screen.getTextContent(), httpPaths: [...new Set(httpRequests.map(request => request.pathname))],
             })).toBeNull();
