@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
@@ -20,8 +21,119 @@ import type { CurrentDomainEdgeObservation } from './healthChecks/currentDomainE
 import type { CommittedAutomationEventObservationV1 } from '@/plugins/runtime/automations/automationEventActionExecutor';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { HealthCheckSourceConfigV1Schema, HealthCheckTransitionV1Schema, createHealthCheckSourceInstanceIdV1,
+    healthAlertIdentityTupleV1, readAccountNoticeArtifactHeaderV1,
     type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
+const serviceHealthSubjectKey = (subject: Parameters<typeof healthAlertIdentityTupleV1>[0]) =>
+    JSON.stringify(healthAlertIdentityTupleV1(subject));
+
+type InFlightOpenHealthNoticeScan = {
+    promise: Promise<ReadonlySet<string> | null>;
+    abort: AbortController;
+    waiters: number;
+};
+const inFlightOpenHealthNoticeScans = new Map<string, InFlightOpenHealthNoticeScan>();
+
+function openHealthNoticeScanKey(input: Readonly<{
+    serverHttpBaseUrl: string;
+    accountId: string;
+    credentials: StoredCredentials;
+}>): string {
+    const hash = createHash('sha256')
+        .update(input.serverHttpBaseUrl).update('\0')
+        .update(input.accountId).update('\0')
+        .update(input.credentials.token).update('\0');
+    const { encryption } = input.credentials;
+    if (!encryption) hash.update('plain');
+    else if (encryption.type === 'legacy') hash.update('legacy\0').update(encryption.secret);
+    else hash.update('dataKey\0').update(encryption.publicKey).update('\0').update(encryption.machineKey);
+    return hash.digest('hex');
+}
+
+function raceOpenHealthNoticeWaiter<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            error => { signal.removeEventListener('abort', onAbort); reject(error); },
+        );
+    });
+}
+
+async function scanOpenServiceHealthNoticeKeys(params: Readonly<{
+    store: ReturnType<typeof createCredentialedAccountArtifactStore>;
+    accountId: string;
+    serverHttpBaseUrl: string;
+    signal: AbortSignal;
+}>): Promise<ReadonlySet<string> | null> {
+    const openKeys = new Set<string>();
+    let cursor: string | undefined;
+    try {
+        do {
+            const page = await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => params.store.list({
+                limit: 500, kinds: ['account_notice.v1'], ownerAccountId: params.accountId, cursor, signal: params.signal,
+            }));
+            if (page.coverage !== 'complete') return null;
+            for (const item of page.items) {
+                if (item.ownerAccountId !== params.accountId || item.access !== 'owner' || item.publicAudience === 'retained') continue;
+                const notice = readAccountNoticeArtifactHeaderV1(item.header);
+                if (notice?.source.kind === 'host' && notice.source.topic === 'service_health' && notice.healthPhase === 'open') {
+                    openKeys.add(serviceHealthSubjectKey(notice.source.subject));
+                }
+            }
+            cursor = page.nextCursor;
+        } while (cursor);
+        return openKeys;
+    } catch (error) {
+        if (params.signal.aborted) throw error;
+        return null;
+    }
+}
+
+/** Coalesces concurrent initial healthy boot checks onto one in-flight list scan,
+ * dropping immediately on settlement (no TTL cache). */
+async function readCoalescedOpenServiceHealthNoticeKeys(params: Readonly<{
+    store: ReturnType<typeof createCredentialedAccountArtifactStore>;
+    accountId: string;
+    serverHttpBaseUrl: string;
+    credentials: StoredCredentials;
+    signal: AbortSignal;
+}>): Promise<ReadonlySet<string> | null> {
+    params.signal.throwIfAborted();
+    const key = openHealthNoticeScanKey(params);
+    let entry = inFlightOpenHealthNoticeScans.get(key);
+    if (!entry) {
+        const abort = new AbortController();
+        const created: InFlightOpenHealthNoticeScan = {
+            abort,
+            waiters: 0,
+            promise: null as unknown as Promise<ReadonlySet<string> | null>,
+        };
+        created.promise = scanOpenServiceHealthNoticeKeys({
+            store: params.store,
+            accountId: params.accountId,
+            serverHttpBaseUrl: params.serverHttpBaseUrl,
+            signal: abort.signal,
+        }).finally(() => {
+            if (inFlightOpenHealthNoticeScans.get(key) === created) inFlightOpenHealthNoticeScans.delete(key);
+        });
+        created.promise.catch(() => {});
+        inFlightOpenHealthNoticeScans.set(key, created);
+        entry = created;
+    }
+    entry.waiters += 1;
+    try {
+        return await raceOpenHealthNoticeWaiter(entry.promise, params.signal);
+    } finally {
+        entry.waiters -= 1;
+        if (entry.waiters === 0 && !entry.abort.signal.aborted && params.signal.aborted) {
+            entry.abort.abort(params.signal.reason);
+        }
+    }
+}
 
 export type ConfiguredHealthCheckNoticeHost = Readonly<{
     credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
@@ -242,8 +354,12 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         // A stop observed while joining is therefore visible once serving.
         let initialAlertDelivery: ReturnType<typeof readAlertDelivery> | undefined;
         const readInitialAlertDelivery = () => initialAlertDelivery ??= readAlertDelivery();
-        for (const service of services) attachService(service, readInitialAlertDelivery);
-        if (health) attachHealth(health, accountId);
+        let initialOpenNotices: Promise<ReadonlySet<string> | null> | undefined;
+        const readInitialOpenNotices = () => initialOpenNotices ??= readCoalescedOpenServiceHealthNoticeKeys({
+            store, accountId, serverHttpBaseUrl: input.serverHttpBaseUrl, credentials: input.credentials, signal: controller.signal,
+        });
+        for (const service of services) attachService(service, readInitialAlertDelivery, readInitialOpenNotices);
+        if (health) attachHealth(health, accountId, readInitialOpenNotices);
         const native = input.nativeWorkload;
         if (!native || environment.controllerMachineId !== input.machineId) return;
         receiptHistory = await readDeploymentNoticeHistory(native.receipts(fresh, controller.signal));
@@ -263,21 +379,35 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         }
         health = owned;
         cleanups.push(() => owned.dispose());
-        attachHealth(owned, accountId);
+        attachHealth(owned, accountId, readInitialOpenNotices);
     }
-    function attachHealth(health: DeploymentHealthAggregateLeaseV1, accountId: string) {
+    function attachHealth(health: DeploymentHealthAggregateLeaseV1, accountId: string,
+        readInitialOpenNotices: () => Promise<ReadonlySet<string> | null>) {
         if (!currentHealth()) return;
         const signal = AbortSignal.any([controller.signal, health.retirementSignal]);
+        let initialObservation = true;
+        let mayHaveOpenNotice = false;
         const observation = health.observe(aggregate => {
+            const isInitial = initialObservation;
+            initialObservation = false;
             const recovered = aggregate.authoritativeRecovery;
             // Unknown cannot recover an earlier outage. Expected native Stop
             // retains actual down evidence without an actionable outage count.
             if (!currentHealth() || !recovered && aggregate.down === 0 && aggregate.degraded === 0) return;
+            if (!recovered) mayHaveOpenNotice = true;
+            else if (!isInitial && !mayHaveOpenNotice) return;
             pending = pending.catch(() => {}).then(async () => {
                 if (!currentHealth()) return;
                 const fresh = admittedEnvironment;
                 if (!fresh || aggregate.environmentId !== fresh.environment.id
                     || aggregate.targetLinkId !== fresh.environment.runtimeTargetLinkId) return;
+                const aggregateSubject = { kind: 'environment' as const,
+                    environmentId: aggregate.environmentId, targetLinkId: aggregate.targetLinkId, condition: 'health' as const };
+                if (recovered && isInitial) {
+                    const openKeys = await readInitialOpenNotices();
+                    if (!currentHealth()) return;
+                    if (openKeys && !openKeys.has(serviceHealthSubjectKey(aggregateSubject))) return;
+                }
                 const [alertDelivery, labels] = await Promise.all([
                     readAlertDelivery(), readMachineLabels(aggregate.members.map(member => member.machineId), signal),
                 ]);
@@ -285,8 +415,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
                 if (!currentHealth()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
-                    accountId, source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',
-                        environmentId: aggregate.environmentId, targetLinkId: aggregate.targetLinkId, condition: 'health' } },
+                    accountId, source: { kind: 'host', topic: 'service_health', subject: aggregateSubject },
                     page: { kind: 'host', page: 'environment', targetLinkId: aggregate.targetLinkId,
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: aggregate.environmentId } },
@@ -305,6 +434,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     ].join(' '),
                     signal,
                 }));
+                if (recovered && currentHealth() && health.snapshot().authoritativeRecovery) mayHaveOpenNotice = false;
                 if (!committed.changed || !committed.healthOpening || !currentHealth()) return;
                 const current = health.snapshot();
                 if (recovered ? !current.authoritativeRecovery : current.down === 0 && current.degraded === 0) return;
@@ -321,19 +451,29 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         health.retirementSignal.addEventListener('abort', retire, { once: true });
         cleanups.push(() => { observation.dispose(); health.retirementSignal.removeEventListener('abort', retire); });
     }
-    function attachService({ handle, subject }: (typeof services)[number], readInitialAlertDelivery: typeof readAlertDelivery) {
+    function attachService({ handle, subject }: (typeof services)[number],
+        readInitialAlertDelivery: typeof readAlertDelivery,
+        readInitialOpenNotices: () => Promise<ReadonlySet<string> | null>) {
         const signal = AbortSignal.any([controller.signal, handle.retirementSignal]);
         const isCurrent = () => !signal.aborted && handle.isCurrent();
         if (!serviceRows) return;
-        const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery) => {
+        let mayHaveOpenNotice = false;
+        const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery, isInitial = false) => {
             const { health, native } = row;
             if (!isCurrent() || !health || health.status === 'unknown' || health.expectedDown === 'stop') return;
+            const recovered = health.status === 'up';
+            if (!recovered) mayHaveOpenNotice = true;
+            else if (!isInitial && !mayHaveOpenNotice) return;
             const isObservationCurrent = () => isCurrent() && serviceRows.read(handle).health === health;
             pending = pending.catch(() => {}).then(async () => {
                 if (!isObservationCurrent()) return;
                 const fresh = admittedEnvironment;
                 if (!fresh) return;
-                const recovered = health.status === 'up';
+                if (recovered && isInitial) {
+                    const openKeys = await readInitialOpenNotices();
+                    if (!isObservationCurrent()) return;
+                    if (openKeys && !openKeys.has(serviceHealthSubjectKey(subject))) return;
+                }
                 const [alertDelivery, labels] = await Promise.all([readDelivery(), readMachineLabels([subject.machineId], signal)]);
                 if (!isObservationCurrent()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
@@ -353,6 +493,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     ].join(' '),
                     signal,
                 }));
+                if (recovered && isObservationCurrent()) mayHaveOpenNotice = false;
                 if (!committed.changed || !committed.healthOpening) return;
                 if (!isObservationCurrent()) return;
                 if (alertDelivery?.kind === 'available') await deliver({ receipt: committed, signal,
@@ -369,7 +510,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const observation = serviceRows.subscribe(subject.machineId, [handle], change => {
             if (change.handle === handle && change.row) observe(change.row);
         });
-        observe(serviceRows.read(handle), readInitialAlertDelivery);
+        observe(serviceRows.read(handle), readInitialAlertDelivery, true);
         const retire = () => observation.dispose();
         handle.retirementSignal.addEventListener('abort', retire, { once: true });
         cleanups.push(() => { observation.dispose(); handle.retirementSignal.removeEventListener('abort', retire); });

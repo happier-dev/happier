@@ -1301,7 +1301,7 @@ describe('managed-services SVC09 owner', () => {
             if (!aggregate && !joining) {
                 expect(readEnvironment, 'one Environment admission at attachment').toHaveBeenCalledTimes(1);
                 expect.soft({ alertReads, labelReads, labelReadsWhileAlertsPending }).toEqual({
-                    alertReads: 1, labelReads: 2, labelReadsWhileAlertsPending: 1,
+                    alertReads: 0, labelReads: 0, labelReadsWhileAlertsPending: 0,
                 });
             }
             expect(stored.size, 'a healthy baseline is not an outage or recovery item').toBe(0);
