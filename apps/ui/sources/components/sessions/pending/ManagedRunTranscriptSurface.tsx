@@ -22,7 +22,7 @@ import { t } from '@/text';
 const LINE_GLYPH_PX = 12;
 /** The surface's identity mark column; the title, the cause and the caption's words start after it. */
 const MARK_PX = 16;
-const CAUSE_GLYPH_PX = 14;
+const CAUSE_GLYPH_PX = 12;
 
 /**
  * What the Session's machine is doing for the queued message, read from the owners the composer line reads
@@ -217,7 +217,7 @@ function ManagedRunLine(
 export function ManagedRunReadyLine(props: Readonly<{ text: string }>) {
   const { theme } = useUnistyles();
   return (
-    <View testID="pendingMessages.managedRun.ready" style={styles.line}>
+    <View testID="pendingMessages.managedRun.ready" style={[styles.line, styles.readyLine]}>
       <Icon
         name="check"
         size={LINE_GLYPH_PX}
@@ -311,6 +311,9 @@ const styles = StyleSheet.create((theme) => ({
   lineText: {
     flexShrink: 1,
     color: theme.colors.text.secondary,
+  },
+  readyLine: {
+    minHeight: 0,
   },
   lineAction: {
     marginLeft: theme.space.s8,

@@ -421,7 +421,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.text.secondary,
   },
   dotNow: {
+    width: theme.space.s4,
+    height: theme.space.s4,
+    margin: (theme.space.s6 - theme.space.s4) / 2,
     backgroundColor: theme.colors.text.primary,
+    boxShadow: `0 0 0 3px ${theme.colors.surface.selected}`,
   },
   dotFailed: {
     backgroundColor: theme.colors.state.danger.textForeground,

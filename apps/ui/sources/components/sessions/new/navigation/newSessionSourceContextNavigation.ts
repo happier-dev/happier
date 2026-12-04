@@ -26,6 +26,8 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Restored user text when the fork point is an editable user message. */
     restoredDraftText?: string | null;
+    /** Failed-start recovery opens the existing picker on the new editable draft. */
+    openMachinePicker?: true;
     /**
      * Set only by Continue after a failed resume: the child is the same Session to the person,
      * so its "allow for this Session" rows move to it. Fork never sets it.
@@ -54,6 +56,7 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
                     draftId, draftServerId: lifetime.scope.serverId, draftAccountId: lifetime.scope.accountId,
                     ...(dataId ? { dataId } : {}), ...(serverId ? { spawnServerId: serverId } : {}),
                     ...(params.continuation ? { continuation: '1' } : {}),
+                    ...(params.openMachinePicker ? { openMachinePicker: '1' } : {}),
                 },
             };
             if (!interceptNewSessionEntry(href)) params.navigateToNewSession(href);

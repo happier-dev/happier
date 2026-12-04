@@ -259,6 +259,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         onAgentPickerVisibilityChange={props.onAgentPickerVisibilityChange}
                         openModelPickerRequestKey={props.composerPickerRequest?.kind === 'model' ? props.composerPickerRequest.key : undefined}
                         openPathPickerRequestKey={props.composerPickerRequest?.kind === 'folder' ? props.composerPickerRequest.key : undefined}
+                        openMachinePickerRequestKey={props.composerPickerRequest?.kind === 'machine' ? props.composerPickerRequest.key : undefined}
                         onAttachmentsAdded={attachmentsUploadsEnabled ? addWebFiles : undefined}
                         attachmentDropHint={attachmentDropHint}
                         hasSendableAttachments={composerHasSendableAttachments}

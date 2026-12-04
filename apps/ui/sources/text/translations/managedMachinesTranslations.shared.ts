@@ -372,6 +372,7 @@ export const managedMachinesEn = {
             useAnotherMachine: "Use another machine",
             starting: ({ name }: { name: string }) => `Starting ${name}`,
             startFailed: ({ name }: { name: string }) => `Couldn’t start ${name}`,
+            startFailedQueued: 'Couldn’t start · your message is still queued',
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} ready in ${time}`,
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Starting ${name} · ${current} of ${total}`,
             join: ({ home }: { home: string }) => `Join ${home}`,

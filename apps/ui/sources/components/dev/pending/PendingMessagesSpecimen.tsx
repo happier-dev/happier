@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import { SessionManagedRunContext, type SessionManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
-import { BrandMark } from '@/app/dev/flow-parts';
+import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { t } from '@/text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -101,7 +101,10 @@ function sceneRun(scene: PendingMessagesScene, mark: React.ReactNode): SessionMa
   const phase = scene === 'runCopy' ? 'project_files_copy' : scene === 'runFailed' ? 'machines.managed.acquire' : 'ssh.installCli';
   const run = presentManagedCreationRun(RUN_MACHINE, { kind: 'session_starting', operationAddress: RUN_ADDRESS,
     operation: { ...RUN_OPERATION, ...(scene === 'runFailed' ? { state: 'failed' as const,
-      error: { errorCode: 'managed_start_refused', error: 'refused' } } : {}),
+      // Observed on repo-dev's Vercel acquire, 2026-12-04; retain the provider's typed refusal.
+      error: { errorCode: 'target_unavailable', error: 'target_unavailable',
+        failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error',
+          errorCode: 'provider_unavailable', httpStatus: null } } } : {}),
     progress: { kind: 'phase', phase, label: phase } } }, { projectFiles: scene === 'runCopy' });
   if (!run) return null;
   return { kind: 'run', rowId, title: run.title, mark, steps: run.steps, activeStepStartedAtMs: Date.now() - 9_000,
@@ -171,7 +174,9 @@ export function PendingMessagesSpecimen(
 ) {
   const scope = useActiveServerAccountScope();
   const seeded = useSeededSession(scope?.serverId ?? null, props.scene);
-  const mark = React.useMemo(() => <BrandMark brand="vercel" size={16} />, []);
+  const mark = React.useMemo(() => <ManagedPresetMark serverId={scope?.serverId ?? ''} size={16}
+    preset={{ launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, schemaVersion: 1,
+      name: RUN_MACHINE, choices: {} } }} />, [scope?.serverId]);
   const run = React.useMemo(() => sceneRun(props.scene, mark), [props.scene, mark]);
   if (!scope || !seeded) return null;
   return (

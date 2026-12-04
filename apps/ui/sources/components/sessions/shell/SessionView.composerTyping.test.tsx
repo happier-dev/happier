@@ -21,6 +21,11 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { readBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
+import { Icon } from '@/components/ui/icons/Icon';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } from '@/utils/system/versionUtils';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -31,7 +36,7 @@ import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftReadRequestV2Schema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema, SessionHumanPresenceVisibleReplaceResultV1Schema } from '@happier-dev/protocol/sessions';
-import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { BUNDLED_CANONICAL_AGENT_DECLARATIONS, BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
@@ -334,11 +339,22 @@ describe('SessionView composer typing', () => {
     })).kind).toBe('available');
   });
 
-  it('keeps the admitted creation run and composer line on the destination Session as progress is pushed', async () => {
+  it.each(['succeeded', 'failed'] as const)('keeps the admitted creation run and composer line on the destination Session as progress is pushed: %s', async (state) => {
+    const managedMachine = ManagedMachineV1Schema.parse({ id: 'managed-vercel', homeId: runtime.serverIdentityId,
+      custodianAccountId: 'account-a', enrolledMachineId: 'm1',
+      launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, schemaVersion: 1, name: 'Build box', choices: {} },
+      allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+      resource: { contributionRef: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, schemaVersion: 1, value: { nativeId: 'sandbox' } },
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    managedWakeRead = () => Response.json(managedMachine);
+    storage.getState().applyMachines([{ ...storage.getState().machines.m1!,
+      managedMachineRef: { homeId: managedMachine.homeId, managedId: managedMachine.id } }], false,
+    { sourceServerId: runtime.serverId });
     storage.getState().applyPendingMessages('s1', [{ id: 'launch', localId: 'first-turn',
       text: 'Build this', createdAt: 1, updatedAt: 1, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
     let composer: SessionComposerModel | null = null;
-    const renderComposer: SessionComposerRenderer = model => { composer = model; return model.content; };
+    const renderComposer: SessionComposerRenderer = model => { composer = model;
+      return <>{model.content}{model.managedRun?.kind === 'run' ? model.managedRun.mark : null}</>; };
     const screen = await renderCanonicalScreen(surfaceElement(renderComposer), { wrapper: runtime.Wrapper });
     const snapshot = { version: 1 as const, operationId: 'managed-spawn', revision: 1, actionId: 'session.spawn_new',
       state: 'running' as const, title: 'Start Session', createdAt: 1, startedAt: 1000, cancellation: 'supported' as const,
@@ -356,10 +372,42 @@ describe('SessionView composer typing', () => {
       expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
         expect.objectContaining({ testID: 'session.managedCreation.badge', label: 'managedMachines.creation.startingStep' }),
       ]));
+      const expectedBrand = readBundledPluginBrandPresentation(managedMachine.launch.provider.pluginId);
+      const expectedGlyph = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(managedMachine.launch.provider)]!.descriptor.icon;
+      await vi.waitFor(() => expect(expectedBrand
+        ? screen.root.findAllByType(HappierBrandMark).some(node => node.props.brand.displayName === expectedBrand.displayName)
+        : screen.root.findAllByType(Icon).some(node => node.props.name === expectedGlyph)).toBe(true));
       await renderer.act(async () => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [{ ...snapshot,
-        revision: 2, state: 'succeeded', settledAt: 42000,
-        domainRef: { ...snapshot.domainRef, firstTurnLocalId: 'first-turn' } }] }));
-      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'launch' }));
+        revision: 2, state, settledAt: 42000,
+        domainRef: { ...snapshot.domainRef, firstTurnLocalId: 'first-turn' },
+        ...(state === 'failed' ? { error: { errorCode: 'managed_start_refused', error: 'refused' } } : {}) }] }));
+      if (state === 'succeeded') {
+        await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'launch' }));
+        return;
+      }
+      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run',
+        onRetry: expect.any(Function), onChooseAnother: expect.any(Function),
+        failure: expect.objectContaining({ cause: expect.any(String) }) }));
+      expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ testID: 'session.managedCreation.badge', label: 'managedMachines.creation.startFailedQueued', tone: 'warning' }),
+      ]));
+      const { router } = await import('expo-router');
+      vi.mocked(router.push).mockClear();
+      await renderer.act(async () => {
+        const run = composer?.managedRun;
+        if (run?.kind !== 'run' || !run.onChooseAnother) throw new Error('Expected failed-start recovery');
+        run.onChooseAnother();
+      });
+      await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new',
+        params: expect.objectContaining({ openMachinePicker: '1' }) })));
+      const route = vi.mocked(router.push).mock.calls[0]![0];
+      if (typeof route === 'string' || !route.params || typeof route.params.draftId !== 'string') throw new Error('Expected a durable recovery draft');
+      const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+      expect(readNewSessionDraftFromRepository({ scope: runtime.accountScope!, draftId: route.params.draftId }))
+        .toMatchObject({ input: 'Build this' });
+      expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'launch', text: 'Build this' }),
+      ]));
     } finally {
       await screen.unmount();
       storage.getState().applyPendingMessages('s1', []);

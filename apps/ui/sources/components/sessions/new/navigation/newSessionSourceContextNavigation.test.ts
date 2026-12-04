@@ -26,10 +26,12 @@ describe('openNewSessionSourceContextNavigation', () => {
         const navigate = vi.fn();
         const outcome = await openNewSessionSourceContextNavigation({ sourceSessionId: session.id,
             forkPoint: { type: 'latest' }, serverId: scope.serverId,
-            createDraftId: () => 'continuation-draft', restoredDraftText: 'Continue from this edited message', navigateToNewSession: navigate });
+            createDraftId: () => 'continuation-draft', restoredDraftText: 'Continue from this edited message',
+            openMachinePicker: true, navigateToNewSession: navigate });
         expect(outcome.kind).toBe('opened');
         const route = navigate.mock.calls[0]![0];
-        expect(route.params).toMatchObject({ draftId: 'continuation-draft', draftServerId: scope.serverId, draftAccountId: scope.accountId });
+        expect(route.params).toMatchObject({ draftId: 'continuation-draft', draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            openMachinePicker: '1' });
         expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId }))
             .toMatchObject({ input: 'Continue from this edited message', selectedMachineId: 'machine-a' });
         expect(peekTempData(route.params.dataId)).toEqual({ sourceContext: {

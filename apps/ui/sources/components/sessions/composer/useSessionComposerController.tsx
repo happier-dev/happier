@@ -1,4 +1,6 @@
 import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from "@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections";
+import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
+import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { buildExistingSessionModeActionInput, buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { followSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -32,7 +34,7 @@ import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from 
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
-import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore } from "@/components/sessions/agentInput/composerTextStore";
@@ -1563,6 +1565,12 @@ export function useSessionComposerController({
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
     const canSelectModel = hasWriteAccess || (embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
+    const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
+    const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
+        [creationManagedRef, sessionRouteServerId]);
+    const creationMarkInventory = useManagedMachineInventory(creationMarkHomes, creationManagedRef?.managedId);
+    const creationManagedMachine = sessionRouteServerId && creationManagedRef
+        ? creationMarkInventory.machinesByServerId[sessionRouteServerId]?.find(row => row.id === creationManagedRef.managedId) : undefined;
     const sessionMachineAccessRemoved = isSessionMachineAccessRemoved({ session });
     // Reconnect and the existing exact Home AccountChange edge reread native
     // observations; this does not submit Start or introduce a consumer timer.
@@ -6256,14 +6264,23 @@ export function useSessionComposerController({
         // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
         const managedWakeProjection = pendingActivationPresentation?.managedWakeProjection;
         const managedWakeRow = pendingActivationPresentation?.row ?? null;
+        // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start.
+        const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
+            && !sessionMachineAccessRemoved && hasWriteAccess && !offersPendingDeliverAndResume(pendingMessages, session)
+            ? { busy: sessionStatus.state === 'resuming',
+                run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
+            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, hasWriteAccess,
+                pendingMessages, session, sessionStatus.state, handleResumeSession]);
         const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
             const presentation = sessionManagedCreation.presentation;
             return { key: 'session-managedCreation', testID: 'session.managedCreation.badge',
                 label: presentation.line, accessibilityLabel: presentation.line, labelNumberOfLines: 0,
                 tone: presentation.failure ? 'warning' : 'neutral',
-                icon: tint => <Icon name="desktop" size={14} color={tint} /> };
-        }, [sessionManagedCreation]);
+                icon: tint => <MachineRowMark machineId={machineId ?? ''}
+                    serverId={sessionManagedCreation.operation.serverId} platform={sessionMachineRecord?.metadata?.platform}
+                    managedMachine={creationManagedMachine} size={14} color={tint} /> };
+        }, [sessionManagedCreation, machineId, sessionMachineRecord?.metadata?.platform, creationManagedMachine]);
         const managedRun = React.useMemo<SessionManagedRunPresentation | null>(() => {
             if (sessionManagedCreation) {
                 const { operation, presentation, ready } = sessionManagedCreation;
@@ -6277,8 +6294,17 @@ export function useSessionComposerController({
                         time: formatActiveStepElapsed(ready.durationMs) }) };
                 const live = operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running';
                 return { kind: 'run', rowId: row.id, ...presentation,
-                    mark: <Icon name="desktop" size={16} color={theme.colors.text.secondary} />,
+                    mark: <MachineRowMark machineId={machineId ?? ''} serverId={operation.serverId}
+                        platform={sessionMachineRecord?.metadata?.platform} managedMachine={creationManagedMachine} size={16} />,
                     busy: managedCreationStop.pending || managedCreationStop.stopRequested,
+                    ...(presentation.failure && startFailureRetry ? { onRetry: startFailureRetry.run,
+                        busy: startFailureRetry.busy,
+                        onChooseAnother: () => fireAndForget(openNewSessionSourceContextNavigation({
+                            sourceSessionId: sessionId, forkPoint: { type: 'latest' },
+                            serverId: sessionRouteServerId ?? null, accountLifetime: sessionAccountLifetime,
+                            restoredDraftText: row.text, openMachinePicker: true,
+                            navigateToNewSession: route => router.push(route),
+                        }), { tag: 'SessionView.startFailure.chooseMachine' }) } : {}),
                     ...(live && operation.snapshot.cancellation === 'supported'
                         ? { onCancel: managedCreationStop.requestStop } : {}) };
             }
@@ -6297,7 +6323,9 @@ export function useSessionComposerController({
                     ? { onCancel: () => fireAndForget(handleManagedWakeRecovery('withdraw'), { tag: 'SessionView.managedWake.withdraw' }) } : {}),
             };
         }, [sessionManagedCreation, pendingMessages, managedCreationStop.pending, managedCreationStop.stopRequested,
-            managedCreationStop.requestStop, theme.colors.text.secondary,
+            managedCreationStop.requestStop, startFailureRetry,
+            router, sessionId, sessionRouteServerId, sessionAccountLifetime,
+            machineId, sessionMachineRecord?.metadata?.platform, creationManagedMachine,
             managedWakeProjection, managedWakeRow, sessionStartApprovalId, managedWakeNames, managedWakeAuthorization?.requestedAt,
             pendingActivationActionBusy, pendingRecoveryApproval.approvalPending, handleManagedWakeRecovery]);
         const hasConnectedServicesAuthChip = Boolean(sessionConnectedServicesAuthSwitch.connectedServicesAuthChip);
@@ -8838,6 +8866,7 @@ export function useSessionComposerController({
         executeRecoveryAction,
         externalControlFooter,
         startFailureNotice,
+        startFailureRetry,
         isHiddenSystemSessionSession,
         sessionAccountScope,
         router,

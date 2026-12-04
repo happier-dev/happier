@@ -161,7 +161,8 @@ export function presentManagedCreationRun(
     steps,
     activeStepStartedAtMs: described.steps.find(step => step.state === 'running')?.startedAt ?? null,
     failure: described.failed && cause ? { cause: code ? t('errors.errorWithCode', { message: cause, code }) : cause } : null,
-    line: currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
+    line: described.failed ? t('managedMachines.creation.startFailedQueued')
+      : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
       : t('managedMachines.creation.starting', { name: machineName }),
   };
 }

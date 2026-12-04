@@ -161,7 +161,6 @@ import { createSessionCompanionPanePresentation } from "@/components/sessions/co
 import type { PaneMainColumnState } from "@/components/appShell/panes/mainColumn/usePaneMainColumn";
 import { ComposerAuxiliaryFrame } from "./view/ComposerAuxiliaryFrame";
 import { SessionStartFailureBanner } from "@/components/sessions/startFailure/SessionStartFailureBanner";
-import { offersPendingDeliverAndResume } from "@/components/sessions/pending/pendingMessageVisualState";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2219,6 +2218,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     isHiddenSystemSessionSession,
     externalControlFooter,
     startFailureNotice,
+    startFailureRetry,
     sessionAccountScope,
     router,
     sessionMachineAccessRemoved,
@@ -2485,15 +2485,6 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                       />
                   </ComposerAuxiliaryFrame>
               ) : null;
-      // Retry is the Resume owner and is offered only while it can run, as the status line's own Resume is.
-      // A held message's "Deliver and resume" is that same Resume carrying the message: it is then the one step (PF1).
-      const startFailureRetry = inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
-          && !sessionMachineAccessRemoved && hasWriteAccess && !offersPendingDeliverAndResume(pendingMessages, session)
-          ? {
-              busy: sessionStatusState === 'resuming',
-              run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }),
-          }
-          : null;
       const startFailureProviderRecovery = startFailureNotice?.providerRecovery;
       const startFailureProviderTarget = startFailureProviderRecovery ? readMachineAdministrationTargetRouteParams({
           machineId: ownerMetadata?.machineId,

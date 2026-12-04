@@ -4773,7 +4773,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : input?.composerTopContent;
     const navigateToProjectOpen = useNavigateToProjectOpen();
 
-    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder'; key: string }>>();
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
+    React.useEffect(() => {
+        if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
+    }, [draftId, routeParams.openMachinePicker]);
     const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
         setComposerPickerRequest({ kind, key: randomUUID() });
     }, []);

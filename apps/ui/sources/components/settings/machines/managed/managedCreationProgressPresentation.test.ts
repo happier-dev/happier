@@ -168,6 +168,7 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
         error: { errorCode: 'managed_start_refused', error: 'refused' } } });
     expect(run?.title).toBe(t('managedMachines.creation.startFailed', { name: 'vercel-node22-7f3a' }));
     expect(run?.steps[0]?.state).toBe('failed');
+    expect(run?.line).toBe('Couldn’t start · your message is still queued');
     expect(run?.failure?.cause).toContain('(Error managed_start_refused)');
   });
 

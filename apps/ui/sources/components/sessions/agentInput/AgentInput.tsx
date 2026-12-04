@@ -597,6 +597,7 @@ interface AgentInputProps {
     /** Changes to a non-empty key open the model/agent picker for an explicit external action. */
     openModelPickerRequestKey?: string | null;
     openPathPickerRequestKey?: string | null;
+    openMachinePickerRequestKey?: string | null;
     /**
      * A new `key` opens that action chip's popover for an explicit request from another surface (the
      * Work tab opening the Goal control). Collapsed chips open from the action menu's anchor.
@@ -3255,6 +3256,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         openSelectionOverlay('agent', 'chip');
     }, [hasAgentPickerOptions, openSelectionOverlay]);
     useAgentInputExternalPickerRequest({ requestKey: props.openModelPickerRequestKey, open: openModelPicker });
+    const openMachinePicker = React.useCallback(() => {
+        if (props.machinePopover) openSelectionOverlay('machine', 'chip');
+    }, [props.machinePopover, openSelectionOverlay]);
+    useAgentInputExternalPickerRequest({ requestKey: props.openMachinePickerRequestKey, open: openMachinePicker });
     // A picker opened from a + menu row is that row's submenu: the + menu stays presented, with the picker
     // beside its row, or pushed inside the menu's sheet on a phone (the shared Popover decides which).
     const actionMenuRowAnchorRef = React.useRef<View | null>(null);
