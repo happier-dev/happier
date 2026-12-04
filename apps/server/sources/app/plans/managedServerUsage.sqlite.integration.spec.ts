@@ -65,7 +65,7 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             const expectEnrollments = async (expected: readonly { machineId: string; canControlPower: boolean }[]) => {
                 const plan = await readPlan();
                 expect(plan.offers?.alwaysOn?.managedServers).toMatchObject({
-                    active: expected.length, enrolledMachines: expect.arrayContaining(expected),
+                    active: expected.length, enrolledMachines: expect.arrayContaining([...expected]),
                 });
                 expect(plan.usage.managedServers).toBe(expected.length);
                 expect(plan.offers?.alwaysOn?.managedServers.enrolledMachines).toHaveLength(expected.length);
