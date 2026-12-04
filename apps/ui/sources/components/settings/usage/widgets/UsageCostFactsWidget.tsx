@@ -122,7 +122,11 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
   // be off either way keeps "Partial history" and makes no exact claim (design clarity 1203 §3.3).
-  const bound = readUsageCoverageTotalBound(props.slice.accounting.coverage, 'cost');
+  const { coverage, totals } = props.slice.accounting;
+  const bound = readUsageCoverageTotalBound(coverage, 'cost');
+  const tokens = resolveUsageMeasuredTokens(totals.tokens).total;
+  const tokenFloor = tokens !== null && readUsageCoverageTotalBound(coverage, 'tokens') === 'at_least'
+    ? t('usage.board.recap.tokensValue', { value: `${t('usage.board.page.atLeast')} ${formatTokenCount(tokens)}` }) : null;
   const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
   // The basis chip under the lead says what the money is, which prices made it and what they left out: it leads the
@@ -147,7 +151,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const prices = basisChip ? null : <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
   // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
   // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
-  const leadCaption = bound === 'partial' ? usagePartialHistoryLabel() : undefined;
+  const leadCaption = joinUsageCaption(bound === 'partial' ? usagePartialHistoryLabel() : null, tokenFloor) || undefined;
   // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
   const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}

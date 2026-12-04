@@ -299,6 +299,24 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metric?.props).toMatchObject({ qualifier: t('usage.board.page.atLeast') });
   });
 
+  it('puts a known lower bound on the Costs total while keeping the Agent rows unqualified', async () => {
+    const props = mountedCosts(true);
+    const accounting = { ...props.slice.accounting!, coverage: {
+      status: 'partial' as const, reasons: ['incomplete_history' as const, 'unpriced_tokens' as const], missingDimensions: [],
+      range: { startMs: 0, endMs: day, complete: false }, ranked: [], sources: [],
+    } };
+    const slice = { ...props.slice, accounting };
+    const screen = await renderScreen(<>
+      <UsageCostFactsWidget {...props} slice={slice} id="usage_cost_facts" testID="bounded-costs" />
+      <UsageBreakdownsWidget {...props} slice={slice} id="usage_breakdowns" testID="bounded-agents" />
+    </>);
+    const total = screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'bounded-costs.total');
+    const atLeast = t('usage.board.page.atLeast');
+    expect.soft(total?.props.qualifier).toBe(atLeast);
+    expect.soft(total?.props.caption ?? '').toContain(`${atLeast} 20`);
+    expect(screen.findByType(RankedRows).props.rows[0].annotation).not.toContain(atLeast);
+  });
+
   it('leads Cost facts with the one page cost the summary shows, the separate facts beside it (USAGE-ACCEPT #3, 80B M5)', async () => {
     const props = mountedCosts();
     const screen = await renderScreen(<>
@@ -318,19 +336,20 @@ describe('one selected money basis across Usage bodies', () => {
 
   it.each([
     // Only usage left out: the total can only be low, so it says "at least" (design clarity 1203 §3.3).
-    { name: 'missing history', reasons: ['incomplete_history' as const], rangeComplete: false, atLeast: true, partial: false },
+    { name: 'missing history', reasons: ['incomplete_history' as const], rangeComplete: false, atLeast: true, partial: false, tokenFloor: true },
     { name: 'tokens without a price', reasons: ['unpriced_tokens' as const], rangeComplete: true, atLeast: true, partial: false },
     // Records that may overlap or a counter that reset can be off either way: no bound, no exact claim.
     { name: 'an ambiguous overlap', reasons: ['incomplete_history' as const, 'ambiguous_overlap' as const], rangeComplete: false, atLeast: false, partial: true },
     { name: 'complete coverage', reasons: [], rangeComplete: true, atLeast: false, partial: false },
-  ])('qualifies the Cost facts lead from its coverage and says its basis with one chip: $name', async ({ reasons, rangeComplete, atLeast, partial }) => {
+  ])('qualifies the Cost facts lead from its coverage and says its basis with one chip: $name', async ({ reasons, rangeComplete, atLeast, partial, tokenFloor }) => {
     const props = mountedCosts();
     const accounting = { ...props.slice.accounting!, coverage: { status: reasons.length || !rangeComplete ? 'partial' as const : 'complete' as const,
       reasons, missingDimensions: [], range: { startMs: 0, endMs: day, complete: rangeComplete }, ranked: [], sources: [] } };
     const screen = await renderScreen(<UsageCostFactsWidget {...props} slice={{ ...props.slice, accounting }} id="usage_cost_facts" testID="facts" />);
     const total = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'facts.total')!;
     expect(total.props.qualifier).toBe(atLeast ? t('usage.board.page.atLeast') : undefined);
-    expect(total.props.caption).toBe(partial ? usagePartialHistoryLabel() : undefined);
+    expect(total.props.caption).toBe(partial ? usagePartialHistoryLabel() : tokenFloor
+      ? t('usage.board.recap.tokensValue', { value: `${t('usage.board.page.atLeast')} 20` }) : undefined);
     // The basis is a chip by the figure, never the "not your bill" caption.
     const chips = screen.findAllByType(HappierProvenanceChip).filter(chip => chip.props.testID === 'facts.total.basis');
     expect(chips).toHaveLength(1);
