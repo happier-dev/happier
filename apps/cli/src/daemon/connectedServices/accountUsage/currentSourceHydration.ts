@@ -62,7 +62,6 @@ export type ConnectedServiceCurrentSourceHydrationResult = Readonly<{
   hydration: Readonly<{
     hydratedRecordIds: ProviderAccountUsageRecordId[];
     dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[];
-    refreshSources: ConnectedServiceUsageSourceV1[];
   }>;
 }>;
 

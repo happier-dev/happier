@@ -1,5 +1,3 @@
-import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
-
 /** Existing Q1 default shared by acquired snapshots and persistence freshness. */
 export const DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS = 60_000;
 
@@ -15,7 +13,6 @@ function parsePositiveInt(raw: unknown, maximum = 2_147_483_647): number | null 
 export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEnv): Readonly<{
   fetchTimeoutMs?: number;
   quotaPersistenceMaxConsecutiveFailures?: number;
-  discoveryEnabled: boolean;
   probeIntervalMs: number;
   discoveryIntervalMs: number;
 }> {
@@ -25,7 +22,6 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
     Number.MAX_SAFE_INTEGER,
   );
 
-  const discoveryEnabled = parseOptionalBooleanEnv(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED);
   const probeIntervalMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS) ?? 60_000;
   const discoveryIntervalParsed = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS);
   const discoveryIntervalMs =
@@ -34,7 +30,6 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
   return {
     ...(timeoutMs === null ? {} : { fetchTimeoutMs: timeoutMs }),
     ...(quotaPersistenceMaxConsecutiveFailures === null ? {} : { quotaPersistenceMaxConsecutiveFailures }),
-    discoveryEnabled: discoveryEnabled === null ? true : discoveryEnabled,
     probeIntervalMs,
     discoveryIntervalMs,
   };

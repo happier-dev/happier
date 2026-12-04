@@ -94,7 +94,7 @@ it('publishes one requester inventory invalidation per Account change and no cur
       resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
       coordinatorInput: { machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'idle-runtime', happyHomeDir: directory,
         logger: { debug() {}, info() {}, warn() {} }, processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
-          HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1', HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: '0' },
+          HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1' },
         trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
     if (!runtime) throw new Error('Requester runtime unavailable');

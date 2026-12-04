@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import type { ConnectedServiceUsageSourceV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { MachinePublishedQuotaAutomationStatusV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { ConnectedServiceCurrentSourceHydrationConflictError } from './currentSourceHydration';
@@ -11,7 +11,6 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
   TCoordinator extends Readonly<{
     /** The live quota path's readable accounts; startup hydration restores exactly these. */
     listStatusReadAccounts: (signal?: AbortSignal) => Promise<readonly QualifiedConnectedAccountRef[]>;
-    scheduleCurrentSourceRefresh: (sources: readonly ConnectedServiceUsageSourceV1[]) => unknown;
   }>,
   TLoopHandle,
 >(input: Readonly<{
@@ -20,7 +19,6 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
   isCurrent?: () => boolean;
   awaitReadiness: () => Promise<void>;
   hydrate: (input: Readonly<{ accounts: readonly QualifiedConnectedAccountRef[] }>) => Promise<Readonly<{
-    refreshSources: ConnectedServiceUsageSourceV1[];
     skippedSourceReason?: PartialQuotaAutomationStatus['reason'];
   }>>;
   createCoordinator: () => TCoordinator;
@@ -61,7 +59,6 @@ export async function activateConnectedServiceQuotaAutomationAfterProviderAccoun
     }
     assertCurrent();
     reason = 'quota_start_failed';
-    coordinator.scheduleCurrentSourceRefresh(hydration.refreshSources);
     const loopHandle = input.startLoop(coordinator);
     return {
       status: 'active',

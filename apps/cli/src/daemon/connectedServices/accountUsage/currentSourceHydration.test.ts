@@ -220,14 +220,12 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
         { source: source('work'), status: 'hydrated_fresh', recordId: snapshots[0]!.recordId },
         { source: source('backup'), status: 'ownership_unproven' },
       ]);
-      expect(refused.hydration.refreshSources).toEqual([source('backup')]);
       expect(store.resolveBySource(source('work'))?.recordId).toBe(snapshots[0]!.recordId);
       expect(store.resolveBySource(source('backup'))).toBeNull();
 
       ownershipRefused = false;
       const recovered = await hydrate(store);
       expect(recovered.hydration.dispositions.map(item => item.status)).toEqual(['hydrated_fresh', 'hydrated_fresh']);
-      expect(recovered.hydration.refreshSources).toEqual([]);
       expect(store.resolveBySource(source('backup'))?.recordId).toBe(snapshots[1]!.recordId);
 
       ownershipRefused = true;

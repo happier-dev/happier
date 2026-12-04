@@ -297,7 +297,7 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
     },
   });
   const coordinator = new ConnectedServiceQuotasCoordinator({
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+    credentials: fixture.credentials,
     now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
       getConnectedServiceQuotaSnapshotSealed: async () => null,
@@ -411,7 +411,7 @@ it.each([
   onTestFinished(() => get.mockRestore());
   const writes = vi.fn(async () => ({ success: true as const, source: { status: 'linked' as const } }));
   const coordinator = new ConnectedServiceQuotasCoordinator({
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+    credentials: fixture.credentials,
     probeIntervalMs: interval, now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
       getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
@@ -497,7 +497,7 @@ describe('provider account status consent', () => {
       ...(input.usageReads ? { connectedServicesAccountUsageReadsByServiceIdV1: input.usageReads } : {}),
     }));
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false, probeIntervalMs: 60_000,
+      credentials: fixture.credentials, probeIntervalMs: 60_000,
       now: () => now, randomBytes: length => new Uint8Array(length),
       ...(input.accountUsageStore ? { accountUsageStore: createProviderAccountUsageStore() } : {}),
       readAccountSettings,
@@ -698,7 +698,7 @@ it.each([1, 2])('reads one day index per record after processing two due profile
   });
   onTestFinished(() => get.mockRestore());
   const coordinator = new ConnectedServiceQuotasCoordinator({
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+    credentials: fixture.credentials,
     now: () => now, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
       getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
@@ -795,7 +795,7 @@ it('polls actual group members through shared inventory without expanding every 
   const quotas = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false, accountUsageStore,
+    credentials: fixture.credentials, accountUsageStore,
     now: () => now, randomBytes: length => new Uint8Array(length),
     qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
@@ -877,7 +877,7 @@ it.each([
   const coordinator = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], now: () => now,
+    credentials: fixture.credentials, now: () => now,
     randomBytes: length => new Uint8Array(length), probeIntervalMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
     qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
@@ -953,7 +953,7 @@ it.each([
   const coordinator = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], now: () => now,
+    credentials: fixture.credentials, now: () => now,
     randomBytes: length => new Uint8Array(length),
     qualifiedHealth: {
       retainScheduledQualifiedHealthAccounts: () => {},
@@ -1028,7 +1028,7 @@ it.each(['usable', 'partial_usable', 'partial_active', 'partial_unknown', 'no_us
   const quotas = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], now: () => now, randomBytes: length => new Uint8Array(length), accountUsageStore,
+    credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length), accountUsageStore,
     qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
       listScheduledAccounts: async () => profiles,
       listGroupQuotaTargets: async input => profiles.filter(profile => !input.accountIds || input.accountIds.includes(profile.ref.accountId)).map(profile => ({ profile, groupGeneration: 1 })),
@@ -1101,7 +1101,7 @@ it.each(['absolute', 'percentage-only', 'credit-percentage'] as const)('refreshe
   const coordinator = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], now: () => now, randomBytes: length => new Uint8Array(length),
+    credentials: fixture.credentials, now: () => now, randomBytes: length => new Uint8Array(length),
     qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
       listScheduledAccounts: async () => [profile],
@@ -1173,7 +1173,7 @@ it('carries the qualified provider Retry-After through current-member observatio
     api: { getAccountEncryptionMode: async () => 'plain',
       getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-    credentials: fixture.credentials, quotaFetchers: [], now: () => now,
+    credentials: fixture.credentials, now: () => now,
     randomBytes: length => new Uint8Array(length), accountUsageStore,
     qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4',
       establishedRuntimeOwner: fixture.owner,
@@ -1245,7 +1245,7 @@ it('rechecks provider backoff when polling resumes after credential admission', 
       api: { getAccountEncryptionMode: async () => 'plain',
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-      credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+      credentials: fixture.credentials,
       fetchTimeoutMs: 60_000,
       now: () => now, randomBytes: length => new Uint8Array(length), accountUsageStore: createProviderAccountUsageStore(),
       qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4',
@@ -1309,7 +1309,7 @@ it.each(['inventory', 'quotaRead', 'providerRead', 'persistence', 'preTurnProbe'
     throw new Error('Cancelled provider credential read unexpectedly resumed');
   });
   const coordinator = new ConnectedServiceQuotasCoordinator({
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+    credentials: fixture.credentials,
     accountUsageStore: createProviderAccountUsageStore(),
     now: () => 1000, randomBytes: length => new Uint8Array(length),
     api: { getAccountEncryptionMode: async () => 'plain',
@@ -1392,7 +1392,7 @@ it('cancels a quota tick blocked on provider preparation at its existing configu
   });
   const timeoutEvents: string[] = [];
   const coordinator = new ConnectedServiceQuotasCoordinator({
-    credentials: fixture.credentials, quotaFetchers: [], discoveryEnabled: false,
+    credentials: fixture.credentials,
     now: () => 1000, randomBytes: length => new Uint8Array(length), fetchTimeoutMs: 10,
     recordDiagnostic: event => { if (event.reason === 'quota_fetch_timeout') timeoutEvents.push(event.reason); },
     api: { getAccountEncryptionMode: async () => 'plain',
@@ -1470,7 +1470,6 @@ import {
   type ConnectedServiceQuotaLifecycleListener,
   type QualifiedConnectedAccountQuotaRuntime,
 } from './ConnectedServiceQuotasCoordinator';
-import type { ConnectedServiceQuotaFetcher } from './types';
 
 type QuotaApi = ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'];
 type QualifiedProviderAccountUsageWriter = NonNullable<QualifiedConnectedAccountQuotaRuntime['writeProviderAccountUsage']>;
@@ -1478,7 +1477,6 @@ type QualifiedProviderAccountUsageWriteArgs = Readonly<{
   token: string;
   write: import('zod/mini').output<typeof QualifiedProviderAccountUsageWriteV4Schema>;
 }>;
-type FetchArgs = Parameters<ConnectedServiceQuotaFetcher['loadQuota']>[0];
 type SealedCredentialResponse = NonNullable<Awaited<ReturnType<QuotaApi['getConnectedServiceCredentialSealed']>>>;
 type ConnectedServiceAuthGroupResponse = ConnectedServiceAuthGroupV1;
 type LegacyQualifiedConnectedAccountGroupReader = (params: Readonly<{
@@ -1670,7 +1668,7 @@ function buildQuotaSnapshotFixture(input: Readonly<{
 }
 
 function buildAgentAccountUsageSnapshotFixture(input: Readonly<{
-  record: FetchArgs['record'];
+  record: ReturnType<typeof buildConnectedServiceCredentialRecord>;
   now: number;
   staleAfterMs?: number;
   providerId?: string;
@@ -2003,8 +2001,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       };
       const coordinator = new ConnectedServiceQuotasCoordinator({
         api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
-        credentials: { token: 'happy-token', encryption: null }, quotaFetchers: [],
-        accountUsageStore, now: () => now, randomBytes, discoveryEnabled: false,
+        credentials: { token: 'happy-token', encryption: null },
+        accountUsageStore, now: () => now, randomBytes,
         // The plugin invocation and remote group persistence are process/network boundaries.
         qualifiedConnectedAccountRuntime: {
           resolvePeerClass: () => 'advertised_v4',
@@ -2052,7 +2050,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const store = createProviderAccountUsageStore();
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
-      credentials: fixture.credentials, quotaFetchers: [], now: () => now, randomBytes,
+      credentials: fixture.credentials, now: () => now, randomBytes,
       accountUsageStore: store, quotaPersistenceMinFreshnessMs: 60_000,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
@@ -2246,7 +2244,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const store = createProviderAccountUsageStore();
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
-      credentials: fixture.credentials, quotaFetchers: [], now: () => now, randomBytes, accountUsageStore: store, runtimeQuotaSnapshots,
+      credentials: fixture.credentials, now: () => now, randomBytes, accountUsageStore: store, runtimeQuotaSnapshots,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
         resolveUsageIdentity: async () => ({ requiredContext: 'organization' }),
@@ -2311,7 +2309,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     store.recordSnapshot(legacy, { sources: [source] });
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as QuotaApi,
-      credentials: fixture.credentials, quotaFetchers: [], now: () => now, randomBytes,
+      credentials: fixture.credentials, now: () => now, randomBytes,
       accountUsageStore: store, quotaPersistenceMinFreshnessMs: 60_000,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
@@ -2415,11 +2413,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           secret: new Uint8Array(32).fill(9),
         },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) =>
         new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       accountUsageStore: createProviderAccountUsageStore(),
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4' as const,
@@ -2468,6 +2464,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const listGroupQuotaTargets = vi.fn(async () => [{ profile, groupGeneration: 7 }]);
     const fixture = await createQualifiedQuotaRuntimeFixture(profile, now);
     const accountUsageStore = createProviderAccountUsageStore();
+    const onQuotaLifecycleTransition = vi.fn();
     const publishedUsage: QualifiedProviderAccountUsageWriteArgs['write'][] = [];
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
@@ -2476,10 +2473,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getConnectedServiceCredentialSealed: vi.fn(async () => null),
       } satisfies QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length),
       accountUsageStore,
+      onQuotaLifecycleTransition,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4' as const,
         establishedRuntimeOwner: fixture.owner,
@@ -2510,6 +2507,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       signal: expect.any(AbortSignal),
     });
     expect(listScheduledAccounts).not.toHaveBeenCalled();
+    expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
     expect(await readFile(fixture.marker, 'utf8')).toBe('backup\n');
     expect(publishedUsage).toContainEqual(expect.objectContaining({
       source: { ref: profile.ref, bindingKind: 'account' },
@@ -2562,9 +2560,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
-      credentials: { token: 'happy-token', encryption: null }, quotaFetchers: [], now: () => now,
+      credentials: { token: 'happy-token', encryption: null }, now: () => now,
       randomBytes: length => new Uint8Array(length),
-      discoveryEnabled: false, accountUsageStore: store, runtimeQuotaSnapshots,
+      accountUsageStore: store, runtimeQuotaSnapshots,
       qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
         readQuota: readQualifiedConnectedAccountQuotaV4,
         listScheduledAccounts: async () => [profile],
@@ -2705,10 +2703,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       accountUsageStore,
       runtimeQuotaSnapshots,
       onQuotaLifecycleTransition,
@@ -2842,10 +2838,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       accountUsageStore,
       runtimeQuotaSnapshots,
       onQuotaLifecycleTransition,
@@ -2955,7 +2949,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const registerProviderAccountUsageSnapshotPlain = vi.fn(
       async () => undefined,
     );
-    const loadQuota = vi.fn(async () => null);
     const invokeWithReceipt = vi.fn();
     const listScheduledAccounts = vi.fn(async () => []);
     const coordinator = new ConnectedServiceQuotasCoordinator({
@@ -2974,14 +2967,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           secret: new Uint8Array(32).fill(9),
         },
       },
-      quotaFetchers: [{
-        serviceId: 'bitbucket',
-        loadQuota,
-      }],
       now: () => now,
       randomBytes: (length) =>
         new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'revisioned_v2_v3',
         resolveOperationTransport: ({
@@ -3018,7 +3006,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
     expect(getConnectedServiceQuotaSnapshotPlain).not.toHaveBeenCalled();
     expect(acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(loadQuota).not.toHaveBeenCalled();
     expect(invokeWithReceipt).not.toHaveBeenCalled();
     expect(
       registerProviderAccountUsageSnapshotPlain,
@@ -3026,7 +3013,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   });
 
   it('does not schedule quota polling for an idle scalar binding without a qualified owner', async () => {
-    const loadQuota = vi.fn(async () => null);
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
         getAccountEncryptionMode: async () => 'plain',
@@ -3034,10 +3020,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getConnectedServiceCredentialSealed: async () => null,
       },
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [{ serviceId: 'openai-codex', loadQuota }],
       now: () => 1_000_000,
       randomBytes: (length) => new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
     });
     coordinator.registerSpawnTarget({
       pid: 123,
@@ -3050,7 +3034,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
 
     await expect(coordinator.tickOnce()).resolves.toEqual({ nextAutomaticRunAfterMs: null });
-    expect(loadQuota).not.toHaveBeenCalled();
   });
 
   it.each(['settlement_init_unconfigured', 'settlement_init_unconfigured_e2ee', 'inventory_init_unconfigured', 'deadline_idle', 'deadline_notice', 'deadline_unknown', 'deadline_active', 'persistence_timeout', 'persistence_unchanged_plain', 'persistence_unchanged_e2ee', 'deadline_no_quota', 'deadline_no_quota_needs_reauth', 'deadline_no_quota_summary_conflict_winner', 'deadline_no_quota_summary_conflict_pending', 'deadline_no_quota_summary_conflict_refresh', 'deadline_no_quota_summary_conflict_refusal', 'deadline_no_quota_recovery', 'deadline_fresh', 'deadline_reset', 'deadline_reset_percentage_only', 'deadline_reset_credit_percentage', 'usage_notice_requester', 'completion_observation_plain', 'completion_observation_clockless', 'completion_observation_no_quota', 'completion_observation_e2ee', 'completion_observation_publication_failed', 'completion_observation_settlement_failed', 'settlement_init_plain', 'settlement_init_e2ee', 'settlement_init_existing', 'settlement_init_no_quota', 'settlement_init_stale', 'settlement_init_failed', 'quota_error', 'quota_error_deferred_request', 'quota_error_deferred_request_e2ee', 'quota_error_cold', 'quota_family', 'unusable_spare', 'enumerated', 'enumerated_no_expiry', 'aggregate', 'aggregate_timeout', 'aggregate_network', 'read_failure', 'not_available', 'nothing_to_reset', 'already_consumed', 'manual_selected', 'manual_next', 'manual_not_available', 'manual_missing', 'manual_codex_alias', 'manual_claude_alias', 'manual_stale_basis', 'manual_persistence_failed', 'discovery_inventory', 'discovery_inventory_e2ee', 'discovery_malformed', 'discovery_unavailable', 'discovery_no_facet', 'automatic_target_then_manual', 'automatic_without_context_then_manual', 'automatic_pending_then_manual', 'automatic_pending_then_target', 'manual_distinct', 'manual_same_selector', 'manual_aggregate_selected', 'manual_known_no_effect_error', 'manual_unknown_error', 'manual_predecessor_error', 'manual_timeout_reconciliation', 'manual_reconcile_redeemed', 'manual_reconcile_absent', 'manual_reconcile_refresh_absent', 'manual_reconcile_refresh_late_unknown', 'manual_reconcile_refresh_available', 'manual_reconcile_refresh_expired', 'manual_configured_late_acknowledgement', 'manual_configured_checked_late_acknowledgement', 'manual_configured_terminal_read_acknowledgement', 'automatic_configured_late_after_inventory', 'manual_late_acknowledgement', 'manual_lost_loopback_acknowledgement', 'manual_reset_after_quota_error', 'manual_reset_after_provider_backoff', 'quota_future', 'quota_refresh_marker', 'quota_all_unavailable', 'quota_profile_separator', 'quota_data_key', 'quota_no_provider_identity', 'quota_timeout_configured', 'quota_timeout_absent', 'quota_stale_basis', 'quota_error_network', 'quota_error_network_reset', 'quota_error_idle_network', 'quota_error_idle_network_reconnect', 'quota_error_idle_network_publish', 'quota_error_native', 'quota_error_refresh_marker', 'quota_inventory_retry'] as const)('schedules a qualified account through the plugin quota leaf and canonical V4 usage writer (%s recovery)', async (recoveryMode) => {
@@ -3626,10 +3609,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const createCoordinator = (usageStore = accountUsageStore) => new ConnectedServiceQuotasCoordinator({
       api: api as unknown as QuotaApi,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       accountUsageStore: usageStore,
       qualifiedConnectedAccountRuntime,
       onAccountUsageSnapshotAccepted: async event => { acceptedSnapshots.push(event.snapshot); },
@@ -5102,10 +5083,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }),
       } as unknown as QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       accountUsageStore,
       runtimeQuotaSnapshots,
       onQuotaLifecycleTransition,
@@ -5209,7 +5188,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       localId: 'openai-codex',
       authenticationModeId: 'oauth',
       peerClass: 'revisioned_v2_v3' as const,
-      expectedExecutor: 'none' as const,
     },
     {
       name: 'Codex indeterminate peer',
@@ -5218,7 +5196,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       localId: 'openai-codex',
       authenticationModeId: 'oauth',
       peerClass: 'indeterminate' as const,
-      expectedExecutor: 'none' as const,
     },
     {
       name: 'Codex exact v0.2.1 peer',
@@ -5227,15 +5204,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       localId: 'openai-codex',
       authenticationModeId: 'oauth',
       peerClass: 'exact_v0_2_1' as const,
-      expectedExecutor: 'none' as const,
     },
-  ])('routes a mapped $name account through the $expectedExecutor quota executor for peer class $peerClass', async ({
+  ])('leaves scalar discovery and quota acquisition idle for peer class $peerClass ($name)', async ({
     serviceId,
     pluginId,
     localId,
     authenticationModeId,
     peerClass,
-    expectedExecutor,
   }) => {
     const now = 1_000_000;
     const profileId = 'work';
@@ -5275,16 +5250,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         providerEmail: null,
       },
     });
-    const legacyFetcher: ConnectedServiceQuotaFetcher = {
-      serviceId,
-      loadQuota: vi.fn(async ({ record: inputRecord }: FetchArgs) => buildAgentAccountUsageSnapshotFixture({
-        record: inputRecord,
-        now,
-        planLabel: 'Legacy',
-        accountLabel: null,
-        meters: [],
-      })),
-    };
     const invokeWithReceipt = vi.fn(async () => ({
       result: {
         observedAtMs: now,
@@ -5318,8 +5283,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         credentialRevision,
       }),
     );
+    const listConnectedServiceProfiles = vi.fn(async () => ({
+      serviceId,
+      profiles: [{ profileId, status: 'connected' as const }],
+    }));
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
+        listConnectedServiceProfiles,
         getAccountEncryptionMode:
           vi.fn(async () => 'plain' as const),
         getConnectedServiceQuotaSnapshotPlain:
@@ -5337,11 +5307,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           secret: new Uint8Array(32).fill(9),
         },
       },
-      quotaFetchers: [legacyFetcher],
       now: () => now,
       randomBytes: (length) =>
         new Uint8Array(length).fill(7),
-      discoveryEnabled: false,
       accountUsageStore: createProviderAccountUsageStore(),
       qualifiedConnectedAccountRuntime,
       quotaPersistenceMinFreshnessMs: 60_000,
@@ -5361,75 +5329,52 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     await coordinator.tickOnce();
 
-    expect(legacyFetcher.loadQuota).not.toHaveBeenCalled();
+    expect(listConnectedServiceProfiles).not.toHaveBeenCalled();
     expect(getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
     expect(invokeWithReceipt).not.toHaveBeenCalled();
     expect(writeProviderAccountUsage).not.toHaveBeenCalled();
   });
 
-  it('does not refresh or replace an authoritative stale corrupt quota snapshot', async () => {
+  it('does not refresh or replace a corrupt retained quota response from Home', async () => {
     const now = 1_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: now + 60_000,
-      oauth: {
-        accessToken: 'access',
-        refreshToken: 'refresh',
-        idToken: null,
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: 'user@example.com',
-      },
+    const { profile, qualifiedConnectedAccountRuntime } = createLegacyScalarV4PersistenceRuntime({
+      serviceId: 'openai-codex', profileIds: ['work'],
     });
-    const loadQuota = vi.fn(async () => null);
-    const registerProviderAccountUsageSnapshotPlain = vi.fn(async (_params: QualifiedProviderAccountUsageWriteArgs) => {});
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        content: { t: 'plain' as const, v: record },
-        revisionSemantics: 'revisioned' as const,
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-      })),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => ({
-        content: { t: 'plain' as const, v: { v: 999 } as unknown as ConnectedServiceQuotaSnapshotV1 },
-        metadata: {
-          fetchedAt: now - 600_000,
-          staleAfterMs: 60_000,
-          status: 'ok' as const,
-        },
-      })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      registerProviderAccountUsageSnapshotPlain,
-    };
+    const quotaResponse = vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: { ref: profile.ref, content: { t: 'plain', v: { v: 999 } } },
+    });
+    const fixture = await createQualifiedQuotaRuntimeFixture(profile, now);
+    const writeProviderAccountUsage = vi.fn<QualifiedProviderAccountUsageWriter>();
+    const store = createProviderAccountUsageStore();
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials: { token: 'token-only', encryption: null },
-      quotaFetchers: [{
-        serviceId: 'openai-codex',
-        loadQuota,
-      }],
+      api: {
+        getAccountEncryptionMode: async () => 'plain',
+        getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null,
+      },
+      credentials: fixture.credentials,
       now: () => now,
-      randomBytes: (length) => new Uint8Array(length).fill(6),
-    });
-    coordinator.registerSpawnTarget({
-      pid: 123,
-      connectedServicesBindingsRaw: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
-        },
+      randomBytes,
+      accountUsageStore: store,
+      qualifiedConnectedAccountRuntime: {
+        ...qualifiedConnectedAccountRuntime,
+        resolvePeerClass: () => 'advertised_v4',
+        establishedRuntimeOwner: fixture.owner,
+        listScheduledAccounts: async () => [profile],
+        writeProviderAccountUsage,
       },
     });
 
     await coordinator.tickOnce();
 
-    expect(loadQuota).not.toHaveBeenCalled();
-    expect(registerProviderAccountUsageSnapshotPlain).not.toHaveBeenCalled();
+    expect(quotaResponse).toHaveBeenCalledWith(
+      expect.stringContaining('/v4/connect/qualified/quotas?'),
+      expect.any(Object),
+    );
+    expect(fixture.readCredential).not.toHaveBeenCalled();
+    expect(writeProviderAccountUsage).not.toHaveBeenCalled();
+    expect(store.listSnapshots()).toEqual([]);
   });
 
   it('records request-auth provider backoff in the existing quota binding backoff owner', async () => {
@@ -5437,7 +5382,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const getConnectedServiceCredentialPlain = vi.fn(async () => {
       throw new Error('request-auth backoff should suppress credential access');
     });
-    const loadQuota = vi.fn(async () => null);
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
@@ -5450,10 +5394,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [{
-        serviceId: 'openai-codex',
-        loadQuota,
-      }],
       now: () => 10_000,
       randomBytes: (length: number) => new Uint8Array(length),
       recordDiagnostic,
@@ -5497,14 +5437,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       profileIds: ['work'],
     });
     expect(getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-    expect(loadQuota).not.toHaveBeenCalled();
   });
 
   it('reuses the acquisition cadence after consecutive failures without a private delay ladder', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {} as QuotaApi,
       credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
-      quotaFetchers: [], now: () => 10_000,
+      now: () => 10_000,
       randomBytes: (length) => new Uint8Array(length),
       probeIntervalMs: 17_000,
     });
@@ -5547,7 +5486,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
       credentials: fixture.credentials,
-      quotaFetchers: [],
       now: () => 10_000,
       randomBytes: (length) => new Uint8Array(length),
       qualifiedConnectedAccountRuntime: {
@@ -5625,18 +5563,15 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
     } as unknown as QuotaApi;
-    const loadQuota = vi.fn(async () => null);
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials: {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [{ serviceId: 'openai-codex', loadQuota }],
       now: () => Date.now(),
       randomBytes: (length: number) => new Uint8Array(length),
       fetchTimeoutMs: 50,
-      discoveryEnabled: false,
       runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
       accountUsageStore,
       qualifiedConnectedAccountRuntime: {
@@ -5664,7 +5599,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
     expect(startedProfileIds).toEqual(['primary', 'backup']);
     expect(abortedProfileIds).toEqual(['primary', 'backup']);
-    expect(loadQuota).not.toHaveBeenCalled();
   });
 
   it('completes a large qualified group probe within one shared deadline using bounded concurrency', async () => {
@@ -5714,11 +5648,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => 1_000_000,
       randomBytes: (length: number) => new Uint8Array(length),
       fetchTimeoutMs: 60_000,
-      discoveryEnabled: false,
       accountUsageStore: createProviderAccountUsageStore(),
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4' as const,
@@ -5804,10 +5736,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       acquired: true,
       leaseUntil: now + 30_000,
     }));
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(),
-    };
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
@@ -5829,7 +5757,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           secret: new Uint8Array(32).fill(9),
         },
       },
-      quotaFetchers: [fetcher],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
     });
@@ -5848,7 +5775,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
     await coordinator.tickOnce();
 
-    expect(fetcher.loadQuota).not.toHaveBeenCalled();
     expect(registerProviderAccountUsageSnapshotPlain).not.toHaveBeenCalled();
     expect(getConnectedServiceQuotaSnapshotPlain).not.toHaveBeenCalled();
     expect(acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
@@ -5869,7 +5795,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
     });
@@ -5909,7 +5834,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       runtimeQuotaSnapshots,
@@ -5955,7 +5879,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       qualifiedConnectedAccountRuntime: legacyV4.qualifiedConnectedAccountRuntime,
@@ -6023,7 +5946,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       qualifiedConnectedAccountRuntime: legacyV4.qualifiedConnectedAccountRuntime,
@@ -6100,7 +6022,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       quotaPersistenceMinIntervalMs: 0,
@@ -6162,7 +6083,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [], now: () => now, randomBytes: length => new Uint8Array(length),
+      now: () => now, randomBytes: length => new Uint8Array(length),
       quotaPersistenceMinIntervalMs: 0, serverWorkScheduler,
       qualifiedConnectedAccountRuntime: legacyV4.qualifiedConnectedAccountRuntime,
     });
@@ -6213,7 +6134,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       qualifiedConnectedAccountRuntime: legacyV4.qualifiedConnectedAccountRuntime,
@@ -6277,7 +6197,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       serverWorkScheduler,
@@ -6327,7 +6246,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now + 1,
       randomBytes: (length: number) => randomBytes(length),
       quotaPersistenceMinIntervalMs: 5_000,
@@ -6376,79 +6294,33 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }));
   });
 
-  it('defers polling quota work when the account-mode probe errors', async () => {
-    const now = 1_000_000;
-
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
-
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: now + 60_000,
-      oauth: {
-        accessToken: 'access',
-        refreshToken: 'refresh',
-        idToken: null,
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: 'user@example.com',
-      },
+  it('defers qualified quota inventory when the account-mode probe errors', async () => {
+    const getAccountEncryptionMode = vi.fn(async () => { throw new Error('mode probe failed'); });
+    const listScheduledAccounts = vi.fn(async () => []);
+    const { qualifiedConnectedAccountRuntime } = createLegacyScalarV4PersistenceRuntime({
+      serviceId: 'openai-codex', profileIds: ['work'],
     });
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => {
-        throw new Error('mode probe failed');
-      }),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record }, revisionSemantics: 'revisioned' as const, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-    } as unknown as QuotaApi;
-
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async ({ record: inputRecord }: FetchArgs) => buildAgentAccountUsageSnapshotFixture({
-        record: inputRecord,
-        now,
-        planLabel: 'Pro',
-        accountLabel: 'user@example.com',
-        meters: [],
-      })),
-    };
-
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials,
-      quotaFetchers: [fetcher],
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-    });
-
-    coordinator.registerSpawnTarget({
-      pid: 123,
-      connectedServicesBindingsRaw: {
-        v: 1,
-        bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
+      api: {
+        getAccountEncryptionMode,
+        getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null,
+      },
+      credentials: { token: 'happy-token', encryption: null },
+      now: () => 1_000_000,
+      randomBytes,
+      qualifiedConnectedAccountRuntime: {
+        ...qualifiedConnectedAccountRuntime,
+        resolvePeerClass: () => 'advertised_v4',
+        listScheduledAccounts,
       },
     });
 
     await coordinator.tickOnce();
 
-    expect((api as any).getAccountEncryptionMode).toHaveBeenCalled();
-    expect((api as any).getConnectedServiceQuotaSnapshotPlain).not.toHaveBeenCalled();
-    expect((api as any).getConnectedServiceQuotaSnapshotSealed).not.toHaveBeenCalled();
-    expect((api as any).getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-    expect((api as any).getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
-    expect(fetcher.loadQuota).not.toHaveBeenCalled();
+    expect(getAccountEncryptionMode).toHaveBeenCalled();
+    expect(listScheduledAccounts).not.toHaveBeenCalled();
   });
-
 
   it.each(['retry count', 'pending age'] as const)('persists retained account usage when transport recovers beyond the guessed %s cutoff', async (cutoff) => {
     vi.useFakeTimers();
@@ -6505,7 +6377,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now + Date.now(),
       randomBytes: (length: number) => randomBytes(length),
       quotaPersistenceMinIntervalMs: 0,
@@ -6609,16 +6480,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         enqueue: 'accepted' as const,
       })),
     };
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async () => buildAgentAccountUsageSnapshotFixture({
-        record,
-        now,
-        planLabel: 'Pro',
-        accountLabel: 'user@example.com',
-        meters: [],
-      })),
-    };
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
@@ -6633,7 +6494,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         getConnectedServiceCredentialSealed: vi.fn(async () => null),
       } as unknown as QuotaApi,
       credentials,
-      quotaFetchers: [fetcher],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       accountUsageStore,
@@ -6778,10 +6638,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {} as QuotaApi,
       credentials: { token: 'happy-token', encryption: null },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length),
-      discoveryEnabled: false,
       runtimeRegistry,
       accountUsageStore,
       runtimeQuotaSnapshots,
@@ -6949,10 +6807,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: {} as unknown as QuotaApi,
       credentials: { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       runtimeQuotaSnapshots: softSwitchEligibility.runtimeQuotaSnapshots,
       accountUsageStore,
       qualifiedConnectedAccountRuntime: {
@@ -7087,10 +6943,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       runtimeQuotaSnapshots: softSwitchEligibility.runtimeQuotaSnapshots,
       accountUsageStore,
       qualifiedConnectedAccountRuntime: softSwitchEligibility.qualifiedConnectedAccountRuntime,
@@ -7165,12 +7019,10 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         token: 'happy-token',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
       },
-      quotaFetchers: [],
       accountUsageStore,
       qualifiedConnectedAccountRuntime: createLegacyTransportQualifiedRuntimeFixture({ readGroup }),
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
     });
     const resolveSoftSwitchTargetEligibility = (coordinator as unknown as {
       resolveSoftSwitchTargetEligibility(input: Readonly<{
@@ -7249,7 +7101,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7416,7 +7267,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7502,7 +7352,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7611,7 +7460,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7727,7 +7575,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7868,7 +7715,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -7974,7 +7820,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8066,7 +7911,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8161,7 +8005,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8252,7 +8095,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8342,7 +8184,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8440,7 +8281,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -8578,10 +8418,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       accountUsageStore,
       onQuotaLifecycleTransition,
       qualifiedConnectedAccountRuntime: {
@@ -8757,10 +8595,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       accountUsageStore,
       onQuotaLifecycleTransition,
       runtimeQuotaSnapshots,
@@ -8953,178 +8789,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
   });
 
-  it('keeps quota probe lifecycle reconstruction passive; live account-usage changes emit rows', async () => {
-    const now = Date.parse('2026-06-11T10:00:00.000Z');
-    const resetAtMs = now + 600_000;
-    const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const memberStates = new Map<string, Record<string, unknown>>([
-      ['primary', {
-        quotaExhaustedUntilMs: resetAtMs,
-        lastFailureKind: 'usage_limit',
-        lastObservedAtMs: now - 10_000,
-        providerResetsAtMs: resetAtMs,
-      }],
-      ['backup', {
-        quotaExhaustedUntilMs: resetAtMs,
-        lastFailureKind: 'usage_limit',
-        lastObservedAtMs: now - 10_000,
-        providerResetsAtMs: resetAtMs,
-      }],
-    ]);
-    const buildGroup = (): ConnectedServiceAuthGroupResponse => ({
-      v: 1,
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      displayName: 'Team',
-      activeProfileId: 'primary',
-      generation: 4,
-      runtimeStateRevision: 0,
-      policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({
-        autoSwitch: true,
-        strategy: 'least_limited',
-        cooldownMs: 500,
-      }),
-      state: { v: 1 },
-      members: ['primary', 'backup'].map((profileId, index) => ({
-        v: 1,
-        serviceId: 'openai-codex',
-        groupId: 'team',
-        profileId,
-        priority: index,
-        enabled: true,
-        state: memberStates.get(profileId) ?? {},
-        createdAt: index + 1,
-        updatedAt: index + 1,
-      })),
-      createdAt: 1,
-      updatedAt: 2,
-    });
-    const records = new Map(['primary', 'backup'].map((profileId) => [
-      profileId,
-      buildConnectedServiceCredentialRecord({
-        now,
-        serviceId: 'openai-codex',
-        profileId,
-        kind: 'oauth',
-        expiresAt: now + 60_000,
-        oauth: {
-          accessToken: `access-${profileId}`,
-          refreshToken: `refresh-${profileId}`,
-          idToken: null,
-          scope: null,
-          tokenType: null,
-          providerAccountId: `acct-${profileId}`,
-          providerEmail: `${profileId}@example.test`,
-        },
-      }),
-    ]));
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async ({ profileId }: { profileId: string }) => ({
-        content: { t: 'plain' as const, v: records.get(profileId) ?? null },
-        revisionSemantics: 'revisioned' as const,
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-      })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      getConnectedServiceAuthGroup: vi.fn(async () => buildGroup()),
-    } as unknown as QuotaApi;
-
-    const remainingByProfileId = new Map<string, number>([['primary', 0], ['backup', 0]]);
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async ({ record }: FetchArgs) => {
-        const remainingPct = remainingByProfileId.get(record.profileId) ?? 0;
-        return buildAgentAccountUsageSnapshotFixture({
-          record,
-          now,
-          planLabel: 'Pro',
-          accountLabel: null,
-          meters: [{
-            meterId: 'weekly',
-            label: 'Weekly',
-            used: null,
-            limit: null,
-            unit: 'unknown',
-            utilizationPct: 100 - remainingPct,
-            remainingPct,
-            resetsAt: resetAtMs,
-            status: 'ok',
-            details: {},
-          }],
-        });
-      }),
-    };
-
-    const onQuotaLifecycleTransition = vi.fn(async () => {});
-    const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials,
-      quotaFetchers: [fetcher],
-      now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
-      runtimeQuotaSnapshots,
-      onQuotaLifecycleTransition,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      onQuotaLifecycleTransition: typeof onQuotaLifecycleTransition;
-    });
-    coordinator.registerSpawnTarget({
-      pid: 321,
-      sessionId: 'session-quota-blocked',
-      connectedServicesBindingsRaw: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
-        },
-      },
-      connectedServiceSelectionsEnv: {
-        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-          kind: 'group',
-          serviceId: 'openai-codex',
-          groupId: 'team',
-          activeProfileId: 'primary',
-          fallbackProfileId: 'primary',
-          generation: 4,
-        }]),
-      },
-    });
-
-    await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileIds: ['primary'],
-    });
-    expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
-
-    await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileIds: ['primary'],
-    });
-    expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
-
-    remainingByProfileId.set('backup', 80);
-    await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileIds: ['backup'],
-    });
-    expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
-
-    await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      profileIds: ['backup'],
-    });
-    expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
-  });
-
   it.each([
     {
       title:
@@ -9218,34 +8882,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       }),
       updateConnectedServiceAuthGroupRuntimeState,
     } as unknown as QuotaApi;
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async ({ record: inputRecord }: FetchArgs) => buildAgentAccountUsageSnapshotFixture({
-        record: inputRecord,
-        now,
-        planLabel: 'Pro',
-        accountLabel: 'primary@example.test',
-        meters: [{
-          meterId: 'weekly',
-          label: 'Weekly',
-          used: null,
-          limit: null,
-          unit: 'unknown',
-          utilizationPct: 20,
-          remainingPct: 80,
-          resetsAt: null,
-          status: 'ok',
-          details: {},
-        }],
-      })),
-    };
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [fetcher],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
       accountUsageStore: createProviderAccountUsageStore(),
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => peerClass,
@@ -9290,125 +8931,45 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
-  it('does not emit quota lifecycle transitions when every group member is auth-invalid', async () => {
-    const now = Date.parse('2026-06-11T10:00:00.000Z');
-    const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const buildGroup = (): ConnectedServiceAuthGroupResponse => ({
-      v: 1,
-      serviceId: 'openai-codex',
-      groupId: 'team',
-      displayName: 'Team',
-      activeProfileId: 'primary',
-      generation: 4,
-      runtimeStateRevision: 0,
-      policy: ConnectedServiceAuthGroupPolicyV1Schema.parse({
-        autoSwitch: true,
-        strategy: 'least_limited',
-      }),
-      state: { v: 1 },
-      members: ['primary', 'backup'].map((profileId, index) => ({
-        v: 1,
-        serviceId: 'openai-codex',
-        groupId: 'team',
-        profileId,
-        priority: index,
-        enabled: true,
-        state: {
-          credentialHealthStatus: 'needs_reauth',
-          lastFailureKind: 'provider_auth_invalid',
-          lastObservedAtMs: now,
-        },
-        createdAt: index + 1,
-        updatedAt: index + 1,
-      })),
-      createdAt: 1,
-      updatedAt: 2,
+  it('settles auth-invalid qualified group candidates without acquisition or lifecycle events', async () => {
+    const now = 1_000_000;
+    const { profiles } = createLegacyScalarV4PersistenceRuntime({
+      serviceId: 'openai-codex', profileIds: ['primary', 'backup'],
     });
-    const records = new Map(['primary'].map((profileId) => [
-      profileId,
-      buildConnectedServiceCredentialRecord({
-        now,
-        serviceId: 'openai-codex',
-        profileId,
-        kind: 'oauth',
-        expiresAt: now + 60_000,
-        oauth: {
-          accessToken: `access-${profileId}`,
-          refreshToken: `refresh-${profileId}`,
-          idToken: null,
-          scope: null,
-          tokenType: null,
-          providerAccountId: `acct-${profileId}`,
-          providerEmail: `${profileId}@example.test`,
-        },
-      }),
-    ]));
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => null),
-      getConnectedServiceCredentialPlain: vi.fn(async ({ profileId }: { profileId: string }) => ({
-        content: { t: 'plain' as const, v: records.get(profileId) ?? null },
-        revisionSemantics: 'revisioned' as const,
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-      })),
-      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      getConnectedServiceAuthGroup: vi.fn(async () => buildGroup()),
-    } as unknown as QuotaApi;
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async ({ record }: FetchArgs) => buildAgentAccountUsageSnapshotFixture({
-        record,
-        now,
-        planLabel: 'Pro',
-        accountLabel: null,
-        meters: [],
-      })),
-    };
-    const onQuotaLifecycleTransition = vi.fn(async () => {});
+    const invalidProfiles = profiles.map(profile => ({ ...profile, status: 'needs_reauth' as const }));
+    const fixture = await createQualifiedQuotaRuntimeFixture(invalidProfiles[0]!, now, { profiles: invalidProfiles });
+    const onQuotaLifecycleTransition = vi.fn();
+    const readQuota = vi.fn(async () => null);
+    const writeProviderAccountUsage = vi.fn<QualifiedProviderAccountUsageWriter>();
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      api,
-      credentials,
-      quotaFetchers: [fetcher],
+      api: {
+        getAccountEncryptionMode: async () => 'plain',
+        getConnectedServiceQuotaSnapshotSealed: async () => null,
+        getConnectedServiceCredentialSealed: async () => null,
+      },
+      credentials: fixture.credentials,
       now: () => now,
-      randomBytes: (length: number) => randomBytes(length),
-      discoveryEnabled: false,
-      runtimeQuotaSnapshots,
+      randomBytes,
+      accountUsageStore: createProviderAccountUsageStore(),
       onQuotaLifecycleTransition,
-    } as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0] & {
-      onQuotaLifecycleTransition: typeof onQuotaLifecycleTransition;
-    });
-    coordinator.registerSpawnTarget({
-      pid: 321,
-      sessionId: 'session-auth-invalid',
-      connectedServicesBindingsRaw: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
-        },
-      },
-      connectedServiceSelectionsEnv: {
-        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-          kind: 'group',
-          serviceId: 'openai-codex',
-          groupId: 'team',
-          activeProfileId: 'primary',
-          fallbackProfileId: 'primary',
-          generation: 4,
-        }]),
+      qualifiedConnectedAccountRuntime: {
+        resolvePeerClass: () => 'advertised_v4',
+        establishedRuntimeOwner: fixture.owner,
+        listScheduledAccounts: async () => [],
+        listGroupQuotaTargets: async () => invalidProfiles.map(profile => ({ profile, groupGeneration: 4 })),
+        readQuota,
+        writeProviderAccountUsage,
       },
     });
 
-    await coordinator.probeGroupQuotaSnapshots({
-      serviceId: 'openai-codex',
+    await expect(coordinator.probeGroupQuotaSnapshots({
+      serviceId: CODEX_QUALIFIED_SERVICE_ID,
       groupId: 'team',
-      profileIds: ['primary'],
-    });
-
+      profileIds: ['primary', 'backup'],
+    })).resolves.toEqual({ status: 'complete', requestedProfileCount: 2, completedProfileCount: 2 });
+    expect(readQuota).not.toHaveBeenCalled();
+    expect(fixture.readCredential).not.toHaveBeenCalled();
+    expect(writeProviderAccountUsage).not.toHaveBeenCalled();
     expect(onQuotaLifecycleTransition).not.toHaveBeenCalled();
   });
 
@@ -9445,7 +9006,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -9558,7 +9118,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -9662,7 +9221,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api: { getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
       credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
-      quotaFetchers: [], now: () => now, randomBytes,
+      now: () => now, randomBytes,
       runtimeRegistry, authGroupSwitchCoordinator: switching,
       sameAccountFanoutMinIntervalMs: 0,
       sameAccountFanoutStrategyResolver: () => 'shared_group_auth_surface',
@@ -9761,7 +9320,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn },
@@ -9917,7 +9475,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn, applyCommittedGeneration: fallbackApplyCommittedGeneration },
@@ -10088,7 +9645,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       authGroupSwitchCoordinator: { switchBeforeTurn, applyCommittedGeneration },
@@ -10178,7 +9734,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
     });
@@ -10304,24 +9859,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     } as unknown as QuotaApi;
 
     const accountUsageStore = createProviderAccountUsageStore();
-    // The legacy scalar fetcher remains only at the true fetch seam; the group-member probe
-    // must never consult it.
-    const fetcher: ConnectedServiceQuotaFetcher = {
-      serviceId: 'openai-codex',
-      loadQuota: vi.fn(async () => {
-        throw new Error('legacy quota fetcher must not run for a group-member probe');
-      }),
-    };
 
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [fetcher],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       runtimeQuotaSnapshots,
       accountUsageStore,
-      discoveryEnabled: false,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4' as const,
         establishedRuntimeOwner: { invokeWithReceipt },
@@ -10353,7 +9898,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     });
 
     // The probe executed through the advertised-V4 runtime owner, not the legacy fetcher.
-    expect(fetcher.loadQuota).not.toHaveBeenCalled();
     expect(listGroupQuotaTargets).toHaveBeenCalledWith(expect.objectContaining({
       service: CODEX_QUALIFIED_SERVICE,
       groupId: 'team',
@@ -10440,11 +9984,9 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api,
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length: number) => randomBytes(length),
       runtimeQuotaSnapshots,
-      discoveryEnabled: false,
     });
     const hydratePersistedQuotaSnapshotsForGroup = (coordinator as unknown as {
       hydratePersistedQuotaSnapshotsForGroup?: (input: Readonly<{

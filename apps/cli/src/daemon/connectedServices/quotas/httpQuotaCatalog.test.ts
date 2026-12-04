@@ -210,7 +210,7 @@ describe('configured HTTP quota through the qualified operation', () => {
     });
     onTestFinished(() => get.mockRestore());
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      credentials: { token: 'home-bearer', encryption }, quotaFetchers: [], discoveryEnabled: false,
+      credentials: { token: 'home-bearer', encryption },
       now: () => now, randomBytes: length => new Uint8Array(length).fill(42),
       readAccountSettings: () => ({ connectedServicesAccountUsageReadsByServiceIdV1: {
         [buildQualifiedConnectedAccountLocalSubjectId(account)]: consented,

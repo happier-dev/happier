@@ -59,7 +59,7 @@ it.each(['refresh', 'quota', 'quota-currentness'] as const)('cancels the startup
     connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
       'openai-codex': { source: 'connected', profileId: 'work' },
     } } });
-  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials, quotaFetchers: [], discoveryEnabled: false,
+  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials,
     now: Date.now, randomBytes: length => new Uint8Array(length) });
   const common = { enabled: true, tickMs: 60_000, runImmediately: true, onTickError() {} };
   const loop = mode === 'refresh'
@@ -108,7 +108,7 @@ it('coalesces startup quota wakes until the failed Home admission is due again',
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     throw new Error(`Unexpected startup quota read: ${path}`);
   });
-  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials, quotaFetchers: [], discoveryEnabled: false,
+  const quota = new ConnectedServiceQuotasCoordinator({ api, credentials,
     now: Date.now, randomBytes: length => new Uint8Array(length) });
   const loop = startConnectedServiceQuotasLoop({
     enabled: true, tickMs, runImmediately: true, startupWakeReason: 'requester-startup',
@@ -178,7 +178,7 @@ it('does not start quota reads for thirteen requester recoveries without a live 
   const input = {
     api, credentials, machineId: 'machine', machineIdProvider: () => 'machine',
     runtimeId: 'startup-requester-recovery', activeServerDir: '/fixture/active', happyHomeDir: '/fixture/home',
-    processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false', HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: '0' },
+    processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
     trackedSessionsByKey: new Map(), connectedServiceRuntimeRegistry: registry,
     providerAccountUsageStore: createProviderAccountUsageStore(),
     connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),

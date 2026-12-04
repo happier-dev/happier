@@ -14614,8 +14614,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const credentials = { unbound: false, token: 'native-proof-account', encryption: null };
         const api = { getAccountEncryptionMode: async () => 'plain' as const,
             getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null };
-        const coordinator = new ConnectedServiceQuotasCoordinator({ api, credentials, quotaFetchers: [],
-            now: () => 2_000, randomBytes: (length) => new Uint8Array(length), discoveryEnabled: false, runtimeQuotaSnapshots: runtimeStore,
+        const coordinator = new ConnectedServiceQuotasCoordinator({ api, credentials,
+            now: () => 2_000, randomBytes: (length) => new Uint8Array(length), runtimeQuotaSnapshots: runtimeStore,
         });
         const bindings = { v: 2 as const, bindingsByServiceId: unbound ? {} : { [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } };
         const environment: Record<string, string> = unbound ? {} : { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'profile', serviceId, profileId: 'work', credentialRevision }]) };

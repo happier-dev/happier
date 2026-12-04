@@ -13,7 +13,6 @@ describe('startConnectedServiceQuotasLoop', () => {
     const observations: string[] = [];
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-cancellation-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false,
       now: () => 500, randomBytes: length => new Uint8Array(length),
       // Account HTTP is the boundary; the coordinator and loop remain real.
       api: {
@@ -56,7 +55,7 @@ describe('startConnectedServiceQuotasLoop', () => {
     let ticks = 0;
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-registry-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false, runtimeRegistry: registry,
+      runtimeRegistry: registry,
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
       api: { getAccountEncryptionMode: async () => 'plain',
@@ -85,7 +84,6 @@ describe('startConnectedServiceQuotasLoop', () => {
     let ticks = 0;
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false,
       now: () => { ticks += 1; return Date.now(); },
       randomBytes: length => new Uint8Array(length),
       api: {
@@ -119,7 +117,6 @@ describe('startConnectedServiceQuotasLoop', () => {
     // The real coordinator owns discovery; only its clock and account HTTP are controlled.
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-loop-account', encryption: null },
-      quotaFetchers: [], discoveryEnabled: false,
       now: () => { ticks += 1; return 500; },
       randomBytes: length => new Uint8Array(length),
       api: {
@@ -164,7 +161,7 @@ describe('startConnectedServiceQuotasLoop', () => {
     const observations: string[] = [];
     // Account HTTP and clock are external boundaries; keep the real coordinator beneath them.
     const coordinator = new ConnectedServiceQuotasCoordinator({
-      credentials: { token: 'quota-loop-account', encryption: null }, quotaFetchers: [], discoveryEnabled: false,
+      credentials: { token: 'quota-loop-account', encryption: null },
       now: () => { if (fail) throw new Error('clock unavailable'); return 500; },
       randomBytes: length => new Uint8Array(length),
       api: {

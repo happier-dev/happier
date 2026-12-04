@@ -20,7 +20,7 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceUsageSourceV1Schema, isConnectedServiceCredentialHealthStatusUsable, isConnectedServiceQuotaRecoveryCreditAvailable } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceCredentialRevisionV1Schema, isConnectedServiceCredentialHealthStatusUsable, isConnectedServiceQuotaRecoveryCreditAvailable } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { readConnectedServiceQuotaMeterExhaustion } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { compareConnectedServiceQuotaObservationRecency, isConnectedServiceQuotaObservationAtOrBeforeNow, isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
@@ -110,7 +110,7 @@ import {
   type ConnectedServiceQuotaPersistenceScheduler,
 } from './createConnectedServiceQuotaPersistenceScheduler';
 import { createQuotaPersistenceBackoff } from './createQuotaPersistenceBackoff';
-import { QuotaFetchError, type ConnectedServiceQuotaFetcher, type QuotaFetchErrorCode } from './types';
+import { QuotaFetchError, type QuotaFetchErrorCode } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   isConnectedAccountStatusConsented,
   type ConnectedAccountStatusConsentContext,
@@ -477,17 +477,6 @@ type QuotaApi = Readonly<{
   getConnectedServiceCredentialPlain?: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string; signal?: AbortSignal }>) => Promise<
     ConnectedServiceCredentialPlainResponse | null
   >;
-  listConnectedServiceProfiles?: (args: Readonly<{ serviceId: ConnectedServiceId; signal?: AbortSignal }>) => Promise<
-    Readonly<{
-      serviceId: ConnectedServiceId;
-      profiles: ReadonlyArray<
-        Readonly<{
-          profileId: string;
-          status: 'connected' | 'refreshing' | 'needs_reauth' | 'refresh_failed_retryable';
-        }>
-      >;
-    }>
-  >;
   updateConnectedServiceCredentialHealth?: (args: Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
@@ -600,9 +589,6 @@ export type ConnectedServiceQuotaCoordinatorDiagnostic = Readonly<{
 type QuotaCredentialOpenMaterial =
   | Readonly<{ type: 'legacy'; secret: Uint8Array }>
   | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
-type LegacyConnectedServiceUsageSource = Omit<ConnectedServiceUsageSourceV1, 'serviceId'> & Readonly<{
-  serviceId: ConnectedServiceId;
-}>;
 function requireQuotaCredentialOpenMaterial(
   material: QuotaCredentialOpenMaterial | null,
 ): QuotaCredentialOpenMaterial {
@@ -893,11 +879,9 @@ type RecoveryCreditConsumeInFlight = Readonly<{
 export class ConnectedServiceQuotasCoordinator {
   private readonly api: QuotaApi;
   private readonly credentials: StoredCredentials;
-  private readonly quotaFetchersByServiceId: Map<ConnectedServiceId, ConnectedServiceQuotaFetcher>;
   private readonly now: () => number;
   private readonly randomBytes: (length: number) => Uint8Array;
   private readonly fetchTimeoutMs: number | null;
-  private readonly discoveryEnabled: boolean;
   private readonly discoveryIntervalMs: number;
   private readonly probeIntervalMs: number;
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
@@ -954,12 +938,7 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly onAutomaticQuotaResetConsumed: ((event: AutomaticQuotaResetConsumedEvent) => Promise<void>) | null;
   private readonly recoveryCreditConsumeResultsByKey = new Map<string, RecoveryCreditConsumeRecord>();
   private readonly recoveryCreditConsumeInFlightByKey = new Map<string, RecoveryCreditConsumeInFlight>();
-  private readonly startupCurrentSourceRefreshByKey = new Map<string, LegacyConnectedServiceUsageSource>();
-  private readonly legacyDiscoveredProfileIdsByServiceId = new Map<ConnectedServiceId, ReadonlySet<string>>();
-  private lastDiscoveryAt = 0;
-
   public invalidateInventory(event?: RequesterConnectedAccountObservation): void {
-    this.lastDiscoveryAt = 0;
     const changedServices = event?.services?.length
       ? new Set(event.services.map(buildQualifiedPluginContributionKey)) : undefined;
     const allServicesChanged = event?.resetQuotaSchedule || (!event?.quotaRefreshOnly && !changedServices);
@@ -981,11 +960,9 @@ export class ConnectedServiceQuotasCoordinator {
   public constructor(params: Readonly<{
     api: QuotaApi;
     credentials: StoredCredentials;
-    quotaFetchers: ReadonlyArray<ConnectedServiceQuotaFetcher>;
     now: () => number;
     randomBytes: (length: number) => Uint8Array;
     fetchTimeoutMs?: number;
-    discoveryEnabled?: boolean;
     discoveryIntervalMs?: number;
     /** Existing external acquisition cadence when a probe yields no observation. */
     probeIntervalMs?: number;
@@ -1041,13 +1018,11 @@ export class ConnectedServiceQuotasCoordinator {
     this.credentials = params.credentials;
     this.now = params.now;
     this.randomBytes = params.randomBytes;
-    this.quotaFetchersByServiceId = new Map(params.quotaFetchers.map((f) => [f.serviceId, f]));
     this.fetchTimeoutMs =
       typeof params.fetchTimeoutMs === 'number' && Number.isFinite(params.fetchTimeoutMs)
         ? Math.max(1, Math.trunc(params.fetchTimeoutMs))
         : null;
     const defaults = resolveConnectedServiceQuotasDaemonOptions({});
-    this.discoveryEnabled = params.discoveryEnabled ?? defaults.discoveryEnabled;
     this.probeIntervalMs = params.probeIntervalMs ?? defaults.probeIntervalMs;
     this.discoveryIntervalMs =
       typeof params.discoveryIntervalMs === 'number' && Number.isFinite(params.discoveryIntervalMs)
@@ -1549,54 +1524,6 @@ export class ConnectedServiceQuotasCoordinator {
     return encryption.type === 'legacy'
       ? ({ type: 'legacy' as const, secret: encryption.secret })
       : ({ type: 'dataKey' as const, machineKey: encryption.machineKey });
-  }
-
-  public scheduleCurrentSourceRefresh(
-    sources: readonly ConnectedServiceUsageSourceV1[],
-  ): Readonly<{ accepted: number; ignored: number }> {
-    let accepted = 0;
-    let ignored = 0;
-    const qualifiedPeerClass =
-      this.qualifiedConnectedAccountRuntime?.resolvePeerClass() ?? null;
-    for (const candidate of sources) {
-      const parsed = ConnectedServiceUsageSourceV1Schema.safeParse(candidate);
-      const legacyServiceId = parsed.success
-        ? resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(
-          parsed.data.serviceId,
-        )
-        : null;
-      if (
-        !parsed.success
-        || !legacyServiceId
-        || !this.quotaFetchersByServiceId.has(legacyServiceId)
-        || !this.shouldRunLegacyQuotaFetcher(
-          legacyServiceId,
-          qualifiedPeerClass,
-        )
-      ) {
-        ignored += 1;
-        continue;
-      }
-      const key = parsed.data.bindingKind === 'profile'
-        ? JSON.stringify([legacyServiceId, parsed.data.profileId, 'profile'])
-        : JSON.stringify([
-          legacyServiceId,
-          parsed.data.profileId,
-          'group_member',
-          parsed.data.groupId,
-          parsed.data.groupGeneration ?? null,
-        ]);
-      if (this.startupCurrentSourceRefreshByKey.has(key) || this.startupCurrentSourceRefreshByKey.size >= 256) {
-        ignored += 1;
-        continue;
-      }
-      this.startupCurrentSourceRefreshByKey.set(key, {
-        ...parsed.data,
-        serviceId: legacyServiceId,
-      });
-      accepted += 1;
-    }
-    return { accepted, ignored };
   }
 
   private buildRecoveryCreditConsumeLedgerKey(input: Readonly<{
@@ -3587,10 +3514,9 @@ export class ConnectedServiceQuotasCoordinator {
         // fetch authority. Recheck currentness against the LIVE peer class immediately before
         // resolving the qualified writer: once the peer flips to advertised V4, this queued
         // write must not land. A plain protocol error classifies as nonretryable.
-        if (!this.shouldRunLegacyQuotaFetcher(
+        if (!this.canWriteInBandUsageOverLegacyTransport(
           input.serviceId,
           this.qualifiedConnectedAccountRuntime?.resolvePeerClass() ?? null,
-          'provider_account_usage_write',
         )) {
           throw new Error(
             'Queued provider-account usage write is stale for the legacy transport',
@@ -3826,10 +3752,9 @@ export class ConnectedServiceQuotasCoordinator {
     }
   }
 
-  private shouldRunLegacyQuotaFetcher(
+  private canWriteInBandUsageOverLegacyTransport(
     serviceId: ConnectedServiceId,
     peerClass: QualifiedConnectedAccountPeerClass | null,
-    operation: BuiltInLegacyConnectedAccountOperation = 'quota_poll',
   ): boolean {
     const service =
       resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput(
@@ -3842,7 +3767,7 @@ export class ConnectedServiceQuotasCoordinator {
       try {
         const transport = resolveOperationTransport({
           service,
-          operation,
+          operation: 'provider_account_usage_write',
         });
         return transport.kind === 'legacy'
           && transport.serviceId === serviceId;
@@ -3856,7 +3781,7 @@ export class ConnectedServiceQuotasCoordinator {
     return isBuiltInLegacyConnectedAccountPeerOperationSupported({
       serviceId,
       peerClass: 'revisioned_v2_v3',
-      operation,
+      operation: 'provider_account_usage_write',
     });
   }
 
@@ -5233,43 +5158,6 @@ export class ConnectedServiceQuotasCoordinator {
       this.qualifiedConnectedAccountRuntime?.resolvePeerClass() ?? null;
 
     const qualifiedGroupTargets = this.listCurrentQualifiedGroupQuotaTargets();
-
-    if (this.discoveryEnabled && typeof this.api.listConnectedServiceProfiles === 'function') {
-      const hasLegacyDiscovery = [...this.quotaFetchersByServiceId.keys()].some(serviceId =>
-        this.shouldRunLegacyQuotaFetcher(serviceId, qualifiedPeerClass));
-      const discoveryDue = this.lastDiscoveryAt <= 0 || now - this.lastDiscoveryAt >= this.discoveryIntervalMs;
-      if (discoveryDue) {
-        let discoverySucceeded = true;
-        for (const serviceId of this.quotaFetchersByServiceId.keys()) {
-          if (!this.shouldRunLegacyQuotaFetcher(serviceId, qualifiedPeerClass)) {
-            continue;
-          }
-          try {
-            signal?.throwIfAborted();
-            const result = await this.api.listConnectedServiceProfiles({ serviceId, signal });
-            signal?.throwIfAborted();
-            const profiles = Array.isArray(result?.profiles) ? result.profiles : [];
-            const usableProfileIds = new Set<string>();
-            for (const prof of profiles) {
-              if (!prof || typeof prof !== 'object') continue;
-              if (!isConnectedServiceCredentialHealthStatusUsable(prof.status)) continue;
-              const profileId = typeof prof.profileId === 'string' ? String(prof.profileId).trim() : '';
-              if (!profileId) continue;
-              usableProfileIds.add(profileId);
-            }
-            this.legacyDiscoveredProfileIdsByServiceId.set(serviceId, usableProfileIds);
-          } catch {
-            signal?.throwIfAborted();
-            discoverySucceeded = false;
-            continue;
-          }
-        }
-        if (discoverySucceeded) this.lastDiscoveryAt = now;
-        else if (hasLegacyDiscovery) scheduleAt(now + this.probeIntervalMs);
-      }
-      // Supported scalar peers lack the qualified inventory's complete mutation producer.
-      if (hasLegacyDiscovery) scheduleAt(this.lastDiscoveryAt > 0 ? this.lastDiscoveryAt + this.discoveryIntervalMs : now + this.discoveryIntervalMs);
-    }
 
     await this.pollQualifiedConnectedAccountQuotas({
       signal,

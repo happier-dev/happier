@@ -346,8 +346,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       };
       const quotas = new ConnectedServiceQuotasCoordinator({
         api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
-        credentials: harness.credentials, quotaFetchers: [], now: () => harness.now,
-        randomBytes: length => new Uint8Array(length), discoveryEnabled: false,
+        credentials: harness.credentials, now: () => harness.now,
+        randomBytes: length => new Uint8Array(length),
         qualifiedHealth: harness.coordinator,
         qualifiedConnectedAccountRuntime: {
           resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: harness.establishedRuntimeOwner,
@@ -414,8 +414,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     };
     const quotas = new ConnectedServiceQuotasCoordinator({
       api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['api'],
-      credentials: harness.credentials, quotaFetchers: [], now: () => harness.now,
-      randomBytes: length => new Uint8Array(length), discoveryEnabled: false,
+      credentials: harness.credentials, now: () => harness.now,
+      randomBytes: length => new Uint8Array(length),
       qualifiedHealth: harness.coordinator,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: harness.establishedRuntimeOwner,
@@ -1710,10 +1710,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         typeof ConnectedServiceQuotasCoordinator
       >[0]['api'],
       credentials,
-      quotaFetchers: [],
       now: () => now,
       randomBytes: (length) => new Uint8Array(length),
-      discoveryEnabled: false,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4',
         establishedRuntimeOwner,

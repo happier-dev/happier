@@ -696,7 +696,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         // The real unavailable quota runtime produces probe_unavailable; no
         // internal coordinator or thrown domain error is stubbed.
         const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials,
-            quotaFetchers: [], now: () => 1_000, randomBytes: length => new Uint8Array(length) });
+            now: () => 1_000, randomBytes: length => new Uint8Array(length) });
         const registry = new ConnectedServiceRuntimeRegistry();
         const { bridge } = createBridge({
             acquireAgentPurposeContributions: async () => ({

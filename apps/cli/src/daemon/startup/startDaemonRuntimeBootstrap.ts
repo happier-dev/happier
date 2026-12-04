@@ -749,7 +749,6 @@ export async function startDaemonConnectedServiceRuntime(
     const {
       fetchTimeoutMs,
       probeIntervalMs: quotasTickMs,
-      discoveryEnabled,
       discoveryIntervalMs,
       quotaPersistenceMaxConsecutiveFailures,
     } = resolveConnectedServiceQuotasDaemonOptions(params.processEnv);
@@ -848,7 +847,7 @@ export async function startDaemonConnectedServiceRuntime(
             return material ? readQualifiedConnectedAccountCredentialIdentity(material) : null;
           },
         });
-        return { ...result.hydration, skippedSourceReason: result.skippedSources[0]?.code };
+        return { skippedSourceReason: result.skippedSources[0]?.code };
       },
       createCoordinator: () => new ConnectedServiceQuotasCoordinator({
       qualifiedHealth: connectedServiceRefreshCoordinator,
@@ -857,9 +856,7 @@ export async function startDaemonConnectedServiceRuntime(
       credentials: params.credentials,
       // No Agent contributes a legacy quota fetcher; account quota reads go through the
       // connected-account runtime `quota()` owner.
-      quotaFetchers: [],
       fetchTimeoutMs,
-      discoveryEnabled,
       discoveryIntervalMs,
       probeIntervalMs: quotasTickMs,
       runtimeQuotaSnapshots: connectedServiceQuotaRuntimeSnapshots,

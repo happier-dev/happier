@@ -135,7 +135,6 @@ it.each(['refresh', 'quota', 'reset', 'reset_release'] as const)('retains the ad
         logger: { debug() {}, info() {}, warn() {} }, processEnv: {
           HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: loop === 'refresh' ? '1' : '0',
           HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: loop === 'quota' ? '1' : '0',
-          HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: '0',
         }, resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
         trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },

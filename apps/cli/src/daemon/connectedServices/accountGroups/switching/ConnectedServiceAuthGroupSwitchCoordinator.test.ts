@@ -2644,7 +2644,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       // Home HTTP is the boundary; the real quota owner classifies an unavailable quota capability.
       const quotas = new ConnectedServiceQuotasCoordinator({
         api: { getAccountEncryptionMode: async () => 'plain' } as unknown as ApiClient,
-        credentials: { token: 'quota-probe-test', encryption: null }, quotaFetchers: [],
+        credentials: { token: 'quota-probe-test', encryption: null },
         randomBytes: length => new Uint8Array(length), now: () => 1_000,
       });
       const commits: string[] = [];

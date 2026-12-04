@@ -287,7 +287,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
 }>): Promise<Readonly<{
   hydratedRecordIds: ProviderAccountUsageRecordId[];
   dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[];
-  refreshSources: ConnectedServiceUsageSourceV1[];
 }>> {
   const sourcesByKey = new Map<string, ProviderAccountUsageHydrationSource>();
   for (const rawSource of input.sources) {
@@ -306,7 +305,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
 
   const hydratedRecordIds = new Set<ProviderAccountUsageRecordId>();
   const dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[] = [];
-  const refreshSources: ConnectedServiceUsageSourceV1[] = [];
   const snapshotsByRecordId = new Map<
     ProviderAccountUsageRecordId,
     HydratedProviderAccountUsageSnapshot | null
@@ -318,7 +316,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
   const refuseSource = (source: ProviderAccountUsageHydrationSource): void => {
     input.store.removeSource(source.localSource);
     dispositions.push({ source: source.localSource, status: 'ownership_unproven' });
-    refreshSources.push(source.localSource);
   };
 
   for (const source of sourcesByKey.values()) {
@@ -346,7 +343,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     );
     if (!parsedRecordId.success) {
       dispositions.push({ source: source.localSource, status: 'missing' });
-      refreshSources.push(source.localSource);
       continue;
     }
     if (
@@ -373,7 +369,6 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     }
     if (!hydrated) {
       dispositions.push({ source: source.localSource, status: 'missing' });
-      refreshSources.push(source.localSource);
       continue;
     }
 
@@ -428,12 +423,10 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
       status: isFresh ? 'hydrated_fresh' : 'hydrated_stale',
       recordId: parsedRecordId.data,
     });
-    if (!isFresh) refreshSources.push(source.localSource);
   }
 
   return {
     hydratedRecordIds: [...hydratedRecordIds],
     dispositions,
-    refreshSources,
   };
 }

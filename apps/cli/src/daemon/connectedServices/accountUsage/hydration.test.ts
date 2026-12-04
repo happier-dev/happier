@@ -85,7 +85,7 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       store: createProviderAccountUsageStore(),
       nowMs: 1_000,
     });
-    expect(result).toEqual({ hydratedRecordIds: [], dispositions: [], refreshSources: [] });
+    expect(result).toEqual({ hydratedRecordIds: [], dispositions: [] });
     expect(getAccountEncryptionMode).not.toHaveBeenCalled();
   });
 
@@ -164,7 +164,6 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       credentials: { token: 'token', encryption: { type: 'legacy', secret } }, store, nowMs: 1_001,
     });
     expect(store.resolveBySource(localGroupSource)?.recordId ?? null).toBe(expectedHydrated ? snapshot.recordId : null);
-    expect(result.refreshSources).toEqual(expectedHydrated ? [] : [localGroupSource]);
     expect(result.dispositions[0]?.status).toBe(expectedHydrated ? 'hydrated_fresh' : 'ownership_unproven');
   });
 
@@ -206,7 +205,6 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         status: 'hydrated_fresh',
         recordId: snapshot.recordId,
       }],
-      refreshSources: [],
     });
     expect(readProviderAccountUsageRecord).toHaveBeenCalledWith({
       recordId: snapshot.recordId,
@@ -248,7 +246,6 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       source: localGroupSource,
       status: 'ownership_unproven',
     }]);
-    expect(result.refreshSources).toEqual([localGroupSource]);
     expect(store.listSnapshots()).toEqual([]);
   });
 
@@ -350,11 +347,5 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       status: 'hydrated_stale',
       recordId: snapshot.recordId,
     }]);
-    expect(result.refreshSources).toEqual([expect.objectContaining({
-      profileId: 'work',
-      bindingKind: 'group_member',
-      groupId: 'team',
-      groupGeneration: 4,
-    })]);
   });
 });

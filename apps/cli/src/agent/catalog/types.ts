@@ -56,7 +56,6 @@ import type {
   ConnectedServiceMaterializedHomeFreshness,
 } from '@/daemon/connectedServices/materialization/materializedHomeFreshness';
 import type { ConnectedServiceRefreshCoordinator } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator';
-import type { ConnectedServiceQuotaFetcherDescriptor } from '@/daemon/connectedServices/quotas/types';
 import type { ConnectedServiceProviderRuntimeAuthAdapter } from '@/daemon/connectedServices/runtimeAuth/types';
 import type {
   ConnectedServiceDaemonAuthBridgeRefreshRequest,
@@ -294,14 +293,6 @@ export type AgentCatalogEntry = Readonly<{
   getConnectedServiceDaemonAuthBridgeRefresh?: (
     serviceId: ConnectedServiceId,
   ) => Promise<ConnectedServiceDaemonAuthBridgeRefresh | null>;
-  /**
-   * Optional provider-owned quota fetcher descriptor.
-   *
-   * Quota probing is daemon-owned orchestration; service-specific HTTP/API
-   * semantics stay in the plugin/provider leaf and are discovered through this
-   * catalog hook instead of static daemon imports.
-   */
-  getConnectedServiceQuotaFetcherDescriptor?: () => Promise<ConnectedServiceQuotaFetcherDescriptor | null>;
   /**
    * Optional provider-owned connected-service state/config sharing descriptor.
    */

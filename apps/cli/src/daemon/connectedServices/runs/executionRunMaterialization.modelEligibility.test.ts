@@ -556,7 +556,6 @@ async function createScenario() {
   const quotas = new ConnectedServiceQuotasCoordinator({
     api,
     credentials,
-    quotaFetchers: [],
     now: () => nowMs,
     randomBytes: (length) => new Uint8Array(length),
   });

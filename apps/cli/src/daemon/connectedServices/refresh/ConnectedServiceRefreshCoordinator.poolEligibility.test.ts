@@ -65,7 +65,7 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
       });
       const accountUsageStore = createProviderAccountUsageStore();
       const quotas = new ConnectedServiceQuotasCoordinator({ api: harness.api, credentials: harness.credentials,
-        quotaFetchers: [], randomBytes: length => new Uint8Array(length), now: () => now, accountUsageStore,
+        randomBytes: length => new Uint8Array(length), now: () => now, accountUsageStore,
         qualifiedConnectedAccountRuntime: {
           resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: harness.establishedRuntimeOwner,
           listScheduledAccounts: async () => listed.accounts,
@@ -167,7 +167,7 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
         const hasAcceptedQuota = disposition === 'accepted_quota' || disposition === 'accepted_quota_stale_local';
         const quotaReads: string[] = [];
         const quotas = new ConnectedServiceQuotasCoordinator({ api: harness.api, credentials: harness.credentials,
-          quotaFetchers: [], randomBytes: length => new Uint8Array(length), now: () => harness.now,
+          randomBytes: length => new Uint8Array(length), now: () => harness.now,
           accountUsageStore,
           ...(disposition === 'probe_failed' || hasAcceptedQuota ? { qualifiedConnectedAccountRuntime: {
             resolvePeerClass: () => 'advertised_v4' as const,

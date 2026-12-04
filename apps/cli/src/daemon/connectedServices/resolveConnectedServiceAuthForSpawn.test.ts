@@ -664,7 +664,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
   const readQualifiedConnectedAccountGroupV4 = vi.fn(async () => qualifiedGroup);
   const listQualifiedConnectedAccountsV4 = vi.fn(async () => qualifiedAccounts);
 
-  const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials, quotaFetchers: [],
+  const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials,
     accountUsageStore, randomBytes: length => new Uint8Array(length), now: () => 1_000,
     ...(input.initialQuota ? { qualifiedConnectedAccountRuntime: {
       resolvePeerClass: () => 'advertised_v4' as const,

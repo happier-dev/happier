@@ -963,10 +963,8 @@ async function runRealOwnerScenario(
   const quotaCoordinator = new ConnectedServiceQuotasCoordinator({
     api: {} as never,
     credentials: CREDENTIALS,
-    quotaFetchers: [],
     now: () => 1_000,
     randomBytes: (length) => new Uint8Array(length).fill(3),
-    discoveryEnabled: false,
   });
   const quotaBackoffSpy = vi.spyOn(
     quotaCoordinator,

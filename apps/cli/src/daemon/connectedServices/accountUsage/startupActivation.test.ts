@@ -10,35 +10,32 @@ describe('provider-account usage startup activation', () => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const coordinator = {
       listStatusReadAccounts: vi.fn(async () => { order.push('list'); return [{ service, accountId: 'work' }]; }),
-      scheduleCurrentSourceRefresh: vi.fn(() => order.push('schedule')),
     };
     const result = await activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       awaitReadiness: async () => { order.push('ready'); },
       hydrate: async ({ accounts }) => {
         order.push(`hydrate:${accounts.map(account => account.accountId).join(',')}`);
-        return { refreshSources: [] };
+        return {};
       },
       createCoordinator: () => { order.push('create'); return coordinator; },
       startLoop: () => { order.push('loop'); return { stop: vi.fn() }; },
       onActivationError: vi.fn(),
     });
     expect(result.status).toBe('active');
-    expect(order).toEqual(['create', 'ready', 'list', 'hydrate:work', 'schedule', 'loop']);
+    expect(order).toEqual(['create', 'ready', 'list', 'hydrate:work', 'loop']);
   });
 
   it('keeps automatic quota work disabled when hydration fails', async () => {
-    const scheduleCurrentSourceRefresh = vi.fn();
     const startLoop = vi.fn();
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
       awaitReadiness: async () => {},
       hydrate: async () => { throw new Error('hydration failed'); },
-      createCoordinator: () => ({ listStatusReadAccounts: async () => [], scheduleCurrentSourceRefresh }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop,
       onActivationError: vi.fn(),
     })).resolves.toMatchObject({ status: 'quota_policy_disabled' });
-    expect(scheduleCurrentSourceRefresh).not.toHaveBeenCalled();
     expect(startLoop).not.toHaveBeenCalled();
   });
 
@@ -46,8 +43,8 @@ describe('provider-account usage startup activation', () => {
     const hydrate = vi.fn()
       .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('source changed'))
       .mockRejectedValueOnce(new ConnectedServiceCurrentSourceHydrationConflictError('inventory changed'))
-      .mockResolvedValue({ refreshSources: [] });
-    const createCoordinator = vi.fn(() => ({ listStatusReadAccounts: async () => [], scheduleCurrentSourceRefresh: vi.fn() }));
+      .mockResolvedValue({});
+    const createCoordinator = vi.fn(() => ({ listStatusReadAccounts: async () => [] }));
 
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
       enabled: true,
@@ -66,7 +63,6 @@ describe('provider-account usage startup activation', () => {
     const error = new ConnectedServiceCurrentSourceHydrationConflictError('source keeps changing');
     let current = true;
     const hydrate = async () => { current = false; throw error; };
-    const scheduleCurrentSourceRefresh = vi.fn();
     const onActivationError = vi.fn();
 
     await expect(activateConnectedServiceQuotaAutomationAfterProviderAccountUsageHydration({
@@ -74,12 +70,11 @@ describe('provider-account usage startup activation', () => {
       isCurrent: () => current,
       awaitReadiness: async () => {},
       hydrate,
-      createCoordinator: () => ({ listStatusReadAccounts: async () => [], scheduleCurrentSourceRefresh }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop: () => ({ stop: vi.fn() }),
       onActivationError,
     })).resolves.toMatchObject({ status: 'quota_policy_disabled', error: { code: 'daemon_shutting_down' } });
 
-    expect(scheduleCurrentSourceRefresh).not.toHaveBeenCalled();
     expect(onActivationError).toHaveBeenCalledWith(expect.objectContaining({ code: 'daemon_shutting_down' }));
   });
 
@@ -104,7 +99,7 @@ describe('provider-account usage startup activation', () => {
           readProviderAccountUsageRecord: async () => null,
         },
       })).hydration,
-      createCoordinator: () => ({ listStatusReadAccounts: async () => [{ service, accountId: 'work' }], scheduleCurrentSourceRefresh: () => {} }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [{ service, accountId: 'work' }] }),
       startLoop: () => ({ stop: () => {} }),
       onActivationError: () => {},
     });
@@ -119,7 +114,7 @@ describe('provider-account usage startup activation', () => {
       enabled: true,
       awaitReadiness: async () => {},
       hydrate,
-      createCoordinator: () => ({ listStatusReadAccounts: async () => [], scheduleCurrentSourceRefresh: vi.fn() }),
+      createCoordinator: () => ({ listStatusReadAccounts: async () => [] }),
       startLoop: vi.fn(),
       onActivationError: vi.fn(),
     })).resolves.toEqual({

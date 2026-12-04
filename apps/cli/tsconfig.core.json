@@ -1671,7 +1671,6 @@
     "src/plugins/projection/registry/builtIn/snapshot.ts",
     "src/plugins/projection/registry/composer.ts",
     "src/plugins/projection/registry/connectedAccounts.ts",
-    "src/plugins/projection/registry/connectedServiceQuotaFetchers.ts",
     "src/plugins/projection/registry/createResolvedContributionRegistry.ts",
     "src/plugins/projection/registry/deploymentTargets.ts",
     "src/plugins/projection/registry/entityDragDrop.ts",

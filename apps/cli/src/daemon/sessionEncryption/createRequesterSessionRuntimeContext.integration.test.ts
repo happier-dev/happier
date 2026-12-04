@@ -745,7 +745,6 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           runtimeId: 'idle-loop', happyHomeDir: directory, activeServerDir: directory,
           logger: { debug: () => {}, info: () => {}, warn: () => {} },
           processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1', HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1',
-            HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED: '0',
             HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: String(tickMs) },
           trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: loopRegistry,
           connectedServiceRuntimeQuotaSnapshots: requester.connectedServiceRuntimeQuotaSnapshots,
