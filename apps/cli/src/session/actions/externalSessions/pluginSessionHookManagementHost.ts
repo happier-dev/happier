@@ -238,7 +238,7 @@ function listCurrentExternalSessionsRuntimes(
 function projectHookInstallPreviewEntry(
     entry: Readonly<Record<string, ExternalSessionHookJsonValue>>,
 ) {
-    // The preview wire format represents an unspecified native matcher with null.
+    // The preview wire format and the SDK custody projection represent an unspecified matcher with null.
     return 'matcher' in entry ? entry : { matcher: null, ...entry };
 }
 
@@ -321,7 +321,7 @@ function projectCustodiedEntries(
                     eventId: change.eventId,
                     nativeEventName: change.nativeEventName,
                     entryIndex: projected!.entryIndex,
-                    entry: projected!.entry,
+                    entry: change.entry,
                 };
             }),
         })),

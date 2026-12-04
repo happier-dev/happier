@@ -9,6 +9,7 @@ import {
     PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID,
     createFeatureDecision,
 } from '@happier-dev/protocol';
+import { validateAgentExternalSessionHookResolveInstallationRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
     AgentExternalSessionHookInstallationVariant,
     AgentExternalSessionHookResolveInstallationRequest,
@@ -2323,14 +2324,18 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(fixture.listener.enable).not.toHaveBeenCalled();
     });
 
-    it('stages install disabled and activates only after the custody re-probe is ready', async () => {
+    it.each([null, 'omitted'] as const)('activates after the SDK accepts staged custody for a native matcher of %s', async (matcher) => {
         let installed = false;
         const actions: string[] = [];
+        const record = installationRecord('disabled');
+        const ownedEntry = record.ownedEntries[0]!;
+        const stagedRecord = matcher === 'omitted' ? {
+            ...record,
+            ownedEntries: [{ ...ownedEntry, entry: { hooks: ownedEntry.entry.hooks! } }],
+        } : record;
         const fixture = createFixture({
             dependencyOverrides: {
-                readInstallationRecord: vi.fn(async () => (
-                    installed ? installationRecord('disabled') : null
-                )),
+                readInstallationRecord: vi.fn(async () => installed ? stagedRecord : null),
                 applyInstallationAction: vi.fn(async (request) => {
                     actions.push(request.action);
                     if (request.action === 'install') installed = true;
@@ -2345,6 +2350,10 @@ describe('createPluginSessionHookManagementHost', () => {
                 }),
             },
         });
+        const resolveInstallation = fixture.resolveInstallation.getMockImplementation()!;
+        fixture.resolveInstallation.mockImplementation((request) => (
+            resolveInstallation(validateAgentExternalSessionHookResolveInstallationRequest(request))
+        ));
 
         await expect(fixture.host.install({
             machineId: 'machine-1',
