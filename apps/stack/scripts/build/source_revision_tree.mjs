@@ -149,6 +149,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   let install;
   let workspaceDirs;
   let workspaceLinks;
+  let unbuiltOutputs = new Set();
   try {
     await mkdir(staging, { recursive: true });
     // Tracked bytes never come from a working tree: other lanes edit the shared
@@ -198,6 +199,8 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
       const shippedOutputs = await readDeclaredShippedPaths(staging, workspaceDirs);
       await captureBuildInputFiles({ sourceDir: repoDir, captureDir: staging,
         readPaths: async () => workspaceOutputs.filter(path => isRevisionKeptUntrackedPath(path, shippedOutputs)) });
+      // An output no checkout built (a tool no runtime component runs) stays unbuilt.
+      unbuiltOutputs = new Set(workspaceOutputs.filter(path => !existsSync(join(staging, path))));
     }
     // Those generated inputs follow the revision's sources and its own tools
     // (its Prisma), never the checkout's.
@@ -214,7 +217,7 @@ async function buildRevisionBase({ repoDir, baseDir, descriptor, preparePluginUi
   // Mount at the published path: dependency links are absolute (junctions on
   // Windows). Every workspace of the revision resolves inside the tree, so no
   // import reaches the moving checkout's packages.
-  await mountRevisionWorkspaceDependencies({ sourceDir: install.dir, captureDir: baseDir, workspaceDirs, workspaceLinks });
+  await mountRevisionWorkspaceDependencies({ sourceDir: install.dir, captureDir: baseDir, workspaceDirs, workspaceLinks, unbuiltOutputs });
   // The base (and every clone) is exactly that installation: publish its identity,
   // replacing any captured or mounted marker, so no dependency refresh ever runs a
   // package manager inside a tree (a half-failed one left trees with unpatched Jiti).

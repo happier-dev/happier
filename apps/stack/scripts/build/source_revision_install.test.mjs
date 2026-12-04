@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
@@ -189,7 +189,12 @@ test('a finite source view links an unbuilt workspace bin into its own replica',
   await writeFile(join(captureDir, owner, 'package.json'), '{}');
   const options = { sourceDir, captureDir, modulesViewDir, workspaceDirs: [owner], workspaceLinks };
 
+  // A published revision base passes the build outputs its revision lacks: a workspace
+  // bin no runtime component builds stays bound, so one unbuilt tool cannot refuse every reload.
   await assert.rejects(mountRevisionWorkspaceDependencies(options), /revision workspace link target is unresolved/);
+  const baseView = fixture.path('base-view');
+  await mountRevisionWorkspaceDependencies({ ...options, modulesViewDir: baseView, unbuiltOutputs: new Set([output.replaceAll('\\', '/')]) });
+  assert.equal(await readlink(join(baseView, bin)), join(captureDir, output));
   await mountRevisionWorkspaceDependencies({ ...options, capturedOnly: true });
 
   await mkdir(dirname(join(captureDir, output)));

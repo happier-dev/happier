@@ -251,14 +251,17 @@ export async function readRevisionInstallWorkspaceLinks(dir) {
 }
 
 /** Mount the revision's links at the base's actual depth before lending installed tools. */
-export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, workspaceLinks, modulesViewDir = captureDir, capturedOnly = false }) {
+export async function mountRevisionWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, workspaceLinks, modulesViewDir = captureDir, capturedOnly = false, unbuiltOutputs = new Set() }) {
   for (const [link, path] of Object.entries(workspaceLinks)) {
     const target = resolve(captureDir, path);
     const destination = resolve(modulesViewDir, link);
     const info = await stat(target).catch(cause => {
-      // Finite source validation mounts before workspace preparation. Keep the
-      // bin bound to this replica so it resolves if that preparation builds it.
-      if (capturedOnly && cause.code === 'ENOENT' && basename(dirname(link)) === '.bin') return null;
+      // Finite source validation mounts before workspace preparation, and a base
+      // carries no output for a workspace tool no runtime component builds. Keep
+      // such a bin bound to this replica so it resolves if that output is built;
+      // a missing tracked target still refuses.
+      if (cause.code === 'ENOENT' && basename(dirname(link)) === '.bin'
+        && (capturedOnly || unbuiltOutputs.has(path.replaceAll('\\', '/')))) return null;
       throw new Error(`[source-tree] revision workspace link target is unresolved: ${link} -> ${target}`, { cause });
     });
     await mkdir(dirname(destination), { recursive: true });
