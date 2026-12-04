@@ -713,6 +713,14 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 transcript = await import('./transcript.js');
                 const beforeRead = invocationFailure(request);
                 if (beforeRead) return beforeRead;
+                const { readClaudeTranscriptTailProject } = transcript;
+                const mapPage = (page: Parameters<typeof mapTranscriptPage>[0]) => {
+                    const mapped = mapTranscriptPage(page);
+                    if (!mapped.ok || !page.tailCursor || validation.value.publicSource.projectId) return mapped;
+                    const projectId = readClaudeTranscriptTailProject(page.tailCursor);
+                    if (!projectId) return mapped;
+                    return ok({ ...mapped.value, tailCursorSource: { ...validation.value.publicSource, projectId } });
+                };
                 const page = await transcript.pageClaudeExternalSessionTranscript({
                     source: validation.value.legacySource,
                     env,
@@ -726,7 +734,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                     signal: request.signal,
                     resultBudget: {
                         fits(page) {
-                            const mapped = mapTranscriptPage(page);
+                            const mapped = mapPage(page);
                             return mapped.ok
                                 && serializedByteLength(mapped) <= request.maxSerializedBytes;
                         },
@@ -734,7 +742,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 });
                 const after = invocationFailure(request);
                 if (after) return after;
-                const mapped = mapTranscriptPage(page);
+                const mapped = mapPage(page);
                 return serializedByteLength(mapped) <= request.maxSerializedBytes
                     ? mapped
                     : createAgentExternalSessionsProducerOverflowFailure(

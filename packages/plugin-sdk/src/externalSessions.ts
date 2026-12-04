@@ -527,6 +527,8 @@ export type AgentExternalSessionsTranscriptPage = Readonly<{
     items: readonly (AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation)[];
     nextCursor: string | null;
     tailCursor?: string | null;
+    /** A source narrowed to the exact record this tail cursor was minted from. */
+    tailCursorSource?: AgentExternalSessionSource;
     hasMore?: boolean;
     truncated?: boolean;
     /** Source-owned loss evidence; the host logs only its closed safe codes. */

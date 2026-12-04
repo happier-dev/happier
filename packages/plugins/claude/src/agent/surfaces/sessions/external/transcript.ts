@@ -629,6 +629,12 @@ function decodeBackwardCursor(
         : null;
 }
 
+/** Recover the project of a locally minted tail cursor. */
+export function readClaudeTranscriptTailProject(cursor: string): string | undefined {
+    const path = decodeForwardCursor(cursor)?.fileRelPath.split('/');
+    return path?.length === 3 && path[0] === 'projects' ? path[1] : undefined;
+}
+
 function decodeForwardCursor(
     raw: string,
 ): ClaudeForwardCursorV1 | ClaudeForwardCursorV3 | null {

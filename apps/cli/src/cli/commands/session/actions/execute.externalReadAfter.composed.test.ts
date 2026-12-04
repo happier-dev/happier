@@ -1,3 +1,5 @@
+import { appendFile, mkdir, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -15,6 +17,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
+import { executeExternalSessionTranscriptPageAction, executeExternalSessionTranscriptReadAfterAction } from '@/session/actions/externalSessions/transcriptActions';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
@@ -27,7 +30,7 @@ afterEach(() => {
 });
 afterAll(() => pluginReloadController.shutdown());
 
-it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'different-native-record'])('scopes readAfter to the selected linked Session (%s)', async scenario => {
+it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'different-native-record', 'browse-to-linked-claude'])('scopes readAfter to the selected linked Session (%s)', async scenario => {
     const home = 'https://external-read-after.test';
     await withConfiguredDaemonTestHome({ prefix: 'external-read-after-', env: { HAPPIER_SERVER_URL: home } }, async ({ homeDir }) => {
         const accountId = scenario === 'other-person' ? 'other-person' : 'owner';
@@ -43,14 +46,19 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
             provenance: { v: 1, kind, authority } })).toString('base64url') + '.signature';
         const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: { type: 'legacy' as const, secret } };
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
-        const source = { machineId, agentId: 'codex', remoteSessionId: 'native-session',
+        const claude = scenario === 'browse-to-linked-claude';
+        const configDir = join(await realpath(homeDir), 'claude');
+        const projectId = '-workspace';
+        const browseSource = { kind: 'claudeConfig', configDir };
+        const source = claude ? { machineId, agentId: 'claude', remoteSessionId: '33333333-3333-3333-3333-333333333333',
+            source: { ...browseSource, projectId } } : { machineId, agentId: 'codex', remoteSessionId: 'native-session',
             source: { kind: 'codexHome', home: 'user' } };
-        const operand = { ...source, cursor: 'last-seen' };
+        let operand = { ...source, cursor: 'last-seen' };
         const session = createSessionRecordFixture({
             id: sessionId, currentStorageState: 'machine_only', encryptionMode: 'e2ee', share: null,
             metadata: encryptSessionPayload({ ctx: { encryptionKey: ownerSecret, encryptionVariant: 'legacy' },
-                payload: { machineId, path: '/workspace', flavor: 'codex',
-                    externalSessionV1: { v: 1, ...source, linkedAtMs: 1 } } }),
+                payload: { machineId, path: '/workspace', flavor: source.agentId,
+                    externalSessionV1: { v: 1, ...source, linkedAtMs: 1, ...(claude ? { linkData: { projectId } } : {}) } } }),
         });
         const delta = ExternalSessionTranscriptReadAfterResponseSchema.parse({
             ok: true, items: [], nextCursor: 'advanced', truncated: false,
@@ -77,11 +85,12 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
             }
             throw new Error(`Unexpected Home read: ${path}`);
         });
-        const runtime = scenario === 'owner' || scenario === 'owner-terminal' || scenario === 'matching-native-record'
+        const runtime = claude || scenario === 'owner' || scenario === 'owner-terminal' || scenario === 'matching-native-record'
             ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir,
-                controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } })
+                controller: pluginReloadController, runtimeOptions: { pluginIds: [claude ? 'happier.agent.claude' : 'happier.agent.codex'] } })
             : null;
-        const readSource = vi.fn(async () => ({ ok: true as const, result: delta }));
+        const readSource = vi.fn(async ({ input }: { input: unknown }) => ({ ok: true as const,
+            result: claude ? await executeExternalSessionTranscriptReadAfterAction(input) : delta }));
         const runExternalSessionAction = createHostExternalSessionActionAdapter({ credentials, execute: readSource });
         if (scenario === 'matching-native-record') {
             try {
@@ -161,12 +170,37 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
 
         const output = captureStdoutJsonOutput();
         try {
+            if (claude) {
+                vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+                const directory = join(configDir, 'projects', projectId);
+                const transcript = join(directory, `${source.remoteSessionId}.jsonl`);
+                await mkdir(directory, { recursive: true });
+                const appendPrompt = async (uuid: string, parentUuid: string | null, content: string) => {
+                    await appendFile(transcript, JSON.stringify({ type: 'user', uuid, parentUuid,
+                        sessionId: source.remoteSessionId, timestamp: new Date().toISOString(),
+                        cwd: '/workspace', message: { role: 'user', content } }) + '\n');
+                };
+                await appendPrompt('initial', null, 'Initial prompt');
+                const page = await executeExternalSessionTranscriptPageAction({ ...source, source: browseSource,
+                    direction: 'older', maxItems: 10 });
+                expect(page).toMatchObject({ ok: true, items: [expect.any(Object)], tailCursor: expect.any(String) });
+                if (!page.ok || !page.tailCursor) throw new Error('Claude browse did not establish a tail cursor');
+                operand = { ...source, cursor: page.tailCursor };
+                await appendPrompt('later', 'initial', 'Appended prompt');
+                await expect(executeExternalSessionTranscriptReadAfterAction({ ...operand, source: browseSource }))
+                    .resolves.toMatchObject({ ok: true, items: [expect.any(Object)] });
+                await expect(executeExternalSessionTranscriptReadAfterAction({
+                    ...operand, source: { ...browseSource, projectId: '-different-project' },
+                })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_request' });
+            }
             await cmdSessionActionsExecute(['actions', 'execute', sessionId, actionId,
                 '--input-json', JSON.stringify(operand), '--json'], { readCredentialsFn: async () => credentials });
             if (boundaryError) throw boundaryError;
             const response = output.json();
             if (accountId === 'owner') {
-                expect(response, JSON.stringify(response)).toMatchObject({ ok: true, data: { sessionId, actionId, result: delta } });
+                const result = claude ? { ok: true, items: [{ raw: { role: 'user', content: { type: 'text', text: 'Appended prompt' } } }],
+                    nextCursor: expect.any(String), truncated: false } : delta;
+                expect(response, JSON.stringify(response)).toMatchObject({ ok: true, data: { sessionId, actionId, result } });
                 expect(deliveries).toEqual([{ machineId, target }]);
             } else {
                 expect(response).toMatchObject({ ok: false, error: { code: 'session_not_found' } });
@@ -175,6 +209,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
             }
         } finally {
             output.restore();
+            vi.unstubAllEnvs();
             await runtime?.dispose();
         }
     });

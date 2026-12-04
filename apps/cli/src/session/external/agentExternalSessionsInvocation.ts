@@ -48,6 +48,7 @@ import type {
 
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { run as runPackagedRipgrep } from '@/integrations/ripgrep';
 import { logger } from '@/ui/logger';
 
@@ -292,6 +293,7 @@ type QualifiedCursorV1 = Readonly<{
     a: string;
     g: string;
     s: string;
+    t?: string;
     m: CursorScope['method'];
     r: string | null;
     c: string;
@@ -616,6 +618,7 @@ function encodeQualifiedCursor(
     nativeCursor: string,
     identity: ContributionIdentity,
     scope: CursorScope,
+    tailSource?: AgentExternalSessionSource,
 ): string | null {
     const bounds = cursorCodeUnitBounds(scope);
     if (parseBoundedString(nativeCursor, bounds.native) === null) {
@@ -630,6 +633,7 @@ function encodeQualifiedCursor(
         a: identity.agentId,
         g: identity.occurrenceId,
         s: sourceDigest(scope.source),
+        ...(tailSource ? { t: sourceDigest(tailSource) } : {}),
         m: scope.method,
         r: scope.remoteSessionId ?? null,
         c: nativeCursor,
@@ -653,14 +657,15 @@ function decodeInputCursor(
     }
     try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor.slice(prefix.length), 'base64url').toString('utf8'));
-        const record = readStrictRecord(decoded, ['v', 'p', 'a', 'g', 's', 'm', 'r', 'c']);
+        const record = readStrictRecord(decoded, ['v', 'p', 'a', 'g', 's', 'm', 'r', 'c'], ['t']);
+        const expectedSource = sourceDigest(scope.source);
         if (
             !record
             || record.v !== 1
             || record.p !== identity.pluginId
             || record.a !== identity.agentId
             || record.g !== identity.occurrenceId
-            || record.s !== sourceDigest(scope.source)
+            || (record.s !== expectedSource && !(scope.method === 'readAfterTranscript' && record.t === expectedSource))
             || record.m !== scope.method
             || record.r !== (scope.remoteSessionId ?? null)
         ) {
@@ -791,7 +796,7 @@ function parseTranscriptPageValue(
     scope: CursorScope,
     projection?: 'terminal',
 ): AgentExternalSessionsTranscriptPage | null {
-    const record = readStrictRecord(value, ['items', 'nextCursor'], ['tailCursor', 'hasMore', 'truncated', 'diagnostics']);
+    const record = readStrictRecord(value, ['items', 'nextCursor'], ['tailCursor', 'tailCursorSource', 'hasMore', 'truncated', 'diagnostics']);
     if (!record || !Array.isArray(record.items) || record.items.length > maxItems) {
         throw new ExternalSessionsResultAdmissionError('transcript_page_envelope');
     }
@@ -817,10 +822,17 @@ function parseTranscriptPageValue(
             ...(scope.remoteSessionId === undefined ? {} : { remoteSessionId: scope.remoteSessionId }),
         })
         : scope;
+    const tailSource = record.tailCursorSource === undefined ? undefined : parseSource(record.tailCursorSource);
+    if (tailSource !== undefined && (
+        tailSource === null || typeof record.tailCursor !== 'string'
+        || Object.entries(scope.source).some(([field, value]) => !sameStrictJsonValue(value, tailSource[field]))
+    )) {
+        throw new ExternalSessionsResultAdmissionError('transcript_page_continuation');
+    }
     const tailCursor = record.tailCursor === undefined || record.tailCursor === null
         ? record.tailCursor
         : typeof record.tailCursor === 'string'
-            ? encodeQualifiedCursor(record.tailCursor, identity, tailScope)
+            ? encodeQualifiedCursor(record.tailCursor, identity, tailScope, tailSource)
             : null;
     const hasMore = parseOptionalBoolean(record.hasMore);
     const truncated = parseOptionalBoolean(record.truncated);

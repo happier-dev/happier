@@ -11054,6 +11054,14 @@ candidate/transcript reads. Explicit caller paging budgets are preserved rather
 than clipped to a second host ceiling. Wire and persisted-data schemas still own
 their declared limits.
 
+In 0.3 development, a transcript page can contribute `tailCursorSource` when
+its native tail identifies a narrower source than the browse request. Claude
+supplies the resolved project for a config-wide page. The host qualifies that
+tail cursor for both the browse source and the exact project, preserving the
+native record, method and contribution occurrence bindings. Linked `readAfter`
+continues to read the persisted project. Existing contributions can omit the
+field, and the host still accepts cursors carrying a single source digest.
+
 In 0.3 development, bounded transcript refresh, import and takeover capture
 their Account partition and exact source at admission. Selecting another Account
 or withdrawing permission does not re-admit or cancel that work between phases.
