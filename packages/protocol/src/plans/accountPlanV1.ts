@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SupporterKindV1Schema } from './supporterV1.js';
 
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
@@ -20,19 +21,53 @@ export const AccountLimitsV1Schema = lazyZodSchema(() => z.object({
   /** 0.3 only; always null on 0.2. */
   artifactStorageBytes: z.nullable(z.int().check(z.minimum(0))),
   /**
-   * Optional spend-bearing hosted-service monthly/concurrent allowances.
-   * Unlike retention/pins (`null` = unlimited), spend-bearing hosted allowances never fail open to
-   * unlimited: `null` or omitted = not configured/disabled (paid plans inherit base/free fallback
-   * when omitted), `0` = disabled, positive integer = allowance.
+   * Optional spend-bearing hosted-service monthly/concurrent/capacity allowances.
+   * Raw config contract: `undefined` = inherit base tier, `0` = disabled, positive integer = finite
+   * allowance, `null` = unlimited ONLY on non-spend-bearing limits (hosted `PlansConfigV1Schema`
+   * rejects `null` on spend-bearing hosted services so misconfiguration cannot cause unbounded spend).
    */
+  /** Retained for older catalogs. Current Homes allow unlimited coding Machine registrations. */
+  registeredPersistentMachinesMax: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** Admitted top-level `in_progress` `SessionTurn`s (`workDepth = 0`; excludes idle sessions & subagents). */
+  concurrentInteractiveRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceMinutesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   voiceConcurrentSessions: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedManagedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   includedServerMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** Effective Always-On quotas after verified monthly purchases. */
+  managedServers: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  serverMonitors: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  serverMonitorProbesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   automationConcurrentRuns: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** General Always-On ingress events/mo (webhooks, Telegram/Slack/Discord/email, 0-machine API deploys). */
+  hostedIngressEventsPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  /** Legacy alias kept optional for backwards-compatible operator configs; prefer `hostedIngressEventsPerMonth`. */
+  webhookDeliveriesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
   hostedHomesMax: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  hostedAnalyticsCrawlPagesPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
+  hostedAnalyticsEventsPerMonth: z.optional(z.nullable(z.int().check(z.minimum(0)))),
 }));
 export type AccountLimitsV1 = z.infer<typeof AccountLimitsV1Schema>;
+
+/**
+ * Spend-bearing hosted-service limit fields that MUST NOT be configured as `null` ("unlimited")
+ * in a hosted `HAPPIER_PLANS__CONFIG`. Self-hosted servers (unset config) stay unlimited.
+ */
+export const SPEND_BEARING_HOSTED_LIMIT_KEYS_V1 = [
+  'concurrentInteractiveRuns',
+  'voiceMinutesPerMonth',
+  'voiceConcurrentSessions',
+  'includedManagedServers',
+  'includedServerMonitors',
+  'serverMonitorProbesPerMonth',
+  'automationConcurrentRuns',
+  'hostedIngressEventsPerMonth',
+  'webhookDeliveriesPerMonth',
+  'hostedHomesMax',
+  'hostedAnalyticsCrawlPagesPerMonth',
+  'hostedAnalyticsEventsPerMonth',
+] as const satisfies readonly (keyof AccountLimitsV1)[];
+export type SpendBearingHostedLimitKeyV1 = (typeof SPEND_BEARING_HOSTED_LIMIT_KEYS_V1)[number];
 
 /**
  * Shapes shared by the operator config (closed, so typos surface) and the read response (open, so
@@ -86,6 +121,77 @@ export const SupporterOfferV1Schema = lazyZodSchema(() => z.object({
 export type SupporterOfferV1 = z.infer<typeof SupporterOfferV1Schema>;
 
 const StrictPlanPriceV1Schema = lazyZodSchema(() => z.strictObject(planPriceShape()));
+const MonthlyAddOnConfigV1Schema = lazyZodSchema(() => z.strictObject({
+  polarProductId: z.uuid(),
+  amountMinor: z.int().check(z.minimum(1)),
+}));
+
+export const SERVER_MONITOR_ADD_ON_PACK_SIZE = 25;
+
+export const AlwaysOnAddOnV1Schema = z.enum(['managedServers', 'serverMonitors']);
+export type AlwaysOnAddOnV1 = z.infer<typeof AlwaysOnAddOnV1Schema>;
+
+export const AlwaysOnLimitFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false),
+  error: z.enum(['managed_server_limit', 'server_monitor_limit']),
+  included: z.int().check(z.minimum(0)),
+  current: z.int().check(z.minimum(0)),
+  pricePreview: z.nullable(z.strictObject({
+    amountMinor: z.int().check(z.positive()),
+    currency: z.string().check(z.minLength(1)),
+    interval: z.literal('month'),
+    unitsPerPack: z.int().check(z.positive()),
+  })),
+}));
+export type AlwaysOnLimitFailureV1 = z.infer<typeof AlwaysOnLimitFailureV1Schema>;
+
+const alwaysOnMachineId = () => z.string().check(z.trim(), z.minLength(1), z.maxLength(256));
+export const AlwaysOnServerEnrollmentSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: alwaysOnMachineId(),
+  enabled: z.boolean(),
+}));
+export const AlwaysOnServerEnrollmentSetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  machineId: alwaysOnMachineId(),
+  enabled: z.boolean(),
+  canControlPower: z.boolean(),
+}));
+export const AlwaysOnServerEnrollmentSetFailureV1Schema = lazyZodSchema(() => z.union([
+  AlwaysOnLimitFailureV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.enum(['machine_unavailable', 'plan_config_unavailable']) }),
+]));
+
+export const AlwaysOnAddOnSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  addOn: AlwaysOnAddOnV1Schema,
+  units: z.int().check(z.minimum(0)),
+}));
+
+export const AlwaysOnAddOnSetResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true), kind: z.literal('updated'), units: z.int().check(z.minimum(0)) }),
+  z.strictObject({ ok: z.literal(true), kind: z.literal('checkout'), url: z.url({ protocol: /^https$/ }) }),
+]));
+
+export const AlwaysOnAddOnSetFailureV1Schema = lazyZodSchema(() => z.union([
+  AlwaysOnLimitFailureV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.enum(['always_on_unavailable', 'provider_unavailable']) }),
+]));
+
+export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
+  const count = z.int().check(z.minimum(0));
+  const allowance = { active: count, included: z.nullable(count), addOnUnits: count };
+  return z.object({
+    homeKind: z.enum(['cloud', 'self_hosted']),
+    homeName: z.nullable(z.string()),
+    alwaysOn: z.object({
+      status: z.enum(['available', 'active', 'included']),
+      monthlyPriceCents: z.nullable(count),
+      currency: z.nullable(z.string().check(z.minLength(1))),
+    }),
+    managedServers: z.object({ ...allowance, unitPriceCents: z.nullable(count) }),
+    serverMonitors: z.object({ ...allowance, addOnPackSize: z.literal(SERVER_MONITOR_ADD_ON_PACK_SIZE), packPriceCents: z.nullable(count) }),
+  });
+});
+export type AlwaysOnOfferV1 = z.infer<typeof AlwaysOnOfferV1Schema>;
 
 /**
  * The value of `HAPPIER_PLANS__CONFIG`. Closed: an operator's typo must surface.
@@ -99,8 +205,8 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
   plans: z.array(z.strictObject({
     id: z.string().check(z.minLength(1)),
     name: z.string().check(z.minLength(1)),
-    limits: z.strictObject(AccountLimitsV1Schema.shape),
-    prices: z.array(StrictPlanPriceV1Schema),
+    limits: z.strictObject(z.omit(AccountLimitsV1Schema, { managedServers: true, serverMonitors: true }).shape),
+    prices: z.array(z.strictObject({ ...planPriceShape(), polarProductId: z.optional(z.uuid()) })),
   })),
   teams: z.nullable(z.strictObject({
     freeSeats: z.int().check(z.minimum(0)),
@@ -110,7 +216,14 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   supporter: z.nullable(z.strictObject({
     ...supporterOfferShape(),
+    polarProductIds: z.optional(z.strictObject({ monthly: z.optional(z.uuid()), once: z.optional(z.uuid()) })),
     presets: z.strictObject(supporterPresetsShape()),
+  })),
+  /** Monthly products in the configured Always-On plan's currency. */
+  alwaysOn: z.optional(z.strictObject({
+    planId: z.string().check(z.minLength(1)),
+    managedServers: MonthlyAddOnConfigV1Schema,
+    serverMonitors: MonthlyAddOnConfigV1Schema,
   })),
   /** Public URL for Polar’s email-code customer portal. */
   portalUrl: z.optional(z.url()),
@@ -121,7 +234,32 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       ctx.addIssue({ code: 'custom', path: ['plans', index, 'id'], message: `duplicate plan id "${plan.id}"` });
     }
     seen.add(plan.id);
+    for (const key of SPEND_BEARING_HOSTED_LIMIT_KEYS_V1) {
+      if (plan.limits[key] === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['plans', index, 'limits', key],
+          message: `spend-bearing hosted limit "${key}" cannot be null (unlimited); use 0 to disable or a positive integer`,
+        });
+      }
+    }
   });
+  if (config.alwaysOn) {
+    const plan = config.plans.find(({ id }) => id === config.alwaysOn?.planId);
+    if (!plan?.prices.some(({ interval }) => interval === 'month')) {
+      ctx.addIssue({ code: 'custom', path: ['alwaysOn', 'planId'], message: 'must name a plan with a monthly price' });
+    }
+    const otherProducts = new Set([
+      ...config.plans.flatMap(({ prices }) => prices.map(({ polarProductId }) => polarProductId)),
+      config.teams?.polarProductId,
+      config.supporter?.polarProductIds?.monthly,
+      config.supporter?.polarProductIds?.once,
+    ]);
+    const { managedServers, serverMonitors } = config.alwaysOn;
+    if (managedServers.polarProductId === serverMonitors.polarProductId || otherProducts.has(managedServers.polarProductId) || otherProducts.has(serverMonitors.polarProductId)) {
+      ctx.addIssue({ code: 'custom', path: ['alwaysOn'], message: 'add-ons must use distinct Polar products' });
+    }
+  }
 })));
 export type PlansConfigV1 = z.infer<typeof PlansConfigV1Schema>;
 
@@ -146,6 +284,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   usage: z.object({
     pinnedSessions: z.int().check(z.minimum(0)),
     artifactStorageBytes: z.nullable(z.int().check(z.minimum(0))),
+    managedServers: z.optional(z.int().check(z.minimum(0))),
+    serverMonitors: z.optional(z.int().check(z.minimum(0))),
   }),
   /**
    * Read from the Account's `SupporterRecord`. False and null once revoked by a refund.
@@ -160,6 +300,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   /** Billing-server preview of the next Supporter number when no active number is shown. */
   nextSupporterNumber: z.optional(z.int().check(z.positive())),
   supporterRing: z.boolean(),
+  supporterKind: z.optional(z.nullable(SupporterKindV1Schema)),
   /** An independently numbered merged-PR grant. Older responses can omit it. */
   contributor: z.optional(z.nullable(z.object({
     number: z.int().check(z.positive()),
@@ -182,6 +323,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     })),
     supporter: z.nullable(SupporterOfferV1Schema),
     portalUrl: z.nullable(z.string()),
+    alwaysOn: z.optional(AlwaysOnOfferV1Schema),
     /** Which reference this server can settle. Missing on older servers. */
     billingReference: z.optional(z.enum(['account', 'supporter_code'])),
   })),

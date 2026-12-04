@@ -20226,21 +20226,6 @@ export type ActionDtoShape_68668dea06b25b83 = [
 export type ActionDtoShape_68679362278ef9bf = [
     null | ActionDtoShape_7dc98ec2b06dab94
 ][0];
-export type ActionDtoShape_6876eba376cf1016 = [
-    {
-        sessionRetentionDays: null | number;
-        subagentRetentionDays: null | number;
-        toolOutputRetentionDays: null | number;
-        pinnedSessions: null | number;
-        artifactStorageBytes: null | number;
-        voiceMinutesPerMonth?: null | number | undefined;
-        voiceConcurrentSessions?: null | number | undefined;
-        includedManagedServers?: null | number | undefined;
-        includedServerMonitors?: null | number | undefined;
-        automationConcurrentRuns?: null | number | undefined;
-        hostedHomesMax?: null | number | undefined;
-    }
-][0];
 export type ActionDtoShape_687ccbfdad73618d = [
     {
         ports: number[];
@@ -34915,6 +34900,30 @@ export type ActionDtoShape_b61e261f11089a82 = [
         purpose: string;
         catalogObserved: boolean;
         models: ActionDtoShape_ea0c00bc248ee45f[];
+    }
+][0];
+export type ActionDtoShape_b621a53062d2e92d = [
+    {
+        sessionRetentionDays: null | number;
+        subagentRetentionDays: null | number;
+        toolOutputRetentionDays: null | number;
+        pinnedSessions: null | number;
+        artifactStorageBytes: null | number;
+        registeredPersistentMachinesMax?: null | number | undefined;
+        concurrentInteractiveRuns?: null | number | undefined;
+        voiceMinutesPerMonth?: null | number | undefined;
+        voiceConcurrentSessions?: null | number | undefined;
+        includedManagedServers?: null | number | undefined;
+        includedServerMonitors?: null | number | undefined;
+        managedServers?: null | number | undefined;
+        serverMonitors?: null | number | undefined;
+        serverMonitorProbesPerMonth?: null | number | undefined;
+        automationConcurrentRuns?: null | number | undefined;
+        hostedIngressEventsPerMonth?: null | number | undefined;
+        webhookDeliveriesPerMonth?: null | number | undefined;
+        hostedHomesMax?: null | number | undefined;
+        hostedAnalyticsCrawlPagesPerMonth?: null | number | undefined;
+        hostedAnalyticsEventsPerMonth?: null | number | undefined;
     }
 ][0];
 export type ActionDtoShape_b6248636b6f618bc = [

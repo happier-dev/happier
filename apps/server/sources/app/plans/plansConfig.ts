@@ -6,6 +6,15 @@ export type PlansConfigRead =
     | Readonly<{ ok: true; config: PlansConfigV1 | null }>
     | Readonly<{ ok: false; error: string }>;
 
+/** Plan identity and monthly price come from the same operator catalog as checkout. */
+export function readAlwaysOnMonthlyOffer(config: PlansConfigV1 | null) {
+    const addOns = config?.alwaysOn;
+    if (!addOns) return null;
+    const plan = config?.plans.find(({ id }) => id === addOns.planId);
+    const price = plan?.prices.find(({ interval }) => interval === "month");
+    return plan && price ? { plan, price, addOns } : null;
+}
+
 /**
  * Public Supporter offer used when the operator has not configured one, so a plain self-hosted
  * server can still show Supporter (with the `supporter` bit on). These are public values, not a

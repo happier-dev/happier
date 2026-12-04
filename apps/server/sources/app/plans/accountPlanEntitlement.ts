@@ -7,7 +7,19 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 
 import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStateInTx } from './accountPlanState';
 
-import { resolveAccountPlan, resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS, type LimitTable } from './accountLimits';
+import {
+    resolveAccountAllowances,
+    resolveAccountPlan,
+    resolveLimitTable,
+    UNLIMITED_ACCOUNT_LIMITS,
+    type LimitTable,
+    type ResolvedAccountAllowances,
+    type ResolvedAllowance,
+} from './accountLimits';
+import { reserveHostedUsageBucketInTx } from './hostedUsageBucket';
+import { readAlwaysOnMonthlyOffer } from './plansConfig';
+
+export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucketMetric, type HostedUsageBucketRecord } from './hostedUsageBucket';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 const DAY_MS = 86_400_000;
@@ -20,13 +32,13 @@ function paidTeamWhere(table: ResolvedLimitTable, now: Date): Prisma.TeamWhereIn
     };
 }
 
-export type TeamLimitScalingDimension = 'personal' | 'workspace_base' | 'pooled_per_seat';
+export type TeamLimitScalingDimension = 'personal' | 'workspace_base' | 'pooled_per_seat' | 'purchased_slot';
 
 /**
  * Canonical Team scaling dimension for every `AccountLimitsV1` field:
  * - `personal`: per-Account allowance (never multiplied by `paidSeats`)
- * - `workspace_base`: per-Team workspace base allowance (never multiplied by `paidSeats`;
- *   scaled separately by purchased slots/packs)
+ * - `workspace_base`: per-Team workspace base allowance (never multiplied by `paidSeats`)
+ * - `purchased_slot`: base workspace allowance + verified purchased slots/packs (never multiplied by `paidSeats`)
  * - `pooled_per_seat`: Team pool scaled linearly by `paidSeats`
  */
 export const TEAM_LIMIT_SCALING_DIMENSION: Readonly<Record<keyof AccountLimitsV1, TeamLimitScalingDimension>> = Object.freeze({
@@ -37,10 +49,19 @@ export const TEAM_LIMIT_SCALING_DIMENSION: Readonly<Record<keyof AccountLimitsV1
     voiceMinutesPerMonth: 'personal',
     voiceConcurrentSessions: 'personal',
     hostedHomesMax: 'workspace_base',
-    includedManagedServers: 'workspace_base',
-    includedServerMonitors: 'workspace_base',
+    webhookDeliveriesPerMonth: 'workspace_base',
+    serverMonitorProbesPerMonth: 'workspace_base',
+    hostedAnalyticsCrawlPagesPerMonth: 'workspace_base',
+    hostedAnalyticsEventsPerMonth: 'workspace_base',
+    includedManagedServers: 'purchased_slot',
+    includedServerMonitors: 'purchased_slot',
+    managedServers: 'purchased_slot',
+    serverMonitors: 'purchased_slot',
     artifactStorageBytes: 'pooled_per_seat',
     automationConcurrentRuns: 'pooled_per_seat',
+    registeredPersistentMachinesMax: 'personal',
+    concurrentInteractiveRuns: 'pooled_per_seat',
+    hostedIngressEventsPerMonth: 'pooled_per_seat',
 });
 
 function scaleOptionalLimit(limit: number | null | undefined, seats: number): number | null {
@@ -51,7 +72,8 @@ function scaleOptionalLimit(limit: number | null | undefined, seats: number): nu
 
 /**
  * Applies per-seat pooling ONLY to `pooled_per_seat` limits (`artifactStorageBytes`,
- * `automationConcurrentRuns`). `workspace_base` limits (`hostedHomesMax`,
+ * `automationConcurrentRuns`, `concurrentInteractiveRuns`,
+ * `hostedIngressEventsPerMonth`). `workspace_base` / `purchased_slot` limits (`hostedHomesMax`,
  * `includedManagedServers`, `includedServerMonitors`) and `personal` limits stay unmultiplied.
  */
 export function poolTeamLimitsBySeats(limits: AccountLimitsV1, paidSeats: number): AccountLimitsV1 {
@@ -62,13 +84,22 @@ export function poolTeamLimitsBySeats(limits: AccountLimitsV1, paidSeats: number
         ...(limits.automationConcurrentRuns !== undefined
             ? { automationConcurrentRuns: scaleOptionalLimit(limits.automationConcurrentRuns, seats) }
             : {}),
+        ...(limits.concurrentInteractiveRuns !== undefined
+            ? { concurrentInteractiveRuns: scaleOptionalLimit(limits.concurrentInteractiveRuns, seats) }
+            : {}),
+        ...(limits.hostedIngressEventsPerMonth !== undefined
+            ? { hostedIngressEventsPerMonth: scaleOptionalLimit(limits.hostedIngressEventsPerMonth, seats) }
+            : {}),
     };
 }
 
-export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date) {
+export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date,
+    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
+) {
+    const voiceBilling = options.includeVoiceBilling === false ? {} : { planVoiceBillingBlocked: true } as const;
     const account = await tx.account.findUnique({
         where: { id: accountId },
-        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true, supporterRing: true },
+        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, supporterRing: true, ...voiceBilling },
     });
     if (!account) return null;
     const resolved = resolveAccountPlan({ account, table, now });
@@ -90,58 +121,103 @@ export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, 
     const membership = await tx.teamMembership.findFirst({
         where: { accountId, status: 'active', team: paidTeamWhere(table, now) },
         orderBy: [{ team: { paidSeats: 'desc' } }, { teamId: 'asc' }],
-        select: { team: { select: { id: true, paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true } } },
+        select: { team: { select: { id: true, paidSeats: true, planEndsAt: true, ...voiceBilling } } },
     });
     if (!membership) return { account, resolved, team: null };
     const { team } = membership;
-    const teamResolved = resolveAccountPlan({ account: { plan: teamTier.id, planEndsAt: team.planEndsAt }, table, now });
+    const teamResolved = resolveAccountPlan({
+        account: { plan: teamTier.id, planEndsAt: team.planEndsAt },
+        table,
+        now,
+    });
     return { account, resolved: teamResolved, team };
 }
 
 export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()) {
-    const result = await readAccountPlanEntitlementInTx(tx, accountId, resolveLimitTable(env), now);
-    return result?.resolved.limits ?? UNLIMITED_ACCOUNT_LIMITS;
+    const table = resolveLimitTable(env);
+    const result = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+    if (!result) return UNLIMITED_ACCOUNT_LIMITS;
+    return result.resolved.limits;
+}
+
+const managedServerEnrollmentPrefix = (accountId: string) => `deployment.managed-server-enrollment.v1:${accountId}:`;
+
+export async function hasManagedServerEnrollmentInTx(tx: Tx, accountId: string, machineId: string): Promise<boolean> {
+    const enrolled = await tx.simpleCache.findUnique({
+        where: { key: managedServerEnrollmentPrefix(accountId) + machineId }, select: { key: true },
+    });
+    return enrolled !== null && await tx.machine.count({ where: {
+        id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
+    } }) > 0;
+}
+
+function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null) {
+    const selfHosted = table.plans.size === 0;
+    const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
+    const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id;
+    return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
+}
+
+/** Decide shared-app install eligibility at the Account's OAuth start. */
+export async function readHostedSharedAppEligibilityInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()):
+    Promise<'plan_config_unavailable' | 'always_on_required' | null> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return 'plan_config_unavailable';
+    if (table.plans.size === 0) return null;
+    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
+    if (!entitlement || (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan))) {
+        return 'plan_config_unavailable';
+    }
+    return resolveAlwaysOnPlan(table, entitlement.resolved.plan).status === 'active' ? null : 'always_on_required';
 }
 
 export type HostedAccountLimitsResult =
     | Readonly<{
         ok: true;
+        selfHosted: boolean;
         plan: PlanDefinitionV1 | null;
         inGrace: boolean;
         /** The selected billing entitlement cannot fund Voice; other limits remain available. */
         voiceBillingBlocked: boolean;
         team: Readonly<{ id: string; paidSeats: number; planEndsAt: Date | null }> | null;
         limits: AccountLimitsV1;
+        allowances: ResolvedAccountAllowances;
     }>
     | Readonly<{ ok: false; error: 'plan_config_unavailable' | 'account_not_found' }>;
 
 /**
  * Fail-closed limit reader for spend-bearing hosted resources (Voice, Managed Servers,
- * Server Monitors, Hosted Homes). Unset `HAPPIER_PLANS__CONFIG` (self-hosted default)
- * has `table.ok === true` and resolves unlimited (`null`); malformed config or an unknown
- * persisted plan ID fails closed instead of falling back to `UNLIMITED_ACCOUNT_LIMITS`.
+ * Server Monitors & probes, Automations, Webhooks, Hosted Homes, Hosted Analytics).
+ * Unset `HAPPIER_PLANS__CONFIG` (self-hosted default) has `table.ok === true` and resolves
+ * `unlimited`; malformed config or an unknown persisted plan ID fails closed instead of falling
+ * back to `UNLIMITED_ACCOUNT_LIMITS`.
  */
 export async function readHostedAccountLimitsInTx(
     tx: Tx,
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
+    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
 ): Promise<HostedAccountLimitsResult> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
+    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, options);
     if (!entitlement) return { ok: false, error: 'account_not_found' };
-    if (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
         return { ok: false, error: 'plan_config_unavailable' };
     }
+    const selfHosted = table.plans.size === 0;
+    const limits = entitlement.resolved.limits;
     return {
         ok: true,
+        selfHosted,
         plan: entitlement.resolved.plan,
         inGrace: entitlement.resolved.graceEndsAt !== null,
         voiceBillingBlocked: entitlement.resolved.graceEndsAt !== null
-            || (entitlement.team ?? entitlement.account).planVoiceBillingBlocked,
+            || (entitlement.team ?? entitlement.account).planVoiceBillingBlocked === true,
         team: entitlement.team,
-        limits: entitlement.resolved.limits,
+        limits,
+        allowances: resolveAccountAllowances(limits, { selfHosted }),
     };
 }
 
@@ -151,6 +227,8 @@ export type ResolvedTeamLimits = Readonly<{
     plan: PlanDefinitionV1 | null;
     limits: AccountLimitsV1;
     pooledLimits: AccountLimitsV1;
+    allowances: ResolvedAccountAllowances;
+    pooledAllowances: ResolvedAccountAllowances;
 }>;
 
 /** Resolves Team-scoped limits and seat-pooled workspace quotas from one canonical owner. */
@@ -167,25 +245,32 @@ export async function readTeamLimitsInTx(
         select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
     });
     if (!team || team.archivedAt !== null) return null;
+    const selfHosted = table.plans.size === 0;
     const teamTier = table.config?.teams ? table.plans.get(table.config.teams.limitsFromPlanId) : undefined;
     const graceCutoff = new Date(now.getTime() - table.graceDays * DAY_MS);
     const hasPaidSeats = team.paidSeats > 0 && (team.planEndsAt === null || team.planEndsAt > graceCutoff);
     if (!teamTier || !hasPaidSeats) {
+        const allowances = resolveAccountAllowances(table.base, { selfHosted });
         return {
             teamId: team.id,
             paidSeats: team.paidSeats,
             plan: null,
             limits: table.base,
             pooledLimits: table.base,
+            allowances,
+            pooledAllowances: allowances,
         };
     }
     const resolved = resolveAccountPlan({ account: { plan: teamTier.id, planEndsAt: team.planEndsAt }, table, now });
+    const pooledLimits = poolTeamLimitsBySeats(resolved.limits, team.paidSeats);
     return {
         teamId: team.id,
         paidSeats: team.paidSeats,
         plan: resolved.plan,
         limits: resolved.limits,
-        pooledLimits: poolTeamLimitsBySeats(resolved.limits, team.paidSeats),
+        pooledLimits,
+        allowances: resolveAccountAllowances(resolved.limits, { selfHosted }),
+        pooledAllowances: resolveAccountAllowances(pooledLimits, { selfHosted }),
     };
 }
 
@@ -205,6 +290,266 @@ export async function readHostedTeamLimitsInTx(
     const resolved = await readTeamLimitsInTx(tx, teamId, env, now);
     if (!resolved) return { ok: false, error: 'team_not_found' };
     return { ok: true, value: resolved };
+}
+
+export type HostedCapAdmissionResult =
+    | Readonly<{ ok: true; allowance: ResolvedAllowance }>
+    | Readonly<{
+        ok: false;
+        error:
+            | 'plan_config_unavailable'
+            | 'account_not_found'
+            | 'team_not_found'
+            | 'concurrent_interactive_runs_limit'
+            | 'automation_concurrent_runs_limit'
+            | 'hosted_ingress_events_limit'
+            | 'webhook_deliveries_limit'
+            | 'server_monitor_probe_limit'
+            | 'hosted_homes_limit'
+            | 'hosted_analytics_crawl_limit'
+            | 'hosted_analytics_events_limit';
+        limit?: number;
+        current?: number;
+    }>;
+
+function checkFiniteAllowance(
+    allowance: ResolvedAllowance,
+    current: number,
+    requestedDelta: number,
+    error: Extract<HostedCapAdmissionResult, { ok: false }>['error'],
+): HostedCapAdmissionResult {
+    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'disabled') return { ok: false, error, limit: 0, current };
+    if (current + requestedDelta > allowance.value) {
+        return { ok: false, error, limit: allowance.value, current };
+    }
+    return { ok: true, allowance };
+}
+
+/**
+ * Enforces `concurrentInteractiveRuns` against admitted top-level `in_progress` `SessionTurn`s:
+ * - Counts ONLY `status = 'in_progress'` AND `workDepth = 0` (top-level turns)
+ * - Does NOT count `Session.active`, idle/open/offline/history sessions, or subagents (`workDepth > 0`)
+ * - Checked only at new turn admission (never drops mid-stream traffic)
+ * - Self-hosted servers return `unlimited` in 0 queries
+ */
+export async function admitConcurrentInteractiveRunInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        env: NodeJS.ProcessEnv;
+        now?: Date;
+    }>,
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0 && table.base.concurrentInteractiveRuns === undefined) {
+        return { ok: true, allowance: { kind: 'unlimited' } };
+    }
+    const now = input.now ?? new Date();
+    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now);
+    if (!hosted.ok) return hosted;
+    const allowance = hosted.allowances.concurrentInteractiveRuns;
+    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'disabled') {
+        return { ok: false, error: 'concurrent_interactive_runs_limit', limit: 0, current: 0 };
+    }
+    const activeTopLevelTurns = await tx.sessionTurn.count({
+        where: {
+            status: 'in_progress',
+            workDepth: 0,
+            session: { accountId: input.accountId },
+        },
+    });
+    return checkFiniteAllowance(allowance, activeTopLevelTurns, 1, 'concurrent_interactive_runs_limit');
+}
+
+/** Enforces `automationConcurrentRuns` against live active `AutomationRun` rows (0 queries when self-hosted). */
+export async function admitAutomationConcurrentRunInTx(
+    tx: Tx,
+    accountId: string,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now);
+    if (!hosted.ok) return hosted;
+    const allowance = hosted.allowances.automationConcurrentRuns;
+    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'disabled') return { ok: false, error: 'automation_concurrent_runs_limit', limit: 0, current: 0 };
+    const activeRuns = await tx.automationRun.count({
+        where: { accountId, state: { in: ['queued', 'claimed', 'running'] } },
+    });
+    return checkFiniteAllowance(allowance, activeRuns, 1, 'automation_concurrent_runs_limit');
+}
+
+/**
+ * Enforces `hostedIngressEventsPerMonth` (webhooks, Telegram/Slack/Discord/email events, and
+ * 0-machine API deploy ops) counted ONLY after signature verification, dedup, and sender auth.
+ * The caller uses the same serializable transaction for the debit and the durable ingress effect.
+ */
+export async function admitHostedIngressEventInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        env: NodeJS.ProcessEnv;
+        now?: Date;
+        requestedEvents?: number;
+    }>,
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0 && table.base.hostedIngressEventsPerMonth === undefined) {
+        return { ok: true, allowance: { kind: 'unlimited' } };
+    }
+    const now = input.now ?? new Date();
+    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    const allowance = hosted.allowances.hostedIngressEventsPerMonth;
+    if (allowance.kind === 'unlimited') return { ok: true, allowance };
+    if (allowance.kind === 'disabled') return { ok: false, error: 'hosted_ingress_events_limit', limit: 0, current: 0 };
+    const owner = hosted.team
+        ? { ownerKind: 'team', ownerId: hosted.team.id } as const
+        : { ownerKind: 'account', ownerId: input.accountId } as const;
+    const limit = hosted.team
+        ? poolTeamLimitsBySeats(hosted.limits, hosted.team.paidSeats).hostedIngressEventsPerMonth ?? allowance.value
+        : allowance.value;
+    const usage = await reserveHostedUsageBucketInTx(tx, {
+        ...owner, metric: 'hosted_ingress_events', now, limit,
+        delta: Math.max(1, input.requestedEvents ?? 1), settleImmediately: true,
+    });
+    return usage.ok
+        ? { ok: true, allowance }
+        : { ok: false, error: 'hosted_ingress_events_limit', limit: usage.limit, current: usage.used };
+}
+
+/** Debits one verified, deduplicated webhook in its delivery transaction. */
+export async function admitWebhookDeliveryInTx(
+    tx: Tx,
+    accountId: string,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    return await admitHostedIngressEventInTx(tx, { accountId, env, now });
+}
+
+/**
+ * Enforces probe-execution eligibility on hosted plans:
+ * - fails closed if `serverMonitors` allowance is disabled (e.g. plan lapsed after trigger creation)
+ * - enforces `serverMonitorProbesPerMonth` when a monthly probe budget is declared
+ * Self-hosted servers (no paid plans configured) return `unlimited` in 0 queries.
+ */
+export async function admitServerMonitorProbeInTx(
+    tx: Tx,
+    accountId: string,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+    monitor: Readonly<{ bundledMachineId?: string; pendingTransition?: boolean }> = {},
+): Promise<HostedCapAdmissionResult & Readonly<{ park?: true }>> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (monitor.bundledMachineId && !await hasManagedServerEnrollmentInTx(tx, accountId, monitor.bundledMachineId)) {
+        return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
+    }
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    const monitorsAllowance = monitor.bundledMachineId
+        ? (hosted.allowances.managedServers.kind !== 'disabled' ? hosted.allowances.managedServers : hosted.allowances.includedManagedServers)
+        : hosted.allowances.serverMonitors.kind !== 'disabled' ? hosted.allowances.serverMonitors : hosted.allowances.includedServerMonitors;
+    if (monitorsAllowance.kind === 'disabled') {
+        return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
+    }
+    // Managed-server own health/daemon checks are included in the Managed Server slot and do NOT spend the standalone probe budget.
+    if (monitor.bundledMachineId || monitor.pendingTransition || hosted.limits.serverMonitorProbesPerMonth === undefined) {
+        return { ok: true, allowance: monitorsAllowance };
+    }
+    const allowance = hosted.allowances.serverMonitorProbesPerMonth;
+    if (allowance.kind !== 'limited') return checkFiniteAllowance(allowance, 0, 1, 'server_monitor_probe_limit');
+
+    // A claimed probe spends its unit before I/O, even if the network fails or the worker exits.
+    const usage = await reserveHostedUsageBucketInTx(tx, {
+        ownerKind: 'account', ownerId: accountId, metric: 'server_monitor_probes',
+        now, delta: 1, limit: allowance.value, settleImmediately: true,
+    });
+    return usage.ok
+        ? { ok: true, allowance }
+        : { ok: false, error: 'server_monitor_probe_limit', limit: usage.limit, current: usage.used };
+}
+
+/** Canonical `hostedHomesMax` admission owner (consumed by Hosted Home creation). */
+export async function admitHostedHomeCreationInTx(
+    tx: Tx,
+    accountId: string,
+    currentHostedHomesCount: number,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now);
+    if (!hosted.ok) return hosted;
+    return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
+}
+
+/** Canonical `hostedAnalyticsCrawlPagesPerMonth` admission owner. */
+export async function admitHostedAnalyticsCrawlInTx(
+    tx: Tx,
+    accountId: string,
+    currentMonthPages: number,
+    requestedPages: number,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    const budget = await readHostedAnalyticsCrawlBudgetInTx(tx, accountId, env, now);
+    if (!budget.ok) return budget;
+    return checkFiniteAllowance(budget.allowance, currentMonthPages, Math.max(1, requestedPages), 'hosted_analytics_crawl_limit');
+}
+
+/** Resolves the billing owner and allowance for the hosted crawl page meter. */
+export async function readHostedAnalyticsCrawlBudgetInTx(
+    tx: Tx,
+    accountId: string,
+    env: NodeJS.ProcessEnv,
+    now: Date,
+) {
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    return { ok: true, team: hosted.team, allowance: hosted.allowances.hostedAnalyticsCrawlPagesPerMonth } as const;
+}
+
+/** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */
+export async function admitHostedAnalyticsEventsInTx(
+    tx: Tx,
+    owner: string | Readonly<{ teamId: string }>,
+    currentMonthEvents: number,
+    requestedEvents: number,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<HostedCapAdmissionResult> {
+    const table = resolveLimitTable(env);
+    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
+    if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    if (typeof owner !== 'string') {
+        const hosted = await readHostedTeamLimitsInTx(tx, owner.teamId, env, now);
+        if (!hosted.ok) return hosted;
+        return checkFiniteAllowance(hosted.value.pooledAllowances.hostedAnalyticsEventsPerMonth,
+            currentMonthEvents, Math.max(1, requestedEvents), 'hosted_analytics_events_limit');
+    }
+    const hosted = await readHostedAccountLimitsInTx(tx, owner, env, now);
+    if (!hosted.ok) return hosted;
+    return checkFiniteAllowance(
+        hosted.allowances.hostedAnalyticsEventsPerMonth,
+        currentMonthEvents,
+        Math.max(1, requestedEvents),
+        'hosted_analytics_events_limit',
+    );
 }
 
 /** Starts ordinary plan grace before a withdrawal removes the Account's paid Team entitlement. */

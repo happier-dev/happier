@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol";
 
-import { resolveAccountPlan, resolveLimitTable } from "./accountLimits";
+import { resolveAccountAllowances, resolveAccountPlan, resolveLimitTable } from "./accountLimits";
 import { resolvePlansFeature } from "@/app/features/plansFeature";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -10,13 +10,13 @@ const NOW = new Date("2026-12-01T00:00:00.000Z");
 const LITE = {
     id: "lite",
     name: "Happier Lite",
-    limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 60, pinnedSessions: 100, artifactStorageBytes: null },
+    limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 60, pinnedSessions: 100, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0 },
     prices: [{ interval: "month", amountMinor: 299, currency: "usd" }],
 } as const;
 const PLUS = {
     id: "plus",
     name: "Happier Plus",
-    limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 90, pinnedSessions: 500, artifactStorageBytes: null },
+    limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 90, pinnedSessions: 500, artifactStorageBytes: null, includedManagedServers: 3, includedServerMonitors: 25 },
     prices: [{ interval: "month", amountMinor: 699, currency: "usd" }],
 } as const;
 
@@ -31,8 +31,10 @@ const CLOUD_ENV: NodeJS.ProcessEnv = {
     HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "7",
 };
 
-const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null };
-const ALL_NULL = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null };
+const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const LITE_RESOLVED_LIMITS = { ...LITE.limits, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const ALL_NULL = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
 
 function at(offsetDays: number): Date {
     return new Date(NOW.getTime() + offsetDays * DAY_MS);
@@ -40,6 +42,50 @@ function at(offsetDays: number): Date {
 
 describe("resolveAccountPlan truth table", () => {
     const table = resolveLimitTable(CLOUD_ENV);
+
+    it("gives Free zero Always-On resources and an empty plan catalog unlimited resources", () => {
+        const account = { plan: null, planEndsAt: null };
+        const selfHosted = resolveLimitTable({
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null }),
+        });
+        expect(resolveAccountPlan({ account, table, now: NOW }).limits)
+            .toMatchObject({ includedManagedServers: 0, includedServerMonitors: 0 });
+        expect(resolveAccountPlan({ account, table: selfHosted, now: NOW }).limits)
+            .toMatchObject({ includedManagedServers: null, includedServerMonitors: null });
+    });
+
+    it("defaults registeredPersistentMachinesMax to unlimited when unset and honors base env vars and plan overrides", () => {
+        const selfHostedUnlimited = resolveLimitTable({});
+        const { limits: unlimitedLimits } = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: selfHostedUnlimited, now: NOW });
+        expect(unlimitedLimits.registeredPersistentMachinesMax).toBeUndefined();
+        expect(resolveAccountAllowances(unlimitedLimits, { selfHosted: true }).registeredPersistentMachinesMax).toEqual({ kind: "unlimited" });
+
+        const capEnv = { HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX: "15" };
+        const selfHostedCapped = resolveLimitTable(capEnv);
+        const { limits: selfHostedCapLimits } = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: selfHostedCapped, now: NOW });
+        expect(selfHostedCapLimits.registeredPersistentMachinesMax).toBe(15);
+        expect(resolveAccountAllowances(selfHostedCapLimits, { selfHosted: true }).registeredPersistentMachinesMax).toEqual({ kind: "limited", value: 15 });
+
+        const hosted = resolveLimitTable({
+            ...capEnv,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, supporter: null, teams: null,
+                plans: [{
+                    ...PLUS,
+                    name: "Pro · Always-On",
+                    prices: [{ interval: "month", amountMinor: 1900, currency: "usd" }],
+                    limits: { ...PLUS.limits, registeredPersistentMachinesMax: 50 },
+                }],
+            }),
+        });
+        const freeResolved = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: hosted, now: NOW });
+        expect(freeResolved.limits.registeredPersistentMachinesMax).toBe(15);
+        expect(resolveAccountAllowances(freeResolved.limits, { selfHosted: false }).registeredPersistentMachinesMax).toEqual({ kind: "limited", value: 15 });
+
+        const proResolved = resolveAccountPlan({ account: { plan: PLUS.id, planEndsAt: null }, table: hosted, now: NOW });
+        expect(proResolved.limits.registeredPersistentMachinesMax).toBe(50);
+        expect(resolveAccountAllowances(proResolved.limits, { selfHosted: false }).registeredPersistentMachinesMax).toEqual({ kind: "limited", value: 50 });
+    });
 
     it("publishes and applies the organization pin ceiling to configured base and paid tiers", () => {
         const max = SESSION_ORGANIZATION_MAX_PINNED_SESSIONS;
@@ -63,10 +109,10 @@ describe("resolveAccountPlan truth table", () => {
 
     it.each([
         { name: "no plan", plan: null, endsAt: null, limits: FREE_LIMITS, planId: null, graceEndsAt: null },
-        { name: "plus active", plan: "plus", endsAt: at(20), limits: PLUS.limits, planId: "plus", graceEndsAt: null },
-        { name: "plus manual grant without end", plan: "plus", endsAt: null, limits: PLUS.limits, planId: "plus", graceEndsAt: null },
-        { name: "lite active", plan: "lite", endsAt: at(20), limits: LITE.limits, planId: "lite", graceEndsAt: null },
-        { name: "plus in grace", plan: "plus", endsAt: at(-10), limits: PLUS.limits, planId: "plus", graceEndsAt: at(80) },
+        { name: "plus active", plan: "plus", endsAt: at(20), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
+        { name: "plus manual grant without end", plan: "plus", endsAt: null, limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
+        { name: "lite active", plan: "lite", endsAt: at(20), limits: LITE_RESOLVED_LIMITS, planId: "lite", graceEndsAt: null },
+        { name: "plus in grace", plan: "plus", endsAt: at(-10), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: at(80) },
         { name: "plus past grace", plan: "plus", endsAt: at(-91), limits: FREE_LIMITS, planId: null, graceEndsAt: null },
         { name: "unknown id past its end", plan: "gold", endsAt: at(-400), limits: ALL_NULL, planId: null, graceEndsAt: null },
     ])("$name", ({ plan, endsAt, limits, planId, graceEndsAt }) => {

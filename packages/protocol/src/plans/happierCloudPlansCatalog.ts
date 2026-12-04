@@ -1,0 +1,172 @@
+import { PlansConfigV1Schema, type AccountLimitsV1, type PlansConfigV1 } from './accountPlanV1.js';
+
+const GB = 1_000_000_000;
+const MB = 1_000_000;
+
+/**
+ * Canonical Happier Cloud Free base limits.
+ * Self-hosted Homes remain unlimited (`plans: []`) and do not read this catalog.
+ */
+export const HAPPIER_CLOUD_FREE_LIMITS_V1: Readonly<AccountLimitsV1> = Object.freeze({
+  sessionRetentionDays: 60,
+  subagentRetentionDays: 7,
+  toolOutputRetentionDays: 7,
+  pinnedSessions: 50,
+  artifactStorageBytes: 500 * MB,
+  registeredPersistentMachinesMax: 15,
+  concurrentInteractiveRuns: 30,
+  hostedIngressEventsPerMonth: 1_000,
+  automationConcurrentRuns: 3,
+  includedManagedServers: 0,
+  includedServerMonitors: 0,
+  voiceMinutesPerMonth: 0,
+  voiceConcurrentSessions: 0,
+  hostedHomesMax: 0,
+});
+
+/**
+ * Canonical Happier Cloud monthly plans configuration (validated by `PlansConfigV1Schema`).
+ * Live production UI always reads dynamically from `GET /v1/account/plan`; this catalog is the
+ * single source of truth for `apps/website`, `apps/docs`, UI dev specimens, and Cloud defaults.
+ */
+export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfigV1Schema.parse({
+  v: 1,
+  graceDays: 90,
+  plans: [
+    {
+      id: 'lite',
+      name: 'Lite',
+      limits: {
+        sessionRetentionDays: 90,
+        subagentRetentionDays: 14,
+        toolOutputRetentionDays: 14,
+        pinnedSessions: 100,
+        artifactStorageBytes: GB,
+        registeredPersistentMachinesMax: 20,
+        concurrentInteractiveRuns: 60,
+        hostedIngressEventsPerMonth: 2_500,
+        automationConcurrentRuns: 5,
+        includedManagedServers: 0,
+        includedServerMonitors: 0,
+        voiceMinutesPerMonth: 0,
+        voiceConcurrentSessions: 0,
+        hostedHomesMax: 0,
+      },
+      prices: [{ interval: 'month', amountMinor: 299, currency: 'usd' }],
+    },
+    {
+      id: 'plus',
+      name: 'Plus',
+      limits: {
+        sessionRetentionDays: 365,
+        subagentRetentionDays: 30,
+        toolOutputRetentionDays: 30,
+        pinnedSessions: 500,
+        artifactStorageBytes: 5 * GB,
+        registeredPersistentMachinesMax: 30,
+        concurrentInteractiveRuns: 120,
+        hostedIngressEventsPerMonth: 5_000,
+        automationConcurrentRuns: 10,
+        includedManagedServers: 0,
+        includedServerMonitors: 0,
+        voiceMinutesPerMonth: 0,
+        voiceConcurrentSessions: 0,
+        hostedHomesMax: 0,
+      },
+      prices: [{ interval: 'month', amountMinor: 699, currency: 'usd' }],
+    },
+    {
+      id: 'pro',
+      name: 'Pro · Always-On',
+      limits: {
+        sessionRetentionDays: 365,
+        subagentRetentionDays: 90,
+        toolOutputRetentionDays: 90,
+        pinnedSessions: null,
+        artifactStorageBytes: 5 * GB,
+        registeredPersistentMachinesMax: 50,
+        concurrentInteractiveRuns: 250,
+        hostedIngressEventsPerMonth: 25_000,
+        automationConcurrentRuns: 25,
+        includedManagedServers: 3,
+        includedServerMonitors: 25,
+        voiceMinutesPerMonth: 60,
+        voiceConcurrentSessions: 1,
+        hostedHomesMax: 0,
+      },
+      prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+    },
+  ],
+  teams: {
+    freeSeats: 3,
+    limitsFromPlanId: 'pro',
+    seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }],
+  },
+  supporter: {
+    suggestedMonthlyMinor: 500,
+    minimumMinor: 300,
+    currency: 'usd',
+    presets: {
+      monthly: [300, 500, 1000, 2500],
+      once: [1000, 2500, 5000],
+    },
+  },
+});
+
+/**
+ * Complete public Happier Cloud plans, team seat pooling, voice rate, and add-on catalog.
+ * Hosted Homes are deferred and intentionally excluded from the live catalog.
+ */
+export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
+  currency: 'usd' as const,
+  billingInterval: 'month' as const,
+  free: Object.freeze({
+    id: 'free' as const,
+    name: 'Cloud Free' as const,
+    amountMinor: 0,
+    limits: HAPPIER_CLOUD_FREE_LIMITS_V1,
+  }),
+  config: HAPPIER_CLOUD_PLANS_CONFIG_V1,
+  team: Object.freeze({
+    freeMaxMembers: 3,
+    seatPriceMinor: 2400,
+    allSeatsBilled: true as const,
+    registeredPersistentMachinesPerSeat: 25,
+    concurrentInteractiveRunsPerSeat: 250,
+    hostedIngressEventsPerSeatPerMonth: 10_000,
+    includedManagedServers: 3,
+    voiceMinutesPerMemberPerMonth: 60,
+  }),
+  voice: Object.freeze({
+    dictationRateMultiplier: 0.5,
+  }),
+  addOns: Object.freeze({
+    extraManagedServer: Object.freeze({
+      amountMinor: 400,
+      interval: 'month' as const,
+      currency: 'usd' as const,
+      unitsPerPack: 1,
+    }),
+    voicePack: Object.freeze({
+      minutes: 200,
+      minAmountMinor: 1000,
+      maxAmountMinor: 1200,
+      currency: 'usd' as const,
+    }),
+    backupVault: Object.freeze([
+      Object.freeze({ storageGb: 100, amountMinor: 500, interval: 'month' as const, currency: 'usd' as const }),
+      Object.freeze({ storageGb: 500, amountMinor: 1500, interval: 'month' as const, currency: 'usd' as const }),
+    ]),
+    supporterPack: Object.freeze({
+      minimumAmountMinor: 300,
+      currency: 'usd' as const,
+    }),
+    companySupporterPass: Object.freeze({
+      amountMinor: 10_000,
+      interval: 'once' as const,
+      currency: 'usd' as const,
+    }),
+  }),
+});
+
+export type HappierCloudPlansCatalogV1 = typeof HAPPIER_CLOUD_PLANS_CATALOG_V1;
