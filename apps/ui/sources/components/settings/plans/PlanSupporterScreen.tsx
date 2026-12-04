@@ -10,7 +10,7 @@ import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
 import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
-import { PlanAddOns } from './PlanAddOns';
+import { CompanyPassGroup, PlanAddOns } from './PlanAddOns';
 import { GoldChip } from './GoldChip';
 import { PurchaseLegalFinePrint } from '@/components/plans/offer/PurchaseLegalFinePrint';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -613,6 +613,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ) : null}
 
             {contributorIdentity ? null : supportBlock}
+            {cloudPlans ? null : <CompanyPassGroup companyPass={companyPass} />}
 
             {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}
             {props.supporter && Platform.OS === 'web' ? (

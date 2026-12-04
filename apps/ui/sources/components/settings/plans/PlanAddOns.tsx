@@ -34,10 +34,8 @@ export function PlanAddOns(props: Readonly<{
     /** The Supporter offer's minimum, formatted; null when the server sends no offer. */
     supporterFrom: string | null;
     onSupporter: (() => void) | null;
-    /** The one-time Company / Self-Hosted Server Supporter Pass: its price, formatted, and the sheet it opens. Web only. */
-    companyPass: Readonly<{ amount: string; onPress: () => void }> | null;
+    companyPass: CompanyPassOffer | null;
 }>) {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const web = Platform.OS === 'web';
     const rows: AddOnRow[] = [
@@ -54,23 +52,48 @@ export function PlanAddOns(props: Readonly<{
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
         { id: 'vault', icon: 'archive', title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) },
-        ...(web && props.companyPass ? [{ id: 'companyPass', icon: 'seal-check' as const, title: t('planSurface.addOnCompanyPassTitle'), subtitle: t('planSurface.addOnCompanyPassBody'), detail: props.companyPass.amount, onPress: props.companyPass.onPress }] : []),
+        ...companyPassRows(props.companyPass),
         ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void openExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];
     return (
         <ItemGroup title={t('planSurface.addOnsTitle')} testID="plan-add-ons">
-            {rows.map((row) => (
-                <Item
-                    key={row.id}
-                    testID={`plan-add-on-${row.id}`}
-                    icon={<Icon name={row.icon} size={22} color={theme.colors.text.secondary} />}
-                    title={row.title}
-                    subtitle={row.subtitle}
-                    {...(row.detail ? { detail: row.detail } : {})}
-                    {...(row.onPress ? { onPress: row.onPress } : { showChevron: false })}
-                    {...(row.external ? { rightElement: <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} /> } : {})}
-                />
-            ))}
+            {rows.map((row) => <AddOnItem key={row.id} row={row} />)}
         </ItemGroup>
+    );
+}
+
+/** The one-time Company / Self-Hosted Server Supporter Pass: its price, formatted, and the sheet it opens. */
+export type CompanyPassOffer = Readonly<{ amount: string; onPress: () => void }>;
+
+/** The pass is bought on the web only (Guideline 3.1.1), so App Store and Play builds get no row. */
+function companyPassRows(pass: CompanyPassOffer | null): AddOnRow[] {
+    return Platform.OS === 'web' && pass
+        ? [{ id: 'companyPass', icon: 'seal-check', title: t('planSurface.addOnCompanyPassTitle'), subtitle: t('planSurface.addOnCompanyPassBody'), detail: pass.amount, onPress: pass.onPress }]
+        : [];
+}
+
+/** The Support page on a server without Cloud plans: the same pass row on its own, where a company or a self-hosted server buys it. */
+export function CompanyPassGroup(props: Readonly<{ companyPass: CompanyPassOffer | null }>) {
+    const rows = companyPassRows(props.companyPass);
+    return rows.length > 0 ? (
+        <ItemGroup>
+            {rows.map((row) => <AddOnItem key={row.id} row={row} />)}
+        </ItemGroup>
+    ) : null;
+}
+
+function AddOnItem(props: Readonly<{ row: AddOnRow }>) {
+    const { theme } = useUnistyles();
+    const { row } = props;
+    return (
+        <Item
+            testID={`plan-add-on-${row.id}`}
+            icon={<Icon name={row.icon} size={22} color={theme.colors.text.secondary} />}
+            title={row.title}
+            subtitle={row.subtitle}
+            {...(row.detail ? { detail: row.detail } : {})}
+            {...(row.onPress ? { onPress: row.onPress } : { showChevron: false })}
+            {...(row.external ? { rightElement: <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} /> } : {})}
+        />
     );
 }
