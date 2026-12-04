@@ -25,6 +25,8 @@ export type ManagedProvisionerCard = Readonly<{
   /** The provisioner's mark at the size its slot draws it (a tile's, a row's). */
   mark: (size: number) => React.ReactNode;
   location: 'local' | 'cloud';
+  /** Who bills it, as the provider declares: only `cloud` is billed to the person's provider account. */
+  billing?: 'cloud' | 'local' | 'unknown';
   /** The provisioner's declared machine kind distinguishes cloud sandboxes from servers. */
   enrollmentRole?: MachineProvisionersListResultV1['provisioners'][number]['descriptor']['enrollmentRole'];
   /** Where it runs, from the placement owner (`readMachineProvisionerHostAvailability`): the Account, or one of your computers. */

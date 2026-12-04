@@ -1534,9 +1534,8 @@ describe('provisioner picker demand', () => {
               ...(credentialFailure ? {} : { hint: 'License required' }),
               status: expect.objectContaining({
                 label:
-                  credentialFailure ? t('managedMachines.add.status.noAccount') : location === 'unknown'
-                    ? `${t('managedMachines.add.status.needsSetup')} · ${t('managedMachines.add.status.billingUnknown')}`
-                    : t('managedMachines.add.status.needsSetup'),
+                  // Unknown billing is not a state: the slot says the next step only.
+                  credentialFailure ? t('managedMachines.add.status.noAccount') : t('managedMachines.add.status.needsSetup'),
               }),
             }),
           ]),

@@ -260,7 +260,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
             ...(hint ? { hint } : {}),
             ...(kind !== undefined ? { kind } : {}),
-            location: local ? 'local' : 'cloud', enrollmentRole: provisioner.descriptor.enrollmentRole,
+            location: local ? 'local' : 'cloud', billing: location, enrollmentRole: provisioner.descriptor.enrollmentRole,
             acquire: placement.executionTarget,
             canSetUpHere: placement.available && !placement.requiresController
                 && (readiness.canConfigure || readiness.kind === 'unavailable' || repairAction !== undefined),
@@ -272,8 +272,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             repairFailure: currentRepair?.kind === 'failed' ? currentRepair.outcome : undefined,
             ...(currentRepair?.kind === 'pending' ? { repairPending: true as const } : {}),
             // Amber means "needs you": a service nobody connected or a tool not yet installed is an offer, so it stays quiet.
-            status: { tone: offline ? 'none' : readiness.tone === 'ready' && location === 'unknown' ? 'attention' : readiness.tone,
-                label: [statusLabel, location === 'unknown' ? t('managedMachines.add.status.billingUnknown') : null].filter(Boolean).join(' · ') },
+            // Unknown billing is not a state: the slot says the next step, or nothing beyond the readiness word.
+            status: { tone: offline ? 'none' : readiness.tone, label: statusLabel },
             // Its configurator picks the Machine that runs it: the card offers the same Choose as a ready one.
             action: placement.requiresController ? { kind: 'choose', label: t('managedMachines.add.action.choose'),
                 onPress: () => open(id, undefined), disabled: !catalog.isCurrentFor(id) || hostPending }

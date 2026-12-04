@@ -71,7 +71,18 @@ export function ManagedOneOffMachineFlow(
           ? props.initialConfiguration
           : null,
     );
-  const [footer, setFooter] = React.useState<React.ReactNode | null>(null);
+  // Each step publishes its own footer; the sheet shows the current step's.
+  const [whereFooter, setWhereFooter] = React.useState<React.ReactNode | null>(null);
+  const [startFooter, setStartFooter] = React.useState<React.ReactNode | null>(null);
+  // Step two stays mounted, hidden, across Back: Continue with the same kind returns to the same draft (account,
+  // size, More settings), not to a fresh one.
+  const [startSelection, setStartSelection] = React.useState<ManagedProvisionerSelection | null>(selected);
+  const choose = React.useCallback((next: ManagedProvisionerSelection) => {
+    setSelected(next);
+    setStartSelection(current => current && current.serverId === next.serverId && current.provisioner === next.provisioner
+      && current.controller?.machineId === next.controller?.machineId ? current : next);
+  }, []);
+  const footer = selected ? startFooter : whereFooter;
   // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind.
   const [heading, setHeading] = React.useState<string | null>(null);
   const { setChrome } = props;
@@ -116,49 +127,60 @@ export function ManagedOneOffMachineFlow(
   const flow = React.useMemo(
     () =>
       setChrome
-        ? { setFooter, onLeave: () => closeRef.current(), chosen }
+        ? { setFooter: setWhereFooter, onLeave: () => closeRef.current(), chosen }
         : undefined,
     [setChrome, chosen],
   );
-  return selected ? (
-    // The configurator's list keeps its own page inset inside the sheet.
-    <ManagedMachineConfigurationView
-      serverId={selected.serverId}
-      provisioner={selected.provisioner}
-      initialController={selected.controller}
-      presetId={props.preset?.id}
-      initialConnectPurpose={selected.connectPurpose}
-      initialOptionsSelectors={
-        !props.preset && selected === props.initialConfiguration
-          ? props.initialConfiguration?.optionsSelectors
-          : undefined
-      }
-      onUse={use}
-      startsSession={props.startsSession}
-      allowPrewarm={props.allowPrewarm}
-      {...(flow
-        ? {
-            sheetFooter: setFooter,
-            flowHeading: setHeading,
-            ...(props.preset
-              ? {}
-              : {
-                  onCancel: () => {
-                    setChosen(selected.provisioner);
-                    setSelected(null);
-                  },
-                }),
-          }
-        : {})}
-    />
-  ) : (
-    // In its own sheet the step stands on the flow sheet's gutter; a host sheet keeps its own.
-    <View style={flow ? { paddingHorizontal: gutter } : undefined}>
-      <MachineProvisionerPicker
-        serverId={props.serverId}
-        onSelectProvisioner={setSelected}
-        flow={flow}
+  const start = startSelection ? (
+    // On the flow sheet's gutter, as step one; hidden (still mounted) while step one is back in view.
+    <View style={[flow ? { paddingHorizontal: gutter } : undefined, selected ? undefined : HIDDEN]}>
+      <ManagedMachineConfigurationView
+        key={`${startSelection.serverId}:${startSelection.provisioner}`}
+        serverId={startSelection.serverId}
+        provisioner={startSelection.provisioner}
+        initialController={startSelection.controller}
+        presetId={props.preset?.id}
+        initialConnectPurpose={startSelection.connectPurpose}
+        initialOptionsSelectors={
+          !props.preset && startSelection === props.initialConfiguration
+            ? props.initialConfiguration?.optionsSelectors
+            : undefined
+        }
+        onUse={use}
+        startsSession={props.startsSession}
+        allowPrewarm={props.allowPrewarm}
+        {...(flow
+          ? {
+              sheetFooter: setStartFooter,
+              flowHeading: setHeading,
+              ...(props.preset
+                ? {}
+                : {
+                    onCancel: () => {
+                      setChosen(startSelection.provisioner);
+                      setSelected(null);
+                    },
+                  }),
+            }
+          : {})}
       />
     </View>
+  ) : null;
+  return (
+    <>
+      {start}
+      {selected ? null : (
+        // In its own sheet the step stands on the flow sheet's gutter; a host sheet keeps its own.
+        <View style={flow ? { paddingHorizontal: gutter } : undefined}>
+          <MachineProvisionerPicker
+            serverId={props.serverId}
+            onSelectProvisioner={choose}
+            flow={flow}
+          />
+        </View>
+      )}
+    </>
   );
 }
+
+const HIDDEN = { display: 'none' } as const;

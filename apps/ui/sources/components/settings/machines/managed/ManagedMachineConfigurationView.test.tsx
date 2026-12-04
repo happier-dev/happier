@@ -388,7 +388,7 @@ describe('mounted managed configurator', () => {
       provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
       onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={heading => headings.push(heading)} onCancel={onCancel} />);
     try {
-      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.sizes:small')).not.toBeNull());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.size')).not.toBeNull());
       // The sheet's question head is the step's title: the form draws no page header of its own.
       expect(headings.at(-1)).toMatch(/^Start an? .+ sandbox$/);
       expect(screen.findAllByType(PageHeader)).toHaveLength(0);
@@ -399,6 +399,45 @@ describe('mounted managed configurator', () => {
         expect(footerScreen.findByTestId('managed-config.use')).not.toBeNull();
         await footerScreen.pressByTestIdAsync('managed-config.continuation-cancel');
         expect(onCancel).toHaveBeenCalledOnce();
+      } finally { await footerScreen.unmount(); }
+    } finally { await screen.unmount(); }
+  });
+  it('as the one-off flow\'s second step, asks only its field pairs, with More settings and "Also save as a preset" (lab machine-pick-1204 o-2)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-fields.example',
+      serverIdentityId: 'srv_one_off_fields', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }, { id: 'large', title: 'Large', cpu: 8 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.size')).not.toBeNull());
+      // Fields stand on the sheet in pairs: no settings sections, no size table, no receipt card.
+      expect(screen.findAllByType(ItemGroup)).toHaveLength(0);
+      expect(screen.findByTestId('managed-config.sizes:small')).toBeNull();
+      expect(screen.findByTestId('managed-config.receipt')).toBeNull();
+      expect(screen.findByTestId('managed-config.flow.managed-from')).not.toBeNull();
+      // Everything with a default waits behind More settings.
+      expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
+      await screen.pressByTestIdAsync('managed-config.flow.more');
+      expect(screen.findByTestId('managed-config.flow.more.body')).not.toBeNull();
+      // Keeping it as a preset rides along with the primary: a checkbox in the body, not a footer button.
+      expect(screen.findByTestId('managed-config.flow.save-preset')).not.toBeNull();
+      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        expect(footerScreen.findByTestId('managed-config.save-preset')).toBeNull();
+        expect(footerScreen.findByTestId('managed-config.continuation-cancel')).not.toBeNull();
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });

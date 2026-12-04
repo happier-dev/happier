@@ -58,6 +58,12 @@ async function renderTiles(
 }
 
 describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
+  it('groups only kinds your account is billed for under "In the cloud"; your own servers get their own group', async () => {
+    const { screen } = await renderTiles([card('vercel', { billing: 'cloud' }), card('coder', { billing: 'unknown', acquire: 'daemon' })]);
+    expect(screen.findByTestId(`${TID}.cloud.vercel`)).not.toBeNull();
+    expect(screen.findByTestId(`${TID}.cloud.coder`)).toBeNull();
+    expect(screen.findByTestId(`${TID}.own.coder`)).not.toBeNull();
+  });
   it('shows five cloud kinds, ready ones first, then one more tile that opens the rest in place and folds them back', async () => {
     const cloud = [
       needsAccount('e2b'),

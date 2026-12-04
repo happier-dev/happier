@@ -108,7 +108,15 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRetentionDuration } from './managedRetentionPresentation';
 import { presentConnectSheet } from '../../connectedServices/setup/ConnectedServiceSetupModal';
 import { ConnectedServiceMark } from '../../connectedServices/ConnectedServiceMark';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierTextField } from '@happier-dev/plugin-ui/presentation';
+import { Checkbox } from '@happier-dev/plugin-ui/components';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Text } from '@/components/ui/text/Text';
+import { ManagedMachineKeepControl } from './ManagedMachineKeepControl';
 import { resolveConnectedServiceSettingsErrorMessage } from '../../connectedServices/connectedServiceSettingsErrors';
 import { resolveConnectedAccountPurposeSetupHandoff, type ConnectedAccountPurposeSetupHandoff } from '@/sync/domains/connectedServices/connectedAccountPurposeSetup';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -235,6 +243,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const loadedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [prewarm, setPrewarm] = React.useState(false);
+    // A flow step's More settings and its "Also save as a preset" (lab machine-pick-1204 o-2).
+    const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
+    const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -833,8 +844,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (isCurrent()) setRepairFailure({ target, outcome: createPluginSurfaceActionFailure('unavailable', 'unavailable') });
         } }
     };
-    const save = async () => {
-        if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
+    const save = async (): Promise<boolean> => {
+        if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return false;
         // Editing this preset's choices keeps the private content this editor doesn't show (Project files, Credential broker):
         // the update replaces the whole private body.
         const kept = draft?.preset && preset?.id === draft.preset.id ? preset : null;
@@ -850,11 +861,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ...((draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage) !== undefined
                     ? { wakeOnAcceptedMessage: draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage } : {}),
                 ...(limit ? { simultaneousLimit: { maximum: limit } } : {}) } };
-        await submitDraft(saveDraft);
+        return submitDraft(saveDraft);
     };
     // The one Save: the edited draft goes to the existing Preset CRUD owner (update of this preset, or a new one).
-    const submitDraft = async (saveDraft: MachinePresetEditDraft) => {
-        if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient) return;
+    const submitDraft = async (saveDraft: MachinePresetEditDraft): Promise<boolean> => {
+        if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient) return false;
         setBusy(true); setError(null);
         const abort = new AbortController(); mutationAbort.current = abort;
         const callbacks = { signal: abort.signal, onApprovalPending, onApprovalSucceeded: completedSave, onApprovalFailed: (code: string) => failed(code, 'save') };
@@ -864,8 +875,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 revision: continuation?.preset?.id === preset.id ? draft?.preset?.revision ?? preset.revision : preset.revision },
         } : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
-        if (!abort.signal.aborted) { if (result.kind === 'succeeded') completedSave(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
+        if (!abort.signal.aborted) { if (result.kind === 'succeeded') { completedSave(result.value); return true; } else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
+        return false;
     };
     const maySaveSetupOnly = !!setupOnlyDraft && !!preset && preset.archivedAt === undefined && !!presetClient
         && teamWritable && !!activeBinding?.isCurrent() && !busy;
@@ -964,7 +976,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount }) : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
-    const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading && !continuation ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
+    const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
     // A Preset with setup changes the new Machine: the receipt's Create opens one review of what it does, and that review's confirm is the Create.
     const reviewsSetup = !props.presetOnly && !!draft?.preset && describeMachineSetup(draft.setup).length > 0;
@@ -1030,15 +1042,24 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             onChange: policy => setDraft(current => current ? { ...current, override: policy } : current),
             onReset: () => setDraft(current => current ? { ...current, override: undefined,
                 preset: props.presetOnly && current.preset ? { id: current.preset.id, revision: current.preset.revision, name: current.preset.name } : current.preset } : current), disabled: !catalogPlacementAvailable || !catalogProvisioner || busy } : undefined,
-        primary: { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate') : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
+        primary: { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
+            // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
+            : props.flowHeading && !props.presetOnly ? provisioner?.descriptor.kindTitle
+                ? t('managedOneOff.startPrimary', { provider: title, kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) })
+                : t('managedOneOff.startPrimaryOn', { provider: title })
+            : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
-            onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview(); else if (props.onUse) void commitUse(); else void create(); },
+            onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview()
+                // "Also save as a preset" rides along with the flow's one primary: saved first, then used.
+                else if (props.onUse && flowSavesPreset && maySave) void save().then(saved => { if (saved) void commitUse(); });
+                else if (props.onUse) void commitUse(); else void create(); },
             disabled: props.presetOnly ? !maySave : !mayCreate, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
                 : creationUnavailableReason ?? (billingFootnote || accountSignInLine)
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, accountSignInLine].filter(Boolean).join(' ') } : {}) },
-        secondary: !props.presetOnly ? [...(continuationCancel ?? []), { label: t('managedMachines.receipt.saveAsPreset'), onPress: () => { void save(); }, disabled: !maySave, testID: 'managed-config.save-preset', tone: 'text' }]
+        // A flow step saves its preset through the body's checkbox, not a second footer action.
+        secondary: !props.presetOnly && !props.flowHeading ? [...(continuationCancel ?? []), { label: t('managedMachines.receipt.saveAsPreset'), onPress: () => { void save(); }, disabled: !maySave, testID: 'managed-config.save-preset', tone: 'text' }]
             : continuationCancel,
         secondaryNote: !props.presetOnly && presetRetention?.kind === 'deadline' ? t('machinePresets.deadlineOmitted') : undefined,
     };
@@ -1354,12 +1375,93 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const summaryValue = summaryCost?.value ?? '';
     // A saved preset's editor says edits reach only new machines; a new draft says what a preset is for, and inside
     // Add a sandbox, what this one decides there (what new sandboxes of this kind start from).
+    const patchCredentials = (patch: Record<string, unknown>) => {
+        if (!catalogProvisioner || !catalogPlacementAvailable || busy || preset && !props.presetOnly) return;
+        const input = { ...credentialInput, ...patch };
+        const selections = (credentialPurposes ?? []).flatMap(({ purpose }, index) => {
+            const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(input[String(index)]);
+            return parsed.success ? [createManagedCredentialSelectionV1(purpose, parsed.data)] : [];
+        });
+        setDraft(current => current ? setManagedConfiguratorCredentials(current,
+            managedConfiguratorCredentialSelections({ credentials: selections }, catalogProvisioner)) : current);
+    };
+    const patchLaunch = (patch: Record<string, unknown>) => setDraft(current => current
+        ? setManagedConfiguratorOptionsSelectors(current, { ...fieldInput, ...patch }) : current);
+    // A flow step (lab machine-pick-1204 o-2): only what has no default, as field pairs on the sheet; what has a default
+    // waits behind More settings; keeping it as a preset rides along with the one primary.
+    const flowLaunchField = (field: (typeof launchFields)[number]) => <ActionInputFields key={`launch:${field.path}`} fields={[field]}
+        input={fieldInput} editable={launchEditable} busy={busy} resolveFieldOptions={fieldOptions.resolveOptions}
+        resolveFieldTestID={candidate => `managed-config.field:${candidate.path}`} onPatch={patchLaunch} />;
+    const flowStepBody = props.flowHeading && draft && !props.presetOnly ? (() => {
+        const credentialEditable = !!catalogProvisioner && catalogPlacementAvailable && !busy && !preset;
+        const purposeAt = (field: Readonly<{ path: string }>) => credentialPurposes?.[Number(field.path)]?.purpose.purpose;
+        const serviceMark = (purpose: string | undefined) => {
+            const service = purpose ? purposeService(purpose) : undefined;
+            return service ? <ConnectedServiceMark legacyServiceId={null} service={service} size="inline" /> : undefined;
+        };
+        // The Account is a field whose menu is the connected accounts, with Add at its end (lab o-2acc).
+        const accountCells = !credentialPurposes?.length || !credentialFields.length ? [] : credentialFields.map(field =>
+            <ActionInputFields key={`credential:${field.path}`} fields={[{ ...field, title: t('managedMachines.config.account') }]}
+                input={credentialInput} editable={credentialEditable} busy={busy} resolveFieldOptions={credentialFieldOptions}
+                resolveFieldTestID={candidate => `managed-config.credential:${purposeAt(candidate)}`}
+                resolveOptionMark={candidate => serviceMark(purposeAt(candidate))}
+                resolveChoiceAction={candidate => {
+                    const purpose = purposeAt(candidate);
+                    return purpose && credentialEditable ? { label: t('managedOneOff.addAccount', { service: title }),
+                        run: () => { void openAccountSetup(purpose); } } : undefined;
+                }}
+                getChipAccessibilityLabel={({ option }) => credentialPresentations[`credential-choice:${actionInputOptionValueKey(option.value)}`]?.accessibilityLabel}
+                onPatch={patchCredentials} />);
+        // No account yet: the Account field takes its line, says what it needs first and leads there (lab o-2none).
+        const connectCells = !credentialPurposes?.length || credentialFields.length ? [] : credentialPurposes.map(({ purpose }) =>
+            <ManagedFlowConnectAccount key={qualifiedPurposeKey(purpose)}
+                testID={`managed-config.connect:${purpose.purpose}`} provider={title} mark={serviceMark(purpose.purpose)}
+                disabled={!credentialEditable} onConnect={() => { void openAccountSetup(purpose.purpose); }} />);
+        const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : [])];
+        const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
+        // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
+        const after = pageChip && !accountAcquire ? [<ManagedFlowField key="managed-from" testID="managed-config.flow.managed-from"
+            label={t('managedMachines.config.managedFrom')}>{pageChip}</ManagedFlowField>] : [];
+        const moreHint = [t('managedOneOff.moreName'), receipt.keep ? t('managedOneOff.moreKeep') : null,
+            ...advancedFields.map(field => field.title), canPrewarm ? t('managedOneOff.morePrewarm') : null]
+            .filter((part): part is string => !!part).join(', ');
+        return <>
+            {connectCells}
+            {retainedChoice ? <Item testID="managed-config.retained-choice" mode="info" title={localized(provisioner.contribution.pluginId, retainedChoice.title)}
+                subtitle={t('managedMachines.options.unavailable')} selected showChevron={false} /> : null}
+            {choiceState}
+            {repairFailure && isRepairTargetCurrent(repairFailure.target) ? <ManagedProvisionerRepairFailureNotice failure={repairFailure.outcome} testID="managed-config.repairFailure" /> : null}
+            {repairs}
+            {!choicesBlocked && !launchPresentationPending ? <ManagedConfiguratorNativeChoices serverId={props.serverId} draft={draft} localized={localized} compact={compact} computer={controllerSentence}
+                disabled={!catalogProvisioner || !catalogController && !accountAcquire || busy || !!preset}
+                billing={selectedCapabilities!.billing} incomplete={!!missingLaunchField}
+                formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, after }}
+                onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
+                : <ManagedFlowFields cells={[...before, ...after]} />}
+            {accountAcquire ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
+                ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
+                : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
+            <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
+                <ManagedFlowNameField value={draft.name} disabled={busy} onChange={name => setDraft(current => current ? { ...current, name } : current)} />
+                {advancedFields.length ? <ManagedFlowFields cells={advancedFields.map(flowLaunchField)} /> : null}
+                {receipt.keep ? <ManagedMachineKeepControl {...receipt.keep} presentation="field" testID="managed-config.flow.keep" /> : null}
+                {canPrewarm ? <ManagedFlowSwitch testID="managed-config.prewarm" label={t('managedMachines.prewarm.title')}
+                    description={t('managedMachines.prewarm.description')} value={prewarm} onChange={setPrewarm} disabled={!mayCreate} /> : null}
+                {draft.enrollmentIdentity ? <ManagedEnrollmentIdentitySection testID="managed-config"
+                    identity={draft.enrollmentIdentity} computer={controllerSentence} disabled={busy}
+                    declared={draft.enrollmentIdentityDefaulted ? managedConfiguratorEnrollmentDefault(draft) : undefined}
+                    onChange={next => setDraft(current => current ? { ...current, enrollmentIdentity: next } : current)} /> : null}
+            </ManagedFlowMoreSettings>
+            <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')} hint={t('managedOneOff.savePresetHint')}
+                checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={!maySave || busy} />
+        </>;
+    })() : null;
     return <ManagedMachineConfigurator title={pageTitle} description={props.presetOnly ? (props.presetId ? t('machinePresets.futureOnly')
         : props.presetFor === 'isolation' ? t('machineDetailPage.isolation.add.newPresetDetail', { provider: title }) : t('machinePresets.empty'))
         // A preset fixes the launch: the page says whose choices these are instead of asking to pick them.
         : presetLocked && preset ? t('managedMachines.config.presetDescription', { preset: preset.name })
         : compact ? undefined : t(hasDimensionChoices ? 'managedMachines.config.description' : 'managedMachines.config.descriptionForm')} mark={mark}
-        actions={pageChip}
+        actions={props.flowHeading ? undefined : pageChip}
         blocker={needsApp ? { kind: 'needsApp', title: t('managedMachines.add.status.needsApp'),
             reason: t('managedMachines.add.handoff.body', { provider: title }),
             action: { label: t('managedMachines.add.action.getTheApp'), onPress: () => showManagedGetTheAppModal(title) } } : undefined}
@@ -1376,7 +1478,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         {/* A failure leads the form column, where the choices would be: below a long page it would sit out of sight on a phone. */}
         {errorNotice}
         {props.startFromPending ? <ItemGroup surface="none"><SurfaceStateCard kind="loading" size="line" testID="managed-config.start-from-pending"
-            title={t('managedMachines.options.loading', { provider: title })} /></ItemGroup> : <>
+            title={t('managedMachines.options.loading', { provider: title })} /></ItemGroup> : flowStepBody ?? <>
         {props.startFrom ? <ManagedStartFromSection testID="managed-config.start-from" presets={props.startFrom.presets}
             selectedId={props.presetId ?? null} disabled={busy} onChange={props.startFrom.onChange} /> : null}
         {draft && credentialPurposes?.length ? <ItemGroup title={t('managedMachines.receipt.account')}
@@ -1387,17 +1489,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 editable={!!catalogProvisioner && catalogPlacementAvailable && !busy && (!preset || props.presetOnly === true)} busy={busy}
                 resolveFieldOptions={credentialFieldOptions} resolveFieldTestID={field => `managed-config.credential:${credentialPurposes?.[Number(field.path)]?.purpose.purpose}`}
                 getChipAccessibilityLabel={({ option }) => credentialPresentations[`credential-choice:${actionInputOptionValueKey(option.value)}`]?.accessibilityLabel}
-                onPatch={patch => {
-                    if (!catalogProvisioner || !catalogPlacementAvailable || busy || preset && !props.presetOnly) return;
-                    const input = { ...credentialInput, ...patch };
-                    const selections = (credentialPurposes ?? []).flatMap(({ purpose }, index) => {
-                        const parsed = ConnectedAccountActionFormSelectionV1Schema.safeParse(input[String(index)]);
-                        return parsed.success ? [createManagedCredentialSelectionV1(purpose, parsed.data)] : [];
-                    });
-                    setDraft(current => current ? setManagedConfiguratorCredentials(current,
-                        managedConfiguratorCredentialSelections({ credentials: selections }, catalogProvisioner)) : current);
-                }} /></SectionContentRow> : null}
-            {credentialPurposes?.map(({ purpose }) => <Item key={qualifiedPurposeKey(purpose)}
+                onPatch={patchCredentials} /></SectionContentRow> : null}
+            {!props.presetOnly && credentialPurposes?.map(({ purpose }) => <Item key={qualifiedPurposeKey(purpose)}
                 // With an account chosen above, this opens the same sheet to pick or add another one: never "Reconnect"
                 // beside an account that was just connected (DESIGN-ACCEPT-OWNED-1202 §3 Vercel c).
                 testID={`managed-config.connect:${purpose.purpose}`} title={t(credentialSelections.some(entry =>
@@ -1494,6 +1587,11 @@ function ManagedConfiguratorNativeChoices(props: Readonly<{
      * the Size section's one control; without one the form above already holds it. Either way no echo table.
      */
     formSize?: Readonly<{ editor?: React.ReactNode }>;
+    /**
+     * A flow step (lab o-2): every choice is a field, laid out in pairs after `before` (Account, the launch fields) and
+     * before `after` (Managed from). `size` is the form-sized host's own size fields, standing for the Size choice.
+     */
+    fields?: Readonly<{ before: readonly React.ReactNode[]; size: readonly React.ReactNode[]; after: readonly React.ReactNode[] }>;
     onChange: (dimension: 'size' | 'image' | 'location' | 'network', id: string) => void;
 }>) {
     const { draft, billing } = props;
@@ -1583,6 +1681,34 @@ function ManagedConfiguratorNativeChoices(props: Readonly<{
     // A local VM is chosen by what it runs (macOS or a Linux desktop) before its share of this computer;
     // a cloud machine by its size first (lab m-config L vs A).
     const local = billing.location === 'local';
+    if (props.fields) {
+        const chosenSize = sizes.find(size => size.id === selected.size);
+        const sizeCells = props.formSize ? props.fields.size : sizes.length ? [<ManagedFlowChoice key="size" testID="managed-config.flow.size"
+            label={t('managedMachines.config.size')} value={selected.size ?? undefined} disabled={props.disabled}
+            fact={chosenSize?.spec && chosenSize.spec !== chosenSize.name ? chosenSize.spec : undefined}
+            options={sizes.map(size => ({ value: size.id, label: size.name, disabled: !size.selectable,
+                description: [size.spec !== size.name ? size.spec : null, size.hourly ?? size.monthly ?? null, size.unavailableReason ?? null]
+                    .filter((part): part is string => !!part).join(' · ') || undefined }))}
+            onChange={id => props.onChange('size', id)} />] : [];
+        const imageCells = images.length ? [<ManagedFlowChoice key="image" testID="managed-config.flow.image" label={t('managedMachines.config.image')}
+            value={selected.image ?? undefined} disabled={props.disabled}
+            options={images.map(image => ({ value: image.id, label: image.name, description: image.description || undefined, disabled: !image.selectable }))}
+            onChange={id => props.onChange('image', id)} />] : [];
+        const locationCells = locations.length ? [<ManagedFlowChoice key="location" testID="managed-config.flow.location" label={t('managedMachines.config.location')}
+            value={selected.location ?? undefined} disabled={props.disabled} glyph="globe"
+            options={locations.map(location => ({ value: location.id, label: location.city, description: location.unavailableReason ?? location.country, disabled: !location.selectable }))}
+            onChange={id => props.onChange('location', id)} />] : [];
+        const networkCells = networks.length > 1 ? [<ManagedFlowChoice key="network" testID="managed-config.flow.network" label={t('managedMachines.config.network')}
+            value={selected.network ?? undefined} disabled={props.disabled}
+            options={networks.map(network => ({ value: network.id, label: network.name, description: network.unavailableReason, disabled: !network.selectable }))}
+            onChange={id => props.onChange('network', id)} />] : [];
+        return <>
+            <ManagedFlowFields cells={[...props.fields.before, ...(local ? [...imageCells, ...sizeCells] : [...sizeCells, ...imageCells]),
+                ...locationCells, ...networkCells, ...props.fields.after]} />
+            {formSizeRefusal ? <SurfaceStateCard kind="warning" size="line" title={formSizeRefusal} testID="managed-config.size-refused" /> : null}
+            {formSizeWarning ? <SurfaceStateCard kind="warning" size="line" title={formSizeWarning} testID="managed-config.size-warning" /> : null}
+        </>;
+    }
     return <>
         {local ? imageSection : sizeSection}
         {local ? sizeSection : imageSection}
@@ -1593,6 +1719,121 @@ function ManagedConfiguratorNativeChoices(props: Readonly<{
             description={t('managedMachines.config.networkDescription')} onChange={id => props.onChange('network', id)} testID="managed-config.networks" /> : null}
     </>;
 }
+
+/** A flow step's fields: two short ones share a line (`HappierFieldRow`); an odd last one takes the line (lab o-2). */
+function ManagedFlowFields(props: Readonly<{ cells: readonly React.ReactNode[] }>) {
+    const cells = props.cells.filter(cell => cell !== null && cell !== undefined && cell !== false);
+    const rows: React.ReactNode[] = [];
+    for (let index = 0; index < cells.length; index += 2) {
+        const start = cells[index];
+        const end = cells[index + 1];
+        rows.push(end === undefined ? <View key={index}>{start}</View> : <HappierFieldRow key={index}>{[start, end]}</HappierFieldRow>);
+    }
+    return rows.length ? <View style={flowStyles.fields}>{rows}</View> : null;
+}
+
+function ManagedFlowField(props: Readonly<{ label: string; testID?: string; children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    return <HappierField label={props.label} theme={pluginTheme} testID={props.testID}>{props.children}</HappierField>;
+}
+
+/** A provider choice (size, image, place) as a field that opens its menu; the chosen row's spec is the field's fact. */
+function ManagedFlowChoice(props: Readonly<{
+    label: string; testID: string; value: string | undefined; disabled?: boolean; fact?: string;
+    glyph?: React.ComponentProps<typeof Icon>['name'];
+    options: readonly Readonly<{ value: string; label: string; description?: string; disabled?: boolean }>[];
+    onChange: (id: string) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    return <HappierField label={props.label} theme={pluginTheme} testID={props.testID}>
+        <HappierChoiceField label={props.label} theme={pluginTheme} value={props.value} options={props.options} disabled={props.disabled}
+            {...(props.fact ? { fact: { text: props.fact } } : {})}
+            {...(props.glyph ? { leading: <Icon name={props.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> } : {})}
+            onChange={value => { if (typeof value === 'string') props.onChange(value); }} />
+    </HappierField>;
+}
+
+/** No account yet: the Account field says what it needs and leads there (lab o-2none). */
+function ManagedFlowConnectAccount(props: Readonly<{ provider: string; mark?: React.ReactNode; disabled: boolean; onConnect: () => void; testID: string }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    return <ManagedFlowField label={t('managedMachines.config.account')}>
+        <HappierInlineStateRow theme={pluginTheme} placement="list" testID={props.testID} leading={props.mark}
+            title={t('managedOneOff.connectFirst', { provider: props.provider })}
+            subtitle={t('managedOneOff.connectFirstHint', { provider: props.provider })}
+            action={{ label: t('managedOneOff.connectProvider', { provider: props.provider }), onPress: props.onConnect,
+                disabled: props.disabled, variant: 'primary' }} />
+    </ManagedFlowField>;
+}
+
+/** One quiet fact under the fields (lab o-2 "No machine needed: …"). */
+function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string }>) {
+    const { theme } = useUnistyles();
+    return <View testID={props.testID} style={flowStyles.fact}>
+        <Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        <Text variant="meta" style={[flowStyles.factText, { color: theme.colors.text.secondary }]}>{props.text}</Text>
+    </View>;
+}
+
+/** What has a default, one press away: the caret, "More settings" and what it holds while closed (lab o-2 / o-2more). */
+function ManagedFlowMoreSettings(props: Readonly<{ hint: string; open: boolean; onToggle: (open: boolean) => void; testID: string; children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    const compact = useViewportClass() === 'compact';
+    return <View>
+        <HappierPressable testID={props.testID} accessibilityRole="button" expanded={props.open}
+            accessibilityLabel={t('managedOneOff.moreSettings')} onPress={() => props.onToggle(!props.open)} style={flowStyles.more}>
+            <Icon name={props.open ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            <Text variant="label" style={flowStyles.moreTitle}>{t('managedOneOff.moreSettings')}</Text>
+            {!props.open && !compact && props.hint ? <Text variant="meta" numberOfLines={1} style={[flowStyles.hint, { color: theme.colors.text.tertiary }]}>{props.hint}</Text> : null}
+        </HappierPressable>
+        {props.open ? <View testID={`${props.testID}.body`} style={flowStyles.moreBody}>{props.children}</View> : null}
+    </View>;
+}
+
+function ManagedFlowNameField(props: Readonly<{ value: string; disabled: boolean; onChange: (name: string) => void }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    return <HappierTextField label={t('managedOneOff.name')} value={props.value} disabled={props.disabled} monospace theme={pluginTheme}
+        autoCapitalize="none" autoCorrect={false} testID="managed-config.flow.name" onChangeText={props.onChange} />;
+}
+
+function ManagedFlowSwitch(props: Readonly<{ label: string; description: string; value: boolean; disabled: boolean; onChange: (value: boolean) => void; testID: string }>) {
+    const { theme } = useUnistyles();
+    return <View style={flowStyles.switchRow}>
+        <View style={flowStyles.connectText}>
+            <Text variant="label">{props.label}</Text>
+            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{props.description}</Text>
+        </View>
+        <Switch testID={props.testID} accessibilityLabel={props.label} value={props.value} onValueChange={props.onChange} disabled={props.disabled} />
+    </View>;
+}
+
+/** "Also save as a preset": a fact the person sets, with what it gives them (lab o-2). */
+function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; checked: boolean; disabled: boolean; onChange: (checked: boolean) => void; testID: string }>) {
+    const { theme } = useUnistyles();
+    const compact = useViewportClass() === 'compact';
+    return <View style={flowStyles.checkbox}>
+        <CorePluginUiPresentationScope>
+            <Checkbox testID={props.testID} label={props.label} checked={props.checked} disabled={props.disabled} onChange={props.onChange} />
+        </CorePluginUiPresentationScope>
+        {compact ? null : <Text variant="meta" numberOfLines={1} style={[flowStyles.hint, { color: theme.colors.text.tertiary }]}>{props.hint}</Text>}
+    </View>;
+}
+
+const flowStyles = StyleSheet.create(theme => ({
+    fields: { gap: HAPPIER_FIELD_ROW_METRICS.rowGapPx },
+    fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    factText: { flexShrink: 1 },
+    more: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    moreTitle: { flexShrink: 0 },
+    hint: { flexShrink: 1, minWidth: 0 },
+    moreBody: { gap: theme.space.s16, marginTop: theme.space.s12 },
+    connectText: { flex: 1, minWidth: 0 },
+    switchRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    checkbox: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+}));
 
 function ManagedConfigurationApprovalNotice(props: Readonly<{ approvalId: string; serverId: string }>) {
     const router = useRouter();

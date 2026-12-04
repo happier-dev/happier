@@ -168,16 +168,19 @@ export const MachineProvisionerFlowTiles = React.memo(
     const pluginTheme = usePluginUiTheme(theme);
     const [expanded, setExpanded] = React.useState(false);
     // Ready kinds lead (lab o-1: connected ones first, even when they'd be in "more"); each keeps the catalog's order.
+    // "In the cloud · your account is billed" holds only kinds the provider bills to the person's account; the rest
+    // (SSH, Coder, Crabbox) run on servers the person already has and get a group whose aside is true for them.
     const cloud = React.useMemo(() => {
-      const all = props.cards.filter((card) => card.location === 'cloud');
+      const all = props.cards.filter((card) => card.location === 'cloud' && (card.billing ?? 'cloud') === 'cloud');
       return [...all.filter(isFlowReady), ...all.filter((card) => !isFlowReady(card))];
     }, [props.cards]);
+    const own = React.useMemo(() => props.cards.filter((card) => card.location === 'cloud' && (card.billing ?? 'cloud') !== 'cloud'), [props.cards]);
     const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
     const select = (id: string) => {
       if (id === FLOW_MORE_TILE) { setExpanded((open) => !open); return; }
       props.onSelect(id);
     };
-    const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'local', label: string, aside: string) => {
+    const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'own' | 'local', label: string, aside: string) => {
       if (cards.length === 0) return null;
       const folds = cards.length > FLOW_TILES_SHOWN;
       const shownCount = FLOW_TILES_SHOWN - 1;
@@ -230,6 +233,7 @@ export const MachineProvisionerFlowTiles = React.memo(
     return (
       <View style={styles.flow} testID={props.testID}>
         {group(cloud, 'cloud', t('managedOneOff.cloudTitle'), t('managedOneOff.cloudAside'))}
+        {group(own, 'own', t('managedOneOff.ownTitle'), t('managedOneOff.ownAside'))}
         {local.length > 0 ? (
           <View style={styles.flowLocal}>
             {group(local, 'local', t('managedOneOff.localTitle', { machine: props.controllerName }), t('managedOneOff.localAside'))}

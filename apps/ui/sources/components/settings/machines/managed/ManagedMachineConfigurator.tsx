@@ -72,7 +72,7 @@ export const ManagedMachineConfigurator = React.memo(
        * rename at its foot, and its Save and the way out published as the sheet's footer through this setter.
        */
       sheetFooter?: (footer: React.ReactNode | null) => void;
-      /** A flow sheet's step: the sheet's question head is the title, so the form draws no page header; its scope stays a row. */
+      /** A flow sheet's step: the sheet's question head is the title and the body is the step's fields alone (lab o-2). */
       flowStep?: boolean;
       testID: string;
     }>,
@@ -105,14 +105,15 @@ export const ManagedMachineConfigurator = React.memo(
         />
       </ItemGroup>
     ) : props.children;
+    if (sheetReceipt && props.flowStep) {
+      // A flow sheet's step: the sheet's question head is the title and its footer the primary, so the body is the
+      // step's own fields on the sheet, in the flow's rhythm, with no page header, scope row or receipt card.
+      return <View testID={props.testID} style={styles.flowBody}>{form}</View>;
+    }
     if (sheetReceipt) {
       return (
         <ItemList testID={props.testID}>
-          {props.flowStep ? (
-            props.actions ? <ManagedScopeRow testID={`${props.testID}.scope`} chip={props.actions} /> : null
-          ) : (
-            <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
-          )}
+          <PageHeader title={props.title} description={props.description} leading={props.mark} actions={props.actions} />
           {form}
           <ItemGroup surface="none">
             <MachineConfigurationReceipt model={sheetReceipt} testID={`${props.testID}.receipt`} />
@@ -235,7 +236,8 @@ function ReceiptSheetFooter(props: Readonly<{ channel: LiveValueChannel<ManagedR
   return (
     <ModalCardFooterActions note={primary?.footnote ?? null} noteTestID={`${props.testID}.footer-note`}>
       {(model.secondary ?? []).map(action => (
-        <RoundButton key={action.testID ?? action.label} testID={action.testID} size="normal" display="secondary"
+        // A quiet action (Back, Save as a preset) reads as text beside the one primary (flow sheet footer grammar).
+        <RoundButton key={action.testID ?? action.label} testID={action.testID} size="normal" display={action.tone === 'text' ? 'ghost' : 'secondary'}
           title={action.label} disabled={action.disabled} loading={action.loading} onPress={action.onPress} />
       ))}
       {primary ? (
@@ -271,6 +273,9 @@ function ReceiptSheet(
 const styles = StyleSheet.create((theme) => ({
   phone: {
     flex: 1,
+  },
+  flowBody: {
+    gap: theme.space.s16,
   },
   phoneList: {
     flex: 1,
