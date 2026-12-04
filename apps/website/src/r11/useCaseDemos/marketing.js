@@ -5,7 +5,7 @@
 // insights. Northwind and northwind-web are the same fictional project those pages show. Product truth: the Happier Design,
 // Growth Pack and Native Analytics plans (2026-12-01-happier-design, 2026-12-02-growth-pack, 2026-12-02-native-analytics).
 // Social accounts are the ones the Growth plan and plugin have: Bluesky, X and LinkedIn.
-import { mark } from '../engines/aui.js';
+import { head, mark, say, state, tools, you } from '../engines/aui.js';
 
 const SVG = (d, s = 14, w = 1.9) =>
   `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -63,6 +63,16 @@ const I = {
     14,
   ),
   up: SVG('<path d="M12 19V5M6 11l6-6 6 6"/>', 11, 2.2),
+  comp: SVG(
+    '<path d="M12 3.5 15.5 7 12 10.5 8.5 7zM12 13.5l3.5 3.5-3.5 3.5L8.5 17zM7 8.5l3.5 3.5L7 15.5 3.5 12zM17 8.5l3.5 3.5-3.5 3.5-3.5-3.5z"/>',
+    13,
+  ),
+  search: SVG('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', 14),
+  chart: SVG('<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>', 14),
+  chat: SVG(
+    '<path d="M4 5.5h16a1 1 0 0 1 1 1V16a1 1 0 0 1-1 1h-9l-5 3.5V17H4a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z"/>',
+    14,
+  ),
   x: FILL(
     '<path d="M18.9 1.2h3.7l-8 9.2L24 22.8h-7.4l-5.8-7.6-6.6 7.6H.5l8.6-9.8L0 1.2h7.6l5.2 6.9zm-1.3 19.4h2L6.5 3.2H4.3z"/>',
     13,
@@ -176,6 +186,40 @@ const DESIGN = `<div class="mk ed--design mk-dsg">
   </div>
 </div>`;
 
+/* ── Canvas: the chosen direction in Studio, one layer selected, its values read as Northwind's tokens ──────────────────── */
+// The Design page's Studio inspector (hero) and Try the canvas: a selection shows its fill, border, radius and padding as
+// project tokens, and one token change lands on every card in both frames. Nothing here is interactive: the walkthrough is.
+
+const CANVAS_PROPS = [
+  ['Fill', '<i style="background:#fbe9e2"></i>accent.soft'],
+  ['Border', '<i style="background:#C8553D"></i>accent'],
+  ['Radius', 'radius.card · 18'],
+  ['Padding', 'space.4 · 28'],
+];
+const CANVAS = `<div class="mk ed--design mk-cvs">
+  <div class="aui dz-win mk-cvs__win" role="img" aria-label="The Split direction open in Studio at desktop and phone widths with the Regular card selected in both. The inspector shows its fill, border, radius and padding as Northwind tokens, and radius.card has just changed from 14 to 18 on all three cards in both frames.">
+    <div class="dz-bar mk-bar" aria-hidden="true">
+      <span class="dz-bar__id">${I.hashf}<b>Winter launch</b><small>northwind-web · revision 10</small></span>
+      <span class="dz-faces mk-hide-n"><i style="--c:#7a7cf0">Y</i><i style="--c:#d9653b">M</i></span>
+      <span class="dz-btn dz-btn--solid">${I.hammer}Implement</span>
+    </div>
+    <div class="mk-cvs__body" aria-hidden="true">
+      <div class="mk-canvas mk-cvs__canvas">
+        <div class="mk-pair">
+          <div class="mk-col mk-col--desk mk-hide-n"><p class="dz-frame__l">${I.hashf}<b>Launch · Desktop</b><span class="tnum">1440</span></p>${frameBox(launchPage({ hero: 'split' }), { cls: 'is-sel-pop' })}</div>
+          <div class="mk-col mk-col--phone"><p class="dz-frame__l">${I.phone}<b>Phone</b><span class="tnum">390</span></p>${frameBox(launchPage({ vp: 'phone', hero: 'split' }), { vp: 'phone', cls: 'is-sel-pop' })}</div>
+        </div>
+      </div>
+      <aside class="dz-rail dz-rail--insp mk-cvs__insp">
+        <p class="dz-sel">${I.comp}<span><b>Regular card</b><small>Plans · linked in 2 viewports</small></span></p>
+        <p class="dz-cap mk-hide-n">Style</p>
+        <ul class="dz-props">${CANVAS_PROPS.map(([k, v], i) => `<li${i < 2 ? ' class="mk-hide-n"' : ''}><span>${k}</span><b class="tnum">${v}</b></li>`).join('')}</ul>
+        <div class="mk-cvs__chg"><p class="tnum"><code>radius.card</code> <s>14</s>${I.arrowR}18</p><small>3 cards in 2 frames</small></div>
+      </aside>
+    </div>
+  </div>
+</div>`;
+
 /* ── 2.2 Ship: the chosen frame goes to a coding agent, then a pull request with a preview, then production ──────────── */
 
 const SHIP = `<div class="mk ed--design mk-ship">
@@ -279,6 +323,106 @@ const POST = `<div class="mk ed--growth ed--design mk-post">
   </div>
 </div>`;
 
+/* ── Search: Growth's Search Console history, the launch deploy marked, and what it did to search ────────────────────── */
+// The Growth page's 4.3 chart and impact panel, carried two weeks on: final data through Wed, Dec 9, with v1.4.2 (the
+// subscriptions redesign that cost impressions on the Growth page) and the v1.5.0 launch marked.
+
+const SC_DAYS = 28; // Nov 12 – Dec 9
+const SC_LAUNCH = 26; // Tue, Dec 8
+const SC = (() => {
+  const clicks = [];
+  const impr = [];
+  for (let i = 0; i < SC_DAYS; i++) {
+    const wk = [1.04, 1.08, 1.06, 1.02, 0.94, 0.78, 0.82][i % 7];
+    const wob = Math.sin(i * 1.7) * 0.04 + Math.sin(i * 0.6) * 0.03;
+    const dip = i >= 7 && i < 13 ? 0.86 : i >= 13 && i < SC_LAUNCH ? 0.95 : 1;
+    const lift = i >= SC_LAUNCH ? 1.18 : 1;
+    clicks.push(Math.round(390 * wk * dip * (i >= SC_LAUNCH ? 1.12 : 1) * (1 + wob)));
+    impr.push(Math.round(16200 * wk * dip * lift * (1 + wob * 0.8)));
+  }
+  return { clicks, impr };
+})();
+const SC_MARKS = [
+  { v: 'v1.4.2', day: 7, crit: true },
+  { v: 'v1.5.0', day: SC_LAUNCH, on: true },
+];
+const SC_ROWS = [
+  ['/launch', 0, 4120],
+  ['/subscriptions', 5180, 5960],
+  ['/pricing', 2240, 2190],
+  ['/brew-guides', 3020, 2990],
+];
+const scChart = (() => {
+  const w = 640;
+  const h = 220;
+  const top = 14;
+  const base = h - 22;
+  const x = (i) => (i / (SC_DAYS - 1)) * w;
+  const y = (max) => (v) => top + (1 - v / max) * (base - top);
+  const line = (vals, f) => vals.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${f(v).toFixed(1)}`).join('');
+  const impr = line(SC.impr, y(26000));
+  return {
+    w,
+    h,
+    base,
+    x,
+    clicks: line(SC.clicks, y(640)),
+    impr,
+    area: `${impr}L${w} ${base}L0 ${base}Z`,
+  };
+})();
+const scPct = (a, b) => {
+  if (!a) return 'New';
+  const v = Math.round(((b - a) / a) * 100);
+  return v > 0 ? `+${v}%` : v === 0 ? '0%' : `−${Math.abs(v)}%`;
+};
+const scMax = Math.max(...SC_ROWS.flatMap((r) => [r[1], r[2]]));
+const SEARCH = `<div class="mk ed--growth mk-sc">
+  <div class="aui gr-win gr-sc mk-sc__win" role="img" aria-label="Search Console history for northwind.coffee, November 12 to December 9, with v1.4.2 and the v1.5.0 launch marked. In the two days after v1.5.0, /launch earned 4,120 impressions as a new page and site-wide impressions rose 24%, but only 0.9% of those impressions became clicks because its title is cut off in results.">
+    <div class="gr-sc__chart" aria-hidden="true">
+      <div class="gr-sc__h">
+        <p><b>northwind.coffee</b><small>Search Console · last 28 days</small></p>
+        <ul class="gr-legend mk-hide-n"><li><i class="l"></i>Clicks</li><li><i class="a"></i>Impressions</li></ul>
+      </div>
+      <div class="gr-plot">
+        <div class="gr-plot__marks">${SC_MARKS.map(
+          (d) =>
+            `<button type="button" tabindex="-1" aria-checked="${!!d.on}" style="--x:${((d.day / (SC_DAYS - 1)) * 100).toFixed(2)}%"${d.crit ? ' data-crit' : ''}><span>${d.v}</span></button>`,
+        ).join('')}</div>
+        <svg class="gr-plot__svg" viewBox="0 0 ${scChart.w} ${scChart.h}" preserveAspectRatio="none">
+          ${[0.25, 0.5, 0.75].map((f) => `<line class="gr-plot__grid" x1="0" x2="${scChart.w}" y1="${(14 + f * (scChart.base - 14)).toFixed(1)}" y2="${(14 + f * (scChart.base - 14)).toFixed(1)}" vector-effect="non-scaling-stroke"/>`).join('')}
+          ${SC_MARKS.map((d) => `<line class="gr-plot__dep${d.crit ? ' is-crit' : ''}${d.on ? ' is-on' : ''}" x1="${scChart.x(d.day).toFixed(1)}" x2="${scChart.x(d.day).toFixed(1)}" y1="0" y2="${scChart.base}" vector-effect="non-scaling-stroke"/>`).join('')}
+          <path class="gr-plot__area" d="${scChart.area}"/>
+          <path class="gr-plot__impr" d="${scChart.impr}" vector-effect="non-scaling-stroke"/>
+          <path class="gr-plot__clicks" d="${scChart.clicks}" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <p class="gr-plot__x">${[
+          [0, 'Nov 12'],
+          [7, 'Nov 19'],
+          [14, 'Nov 26'],
+          [21, 'Dec 3'],
+          [27, 'Dec 9'],
+        ]
+          .map(([i, t]) => `<span style="--x:${((i / (SC_DAYS - 1)) * 100).toFixed(2)}%">${t}</span>`)
+          .join('')}</p>
+      </div>
+      <p class="gr-sc__f mk-hide-n">Final data through Wed, Dec 9<span>${dot('crit')}Deploy with critical issues</span></p>
+    </div>
+    <div class="gr-sc__side" aria-hidden="true">
+      <div class="gr-imp">
+        <p class="gr-imp__h mk-hide-n"><b>v1.5.0 · Winter launch</b><small>Tue, Dec 8 · <code>9c1e04b</code></small></p>
+        <p class="gr-imp__sub mk-hide-n">Impressions in the 2 days before and after</p>
+        <ul class="gr-imp__rows mk-hide-n"><li class="gr-imp__th"><span>Page</span><span></span><span>Before</span><span>After</span><span>Change</span></li>${SC_ROWS.map(
+          ([p, a, b], i) =>
+            `<li><code>${p}</code><span class="gr-bars"><i style="--w:${((a / scMax) * 100).toFixed(1)}%"></i><i style="--w:${((b / scMax) * 100).toFixed(1)}%"></i></span><span class="tnum">${a.toLocaleString('en-US')}</span><span class="tnum">${b.toLocaleString('en-US')}</span><b class="tnum${scPct(a, b).startsWith('−') ? ' is-down' : ''}">${scPct(a, b)}</b></li>`,
+        ).join('')}</ul>
+        <p class="gr-imp__f mk-hide-n">Site-wide impressions <b class="tnum">+24%</b></p>
+        <p class="mk-sc__hl">${dot('warn')}<span><b><code>/launch</code> gets few clicks</b><small>0.9% of 4,120 impressions. Its title is cut off in results.</small></span></p>
+      </div>
+    </div>
+  </div>
+</div>`;
+
 /* ── 2.5 Measure: Insights' live card and the signup funnel since the launch ─────────────────────────────────────────── */
 
 const noise = (i, k = 1) => {
@@ -296,19 +440,16 @@ const SOURCES = [
   ['x.com', 29],
   ['linkedin.com', 17],
 ];
+/** The signup funnel in the 3 days since v1.5.0, with the 3 days before it (v1.4.2) behind each bar, as Insights draws
+ *  a funnel against its previous period. More people start signing up; fewer finish. */
 const FUNNEL = [
-  { t: 'Visited /launch', s: '$pageview · path = /launch', n: 3184 },
-  {
-    t: 'Started signup',
-    mono: false,
-    n: 702,
-    drop: '77.9% drop',
-    med: 'median 1m 12s',
-  },
-  { t: 'Created account', n: 219, drop: '68.8% drop', med: 'median 2m 40s' },
+  { t: 'Visited the site', s: '$pageview · northwind.coffee', n: 3184, p: 2140 },
+  { t: 'Started signup', n: 702, p: 428, med: 'median 1m 12s' },
+  { t: 'Created account', n: 219, p: 163, med: 'median 2m 40s' },
 ];
+const fnPct = (v) => `${v.toFixed(1)}%`;
 const MEASURE = `<div class="mk ed--insights mk-meas">
-  <div class="aui ins-win mk-meas__live" role="img" aria-label="Live now on northwind-web: 168 active visitors over the last 30 minutes, mostly from bsky.app with the winter-launch campaign, then google.com, x.com and linkedin.com.">
+  <div class="aui ins-win mk-meas__live mk-hide-n" role="img" aria-label="Live now on northwind-web: 168 active visitors over the last 30 minutes, mostly from bsky.app with the winter-launch campaign, then google.com, x.com and linkedin.com.">
     <div class="ins-win__top" aria-hidden="true"><p class="ins-env"><b>Live now</b><span>northwind-web · last 30 min</span></p></div>
     <div class="ins-live__nums" aria-hidden="true">
       <p><b class="tnum">168</b><span>active visitors</span></p>
@@ -321,18 +462,20 @@ const MEASURE = `<div class="mk ed--insights mk-meas">
         `<li><span class="ins-row" style="--w:${((c / SOURCES[0][1]) * 100).toFixed(1)}%"><span class="ins-row__n">${n}${utm ? `<small>${utm}</small>` : ''}</span><span class="ins-row__c tnum">${c}</span></span></li>`,
     ).join('')}</ul></div>
   </div>
-  <div class="aui ins-win ins-fn mk-meas__fn" role="img" aria-label="The signup funnel since v1.5.0: 3,184 visited /launch, 702 started signup and 219 created an account, 6.9% overall.">
+  <div class="aui ins-win ins-fn mk-meas__fn" role="img" aria-label="The signup funnel in the 3 days since v1.5.0 against the 3 days before it on v1.4.2: 3,184 visitors against 2,140, 702 started signup against 428, and 219 created an account against 163. Starts rose 2 points; finished signups fell 0.7 points to 6.9%.">
     <div class="ins-fn__head" aria-hidden="true">
-      <p class="ins-env"><b>Signup funnel</b><span>since v1.5.0</span></p>
-      <span class="ins-tag is-live mk-tag"><i></i>v1.5.0</span>
+      <p class="ins-env"><b>Signup funnel</b><span>3 days on each release</span></p>
+      <p class="ins-fn__legend mk-meas__legend"><span><i></i>v1.5.0</span><span><i class="is-prev"></i>v1.4.2</span></p>
     </div>
     <ol class="ins-fn__steps" aria-hidden="true">${FUNNEL.map((st, i) => {
       const share = (st.n / FUNNEL[0].n) * 100;
-      return `<li class="ins-fn__step" style="--w:${share.toFixed(2)}%;--pw:${share.toFixed(2)}%">
+      const pShare = (st.p / FUNNEL[0].p) * 100;
+      const d = share - pShare;
+      return `<li class="ins-fn__step" style="--w:${share.toFixed(2)}%;--pw:${pShare.toFixed(2)}%">
         <p class="ins-fn__t"><span class="ins-fn__i tnum">${i + 1}</span><span><b>${st.t}</b>${st.s ? `<small>${st.s}</small>` : ''}</span></p>
-        <div class="ins-fn__track"><i class="ins-fn__now"></i></div>
-        <p class="ins-fn__n tnum"><b>${st.n.toLocaleString('en-US')}</b><span>${share.toFixed(1)}%</span></p>
-        ${i < FUNNEL.length - 1 ? `<p class="ins-fn__drop tnum"><span>${FUNNEL[i + 1].drop}</span><span>${FUNNEL[i + 1].med}</span></p>` : ''}
+        <div class="ins-fn__track"><i class="ins-fn__prev"></i><i class="ins-fn__now"></i></div>
+        <p class="ins-fn__n tnum"><b>${st.n.toLocaleString('en-US')}</b><span>${fnPct(share)}</span>${i ? `<em class="${d < 0 ? 'is-drop' : 'is-up'}">${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)} pts</em>` : '<em></em>'}</p>
+        ${i < FUNNEL.length - 1 ? `<p class="ins-fn__drop tnum"><span>${fnPct(100 - (FUNNEL[i + 1].n / st.n) * 100)} drop</span><span>${FUNNEL[i + 1].med}</span></p>` : ''}
       </li>`;
     }).join('')}</ol>
   </div>
@@ -344,10 +487,10 @@ const MEASURE = `<div class="mk ed--insights mk-meas">
 const regularCard = ({ line, button }) =>
   `<div class="nw nw--phone" data-hero="center" data-plans="row"><div class="nw-plans nw-plans--row"><div class="nw-card is-pop"><small>Regular<i>Most popular</i></small><b>$26<span>/ month</span></b><p>${line}</p><em class="nw-btn">${button}</em></div></div></div>`;
 const NEXT = `<div class="mk ed--insights ed--design mk-next">
-  <div class="aui ins-win mk-card" role="img" aria-label="After v1.5.0, Started signup to Created account fell from 38% to 31% on phones. Claude read the shifts and the commits and proposes a Regular card that names Winter Reserve, beside the current one, to open in Design or as a draft pull request.">
+  <div class="aui ins-win mk-card" role="img" aria-label="After v1.5.0, Started signup to Created account fell from 38% to 31%, most of it on phones. Claude read the shifts and the commits and proposes a Regular card that names Winter Reserve, beside the current one, to open in Design or as a draft pull request.">
     <div class="mk-next__cmp" aria-hidden="true">
-      <div class="ins-dp__cell ins-dp__lead"><span>Started signup → Created account · phones</span><b class="tnum"><s>38%</s>${I.arrowR}31%</b><em class="is-drop">−7 pts</em></div>
-      <div class="ins-dp__cell mk-hide-n"><span>v1.4.2 → v1.5.0 · 3 days each side</span><b class="tnum">2,140 visitors</b><em>Biggest shift: <code>/pricing</code> plan picker</em></div>
+      <div class="ins-dp__cell ins-dp__lead"><span>Started signup → Created account</span><b class="tnum"><s>38%</s>${I.arrowR}31%</b><em class="is-drop">−7 pts</em></div>
+      <div class="ins-dp__cell mk-hide-n"><span>v1.4.2 → v1.5.0 · 3 days each side</span><b class="tnum">Phones 41% ${I.arrowR} 29%</b><em>Biggest shift: <code>/pricing</code> plan picker</em></div>
     </div>
     <div class="mk-next__agent" aria-hidden="true">
       <p class="mk-sent">${mark('claude', 13)}<span><b>Claude</b> <span class="mk-hide-n">read the shifts and the 6 commits in v1.5.0</span><span class="mk-only-n">proposes a change</span></span></p>
@@ -405,15 +548,66 @@ const QUEUE = `<div class="mk ed--growth mk-runs">
   </div>
 </div>`;
 
+/* ── Where it all meets: the launch's six sources around one agent session, and what waits for a person ─────────────── */
+// Each source card is a fact the walkthrough already showed. The session is the app's own transcript (engines/aui.js),
+// the Insights page's "Investigate" shape: one question, tool calls into every plugin's Actions, an answer, and the two
+// results that need a person before anything ships or publishes.
+
+const SOURCES_L = [
+  { g: I.layers, name: 'Design', fact: 'Winter launch · revision 10', tail: 'Approved' },
+  { g: I.branch, name: 'Code', fact: '#318 merged · 6 commits', tail: 'main' },
+  { g: I.rocket, name: 'Deployments', fact: 'v1.5.0 in Production', live: true },
+];
+const SOURCES_R = [
+  { g: I.chart, name: 'Insights', fact: 'Signup funnel since v1.5.0', tail: '−0.7 pts', tone: 'drop' },
+  { g: I.search, name: 'Growth', fact: 'Crawl clean · /launch in search', tail: 'Few clicks', tone: 'warn' },
+  { g: I.chat, name: 'Social', fact: '3 posts · 112 visits', tail: 'Sent' },
+];
+const srcCard = (c, side) =>
+  `<li class="mk-tg__card mk-tg__card--${side}"><div class="aui mk-tg__chip"><span class="mk-tg__ic">${c.g}</span><p><b>${c.name}</b><small>${c.fact}</small></p>${
+    c.live ? '<em class="mk-live"><i></i>Live</em>' : `<em class="mk-tg__tail${c.tone ? ` is-${c.tone}` : ''}">${c.tail}</em>`
+  }</div></li>`;
+const TG_TOOLS = [
+  { g: 'hash', name: 'Design', detail: 'Winter launch, revision 10' },
+  { g: 'branch', name: 'Git', detail: 'v1.4.2..v1.5.0 · 6 commits' },
+  { g: 'globe', name: 'Deployments', detail: 'v1.5.0 · Production' },
+  { g: 'chart', name: 'Insights', detail: 'Signup funnel, v1.5.0 against v1.4.2' },
+  { g: 'search', name: 'Growth', detail: 'Crawl and Search Console since v1.5.0' },
+  { g: 'chat', name: 'Social', detail: 'Sent posts and their visits' },
+].map((t) => ({ ...t, attrs: 'data-state="done"', tail: state({ run: 'Reading', done: 'Done' }) }));
+const WAITING = [
+  { g: I.branch, t: 'Draft pull request #331', s: 'The /launch title and the Regular card', b: 'Review' },
+  { g: I.bluesky, t: 'Thread on Bluesky', s: 'Thu 9:00 · 2 posts · 1 image', b: 'Approve' },
+];
+const TOGETHER = `<div class="mk ed--growth mk-tg">
+  <ul class="mk-tg__src mk-hide-n" aria-hidden="true">${SOURCES_L.map((c) => srcCard(c, 'l')).join('')}</ul>
+  <div class="aui mk-tg__sess" role="img" aria-label="An agent session on northwind-web. Asked how the winter launch went, Claude reads the Design project, the Git history, the v1.5.0 deployment, the Insights funnel, the Growth crawl and Search Console history, and the sent social posts. It answers that visits are up 49% since v1.5.0, mostly from the Bluesky thread, and that two things hold signups back. Two results wait for a person: a draft pull request to review and a Bluesky thread to approve.">
+    <div aria-hidden="true">${head({ mark: 'm:claude', title: 'Winter launch, first week', sub: 'northwind-web · Claude Code', more: false })}</div>
+    <div class="mk-tg__feed" aria-hidden="true">
+      <div class="mk-hide-n">${you('How did the winter launch go? Suggest what to change next.')}</div>
+      ${tools(TG_TOOLS, { attrs: 'data-state="done"' })}
+      ${say('<b>Visits are up 49% since v1.5.0</b>, mostly from the Bluesky thread. Two things hold signups back: the plan step on phones, and a <code>/launch</code> title that search results cut off.')}
+      <div class="mk-tg__wait">
+        <p class="mk-k">Waiting for you · 2</p>
+        <ul>${WAITING.map((w) => `<li><span class="mk-tg__ic">${w.g}</span><p><b>${w.t}</b><small>${w.s}</small></p><span class="gr-btn gr-btn--line">${w.b}</span></li>`).join('')}</ul>
+      </div>
+    </div>
+  </div>
+  <ul class="mk-tg__src mk-hide-n" aria-hidden="true">${SOURCES_R.map((c) => srcCard(c, 'r')).join('')}</ul>
+</div>`;
+
 /** Use-case demos by id, rendered through editorialRenderer `fitted()` like any other figure (UseCaseShot kind 'demo'). */
 export default {
   'marketing/hero': HERO,
   'marketing/design': DESIGN,
+  'marketing/canvas': CANVAS,
   'marketing/ship': SHIP,
   'marketing/crawl': CRAWL,
   'marketing/post': POST,
+  'marketing/search': SEARCH,
   'marketing/measure': MEASURE,
   'marketing/next': NEXT,
   'marketing/review': REVIEW,
   'marketing/runs': QUEUE,
+  'marketing/together': TOGETHER,
 };

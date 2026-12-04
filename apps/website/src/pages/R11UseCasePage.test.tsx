@@ -80,4 +80,20 @@ describe('a use-case page whose features have no capture yet', () => {
     const sheets = [...page.querySelectorAll('link[rel="stylesheet"]')].map((l) => l.getAttribute('href'));
     expect(sheets).toEqual(expect.arrayContaining(useCase?.styles?.map((name) => `/r11/styles/${name}.css`) ?? []));
   });
+
+  it('shows where the workflow comes together between the walkthrough and the spotlights, when the use case has that section', () => {
+    const useCase = USE_CASES.find((uc) => uc.convergence);
+    expect(useCase).toBeDefined();
+    const page = render(useCase as UseCaseRecord);
+
+    const section = page.querySelector('#convergence');
+    expect(section?.querySelector('h2')?.textContent).toBe(useCase?.convergence?.title);
+    expect(section?.querySelector('.ed-plate .ed-fit--html [role="img"]')).not.toBeNull();
+    expect(section?.querySelectorAll('.ed-bn__item').length).toBe(3);
+    const order = [...page.querySelectorAll('#journey, #convergence, #spotlights')].map((el) => el.id);
+    expect(order).toEqual(['journey', 'convergence', 'spotlights']);
+
+    const without = USE_CASES.find((uc) => !uc.convergence) as UseCaseRecord;
+    expect(render(without).querySelector('#convergence')).toBeNull();
+  });
 });

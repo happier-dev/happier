@@ -70,6 +70,8 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
               .uc-spot-link:hover .arrow { transform: translateX(3px); }
               .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
+              .uc-cv__fig { margin-top: clamp(28px, 4vw, 48px); }
+              .uc-cv .ed-bn { margin-top: clamp(36px, 4.4vw, 60px); }
               @media (prefers-reduced-motion: reduce) {
                 .uc-spot-link .arrow { transition: none !important; }
               }
@@ -130,6 +132,45 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                 </header>
 
                 <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: journeyHTML(useCase) }} />
+
+                {useCase.convergence ? (
+                    <section className="ed-sec uc-cv" id="convergence" aria-labelledby="uc-cv-h">
+                        <div className="wrap">
+                            <div className="ed-head" data-quiet="">
+                                <p className="ed-eyebrow">{useCase.convergence.eyebrow}</p>
+                                <h2 id="uc-cv-h">{useCase.convergence.title}</h2>
+                                <p className="ed-lede">{useCase.convergence.lede}</p>
+                            </div>
+                            <figure className="ed-spot__fig uc-cv__fig">
+                                <div
+                                    className="ed-plate ed-spot__stage"
+                                    data-palette={useCase.convergence.palette}
+                                    data-disc={useCase.convergence.disc || '0.5,0.2,1'}
+                                >
+                                    <canvas className="art" aria-hidden="true" />
+                                    <div
+                                        className="ed-spot__pic"
+                                        dangerouslySetInnerHTML={{ __html: fitted(picOf(useCase.convergence.shot)) }}
+                                    />
+                                </div>
+                                <figcaption className="ed-cap">
+                                    <span>{useCase.convergence.caption}</span>
+                                </figcaption>
+                            </figure>
+                            <ul className="ed-bn" style={{ '--bn-cols': 3 } as React.CSSProperties} data-quiet="">
+                                {useCase.convergence.points.map((point) => (
+                                    <li key={point.title} className="ed-bn__item">
+                                        <div className="ed-bn__head">
+                                            <canvas data-dot-icon={point.icon} data-size={22} aria-hidden="true" />
+                                            <h3>{point.title}</h3>
+                                        </div>
+                                        <p>{point.detail}</p>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    </section>
+                ) : null}
 
                 <section className="ed-sec ed-sec--spots" id="spotlights" aria-label="Signature moments">
                     <div className="wrap">

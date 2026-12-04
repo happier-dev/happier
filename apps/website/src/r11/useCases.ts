@@ -71,6 +71,25 @@ export type UseCaseSpotlight = {
     linkLabel: string;
 };
 
+/** A section after the walkthrough that shows how the workflow's pieces meet: a section head, one wide figure, and three
+ *  short points under it. */
+export type UseCaseConvergence = {
+    eyebrow: string;
+    title: string;
+    lede: string;
+    caption: string;
+    palette: UseCasePalette;
+    disc?: string;
+    shot: UseCaseShot;
+    points: [UseCaseConvergencePoint, UseCaseConvergencePoint, UseCaseConvergencePoint];
+};
+
+export type UseCaseConvergencePoint = {
+    icon: string;
+    title: string;
+    detail: string;
+};
+
 export type UseCaseOutcome = {
     icon: string;
     title: string;
@@ -110,6 +129,7 @@ export type UseCaseRecord = {
     ogTitle: string;
     ogDescription: string;
     journeySteps: UseCaseJourneyStep[];
+    convergence?: UseCaseConvergence;
     spotlights: [UseCaseSpotlight, UseCaseSpotlight];
     outcomes: [UseCaseOutcome, UseCaseOutcome, UseCaseOutcome];
     usedFeatures: UseCaseFeatureLink[];
@@ -1725,7 +1745,7 @@ export const USE_CASES: UseCaseRecord[] = [
         heroCaption: 'Northwind’s winter launch page in Studio, at desktop and phone width, on the project’s own tokens.',
         walkEyebrow: 'ONE LAUNCH, START TO FINISH',
         walkTitle: 'From three landing page directions on Monday to the next change on Friday.',
-        walkLede: 'Step through one launch for Northwind, a coffee roaster: the page, the release, the crawl, the posts, the numbers, and the change the numbers asked for.',
+        walkLede: 'Step through one launch for Northwind, a coffee roaster: the page and its tokens, the release, the crawl, the posts, the numbers, search, and the change they asked for.',
         metaTitle: 'Happier for Marketing · Design, Ship and Grow a Launch',
         metaDescription:
             'Design a landing page on your real tokens, ship it with a coding agent, catch SEO mistakes after the deploy, approve posts and watch the signup funnel.',
@@ -1752,6 +1772,23 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 step: '02',
+                station: 'Canvas',
+                icon: 'pointer',
+                time: 'Mon 2:30 PM',
+                title: 'Refine the chosen layout on the canvas',
+                detail: 'Open the chosen direction in Studio. Select any layer and the inspector shows its values as your tokens. Change one and every layer that uses it follows, in both frames and at every width. Then press Implement.',
+                featureSlug: '/features/design',
+                featureLabel: 'Design',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/canvas',
+                    ar: 1.75,
+                    w: 940,
+                    alt: 'The chosen layout in Studio with the Regular card selected at both widths and its values shown as tokens.',
+                },
+            },
+            {
+                step: '03',
                 station: 'Ship',
                 icon: 'rocket',
                 time: 'Tue 2:10 PM',
@@ -1768,7 +1805,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                step: '03',
+                step: '04',
                 station: 'Crawl',
                 icon: 'search',
                 time: 'Tue 3:34 PM',
@@ -1785,7 +1822,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                step: '04',
+                step: '05',
                 station: 'Posts',
                 icon: 'chat',
                 time: 'Tue 4:20 PM',
@@ -1802,12 +1839,12 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                step: '05',
+                step: '06',
                 station: 'Measure',
                 icon: 'chart',
                 time: 'Wed 9:40 AM',
-                title: 'Watch visits, sources, and the signup funnel in Insights',
-                detail: 'Open Insights right after the posts go out to watch cookieless pageviews, referrers, and UTM campaigns on a live 30-minute graph. Follow the signup funnel to see conversion, drop-offs, and the median time from landing to signing up, and tap the launch marker to compare before and after the release.',
+                title: 'Compare the signup funnel with the last release',
+                detail: 'Open Insights after the posts go out to watch cookieless pageviews, referrers, and UTM campaigns on a live 30-minute graph. Every deploy is marked, so the signup funnel compares the days since v1.5.0 with the release before it, step by step.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
@@ -1815,11 +1852,28 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'marketing/measure',
                     ar: 1.6,
                     w: 900,
-                    alt: 'Live visitors by source next to the signup funnel since the launch release.',
+                    alt: 'Live visitors by source next to the signup funnel since the launch release, against the release before it.',
                 },
             },
             {
-                step: '06',
+                step: '07',
+                station: 'Search',
+                icon: 'target',
+                time: 'Fri 9:00 AM',
+                title: 'Follow the launch in Search Console history',
+                detail: 'Growth keeps your Search Console history with every deploy marked. Tap v1.5.0 to compare page impressions before and after the launch, and see which pages get many impressions but few clicks.',
+                featureSlug: '/features/growth',
+                featureLabel: 'Growth',
+                shot: {
+                    kind: 'demo',
+                    id: 'marketing/search',
+                    ar: 1.75,
+                    w: 960,
+                    alt: 'Search Console history with the launch deploy marked, the pages it changed, and /launch flagged for few clicks.',
+                },
+            },
+            {
+                step: '08',
                 station: 'Next change',
                 icon: 'agent',
                 time: 'Fri 10:15 AM',
@@ -1836,6 +1890,38 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
         ],
+        convergence: {
+            eyebrow: 'WHERE IT ALL MEETS',
+            title: 'Code, deploys, analytics, search, social, and design in one place.',
+            lede: 'The whole launch lives in one Project: its design, pull requests, releases, funnel, crawl, Search Console history, and posts, all marked against the same deploys. An agent can read every part of it through the same Actions you use, and nothing ships, merges, or publishes until a person says so.',
+            caption: 'One question, six sources, and two results that wait for you.',
+            palette: 'indigo',
+            disc: '0.5,0.2,1.05',
+            shot: {
+                kind: 'demo',
+                id: 'marketing/together',
+                ar: 2.05,
+                w: 1180,
+                alt: 'An agent session that reads Design, Git, Deployments, Insights, Growth, and Social, answers how the launch went, and leaves a draft pull request and a thread waiting for approval.',
+            },
+            points: [
+                {
+                    icon: 'apps',
+                    title: 'One Project holds the launch',
+                    detail: 'Design revisions, pull requests, releases, analytics, search history, and posts sit side by side, linked by the deploy they belong to.',
+                },
+                {
+                    icon: 'agent',
+                    title: 'Agents read all of it',
+                    detail: 'Claude Code, Codex, or Antigravity read the same funnel, crawl, and history you see, so a question comes back with an answer and its sources.',
+                },
+                {
+                    icon: 'check',
+                    title: 'You decide what goes out',
+                    detail: 'Code changes open as draft pull requests and posts wait for approval, showing the exact text, account, and time.',
+                },
+            ],
+        },
         spotlights: [
             {
                 eyebrow: 'TEAM AND CLIENT REVIEW',
@@ -1952,6 +2038,10 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 q: 'Do we need Happier Cloud to run the whole marketing loop?',
                 a: 'No. Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. You can run schedules and collectors on your own always-on computer or server.',
+            },
+            {
+                q: 'Can an agent read our analytics, search data, and posts?',
+                a: 'Yes. Design, Growth, Insights, and Deployments each offer Actions, so an agent in a session reads the same funnels, crawls, Search Console history, posts, and releases you see. Reading never publishes anything: posts, merges, and deploys still wait for a person.',
             },
             {
                 q: 'Which social platforms and search tools are supported?',

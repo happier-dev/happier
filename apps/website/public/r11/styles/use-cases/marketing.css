@@ -444,8 +444,12 @@
   row-gap: 6px;
 }
 .mk-meas .ins-fn__n {
-  grid-template-columns: auto auto;
+  grid-template-columns: auto auto auto;
   gap: 8px;
+}
+.mk-meas .ins-fn__head {
+  flex-wrap: wrap;
+  gap: 6px 14px;
 }
 .mk-meas .ins-fn__track {
   height: 20px;
@@ -499,6 +503,200 @@
   justify-content: flex-end;
   gap: 8px;
   margin-top: 14px;
+}
+
+/* ── Canvas: the chosen layout in Studio with one layer selected ──────────────────────────────────────────────────── */
+.mk-cvs__win {
+  overflow: hidden;
+  border-radius: 14px;
+}
+.mk-cvs__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+}
+.mk-cvs__canvas {
+  display: grid;
+  align-content: center;
+}
+.mk .mk-cvs__insp {
+  gap: 6px;
+  padding: 14px 12px;
+}
+.mk-cvs__insp .dz-sel {
+  margin-bottom: 4px;
+}
+/* The token edit that just landed: its old and new value, and how far it reached. */
+.mk-cvs__chg {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 9px;
+  background: var(--dz-sel-soft);
+}
+.mk-cvs__chg > p {
+  display: flex;
+  margin: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.mk-cvs__chg s {
+  color: var(--fg-3);
+}
+.mk-cvs__chg small {
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+
+/* ── Search: Search Console history and the launch's impact ─────────────────────────────────────────────────────── */
+.mk .mk-sc__win {
+  max-width: none;
+}
+.mk-sc__hl {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+.mk-sc__hl .gr-dot {
+  margin-top: 5px;
+}
+.mk-sc__hl > span {
+  display: grid;
+  gap: 2px;
+}
+.mk-sc__hl b {
+  font-weight: 500;
+  color: var(--fg);
+}
+.mk-sc__hl small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+/* The launch sits two days from the chart's end, so its chip ends just past its line instead of centring on it. */
+.mk-sc .gr-plot__marks button[aria-checked='true'] {
+  transform: translateX(calc(-100% + 12px));
+}
+/* A static figure: the chart's deploy chips draw as Growth's buttons but take no input here. */
+.mk button {
+  pointer-events: none;
+}
+
+/* ── Where it all meets: six sources around one session ─────────────────────────────────────────────────────────── */
+.mk-tg {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.3fr) minmax(0, 0.78fr);
+  gap: 36px;
+  align-items: center;
+}
+.mk-tg__src {
+  display: grid;
+  gap: 14px;
+}
+.mk-tg__card {
+  position: relative;
+}
+/* Each source joins the session with a short line across the gap. */
+.mk-tg__card::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 36px;
+  border-top: 1px dashed color-mix(in srgb, var(--fg) 28%, transparent);
+}
+.mk-tg__card--l::after {
+  left: 100%;
+}
+.mk-tg__card--r::after {
+  right: 100%;
+}
+.mk .mk-tg__chip {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+}
+.mk-tg__chip p {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin-right: auto;
+}
+.mk-tg__chip b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.mk-tg__chip small {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+.mk-tg__ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--fg-2);
+}
+.mk-tg__tail {
+  flex: none;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.mk-tg__tail.is-drop,
+.mk-tg__tail.is-warn {
+  color: var(--attention);
+}
+.mk .mk-tg__sess {
+  border-radius: 14px;
+}
+.mk-tg__feed {
+  display: grid;
+  gap: 12px;
+  padding: 2px 16px 16px;
+}
+.mk-tg__feed .aui-say code {
+  font-size: 0.9em;
+}
+.mk-tg__wait {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.mk-tg__wait ul {
+  display: grid;
+  gap: 6px;
+}
+.mk-tg__wait li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--aui-fill);
+}
+.mk-tg__wait li p {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  margin-right: auto;
+}
+.mk-tg__wait li b {
+  font-weight: 500;
+  color: var(--fg);
+}
+.mk-tg__wait li small {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ── Spotlight: share a frozen preview ─────────────────────────────────────────────────────────────────────────── */
@@ -799,7 +997,7 @@
     gap: 8px;
   }
 
-  /* 2.5: the live bars above the funnel. */
+  /* 2.5: the funnel against the release before it (the live card returns on wider screens). */
   .mk-meas {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
@@ -817,9 +1015,6 @@
   .mk-meas .ins-fn__step {
     row-gap: 4px;
   }
-  .mk-meas .ins-env span {
-    display: none;
-  }
   .mk-meas .ins-live__nums {
     margin-top: 6px;
   }
@@ -831,19 +1026,18 @@
   .mk-meas .ins-live__nums b {
     font-size: 22px;
   }
-  .mk-meas .ins-fn__t small,
   .mk-meas .ins-fn__drop {
     display: none;
   }
   .mk-meas .ins-fn__steps {
-    margin-top: 8px !important;
-    gap: 2px;
+    margin-top: 12px !important;
+    gap: 10px;
   }
   .mk-meas .ins-fn__track {
-    height: 12px;
+    height: 18px;
   }
   .mk-meas .ins-fn__now {
-    height: 8px;
+    height: 9px;
   }
 
   /* 2.6: the drop, then the proposal; Now and Proposed become tabs. */
@@ -884,6 +1078,65 @@
   }
   .mk-next .mk-tabs {
     margin-bottom: 8px;
+  }
+
+  /* Canvas: the phone frame beside the inspector, so the selection and its tokens read together. */
+  .mk-cvs__body {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+  }
+  .mk-cvs__canvas {
+    padding: 14px 12px;
+  }
+  .mk-cvs .mk-col--phone {
+    flex-basis: 100%;
+  }
+  .mk .mk-cvs__insp {
+    padding: 10px 8px;
+  }
+  .mk-cvs .dz-props li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .mk-cvs .dz-props b {
+    height: 24px;
+    font-size: 11px;
+  }
+  .mk-cvs .dz-frame--phone .dz-frame__box {
+    aspect-ratio: 390 / 620;
+  }
+  .mk-cvs__chg {
+    margin-top: 6px;
+    padding: 8px;
+  }
+
+  /* Search: the chart with the launch marked, then the one page Growth flags. */
+  .mk-sc .gr-plot__svg {
+    height: 104px;
+  }
+  .mk-sc .gr-imp {
+    padding: 0 12px 12px;
+  }
+  .mk-sc .gr-sc__side {
+    border-top: 0;
+  }
+  .mk-sc__hl {
+    margin-top: 0;
+    padding: 8px 10px;
+  }
+
+  /* Where it all meets: the session alone; its tool calls name the six sources. */
+  .mk-tg {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mk-tg__feed {
+    gap: 10px;
+    padding: 0 12px 12px;
+  }
+  .mk-tg__feed .aui-say {
+    font-size: 13px;
+  }
+  .mk-tg .aui-tool__d {
+    display: none;
   }
 
   /* Spotlights: the share sheet alone (the pinned comments are in the hero and the walkthrough). */
