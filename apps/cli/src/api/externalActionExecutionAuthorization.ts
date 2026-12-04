@@ -948,7 +948,19 @@ export function requiresOriginalAccountMachineActionProof(actionId: string, inpu
     const probe = ProvisionerProbeInputV1Schema.safeParse(input);
     if (probe.success && probe.data.credentials?.some(credential => 'selection' in credential)) return true;
   }
-  const hasTeamCredentialRef = (value: unknown) => ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(readRecord(value)?.credentialRef).success;
+  const isTeamCredentialSelection = (candidate: unknown): boolean =>
+    ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(candidate).success;
+  const hasTeamCredentialRef = (value: unknown): boolean => {
+    const record = readRecord(value);
+    if (!record) return false;
+    for (const fieldValue of Object.values(record)) {
+      if (isTeamCredentialSelection(fieldValue)) return true;
+      if (Array.isArray(fieldValue) && fieldValue.some(isTeamCredentialSelection)) return true;
+      const nested = readRecord(fieldValue);
+      if (nested && Object.values(nested).some(isTeamCredentialSelection)) return true;
+    }
+    return false;
+  };
   if ((actionId === 'deployments.targets.check' && hasTeamCredentialRef(input))
     || (actionId === 'action.options.resolve' && hasTeamCredentialRef(readRecord(input)?.draftInput))
     || (actionId === ACTION_INVOKE_ACTION_ID_V1 && hasTeamCredentialRef(readRecord(input)?.input))) {

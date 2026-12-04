@@ -1,9 +1,15 @@
+import { resolve } from 'node:path';
+import fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
+import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
+import { requiresOriginalAccountMachineActionProof, resolveOriginalAccountMachineActionProof } from '@/api/externalActionExecutionAuthorization';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -15,6 +21,13 @@ import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/wo
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { registerActionSpecRpcHandlers, unwrapActionResultForRpc } from './registerActionSpecRpcHandlers';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import * as railway from '../../../../../packages/plugins/deploy-railway/src/index';
 
 describe('registered finite Action Machine admission', () => {
   it('preserves only the actual retirement dependency and uncertain-outcome facts across the public RPC failure', () => {
@@ -262,5 +275,296 @@ describe('registered finite Action Machine admission', () => {
     expect(staleCurrent.ok).toBe(false);
     expect(verifyStale).toHaveBeenCalledTimes(1);
     expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'requester_projection', refusalReason: 'requester_projection_unavailable' }));
+  });
+
+  it('routes Cut 83 --machine-id Team-selected action.options.resolve through registerMachineRpcHandlers -> createCliActionExecutor -> broker open with requester != team custodian, and refuses cross-person authorization', async () => {
+    const requesterAccountId = 'member-requester-cut83';
+    const teamCustodianAccountId = 'team-custodian-cut83';
+    const serverId = 'srv_cut83_railway_options';
+    const machineId = 'machine-cut83-1';
+    const installationId = 'inst-cut83-1';
+    const origin = 'https://cut83-railway-options.test';
+    const brokeredSelection = {
+      source: 'team_resource' as const,
+      resourceId: 'res-cut83-railway-team-owned-by-custodian',
+      deliveryMode: 'brokered' as const,
+    };
+    const brokeredRef = {
+      teamId: 'team-cut83-railway',
+      selection: brokeredSelection,
+    };
+    const actionId = 'happier.deploy.railway/actions/targets-inspect-v1';
+
+    // Fix 1: Team selection in providerAccountId AND credentialRef requires Machine proof across all three sibling clauses.
+    expect(requiresOriginalAccountMachineActionProof('action.options.resolve', {
+      actionId,
+      fieldPath: 'providerAccountId',
+      draftInput: { providerAccountId: brokeredRef },
+    })).toBe(true);
+    expect(requiresOriginalAccountMachineActionProof('action.options.resolve', {
+      actionId,
+      fieldPath: 'providerAccountId',
+      draftInput: { credentialRef: brokeredRef },
+    })).toBe(true);
+    expect(requiresOriginalAccountMachineActionProof('deployments.targets.check', {
+      providerAccountId: brokeredRef,
+    })).toBe(true);
+    expect(requiresOriginalAccountMachineActionProof('action.invoke', {
+      actionId,
+      input: { providerAccountId: brokeredRef },
+    })).toBe(true);
+
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId: requesterAccountId, serverId });
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('action.options.resolve'), async () => ({ ok: true }));
+    await registerAuthoredAccountActionRelease(app, requesterAccountId, {
+      primary: {
+        manifest: railway.manifest,
+        projectRoot: resolve(import.meta.dirname, '../../../../../packages/plugins/deploy-railway'),
+        entryPath: resolve(import.meta.dirname, '../../../../../packages/plugins/deploy-railway/src/accountRuntime.ts'),
+        manifestExport: null,
+      },
+    });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    setActiveAccountSettingsSnapshot({
+      source: 'network',
+      settings: accountSettingsParse({}),
+      settingsVersion: 1,
+      loadedAtMs: 1,
+      settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+    });
+    const qualifiedFeatures = FeaturesResponseSchema.parse({
+      ...features,
+      capabilities: { ...features.capabilities, connectedServices: { quotas: true, qualifiedV4: true } },
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.origin === origin) return Response.json(qualifiedFeatures);
+      throw new Error(`Unexpected external fetch ${parsed.toString()}`);
+    });
+    await app.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+
+    const keys = tweetnacl.sign.keyPair();
+    const brokerOpens: Array<{ actionId: string; resourceId: string; headers: Record<string, string> | null; resourceCustodianAccountId: string }> = [];
+    const executeTeamCredentialBrokerAction = vi.fn(async (input: {
+      subject: { actionId: string };
+      teamResourceSelections: ReadonlyArray<{ selection: { resourceId: string } }>;
+      resolveRequestHeaders?: (req: { method: string; path: string; body?: unknown; signal?: AbortSignal }) => Promise<Record<string, string> | null>;
+    }) => {
+      const headers = await input.resolveRequestHeaders?.({ method: 'POST', path: '/v1/provider-broker/open', body: {} }) ?? null;
+      brokerOpens.push({
+        actionId: input.subject.actionId,
+        resourceId: input.teamResourceSelections[0]!.selection.resourceId,
+        headers,
+        resourceCustodianAccountId: teamCustodianAccountId,
+      });
+      return {
+        ok: true as const,
+        result: { options: [{ value: 'proj-cut83', label: 'Cut 83 Brokered Railway Project' }] },
+      };
+    });
+
+    const cliExecutor = createCliActionExecutorFromCredentials({
+      credentials,
+      serverId,
+      serverIdentityId: serverId,
+      serverApiUrl: origin,
+      pluginActionExecutionOwner: 'current_process',
+      machineId,
+      externalActionMachineInstallationId: installationId,
+      externalActionMachineRequestPrivateKey: keys.secretKey,
+      executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
+    });
+
+    const handlers = new Map<string, (params: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+    const rpcHandlerManager = {
+      registerHandler: (method: string, handler: (params: unknown, context?: RpcHandlerContext) => Promise<unknown>) => {
+        handlers.set(method, handler);
+      },
+      invokeLocal: vi.fn(),
+    } as unknown as RpcHandlerManager;
+    const machineRegistration = registerMachineRpcHandlers({
+      rpcHandlerManager,
+      handlers: {
+        spawnSession: async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'unused' }),
+        stopSession: async () => false,
+        requestShutdown: () => {},
+      },
+      deps: {
+        currentMachineId: machineId,
+        currentServerId: serverId,
+        externalAction: {
+          executor: cliExecutor as never,
+          machineId,
+          installationId,
+          accountId: requesterAccountId,
+          serverIdentityId: serverId,
+          privateKey: keys.secretKey,
+          credentials,
+          serverHttpBaseUrl: origin,
+        } as never,
+      },
+    });
+
+    try {
+      const optionsHandler = handlers.get('action.options.resolve');
+      expect(optionsHandler).toBeDefined();
+
+      const makeSignedAuth = (overrides: Record<string, unknown> = {}) => ({
+        v: 1,
+        token: 'signed-cut83-options-tok',
+        binding: {
+          actionId: 'action.options.resolve',
+          accountId: requesterAccountId,
+          custodianAccountId: requesterAccountId,
+          machineId,
+          installationId,
+          serverIdentityId: serverId,
+          requestId: 'req-cut83-1',
+          target: { kind: 'machine', machineId },
+          requestEnvelopeDigest: 'b'.repeat(43),
+          authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain',
+          ...overrides,
+        },
+      });
+
+      const optionsInput = {
+        actionId,
+        fieldPath: 'providerAccountId',
+        draftInput: {
+          v: 1,
+          serverId,
+          environmentId: 'cmw0iact500c1mcns7bm1uoo5',
+          expectedRevision: 1,
+          credentialRef: brokeredRef,
+          credentialPrincipal: {
+            kind: 'team',
+            teamId: brokeredRef.teamId,
+            purpose: { consumer: { pluginId: railway.manifest.id, localId: 'targets-inspect-v1' }, purpose: 'cloud-api' },
+            selection: brokeredSelection,
+          },
+          machineId,
+        },
+      };
+
+      // Test 1: Same-account signed RPC options through registerMachineRpcHandlers -> createCliActionExecutor -> broker open
+      // where requesterAccountId !== teamCustodianAccountId.
+      const resolved = await optionsHandler!(optionsInput, {
+        signal: new AbortController().signal,
+        transportRequestId: 'req-cut83-1',
+        machineAdmission: {
+          actorAccountId: requesterAccountId,
+          custodianAccountId: requesterAccountId,
+          machineId,
+          installationId,
+          role: 'manage',
+          encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+        callerInputAuthorization: makeSignedAuth() as never,
+      });
+
+      expect(resolved, JSON.stringify(resolved)).toMatchObject({
+        options: [{ value: 'proj-cut83', label: 'Cut 83 Brokered Railway Project' }],
+      });
+      expect(brokerOpens).toHaveLength(1);
+      expect(brokerOpens[0]).toMatchObject({
+        actionId: 'happier.deploy.railway/actions/target-options-read',
+        resourceId: brokeredSelection.resourceId,
+        resourceCustodianAccountId: teamCustodianAccountId,
+      });
+      expect(brokerOpens[0]!.resourceCustodianAccountId).not.toBe(requesterAccountId);
+      expect(brokerOpens[0]!.headers).toMatchObject({
+        'x-happier-action-execution-authorization': 'signed-cut83-options-tok',
+        'x-happier-action-effect': 'action.options.resolve',
+      });
+
+      // Test 2: Cross-person / mismatched-requester authorization refuses cleanly and never reaches broker open.
+      const foreignActorResult = await optionsHandler!(optionsInput, {
+        signal: new AbortController().signal,
+        transportRequestId: 'req-cut83-2',
+        machineAdmission: {
+          actorAccountId: 'foreign-account-cut83',
+          custodianAccountId: requesterAccountId,
+          machineId,
+          installationId,
+          role: 'manage',
+          encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+        callerInputAuthorization: makeSignedAuth({
+          accountId: 'foreign-account-cut83',
+          custodianAccountId: requesterAccountId,
+          requestId: 'req-cut83-2',
+        }) as never,
+      });
+      expect(foreignActorResult, JSON.stringify(foreignActorResult)).toMatchObject({ ok: false });
+
+      const mismatchedBindingResult = await optionsHandler!(optionsInput, {
+        signal: new AbortController().signal,
+        transportRequestId: 'req-cut83-3',
+        machineAdmission: {
+          actorAccountId: requesterAccountId,
+          custodianAccountId: requesterAccountId,
+          machineId,
+          installationId,
+          role: 'manage',
+          encryptionMode: 'plain',
+        },
+        verifyMachineAdmissionCurrent: async () => true,
+        callerInputAuthorization: makeSignedAuth({
+          accountId: 'foreign-account-cut83',
+          requestId: 'req-cut83-3',
+        }) as never,
+      });
+      expect(mismatchedBindingResult, JSON.stringify(mismatchedBindingResult)).toMatchObject({ ok: false });
+      expect(brokerOpens).toHaveLength(1);
+    } finally {
+      await machineRegistration.dispose();
+      fetchSpy.mockRestore();
+      restoreHttp();
+      resetActiveAccountSettingsSnapshotForTests();
+      await app.close();
+    }
+  });
+
+  it('requires 0 Home admissions for action.options.resolve when draftInput carries no Team selection (Cut 83 negative)', () => {
+    const postSpy = vi.spyOn(axios, 'post');
+    try {
+      const nonTeamInputs = [
+        {
+          actionId: 'happier.deploy.railway/actions/targets-inspect-v1',
+          fieldPath: 'providerAccountId',
+          draftInput: {
+            credentialRef: {
+              service: { pluginId: 'happier.machine.railway', localId: 'railway-account' },
+              accountId: 'personal-account-1',
+            },
+            providerAccountId: 'proj-personal-1',
+          },
+        },
+        {
+          actionId: 'happier.deploy.railway/actions/targets-inspect-v1',
+          fieldPath: 'providerAccountId',
+          draftInput: {},
+        },
+        {
+          actionId: 'happier.deploy.railway/actions/targets-inspect-v1',
+          fieldPath: 'providerAccountId',
+        },
+      ];
+      for (const input of nonTeamInputs) {
+        expect(requiresOriginalAccountMachineActionProof('action.options.resolve', input)).toBe(false);
+        expect(resolveOriginalAccountMachineActionProof('action.options.resolve', input, { surface: 'cli' }))
+          .toEqual({ ok: true, required: false });
+      }
+      expect(postSpy).not.toHaveBeenCalled();
+    } finally {
+      postSpy.mockRestore();
+    }
   });
 });

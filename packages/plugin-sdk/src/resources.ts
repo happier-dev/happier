@@ -76,12 +76,18 @@ export function createDeploymentTargetOptionsResource(
             if (!result.ok) {
                 const code = 'errorCode' in result && typeof result.errorCode === 'string'
                     ? result.errorCode : 'deployment_unavailable';
+                const message = 'error' in result && typeof result.error === 'string' && result.error.length > 0
+                    ? result.error : undefined;
                 const details = 'details' in result ? result.details : undefined;
                 const requiredDraftPath = details && typeof details === 'object' && 'requiredDraftPath' in details
                     ? details.requiredDraftPath : undefined;
-                const error = new PluginError({ code, failureCause: projectActionFailureCauseV1(result, phase),
+                const error = new PluginError({
+                    code,
+                    ...(message !== undefined ? { message } : {}),
+                    failureCause: projectActionFailureCauseV1(result, phase),
                     ...(code === 'missing_option_dependency' && typeof requiredDraftPath === 'string'
-                        ? { details: { requiredDraftPath } } : {}) });
+                        ? { details: { requiredDraftPath } } : {}),
+                });
                 throw code === 'missing_option_dependency' ? error : withActionFailureDiagnostic(error,
                     { phase, causeKind: 'native_failure', error: result });
             }

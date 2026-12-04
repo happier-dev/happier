@@ -568,7 +568,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       actionIds: [...WORKFLOW_ACTION_IDS_V1, ...MANAGED_MACHINE_ACTION_IDS_V1, 'machines.setup.apply', 'notifications.notify_me', 'action.options.resolve', 'action.invoke',
         'projects.worker.status', 'projects.worker.copy.retire'],
       ...(params.deps?.currentMachineId
-        ? { targetMachineId: params.deps.currentMachineId }
+        ? { targetMachineId: params.deps.currentMachineId, defaultMachineTarget: true }
         : {}),
       ...(params.deps?.actionOperations ? { observeExecution: params.deps.actionOperations.observeExecution } : {}),
       actionExecutor: {

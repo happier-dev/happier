@@ -536,7 +536,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const resolveContext = async (context: RpcActionExecutorContext | undefined, invocation?: Readonly<{ actionId: ActionId; input: unknown }>) => {
     const currentWorkspaceWrites = harness.deps.getCurrentWorkspaceWrites?.();
     const credential = params.credentials && hasStoredSessionCredentialProvenance(params.credentials) ? 'terminal' : 'api_token';
-    const surface = context?.surface ?? 'cli';
+    let surface = context?.surface ?? 'cli';
     // RPC receivers already have the verified caller stamp; an unstamped RPC stays automation.
     let authority = surface === 'rpc'
       ? credential === 'terminal' ? context?.authority ?? 'account_automation' : 'account_automation'
@@ -678,6 +678,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
         authorization = retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: retainedRequester.isCurrent });
       }
       if (ordinaryAccountHostBinding || managedControllerUiBinding) authority = 'present_user';
+      // Contributed plugin Actions never declare the transport-only 'rpc' surface;
+      // a verified same-account signed RPC options lookup resolves CLI-visible options.
+      if (sameAccountSignedRpcOptions) surface = 'cli';
     }
     const admittedBackupReceiverSetup = invocation
       ? readHostAdmittedBackupReceiverSetupApplyV1({ context, actionId: invocation.actionId, input: invocation.input })

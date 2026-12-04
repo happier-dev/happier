@@ -80,4 +80,36 @@ describe('createDeploymentTargetOptionsResource credentialPrincipal projection (
         expect(readAction).toHaveBeenCalledTimes(1);
         expect(readAction.mock.calls[0]?.[1]).toMatchObject({ credentialPrincipal: accountPrincipal });
     });
+
+    it('forwards typed refusal message and failureCause from readAction failure into PluginError (Cut 83)', async () => {
+        const failureCause = {
+            phase: 'railway.options',
+            errorClass: 'Error',
+            errorCode: 'deployment_access_denied',
+            httpStatus: 403,
+        };
+        const readAction = vi.fn<ReadResourceAction>(async () => ({
+            ok: false,
+            errorCode: 'deployment_access_denied',
+            error: 'Railway workspace scope required',
+            failureCause,
+        }));
+        await expect(resource.read({
+            query: {
+                fieldPath: 'providerAccountId',
+                draftInput: { credentialRef: 'acct:1', credentialPrincipal: { kind: 'account', accountId: 'owner' } },
+            },
+            signal: new AbortController().signal,
+            readAction: readAction as never,
+        } as never)).rejects.toMatchObject({
+            name: 'PluginError',
+            code: 'deployment_access_denied',
+            message: 'Railway workspace scope required',
+            data: expect.objectContaining({
+                code: 'deployment_access_denied',
+                message: 'Railway workspace scope required',
+                failureCause,
+            }),
+        });
+    });
 });
