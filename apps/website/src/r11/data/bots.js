@@ -331,6 +331,19 @@ const ccItem = (s) => {
   if (s.k === 'ask') return `<div class="bcc__ask" data-cc-ask><p class="bcc__askh"><i></i>Needs approval · ${esc(s.text)}</p><p class="bcc__askc">Reply <code>/allow 3f2a</code> or <code>/deny 3f2a</code></p></div><button type="button" class="bcc__you" data-cc-allow><span class="bcc__av" aria-hidden="true">Y</span><code>${esc(s.cmd)}</code><small>Send</small></button>`;
   return `<div class="bcc__ask" data-cc-ask><p class="bcc__askh"><i></i>Needs approval · ${esc(s.text)}</p><p class="bcc__askc">Waits in Needs you, in Happier and on your phone</p></div><button type="button" class="bcc__you bcc__you--app" data-cc-allow><span class="bcc__av" aria-hidden="true">Y</span><span>Approve in Happier</span></button>`;
 };
+/* What sync() draws for a channel, shared by the server HTML (Slack, before the walkthrough) and the mount, so the window
+   and its side list have their final height before the script arrives. */
+const ccCmds = (P) => (P.chat
+  ? `<span>In this thread</span>${['/allow', '/deny', '/answer', '/stop', '/new', '/resume'].map((c) => `<code>${c}</code>`).join('')}`
+  : `<span>Approvals and answers</span>wait in Needs you, in Happier and on your phone`);
+const ccCap = (id, k) => {
+  const P = CC[id];
+  const [, yes, no] = CC_CAPS.find((c) => c[0] === k);
+  const on = P.caps[k];
+  const small = k === 'files' && !on ? (P.poll ? 'polling, no webhook' : '') : k === 'status' && on ? 'received · working · finished' : k === 'start' && on ? (id === 'email' ? 'a new email thread' : id === 'telegram' ? 'a forum topic' : 'a public thread') : '';
+  return { on, icon: on ? CHECK : DASH, b: on ? yes : no, small };
+};
+const ccCapHTML = (id, k) => { const c = ccCap(id, k); return `<li data-cc-cap="${k}"${c.on ? ' data-on' : ''}><i>${c.icon}</i><span><b>${esc(c.b)}</b><small>${esc(c.small)}</small></span></li>`; };
 const chatHTML = () => `<div class="bcc" data-cc data-p="slack">
     <div class="tm__top" data-quiet>
       <div class="seg bcc__segs" role="radiogroup" aria-label="Channel">
@@ -342,11 +355,11 @@ const chatHTML = () => `<div class="bcc" data-cc data-p="slack">
       <figure class="bcc__win" aria-label="A linked conversation with a Bot">
         <div class="bcc__bar"><span data-cc-mark>${dotMark('slack', 20)}</span><span class="bcc__ttl"><b data-cc-where>#releases</b><small data-cc-kind>Slack · Channel thread · linked to Scout</small></span></div>
         <div class="bcc__feed" role="log" aria-label="The conversation"><div class="bcc__items" data-cc-feed></div></div>
-        <p class="bcc__cmds" data-cc-cmds></p>
+        <p class="bcc__cmds" data-cc-cmds>${ccCmds(CC.slack)}</p>
       </figure>
       <aside class="bcc__side" aria-label="What this link supports">
         <p class="ts__h" data-cc-cap-h>Slack link supports</p>
-        <ul class="bcc__caps">${CC_CAPS.map(([k]) => `<li data-cc-cap="${k}"><i></i><span><b></b><small></small></span></li>`).join('')}</ul>
+        <ul class="bcc__caps">${CC_CAPS.map(([k]) => ccCapHTML('slack', k)).join('')}</ul>
         <p class="ts__h">Every link has</p>
         <ul class="bcc__ctl">
           <li><b>Who can talk to it</b><small>an allowlist of people</small></li>
@@ -356,7 +369,7 @@ const chatHTML = () => `<div class="bcc" data-cc data-p="slack">
         </ul>
       </aside>
     </div>
-    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-cc-say></span>${reserveHTML(ccSays())}</p><p class="tm__note">Approving from the chat is off until you turn it on.</p></div>
+    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-cc-say>${esc(CC_SAY.idle)}</span>${reserveHTML(ccSays())}</p><p class="tm__note">Approving from the chat is off until you turn it on.</p></div>
   </div>`;
 
 function mountChat(sec) {
@@ -390,14 +403,12 @@ function mountChat(sec) {
     const m = q('[data-cc-mark]'); m.innerHTML = dotMark(p, 20); paint(m);
     q('[data-cc-where]').textContent = P.where; q('[data-cc-kind]').textContent = `${P.name} · ${P.kind} · linked to Scout`;
     q('[data-cc-cap-h]').textContent = `${P.name} link supports`;
-    q('[data-cc-cmds]').innerHTML = P.chat
-      ? `<span>In this thread</span>${['/allow', '/deny', '/answer', '/stop', '/new', '/resume'].map((c) => `<code>${c}</code>`).join('')}`
-      : `<span>Approvals and answers</span>wait in Needs you, in Happier and on your phone`;
+    q('[data-cc-cmds]').innerHTML = ccCmds(P);
     qa("[data-cc-cap]").forEach((li) => {
-      const [k, yes, no] = CC_CAPS.find((c) => c[0] === li.dataset.ccCap); const on = P.caps[k];
-      li.toggleAttribute('data-on', on); li.querySelector('i').innerHTML = on ? CHECK : DASH;
-      li.querySelector('b').textContent = on ? yes : no;
-      li.querySelector('small').textContent = k === 'files' && !on ? (P.poll ? 'polling, no webhook' : '') : k === 'status' && on ? 'received · working · finished' : k === 'start' && on ? (p === 'email' ? 'a new email thread' : p === 'telegram' ? 'a forum topic' : 'a public thread') : '';
+      const c = ccCap(p, li.dataset.ccCap);
+      li.toggleAttribute('data-on', c.on); li.querySelector('i').innerHTML = c.icon;
+      li.querySelector('b').textContent = c.b;
+      li.querySelector('small').textContent = c.small;
     });
   };
   const play = () => {

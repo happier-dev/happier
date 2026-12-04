@@ -285,6 +285,16 @@ export function R11AgentsIndexPage() {
                           .ag-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
                           .ag-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px;
                             font: 500 11.5px/1 var(--sans); color: var(--fg-2); background: var(--fill); border: 1px solid var(--line); }
+                          /* Phones: a compact logo-and-name grid of about one screen; each tile opens its agent page.
+                             The vendor, standfirst and chips wait on that page. Desktop keeps the cards. */
+                          @media (max-width: 720px) {
+                            .ag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+                            .ag-card { gap: 0; padding: 12px 6px 10px; border-radius: var(--r-2); text-align: center; }
+                            .ag-card:hover { transform: none; }
+                            .ag-card__top { flex-direction: column; gap: 7px; }
+                            .ag-card__top h3 { font: 500 13px/1.25 var(--sans); overflow-wrap: anywhere; }
+                            .ag-card__meta, .ag-card__p, .ag-chips { display: none; }
+                          }
                         `,
                             }}
                         />

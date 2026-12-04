@@ -1222,6 +1222,13 @@ html.light .ed--channels .dg--stage .dg__map::before {
   min-height: 330px;
   padding: 16px 18px 18px;
 }
+/* Every step's card sits in one reserve cell (data/channels.js clfCard), so the card keeps its tallest state's height. */
+.ed--channels .clf__deck > * {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
 .ed--channels .clf__card-h {
   display: flex;
   align-items: center;

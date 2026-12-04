@@ -222,6 +222,32 @@ function decideDb(env, asker, op) {
 
 const segBtns = (items, cur, attr) => items.map(([id, label]) => `<button type="button" ${attr}="${id}" aria-pressed="${id === cur}">${esc(label)}</button>`).join('');
 
+/** Everything render() draws for one database and one asker: the sheet's settings, each operation's verdict and the
+ *  summary. The server HTML draws the first (prod, Claude), so the figure has its final height before the script runs. */
+const dbaView = (env, asker) => {
+  const e = DB_ENVS[env];
+  const a = DB_ASKERS.find((x) => x.id === asker);
+  const counts = { ok: 0, ask: 0, block: 0 };
+  const ops = DB_OPS.map((op) => {
+    const [tone, label, why] = decideDb(e, a, op.op);
+    counts[tone] += 1;
+    return { id: op.id, chip: `ed-chip ed-chip--${tone === 'ok' ? 'live' : tone === 'ask' ? 'needs' : 'fail'}`, label, why };
+  });
+  const parts = [[counts.ok, 'allowed'], [counts.ask, 'asks first'], [counts.block, 'refused']].filter(([k]) => k).map(([k, w]) => `${k} ${w}`);
+  return {
+    e,
+    runner: e.mode === 'runner',
+    modes: segBtns(DB_MODES, e.mode, 'data-mode'),
+    people: (e.chosen || []).map(([ini, name, meta, sub]) => `<li><i class="dba__av dba__av--sq">${ini}</i><span><b>${esc(name)}</b> <em>${esc(meta)}</em><small>${esc(sub)}</small></span></li>`).join('') + (e.chosen ? '<li class="dba__add"><span>+ Add people, groups or Teams</span></li>' : ''),
+    agents: segBtns([['none', 'None'], ['read', 'Read'], ['write', 'Read and write']], e.agents, 'data-ag'),
+    changes: segBtns([['ask', 'Ask first'], ['none', 'No approval']], e.changes, 'data-ch'),
+    ops,
+    sum: `${a.label} on ${e.tab.toLowerCase() === 'your laptop' ? 'your laptop' : e.tab}: ${parts.join(' · ')}.`,
+  };
+};
+const DBA_FIRST = dbaView('prod', 'claude');
+const dbaOpFirst = (id) => DBA_FIRST.ops.find((o) => o.id === id);
+
 const simHTML = `<div class="dba" data-dba>
   <div class="dba__bar">
     <div class="ed-seg" role="radiogroup" aria-label="Database">${Object.entries(DB_ENVS).map(([id, e], i) => `<button type="button" role="radio" data-env="${id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(e.tab)}</button>`).join('')}</div>
@@ -229,26 +255,26 @@ const simHTML = `<div class="dba" data-dba>
   </div>
   <div class="dba__grid ed-sheet">
     <div class="dba__sheet ed-glass" aria-live="polite">
-      <div class="dba__h">${dotIcon('database', 28)}<span><b>Access to <span data-dba-db></span></b><small data-dba-engine></small></span></div>
+      <div class="dba__h">${dotIcon('database', 28)}<span><b>Access to <span data-dba-db>${esc(DBA_FIRST.e.db)}</span></b><small data-dba-engine>${esc(DBA_FIRST.e.engine)}</small></span></div>
       <section class="dba__sec" data-dba-editsec>
         <h4>Who can edit database rows</h4>
-        <div class="ed-seg dba__modes" aria-label="Who can edit" data-dba-modes></div>
-        <ul class="ed-rail dba__people" data-dba-people></ul>
-        <p class="dba__note" data-dba-runner>Whoever runs this worktree can edit its database. Nobody else can reach it.</p>
+        <div class="ed-seg dba__modes" aria-label="Who can edit" data-dba-modes${DBA_FIRST.runner ? ' hidden' : ''}>${DBA_FIRST.modes}</div>
+        <ul class="ed-rail dba__people" data-dba-people${DBA_FIRST.e.mode !== 'chosen' ? ' hidden' : ''}>${DBA_FIRST.people}</ul>
+        <p class="dba__note" data-dba-runner${DBA_FIRST.runner ? '' : ' hidden'}>Whoever runs this worktree can edit its database. Nobody else can reach it.</p>
       </section>
       <section class="dba__sec">
         <h4>Agents</h4>
         <p class="dba__sub">For every agent working in a session you can see, on any machine. An agent never does more than the person it works for.</p>
-        <div class="ed-seg dba__modes" aria-label="Agents" data-dba-agents></div>
-        <div class="dba__row" data-dba-changes><span>Agent changes</span><div class="ed-seg" data-dba-changeseg></div></div>
+        <div class="ed-seg dba__modes" aria-label="Agents" data-dba-agents>${DBA_FIRST.agents}</div>
+        <div class="dba__row" data-dba-changes${DBA_FIRST.e.agents !== 'write' ? ' hidden' : ''}><span>Agent changes</span><div class="ed-seg" data-dba-changeseg>${DBA_FIRST.changes}</div></div>
       </section>
     </div>
     <div class="dba__out">
       <p class="dba__k">Who is asking</p>
       <div class="dba__askers" role="radiogroup" aria-label="Who is asking">${DB_ASKERS.map((a, i) => `<button type="button" role="radio" class="dba__asker" data-asker="${a.id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${a.mark ? `<canvas data-mark="${a.mark}" data-size="22" aria-hidden="true"></canvas>` : `<i class="dba__av">${a.label[0]}</i>`}<span><b>${esc(a.label)}</b><small>${esc(a.sub)}</small></span></button>`).join('')}</div>
-      <p class="dba__sum" data-dba-sum aria-live="polite"></p>
+      <p class="dba__sum" data-dba-sum aria-live="polite">${esc(DBA_FIRST.sum)}</p>
       <ul class="dba__list">${DB_OPS.map((o) => `
-        <li class="dba__op" data-op="${o.id}">${dotIcon(o.icon, 24)}<div class="dba__txt"><b>${esc(o.title)}</b><p data-why></p></div><span class="ed-chip" data-badge><i aria-hidden="true"></i><span></span></span></li>`).join('')}
+        <li class="dba__op" data-op="${o.id}">${dotIcon(o.icon, 24)}<div class="dba__txt"><b>${esc(o.title)}</b><p data-why>${esc(dbaOpFirst(o.id).why)}</p></div><span class="${dbaOpFirst(o.id).chip}" data-badge><i aria-hidden="true"></i><span>${esc(dbaOpFirst(o.id).label)}</span></span></li>`).join('')}
       </ul>
     </div>
   </div>
@@ -272,36 +298,30 @@ function mountAccessSim(sec) {
   const radio = (btns, attr, cur) => btns.forEach((b) => { const on = b.dataset[attr] === cur; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
 
   const render = (animate) => {
-    const e = DB_ENVS[env];
-    const a = DB_ASKERS.find((x) => x.id === asker);
+    const v = dbaView(env, asker);
     radio(envBtns, 'env', env);
     radio(askBtns, 'asker', asker);
-    el.querySelector('[data-dba-db]').textContent = e.db;
-    el.querySelector('[data-dba-engine]').textContent = e.engine;
-    const runner = e.mode === 'runner';
-    el.querySelector('[data-dba-modes]').hidden = runner;
-    el.querySelector('[data-dba-runner]').hidden = !runner;
-    el.querySelector('[data-dba-modes]').innerHTML = segBtns(DB_MODES, e.mode, 'data-mode');
-    el.querySelector('[data-dba-people]').hidden = e.mode !== 'chosen';
-    el.querySelector('[data-dba-people]').innerHTML = (e.chosen || []).map(([ini, name, meta, sub]) => `<li><i class="dba__av dba__av--sq">${ini}</i><span><b>${esc(name)}</b> <em>${esc(meta)}</em><small>${esc(sub)}</small></span></li>`).join('') + (e.chosen ? '<li class="dba__add"><span>+ Add people, groups or Teams</span></li>' : '');
-    el.querySelector('[data-dba-agents]').innerHTML = segBtns([['none', 'None'], ['read', 'Read'], ['write', 'Read and write']], e.agents, 'data-ag');
-    el.querySelector('[data-dba-changes]').hidden = e.agents !== 'write';
-    el.querySelector('[data-dba-changeseg]').innerHTML = segBtns([['ask', 'Ask first'], ['none', 'No approval']], e.changes, 'data-ch');
+    el.querySelector('[data-dba-db]').textContent = v.e.db;
+    el.querySelector('[data-dba-engine]').textContent = v.e.engine;
+    el.querySelector('[data-dba-modes]').hidden = v.runner;
+    el.querySelector('[data-dba-runner]').hidden = !v.runner;
+    el.querySelector('[data-dba-modes]').innerHTML = v.modes;
+    el.querySelector('[data-dba-people]').hidden = v.e.mode !== 'chosen';
+    el.querySelector('[data-dba-people]').innerHTML = v.people;
+    el.querySelector('[data-dba-agents]').innerHTML = v.agents;
+    el.querySelector('[data-dba-changes]').hidden = v.e.agents !== 'write';
+    el.querySelector('[data-dba-changeseg]').innerHTML = v.changes;
     el.querySelectorAll('.dba__sheet button').forEach((b) => { b.tabIndex = -1; b.setAttribute('aria-disabled', 'true'); });
 
-    const counts = { ok: 0, ask: 0, block: 0 };
     el.querySelectorAll('[data-op]').forEach((row) => {
-      const op = DB_OPS.find((o) => o.id === row.dataset.op);
-      const [tone, label, why] = decideDb(e, a, op.op);
-      counts[tone] += 1;
+      const o = v.ops.find((x) => x.id === row.dataset.op);
       const badge = row.querySelector('[data-badge]');
-      badge.className = `ed-chip ed-chip--${tone === 'ok' ? 'live' : tone === 'ask' ? 'needs' : 'fail'}`;
-      badge.lastElementChild.textContent = label;
-      row.querySelector('[data-why]').textContent = why;
+      badge.className = o.chip;
+      badge.lastElementChild.textContent = o.label;
+      row.querySelector('[data-why]').textContent = o.why;
       if (animate) { row.classList.remove('is-flip'); void row.offsetWidth; row.classList.add('is-flip'); }
     });
-    const parts = [[counts.ok, 'allowed'], [counts.ask, 'asks first'], [counts.block, 'refused']].filter(([k]) => k).map(([k, w]) => `${k} ${w}`);
-    el.querySelector('[data-dba-sum]').textContent = `${a.label} on ${e.tab.toLowerCase() === 'your laptop' ? 'your laptop' : e.tab}: ${parts.join(' · ')}.`;
+    el.querySelector('[data-dba-sum]').textContent = v.sum;
     paintIcons();
   };
 

@@ -9,6 +9,7 @@
 // equal option, and no price anywhere. Every demo draws one fictional team (Fathom) so the page reads as one night of work.
 import { icon, mark } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -156,19 +157,28 @@ const FLOW_SAY = [
 const BOX_STATE = ['Stopped', 'Stopped', 'Starting', 'Online'];
 const msg = (at, who, html, time, cls = '') =>
   `<li class="ao-msg${cls ? ` ${cls}` : ''}" data-at="${at}"${at ? '' : ' data-on'}><span class="ao-msg__who">${who}</span><p>${html}<time class="tnum">${time}</time></p></li>`;
+const FLOW_MSGS = [
+  [0, 'Maya', 'Heading out. If checkout acts up tonight, ask here.', '18:52', 'ao-msg--you'],
+  [1, 'Maya', 'Checkout returns 500s since the last deploy. Can you look?', '02:14', 'ao-msg--you'],
+  [2, 'fathom_ops_bot', 'Waking build-box. I’ll answer here when it’s up.', '02:14', 'ao-msg--notice'],
+  [3, 'fathom_ops_bot', 'Found it: the 23:50 deploy rotated the Stripe webhook secret. I updated Production and checkout answers 200 again.', '02:19'],
+];
+// The chat keeps the height of its fullest step (engines/reserve.js): an invisible copy with every message sits in the same
+// cell, so picking a stop never moves the page, new messages land at the bottom, and the height is there before the script.
+const FLOW_FEED_GHOST = reserveHTML(
+  [`<ol class="ao-chat__feed">${FLOW_MSGS.map((m) => msg(...m).replace(/ data-at="\d+"( data-on)?/, ' data-on')).join('')}</ol>`],
+  'div',
+);
 const FLOW_HTML = `<div class="ao-flow" data-ao-flow data-step="0">
   ${stepRailHTML({ id: 'aof', label: 'One message while the laptop sleeps', panel: 'aof-panel', stops: FLOW_STOPS })}
   <div class="ed-plate ao-stage" data-palette="indigo" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <div class="aui aui--split ao-scene" id="aof-panel" role="tabpanel" aria-labelledby="aof-t-asleep">
       <div class="aui__main ao-chat" aria-hidden="true">
         <div class="ao-chat__head">${mark('telegram', 18)}<span><b>Fathom ops</b><small>@fathom_ops_bot · Telegram</small></span></div>
-        <ol class="ao-chat__feed" data-ao-feed>
+        <div class="ed-reserve"><ol class="ao-chat__feed" data-ao-feed>
           <li class="ao-quiet">${I.moon(18)}<span>Quiet since 18:52</span></li>
-          ${msg(0, 'Maya', 'Heading out. If checkout acts up tonight, ask here.', '18:52', 'ao-msg--you')}
-          ${msg(1, 'Maya', 'Checkout returns 500s since the last deploy. Can you look?', '02:14', 'ao-msg--you')}
-          ${msg(2, 'fathom_ops_bot', 'Waking build-box. I’ll answer here when it’s up.', '02:14', 'ao-msg--notice')}
-          ${msg(3, 'fathom_ops_bot', 'Found it: the 23:50 deploy rotated the Stripe webhook secret. I updated Production and checkout answers 200 again.', '02:19')}
-        </ol>
+          ${FLOW_MSGS.map((m) => msg(...m)).join('')}
+        </ol>${FLOW_FEED_GHOST}</div>
       </div>
       <div class="aui__side ao-machines" aria-hidden="true">
         <p class="ao-machines__h">Machines</p>
@@ -180,7 +190,7 @@ const FLOW_HTML = `<div class="ao-flow" data-ao-flow data-step="0">
       </div>
     </div>
   </div>
-  <p class="ao-say" data-ao-say aria-live="polite">${esc(FLOW_SAY[0])}</p>
+  <p class="ao-say ed-reserve"><span data-ao-say aria-live="polite">${esc(FLOW_SAY[0])}</span>${reserveHTML(FLOW_SAY.map(esc))}</p>
 </div>`;
 
 function mountFlow(sec) {
@@ -188,18 +198,9 @@ function mountFlow(sec) {
   if (!root) return;
   const say = root.querySelector('[data-ao-say]');
   const panel = root.querySelector('#aof-panel');
-  const feed = root.querySelector('[data-ao-feed]');
   const msgs = [...root.querySelectorAll('[data-at]')];
   let step = 0;
   const paint = () => msgs.forEach((el) => el.toggleAttribute('data-on', Number(el.dataset.at) <= step));
-  // The chat keeps the height of its fullest step, so picking a stop never moves the page; new messages land at the bottom.
-  const reserve = () => {
-    if (!feed) return;
-    feed.style.minHeight = '';
-    msgs.forEach((el) => el.toggleAttribute('data-on', true));
-    feed.style.minHeight = `${feed.offsetHeight}px`;
-    paint();
-  };
   const show = (i) => {
     step = i;
     root.dataset.step = String(i);
@@ -210,16 +211,6 @@ function mountFlow(sec) {
     rail.walk(i);
   };
   const rail = armStepRail(root.querySelector('[data-step-rail]'), { onPick: (i) => show(i) });
-  reserve();
-  if (feed && typeof ResizeObserver === 'function') {
-    let w = feed.offsetWidth;
-    new ResizeObserver(() => {
-      if (feed.offsetWidth !== w) {
-        w = feed.offsetWidth;
-        reserve();
-      }
-    }).observe(feed);
-  }
   show(0);
 }
 

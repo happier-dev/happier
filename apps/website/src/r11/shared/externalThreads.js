@@ -158,7 +158,9 @@ export function externalThreadsHTML({ framing }) {
     `<path class="${cls}" data-w="${i}" pathLength="100" d="M0 ${y0} C 55 ${y0}, 45 ${y1}, 100 ${y1}" vector-effect="non-scaling-stroke"/>`;
   const outLabel =
     framing === 'discussion' ? 'Who hears it' : 'On your machine, then back';
-  return `<div class="xt" data-xt data-framing="${framing}" data-src="slack" data-phase="4">
+  // The server HTML is the mounted first state (Slack, landed), so the figure has its final height before the script runs.
+  const S0 = SRC[IDS[0]];
+  return `<div class="xt" data-xt data-framing="${framing}" data-src="${IDS[0]}" data-phase="4">
     <div class="ed-plate xt__stage" data-palette="indigo" data-disc="0.5,0.2,1.05">
       <canvas class="art" aria-hidden="true"></canvas>
       <div class="xt__grid">
@@ -166,19 +168,19 @@ export function externalThreadsHTML({ framing }) {
           <p class="xt__h">Where your team talks</p>
           ${IDS.map((id, i) => `<button type="button" role="radio" class="xt-glass xt__src" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-xt-src="${id}"><span class="xt__logo">${dotMark(id, 26)}</span><span><b>${SRC[id].name}</b><small>${esc(SRC[id].where)}</small></span></button>`).join('')}
         </div>
-        <svg class="xt__wires" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${IDS.map((_, i) => wire(15 + i * 17.5, 50, i, 'xt__w')).join('')}</svg>
+        <svg class="xt__wires" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${IDS.map((_, i) => wire(15 + i * 17.5, 50, i, i ? 'xt__w' : 'xt__w is-on')).join('')}</svg>
         <div class="xt__col xt__col--hub">
           <div class="xt-glass xt__hub">
             <p class="xt__brand">${LOGO}<span class="xt__e2e">${LOCK}End-to-end encrypted</span></p>
-            <ol class="xt__steps" data-xt-steps></ol>
-            <div class="xt__target" data-xt-target></div>
+            <ol class="xt__steps" data-xt-steps>${stepsHTML(S0, framing, 4)}</ol>
+            <div class="xt__target" data-xt-target>${targetHTML(S0, IDS[0], framing, 4)}</div>
           </div>
         </div>
         <svg class="xt__wires xt__wires--out" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${wire(50, 26, 0, 'xt__w xt__w--out')}${wire(50, 74, 1, 'xt__w xt__w--out')}</svg>
-        <div class="xt__col xt__col--out" aria-label="${outLabel}" data-xt-out></div>
+        <div class="xt__col xt__col--out" aria-label="${outLabel}" data-xt-out>${outHTML(S0, IDS[0], framing, 4)}</div>
       </div>
     </div>
-    <p class="xt__status ed-reserve"><span aria-live="polite" data-xt-status></span>${reserveHTML(IDS.map((id) => esc(statusText(SRC[id], framing))))}</p>
+    <p class="xt__status ed-reserve"><span aria-live="polite" data-xt-status>${esc(statusText(S0, framing))}</span>${reserveHTML(IDS.map((id) => esc(statusText(SRC[id], framing))))}</p>
   </div>`;
 }
 

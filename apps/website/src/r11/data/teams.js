@@ -290,7 +290,7 @@ function togWindowHTML(viewer, delegated) {
 
 function togetherHTML() {
   const seg = TOG_PEOPLE.map((p, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ttg-v="${p.id}">${esc(p.short)} · ${esc(p.level)}</button>`).join('');
-  const rows = TOG_PEOPLE.map((p) => `<li class="ttg__row" data-ttg-row="${p.id}">${av(p.ini, p.tone)}<span class="tss__id"><b>${esc(p.name)}</b><small>${esc(p.via)}</small></span><span class="tss__lv">${esc(p.level)}</span>${p.id === 'jules' ? `<div class="ttg__del"><span class="tss__id"><b>Can approve permission requests</b><small>A separate switch for each person</small></span><button type="button" class="tsw" role="switch" aria-checked="false" aria-label="Jules can approve permission requests" data-ttg-del><i></i></button></div>` : ''}</li>`).join('');
+  const rows = TOG_PEOPLE.map((p) => `<li class="ttg__row" data-ttg-row="${p.id}"${p.id === 'maya' ? ' data-me' : ''}>${av(p.ini, p.tone)}<span class="tss__id"><b>${esc(p.name)}</b><small>${esc(p.via)}</small></span><span class="tss__lv">${esc(p.level)}</span>${p.id === 'jules' ? `<div class="ttg__del"><span class="tss__id"><b>Can approve permission requests</b><small>A separate switch for each person</small></span><button type="button" class="tsw" role="switch" aria-checked="false" aria-label="Jules can approve permission requests" data-ttg-del><i></i></button></div>` : ''}</li>`).join('');
   return `<div class="ttg" data-ttg>
     <div class="ttg__top" data-quiet><span class="ttg__as">See it as</span><div class="seg" role="radiogroup" aria-label="See the session as">${seg}</div></div>
     <div class="ed-plate ttg__stage" data-palette="sand" data-disc="0.38,0.24,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -307,7 +307,7 @@ function togetherHTML() {
         </aside>
       </div>
     </div>
-    <p class="ttg__status" aria-live="polite" data-ttg-status></p>
+    <p class="ttg__status" aria-live="polite" data-ttg-status>${esc(TOG_SAY.maya(false))}</p>
   </div>`;
 }
 
@@ -421,10 +421,14 @@ const FOLLOW_OUT = {
 };
 const routeFor = (level, kind) => (level === 'off' ? 'off' : followRoute(level, kind));
 
-const tflNode = (f, i) => `<li class="tfl__node" data-tfl-row="${i}" data-out="idle" data-lv="${f.level}">
+// What a row shows once settled for an event (paintRow), shared by the server HTML and the mount.
+const tflOut = (f, level, kind) => (level === 'off' ? 'Can open it' : FOLLOW_OUT[f.kind][routeFor(level, kind)]);
+// The server HTML is the settled first state the mount starts in (settle()), so the diagram has its final height before
+// the script arrives; the walkthrough then plays from it when it scrolls into view.
+const tflNode = (f, i, ev0) => `<li class="tfl__node" data-tfl-row="${i}" data-out="${routeFor(f.level, ev0.kind)}" data-lv="${f.level}">
     ${f.icon ? `<span class="tav tav--bot" aria-hidden="true">${A.icon('sparkle', 14)}</span>` : av(f.av, f.tone)}
     <span class="tfl__id"><b>${esc(f.name)}</b><small>${esc(f.sub)}</small></span>
-    <span class="tfl__out" data-tfl-out><i aria-hidden="true"></i><span></span></span>
+    <span class="tfl__out" data-tfl-out><i aria-hidden="true"></i><span>${esc(tflOut(f, f.level, ev0.kind))}</span></span>
     <span class="tfl__lvw">
       <button type="button" class="tfl__lvbtn" aria-haspopup="menu" aria-expanded="false" aria-label="How much ${esc(f.name)} hears" data-tfl-lvbtn><span data-tfl-lvlabel>${esc(FOLLOW_LV[f.level].label)}</span>${A.icon('chevD', 13)}</button>
       <span class="aui-pop tfl__menu" role="menu" hidden data-tfl-menu>${Object.entries(FOLLOW_LV).map(([id, l]) => `<button type="button" class="aui-pop__it" role="menuitemradio" aria-checked="${id === f.level}" data-tfl-lv="${id}"><span>${esc(l.label)}</span><small>${esc(l.hint)}</small>${A.icon('check', 14)}</button>`).join('')}</span>
@@ -451,9 +455,12 @@ function followSummary(cfg, ev, levels) {
   return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
 }
 
+const tflCount = (levels) => `Shared with ${levels.length} · ${levels.filter((l) => l !== 'off').length} following`;
 function followTeamHTML(cfg) {
   const events = cfg.events.map((e, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tfl-ev="${e.id}">${esc(e.seg)}</button>`).join('');
-  const nodes = (on) => cfg.followers.map((f, i) => ((f.level !== 'off') === on ? tflNode(f, i) : '')).join('');
+  const nodes = (on) => cfg.followers.map((f, i) => ((f.level !== 'off') === on ? tflNode(f, i, cfg.events[0]) : '')).join('');
+  const levels0 = cfg.followers.map((f) => f.level);
+  const following = levels0.filter((l) => l !== 'off').length;
   return `<div class="tfl" data-tfl>
     <div class="tfl__top" data-quiet>
       <div class="seg tfl__events" role="radiogroup" aria-label="${esc(cfg.label)}">${events}</div>
@@ -465,15 +472,15 @@ function followTeamHTML(cfg) {
         <figure class="aui tfl__src" aria-label="Shared session ${esc(cfg.source.title)}" data-tfl-src>
           ${A.head({ mark: 'm:claude', title: cfg.source.title, sub: cfg.source.sub, pill: { tone: 'ok', text: 'Live' }, more: false })}
           <div class="efl__event tfl__event" data-tfl-card>${cfg.events[0].card}</div>
-          <p class="tfl__shared" data-tfl-count></p>
+          <p class="tfl__shared" data-tfl-count>${tflCount(levels0)}</p>
         </figure>
         <div class="tfl__fan">
           <section class="tfl__grp" aria-label="Following"><p class="tfl__h"><b>Following</b><small>Each hears it at their own level</small></p><ul class="tfl__nodes" data-tfl-grp="on">${nodes(true)}</ul></section>
-          <section class="tfl__grp tfl__grp--off" aria-label="Can open it, not following"><p class="tfl__h"><b>Can open it, not following</b><small>Shared without a single notification</small></p><ul class="tfl__nodes" data-tfl-grp="off">${nodes(false)}</ul></section>
+          <section class="tfl__grp tfl__grp--off"${following === levels0.length ? ' data-empty' : ''} aria-label="Can open it, not following"><p class="tfl__h"><b>Can open it, not following</b><small>Shared without a single notification</small></p><ul class="tfl__nodes" data-tfl-grp="off">${nodes(false)}</ul></section>
         </div>
       </div>
     </div>
-    <div class="tfl__foot" data-quiet><p class="tfl__status ed-reserve"><span aria-live="polite" data-tfl-status></span>${reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, cfg.followers.map((f) => f.level)))))}</p><p class="tfl__note">${esc(cfg.note)}</p></div>
+    <div class="tfl__foot" data-quiet><p class="tfl__status ed-reserve"><span aria-live="polite" data-tfl-status>${esc(followSummary(cfg, cfg.events[0], levels0))}</span>${reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, cfg.followers.map((f) => f.level)))))}</p><p class="tfl__note">${esc(cfg.note)}</p></div>
   </div>`;
 }
 
@@ -518,7 +525,7 @@ function mountFollowTeam(sec, cfg) {
     const row = rows[i];
     row.dataset.out = r;
     row.dataset.lv = levels[i];
-    row.querySelector('[data-tfl-out] span').textContent = levels[i] === 'off' ? 'Can open it' : FOLLOW_OUT[f.kind][r];
+    row.querySelector('[data-tfl-out] span').textContent = tflOut(f, levels[i], ev.kind);
     row.querySelector('[data-tfl-lvlabel]').textContent = FOLLOW_LV[levels[i]].label;
     row.querySelectorAll('[data-tfl-lv]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tflLv === levels[i])));
     const want = levels[i] === 'off' ? grpOff : grpOn;
@@ -529,7 +536,7 @@ function mountFollowTeam(sec, cfg) {
   };
   const paintCount = () => {
     const following = levels.filter((l) => l !== 'off').length;
-    count.textContent = `Shared with ${levels.length} · ${following} following`;
+    count.textContent = tflCount(levels);
     grpOff.closest('.tfl__grp').toggleAttribute('data-empty', following === levels.length);
   };
   const summary = () => followSummary(cfg, ev, levels);
@@ -808,12 +815,46 @@ const SETUP_MARK = {
   done: `<i class="tsu__mk tsu__mk--done" aria-hidden="true">${CHECK}</i>`,
 };
 
+/** A role's setup panel as render() draws it; the server HTML is the first role before anything runs, so the panel has its
+ *  final height before the script arrives. `prevTitles` marks what changed since the previous role. */
+function tsuPanelHTML(r, prevTitles) {
+  const changed = (t) => prevTitles && !prevTitles.has(t);
+  const kinds = SETUP_KINDS.map((k) => {
+    const g = r.kinds[k.id];
+    const items = g.items.map((it) => `<li class="tsu__item${changed(it.t) ? ' is-new' : ''}" data-tsu-item>${SETUP_MARK.idle}<span class="tsu__itxt"><b>${esc(it.t)}</b><small class="ed-reserve"><span data-tsu-sub>${esc(it.s)}</span>${it.wait ? reserveHTML([esc(it.s), esc(it.wait)]) : ''}</small></span></li>`).join('');
+    return `<li class="tsu__kind">
+      <div class="tsu__khead">${dotIcon(k.icon, 16)}<b>${esc(k.label)}</b><span class="tsu__from">${esc(g.from)}</span></div>
+      <ul class="tsu__items">${items}</ul>
+    </li>`;
+  }).join('');
+  return `
+    <div class="tsu__win tg">
+      <div class="tsu__head">
+        <div class="tsu__htxt"><b>Set up for Northstar Studio</b><small>${esc(r.tag)} · applies to your Account and ${esc(r.machine)}</small></div>
+        <span class="tsu__badge" data-tsu-badge>One click</span>
+      </div>
+      <div class="tsu__repos"><span class="tsu__repos-label">Repos</span>${r.repos.map((x) => `<span class="tsu__repo">${dotIcon('branch', 14)}${esc(x)}</span>`).join('')}<span class="tsu__clones">Find existing clones keeps your local changes</span></div>
+      <ol class="tsu__kinds">${kinds}</ol>
+      <div class="tsu__task" data-tsu-task hidden>${dotIcon('chat', 16)}<span><small>Suggested first task · ${esc(r.task.repo)} · editable before you send</small><b>${esc(r.task.text)}</b></span></div>
+      <div class="tsu__foot">
+        <span class="tsu__status" data-tsu-status aria-live="polite">Everything the Team shares with you, in one view. One click sets it all up.</span>
+        <span class="tsu__actions"><button type="button" class="tsu__answer" data-tsu-answer hidden>I entered it</button><button type="button" class="tsu__go" data-tsu-go>Set up</button></span>
+      </div>
+    </div>
+    <aside class="tsu__aside tg">
+      <h3>${esc(r.label)}</h3>
+      <p>${esc(r.aside)}</p>
+      <ul class="tsu__checks">${r.checks.map((c) => `<li>${CHECK}<span>${esc(c)}</span></li>`).join('')}</ul>
+      <p class="tsu__note">${prevTitles ? 'Highlighted rows are what changed for this role.' : 'Switch roles to see what changes.'} Admins set all of it once under <b>What new members get</b> and can <b>Preview as a member</b>.</p>
+    </aside>`;
+}
+
 function teamSetupHTML() {
   const tabs = SETUP_ROLES.map((r, i) => `<li role="presentation"><button type="button" class="tsu__tab" role="tab" id="tsu-t-${r.id}" aria-controls="tsu-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tsu-tab="${r.id}">${dotIcon(r.icon, 18)}<span class="tsu__tabtxt"><b>${esc(r.label)}</b><small>${esc(r.tag)}</small></span></button></li>`).join('');
   return `<div class="tsu" data-tsu>
     <ol class="tsu__rail" role="tablist" aria-label="New teammate">${tabs}</ol>
     <div class="ed-plate tsu__stage" data-palette="moss" data-disc="0.45,0.18,1.1"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="tsu__grid" data-tsu-panel role="tabpanel" id="tsu-panel" aria-labelledby="tsu-t-frontend"></div>
+      <div class="tsu__grid" data-tsu-panel role="tabpanel" id="tsu-panel" aria-labelledby="tsu-t-${SETUP_ROLES[0].id}">${tsuPanelHTML(SETUP_ROLES[0], null)}</div>
     </div>
   </div>`;
 }
@@ -832,37 +873,8 @@ function mountTeamSetup(sec) {
   const allItems = (r) => SETUP_KINDS.flatMap((k) => r.kinds[k.id].items.map((it) => ({ ...it, kind: k.id })));
 
   const render = () => {
-    const r = cur;
-    const changed = (t) => prevTitles && !prevTitles.has(t);
-    const kinds = SETUP_KINDS.map((k) => {
-      const g = r.kinds[k.id];
-      const items = g.items.map((it) => `<li class="tsu__item${changed(it.t) ? ' is-new' : ''}" data-tsu-item>${SETUP_MARK.idle}<span class="tsu__itxt"><b>${esc(it.t)}</b><small class="ed-reserve"><span data-tsu-sub>${esc(it.s)}</span>${it.wait ? reserveHTML([esc(it.s), esc(it.wait)]) : ''}</small></span></li>`).join('');
-      return `<li class="tsu__kind">
-        <div class="tsu__khead">${dotIcon(k.icon, 16)}<b>${esc(k.label)}</b><span class="tsu__from">${esc(g.from)}</span></div>
-        <ul class="tsu__items">${items}</ul>
-      </li>`;
-    }).join('');
-    panel.setAttribute('aria-labelledby', `tsu-t-${r.id}`);
-    panel.innerHTML = `
-      <div class="tsu__win tg">
-        <div class="tsu__head">
-          <div class="tsu__htxt"><b>Set up for Northstar Studio</b><small>${esc(r.tag)} · applies to your Account and ${esc(r.machine)}</small></div>
-          <span class="tsu__badge" data-tsu-badge>One click</span>
-        </div>
-        <div class="tsu__repos"><span class="tsu__repos-label">Repos</span>${r.repos.map((x) => `<span class="tsu__repo">${dotIcon('branch', 14)}${esc(x)}</span>`).join('')}<span class="tsu__clones">Find existing clones keeps your local changes</span></div>
-        <ol class="tsu__kinds">${kinds}</ol>
-        <div class="tsu__task" data-tsu-task hidden>${dotIcon('chat', 16)}<span><small>Suggested first task · ${esc(r.task.repo)} · editable before you send</small><b>${esc(r.task.text)}</b></span></div>
-        <div class="tsu__foot">
-          <span class="tsu__status" data-tsu-status aria-live="polite">Everything the Team shares with you, in one view. One click sets it all up.</span>
-          <span class="tsu__actions"><button type="button" class="tsu__answer" data-tsu-answer hidden>I entered it</button><button type="button" class="tsu__go" data-tsu-go>Set up</button></span>
-        </div>
-      </div>
-      <aside class="tsu__aside tg">
-        <h3>${esc(r.label)}</h3>
-        <p>${esc(r.aside)}</p>
-        <ul class="tsu__checks">${r.checks.map((c) => `<li>${CHECK}<span>${esc(c)}</span></li>`).join('')}</ul>
-        <p class="tsu__note">${prevTitles ? 'Highlighted rows are what changed for this role.' : 'Switch roles to see what changes.'} Admins set all of it once under <b>What new members get</b> and can <b>Preview as a member</b>.</p>
-      </aside>`;
+    panel.setAttribute('aria-labelledby', `tsu-t-${cur.id}`);
+    panel.innerHTML = tsuPanelHTML(cur, prevTitles);
     paintAll(panel);
     panel.querySelector('[data-tsu-go]').addEventListener('click', () => (state === 'running' ? null : run()));
   };

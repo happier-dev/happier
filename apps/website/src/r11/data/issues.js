@@ -29,7 +29,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 import { AGENTS } from '../shared/triageActions.js';
 import { customActionsHTML, mountCustomActions } from '../engines/custom-actions.js';
-import { reserveHTML, reserveIn } from '../engines/reserve.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 const DESK = [2880, 1800];
 const PHONE = [780, 1688];
@@ -161,6 +161,26 @@ const HO_OVERVIEW = {
 };
 const HO_SESS_TITLE = { ask: 'Ask about', fix: 'Fix', investigate: 'Investigate', review: 'Review', explain: 'Explain', orchestrate: 'Orchestrate' };
 const toolRow = (s) => { const [v, ...rest] = s.split(' '); const ic = /^Search/.test(s) ? 'search' : /^Edit/.test(s) ? 'edit' : /^Run|^Worktree|reviewing/.test(s) ? 'run' : 'read'; return [HO_I[ic], v, rest.join(' ')]; };
+/* What setEntry and header draw for an entry, shared by the server HTML (the first state: the error entry, no session yet,
+   Claude Code) and the mount, so the window has its final height before the script arrives. */
+const hoShort = (n) => n.split(' ')[0];
+const hoCrumb = (k) => { const m = HO_META[k]; return `${dotMark(m.crumb[0], 13)}<span>${esc(m.crumb[1])}</span><i aria-hidden="true">›</i><span>${esc(m.crumb[2])}</span>`; };
+const hoTabs = (k) => HO_META[k].tabs.map(([t, n], i) => `<span class="tr-tab"${i === 0 ? ' data-on' : ''}>${t}${n ? ` <small>${n}</small>` : ''}</span>`).join('');
+const hoActs = (k) => Object.entries(ACTIONS).filter(([, a]) => a.applies.includes(k)).map(([id, a]) => `<button type="button" role="menuitem" data-ho-act="${id}"><span><b>${esc(a.label)}</b><small>${esc(a.does)}</small></span></button>`).join('');
+const hoWhyNot = (k) => { const no = Object.entries(ACTIONS).filter(([, a]) => !a.applies.includes(k)); return no.length ? `Not offered here: ${no.map(([, a]) => a.label).join(', ')}` : ''; };
+const hoGoLabel = (k) => `${HO_I.spark}${esc(ACTIONS[HO_META[k].primary].label)}`;
+const hoGoWith = (agent) => `with ${hoShort(AGENTS[agent])}`;
+const hoCAgent = (agent) => `${dotMark(agent, 13)}<span>${esc(hoShort(AGENTS[agent]))}</span>`;
+const hoIdleFeed = (k) => `<div class="tr-idle"><p><b>No session yet</b></p><p>Press ${esc(ACTIONS[HO_META[k].primary].label)} or Ask. A session opens here with this ${esc(ENTRIES[k].kind)}’s evidence attached, and you watch it work.</p></div>`;
+const hoEntrySays = (k) => `${ENTRIES[k].tab}: ${ACTIONS[HO_META[k].primary].label} is the primary here. The menu beside it lists every Action offered on this ${ENTRIES[k].kind}.`;
+const hoAttach = (k) => { const e = ENTRIES[k]; return `<span class="tr-att">${dotMark(e.mark, 12)}${esc(e.where)}</span>${e.evidence.slice(0, 3).map((t) => `<span class="tr-att">${CHECK}${esc(t)}</span>`).join('')}`; };
+const hoDraft = (k, id) => `<div class="tr-comp__att">${hoAttach(k)}</div><p>${esc(ENTRIES[k].prompts[id])}</p>`;
+// The composer keeps the height of its fullest draft, and on a narrow phone the primary Action and Ask row keeps the height
+// of the widest pair the walkthrough plays (engines/reserve.js), so neither drafting nor changing entry moves the window.
+// Picking another agent yourself can still change the row, like any other choice you make.
+const hoCompGhosts = () => reserveHTML(Object.keys(ENTRIES).flatMap((k) => Object.keys(ENTRIES[k].prompts || {}).map((id) => `<div class="tr-comp__in">${hoDraft(k, id)}</div>`)), 'div');
+const hoGoGhosts = (agent) => reserveHTML([...new Set(HO_ORDER.map((k) => ACTIONS[HO_META[k].primary].label))].map((label) =>
+  `<span class="rp-menu tr-split"><span class="tr-split__go"><span>${HO_I.spark}${esc(label)}</span><small>with ${esc(hoShort(AGENTS[agent]))}</small></span><span class="tr-split__more">${HO_I.chev}</span></span><span class="rp-btn tr-ask">Ask</span>`), 'div');
 
 const handoffHTML = () => `<div class="ho rp" data-ho data-entry="error" data-agent="claude">
     <div class="ho__top" data-quiet><p class="ho__hint">Pick an entry, then press its Action. The agent’s session opens beside it with the evidence attached.</p><button type="button" class="ed-bars__replay" data-ho-replay>${AGAIN}<span>Replay</span></button></div>
@@ -174,27 +194,27 @@ const handoffHTML = () => `<div class="ho rp" data-ho data-entry="error" data-ag
             <p class="tr-list__h tr-list__h--q"><b>With an agent</b><small data-ho-withn>0</small></p>
           </aside>
           <section class="tr-detail" aria-label="Selected entry">
-            <p class="tr-crumb"><span data-ho-crumb></span><span class="tr-crumb__ic" aria-hidden="true">${HO_I.pin}${HO_I.open}${HO_I.close}</span></p>
-            <h4 class="tr-title" data-ho-title></h4>
-            <p class="tr-sub" data-ho-sub></p>
+            <p class="tr-crumb"><span data-ho-crumb>${hoCrumb('error')}</span><span class="tr-crumb__ic" aria-hidden="true">${HO_I.pin}${HO_I.open}${HO_I.close}</span></p>
+            <h4 class="tr-title" data-ho-title>${esc(ENTRIES.error.title)}</h4>
+            <p class="tr-sub" data-ho-sub>${esc(HO_META.error.sub)}</p>
             <div class="tr-acts">
-              <div class="tr-acts__go"><div class="tr-acts__row"><div class="rp-menu tr-split"><button type="button" class="tr-split__go" data-ho-go><span data-ho-gol></span><small data-ho-gow></small></button><button type="button" class="tr-split__more" data-ho-more aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${HO_I.chev}</button>
-                <div class="rp-pop tr-pop" role="menu" data-ho-pop hidden><p class="tr-pop__h">Actions on this <span data-ho-kind></span></p><div data-ho-acts></div><p class="tr-pop__no" data-ho-whynot></p><p class="tr-pop__h">Runs with</p><div class="tr-pop__agents">${Object.entries(AGENTS).map(([id, n]) => `<button type="button" role="menuitemradio" aria-checked="${id === 'claude'}" data-ho-agent="${id}">${dotMark(id, 14)}<span>${esc(n)}</span></button>`).join('')}</div></div></div>
-              <button type="button" class="rp-btn tr-ask" data-ho-ask>Ask</button></div></div>
-              <em class="tr-why tr-why--lg" data-ho-why></em>
+              <div class="tr-acts__go ed-reserve"><div class="tr-acts__row"><div class="rp-menu tr-split"><button type="button" class="tr-split__go" data-ho-go><span data-ho-gol>${hoGoLabel('error')}</span><small data-ho-gow>${hoGoWith('claude')}</small></button><button type="button" class="tr-split__more" data-ho-more aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${HO_I.chev}</button>
+                <div class="rp-pop tr-pop" role="menu" data-ho-pop hidden><p class="tr-pop__h">Actions on this <span data-ho-kind>${esc(ENTRIES.error.kind)}</span></p><div data-ho-acts>${hoActs('error')}</div><p class="tr-pop__no" data-ho-whynot>${esc(hoWhyNot('error'))}</p><p class="tr-pop__h">Runs with</p><div class="tr-pop__agents">${Object.entries(AGENTS).map(([id, n]) => `<button type="button" role="menuitemradio" aria-checked="${id === 'claude'}" data-ho-agent="${id}">${dotMark(id, 14)}<span>${esc(n)}</span></button>`).join('')}</div></div></div>
+              <button type="button" class="rp-btn tr-ask" data-ho-ask>Ask</button></div>${hoGoGhosts('claude')}</div>
+              <em class="tr-why tr-why--lg" data-ho-why data-tone="${ENTRIES.error.tone}">${esc(ENTRIES.error.why)}</em>
             </div>
-            <nav class="tr-tabs" aria-label="Entry sections" data-ho-tabs></nav>
-            <div class="tr-over" data-ho-over></div>
+            <nav class="tr-tabs" aria-label="Entry sections" data-ho-tabs>${hoTabs('error')}</nav>
+            <div class="tr-over" data-ho-over>${HO_OVERVIEW.error()}</div>
           </section>
           <section class="tr-sess" aria-label="Agent session" data-ho-sess data-s="idle">
-            <header class="tr-sess__h"><span class="tr-sess__mk" data-ho-sm></span><span class="tr-sess__t"><b data-ho-sname></b><small data-ho-sws></small></span><em class="tr-state" data-ho-state></em></header>
-            <div class="tr-feed" data-ho-feed aria-live="polite"></div>
-            <div class="tr-comp" data-ho-comp><div class="tr-comp__in" data-ho-compbox><div class="tr-comp__in" data-ho-compin><span class="tr-comp__ph">Message the session…</span></div></div><div class="tr-comp__bar"><span class="tr-comp__plus">${HO_I.plus}</span><span class="tr-comp__agent" data-ho-cagent></span><span class="tr-comp__plus">${HO_I.shield}</span><button type="button" class="tr-comp__send" data-ho-send disabled aria-label="Send">${HO_I.up}</button></div></div>
+            <header class="tr-sess__h"><span class="tr-sess__mk" data-ho-sm>${dotMark('claude', 18)}</span><span class="tr-sess__t"><b data-ho-sname>No session yet</b><small data-ho-sws>Opens here when you press an Action</small></span><em class="tr-state" data-ho-state></em></header>
+            <div class="tr-feed" data-ho-feed aria-live="polite">${hoIdleFeed('error')}</div>
+            <div class="tr-comp" data-ho-comp><div class="tr-comp__in ed-reserve" data-ho-compbox><div class="tr-comp__in" data-ho-compin><span class="tr-comp__ph">Message the session…</span></div>${hoCompGhosts()}</div><div class="tr-comp__bar"><span class="tr-comp__plus">${HO_I.plus}</span><span class="tr-comp__agent" data-ho-cagent>${hoCAgent('claude')}</span><span class="tr-comp__plus">${HO_I.shield}</span><button type="button" class="tr-comp__send" data-ho-send disabled aria-label="Send">${HO_I.up}</button></div></div>
           </section>
         </div>
       </figure>
     </div>
-    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-ho-status></p></div>
+    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-ho-status>${esc(hoEntrySays('error'))}</p></div>
   </div>`;
 
 function mountHandoff(sec) {
@@ -207,7 +227,6 @@ function mountHandoff(sec) {
   const status = (t) => { $('[data-ho-status]').textContent = t; };
   const feed = $('[data-ho-feed]');
   const who = () => AGENTS[agent];
-  const short = (n) => n.split(' ')[0];
   const STATE = { idle: '', open: 'Opening', draft: 'Draft · not sent', work: 'Working', ready: 'Waiting for you', done: 'Answered' };
   const state = (s, text) => { const el = $('[data-ho-state]'); $('[data-ho-sess]').dataset.s = s; el.dataset.s = s; el.textContent = text || STATE[s]; };
   const append = (html) => { const d = document.createElement('div'); d.innerHTML = html; const n = d.firstElementChild; feed.append(n); paint(n); feed.scrollTop = feed.scrollHeight; return n; };
@@ -218,18 +237,16 @@ function mountHandoff(sec) {
     $('[data-ho-sm]').innerHTML = dotMark(agent, 18);
     $('[data-ho-sname]').textContent = a ? `${HO_SESS_TITLE[act]} ${m.short}` : 'No session yet';
     $('[data-ho-sws]').textContent = a ? `${e.repo} · build-vps · ${a.ws === 'repository' ? 'Repository' : WS[a.ws].split(' · ')[0]}` : 'Opens here when you press an Action';
-    $('[data-ho-cagent]').innerHTML = `${dotMark(agent, 13)}<span>${esc(short(who()))}</span>`;
+    $('[data-ho-cagent]').innerHTML = hoCAgent(agent);
     const tab = $('[data-ho-tab]'); tab.hidden = !a; $('[data-ho-tabt]').textContent = a ? `${HO_SESS_TITLE[act]} ${m.short}` : '';
     paint($('[data-ho-sm]')); paint($('[data-ho-cagent]'));
   };
   const renderActs = () => {
-    const e = ENTRIES[entry], m = HO_META[entry];
-    const ok = Object.entries(ACTIONS).filter(([, a]) => a.applies.includes(entry)), no = Object.entries(ACTIONS).filter(([, a]) => !a.applies.includes(entry));
-    $('[data-ho-acts]').innerHTML = ok.map(([id, a]) => `<button type="button" role="menuitem" data-ho-act="${id}"><span><b>${esc(a.label)}</b><small>${esc(a.does)}</small></span></button>`).join('');
-    $('[data-ho-kind]').textContent = e.kind;
-    $('[data-ho-whynot]').textContent = no.length ? `Not offered here: ${no.map(([, a]) => a.label).join(', ')}` : '';
-    $('[data-ho-gol]').innerHTML = `${HO_I.spark}${esc(ACTIONS[m.primary].label)}`;
-    $('[data-ho-gow]').textContent = `with ${short(who())}`;
+    $('[data-ho-acts]').innerHTML = hoActs(entry);
+    $('[data-ho-kind]').textContent = ENTRIES[entry].kind;
+    $('[data-ho-whynot]').textContent = hoWhyNot(entry);
+    $('[data-ho-gol]').innerHTML = hoGoLabel(entry);
+    $('[data-ho-gow]').textContent = hoGoWith(agent);
     $$('[data-ho-agent]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.hoAgent === agent)));
     paint($('[data-ho-pop]'));
   };
@@ -237,27 +254,18 @@ function mountHandoff(sec) {
     entry = k; act = null; draft = false; clear(); closePop(); root.dataset.entry = k;
     const e = ENTRIES[k], m = HO_META[k];
     $$('[data-ho-entry]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.hoEntry === k)));
-    $('[data-ho-crumb]').innerHTML = `${dotMark(m.crumb[0], 13)}<span>${esc(m.crumb[1])}</span><i aria-hidden="true">›</i><span>${esc(m.crumb[2])}</span>`;
+    $('[data-ho-crumb]').innerHTML = hoCrumb(k);
     $('[data-ho-title]').textContent = e.title; $('[data-ho-sub]').textContent = m.sub;
     const why = $('[data-ho-why]'); why.textContent = e.why; why.dataset.tone = e.tone;
-    $('[data-ho-tabs]').innerHTML = m.tabs.map(([t, n], i) => `<span class="tr-tab"${i === 0 ? ' data-on' : ''}>${t}${n ? ` <small>${n}</small>` : ''}</span>`).join('');
+    $('[data-ho-tabs]').innerHTML = hoTabs(k);
     $('[data-ho-over]').innerHTML = HO_OVERVIEW[k]();
     renderActs(); header(); state('idle');
-    feed.innerHTML = `<div class="tr-idle"><p><b>No session yet</b></p><p>Press ${esc(ACTIONS[m.primary].label)} or Ask. A session opens here with this ${esc(e.kind)}’s evidence attached, and you watch it work.</p></div>`;
+    feed.innerHTML = hoIdleFeed(k);
     $('[data-ho-compin]').innerHTML = '<span class="tr-comp__ph">Message the session…</span>'; $('[data-ho-send]').disabled = true;
-    status(`${e.tab}: ${ACTIONS[m.primary].label} is the primary here. The menu beside it lists every Action offered on this ${e.kind}.`);
+    status(hoEntrySays(k));
     paint(root);
   };
-  const attachChips = (k = entry) => { const e = ENTRIES[k]; return `<span class="tr-att">${dotMark(e.mark, 12)}${esc(e.where)}</span>${e.evidence.slice(0, 3).map((t) => `<span class="tr-att">${CHECK}${esc(t)}</span>`).join('')}`; };
-  const draftHTML = (k, id) => `<div class="tr-comp__att">${attachChips(k)}</div><p>${esc(ENTRIES[k].prompts[id])}</p>`;
-  // The composer keeps the height of its fullest draft (engines/reserve.js), so drafting never grows the window.
-  reserveIn($('[data-ho-compbox]'), Object.keys(ENTRIES).flatMap((k) => Object.keys(ENTRIES[k].prompts || {}).map((id) => `<div class="tr-comp__in">${draftHTML(k, id)}</div>`)), 'div');
-  // On a narrow phone the primary Action and Ask wrap onto two rows for some entries; the row keeps the height of the
-  // widest pair the walkthrough plays (engines/reserve.js), so the window does not move as it changes entry. Picking
-  // another agent yourself can still change it, like any other choice you make.
-  reserveIn($('.tr-acts__go'), [...new Set(HO_ORDER.map((k) => ACTIONS[HO_META[k].primary].label))].map((label) =>
-    `<span class="rp-menu tr-split"><span class="tr-split__go"><span>${HO_I.spark}${esc(label)}</span><small>with ${esc(short(who()))}</small></span><span class="tr-split__more">${HO_I.chev}</span></span><span class="rp-btn tr-ask">Ask</span>`), 'div');
-  const youMsg = (text) => `<div class="tr-you rp-in"><div class="tr-you__att">${attachChips()}</div><p>${esc(text)}</p></div>`;
+  const youMsg = (text) => `<div class="tr-you rp-in"><div class="tr-you__att">${hoAttach(entry)}</div><p>${esc(text)}</p></div>`;
   /** Tool calls stream in, each one finishing as the next starts, then the agent's answer lands under them. */
   const work = (steps, reply, doneState, after) => {
     state('work');
@@ -304,7 +312,7 @@ function mountHandoff(sec) {
     later(700, () => {
       if (a.out === 'draft') {
         feed.innerHTML = `<div class="tr-idle"><p><b>Draft ready below</b></p><p>Nothing is sent until you press Send. Edit it first if you like.</p></div>`;
-        $('[data-ho-compin]').innerHTML = draftHTML(entry, id); paint($('[data-ho-compin]'));
+        $('[data-ho-compin]').innerHTML = hoDraft(entry, id); paint($('[data-ho-compin]'));
         $('[data-ho-send]').disabled = false; draft = true;
         state('draft'); status(`${a.label} drafted in the session’s composer with the evidence attached. Press Send when it reads right.`);
         if (autoplay && !reduced()) later(1900, confirm);
@@ -385,6 +393,12 @@ const EX_CARD = (() => {
   return `<div class="ex__card"><div class="cap win ed-shot" data-cap="lab" data-armed role="img" aria-label="The Review card in the session: Needs decision, 2 blockers found and verified, with Open review." style="--ar:${(w / h).toFixed(4)};--cw:${(w / SW).toFixed(5)};--ch:${(h / SH).toFixed(5)};--cx:${(x / SW).toFixed(5)};--cy:${(y / SH).toFixed(5)}">${img('dark')}${img('light')}</div></div>`;
 })();
 
+/* The pull request side as render() draws it for Explain and Review; the server HTML is the Explain state, so the window
+   has its final height before the script arrives. */
+const exPrLeft = (mode) => `<div class="tr-acts"><div class="tr-split"><button type="button" class="tr-split__go" data-ex-go><span>${HO_I.spark}${mode === 'explain' ? 'Explain this PR' : 'Review'}</span><small>with Claude</small></button><span class="tr-split__more" aria-hidden="true">${HO_I.chev}</span></div><span class="rp-btn tr-ask" aria-hidden="true">Ask</span></div>
+    <ul class="ex__facts2">${EX_FACTS[mode].map((t) => `<li>${CHECK}<span>${esc(t)}</span></li>`).join('')}</ul>`;
+const exPrIdle = (mode) => `<div class="tr-idle"><p><b>Nothing started yet</b></p><p>${mode === 'explain' ? 'Explain this PR opens a session with the answer; your files stay as they are.' : 'Review prepares a worktree at the PR’s head and starts your reviewers read-only.'}</p></div>`;
+const exPrSays = (mode) => (mode === 'explain' ? 'Explain this PR answers in a session. It never checks out the branch.' : 'Review checks out the PR’s exact head and runs your reviewers read-only.');
 const explainHTML = () => `<div class="ex rp" data-ex data-mode="explain">
     <div class="ho__top" data-quiet><div class="ho__seg" role="radiogroup" aria-label="What to show">${EX_MODES.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-ex-mode="${k}"><span>${l}</span></button>`).join('')}</div><p class="ho__hint" data-ex-hint>Press the Action on the left to see what you get.</p></div>
     <div class="ed-plate ex__stage" data-palette="sand" data-disc="0.54,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -392,19 +406,19 @@ const explainHTML = () => `<div class="ex rp" data-ex data-mode="explain">
         <div class="rp-tb"><span class="rp-tb__lights" aria-hidden="true"><i></i><i></i><i></i></span><span class="rp-tb__tab" data-on>${HO_I.list}PRs &amp; Issues</span><span class="rp-tb__tab" data-ex-tab hidden>${HO_I.chat}<span data-ex-tabt></span></span></div>
         <div class="ex__body">
           <section class="tr-detail ex__left" aria-label="The entry">
-            <p class="tr-crumb"><span data-ex-crumb></span></p>
-            <h4 class="tr-title" data-ex-title></h4>
-            <p class="tr-sub" data-ex-sub></p>
-            <div data-ex-left></div>
+            <p class="tr-crumb"><span data-ex-crumb>${hoCrumb('pr')}</span></p>
+            <h4 class="tr-title" data-ex-title>${esc(ENTRIES.pr.title)}</h4>
+            <p class="tr-sub" data-ex-sub>${esc(HO_META.pr.sub)}</p>
+            <div data-ex-left>${exPrLeft('explain')}</div>
           </section>
           <section class="tr-sess ex__right" aria-label="What you get" data-ex-sess data-s="idle">
-            <header class="tr-sess__h"><span class="tr-sess__mk" data-ex-sm></span><span class="tr-sess__t"><b data-ex-sname></b><small data-ex-sws></small></span><em class="tr-state" data-ex-state></em></header>
-            <div class="tr-feed ex__feed" data-ex-out aria-live="polite"></div>
+            <header class="tr-sess__h"><span class="tr-sess__mk" data-ex-sm>${dotMark('claude', 18)}</span><span class="tr-sess__t"><b data-ex-sname>No session yet</b><small data-ex-sws>Opens here when you press the Action</small></span><em class="tr-state" data-ex-state></em></header>
+            <div class="tr-feed ex__feed" data-ex-out aria-live="polite">${exPrIdle('explain')}</div>
           </section>
         </div>
       </figure>
     </div>
-    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-ex-status></p></div>
+    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-ex-status>${esc(exPrSays('explain'))}</p></div>
   </div>`;
 
 function mountExplain(sec) {
@@ -421,8 +435,6 @@ function mountExplain(sec) {
     $('[data-ex-sm]').innerHTML = dotMark('claude', 18); $('[data-ex-sname]').textContent = title; $('[data-ex-sws]').textContent = ws;
     const tab = $('[data-ex-tab]'); tab.hidden = s === 'idle'; $('[data-ex-tabt]').textContent = title; paint($('[data-ex-sm]'));
   };
-  const prLeft = () => `<div class="tr-acts"><div class="tr-split"><button type="button" class="tr-split__go" data-ex-go><span>${HO_I.spark}${mode === 'explain' ? 'Explain this PR' : 'Review'}</span><small>with Claude</small></button><span class="tr-split__more" aria-hidden="true">${HO_I.chev}</span></div><span class="rp-btn tr-ask" aria-hidden="true">Ask</span></div>
-    <ul class="ex__facts2">${EX_FACTS[mode].map((t) => `<li>${CHECK}<span>${esc(t)}</span></li>`).join('')}</ul>`;
   const evidenceLeft = () => `<p class="ex__lead">Pick the occurrence the agent should look at. Its evidence is added to your message; personal data stays out.</p>
     <p class="ex__h">Occurrence</p><div class="ex__occ2" role="radiogroup" aria-label="Occurrence">${EX_OCC.map(([k, l, s]) => `<button type="button" role="radio" aria-checked="${k === occ}" data-ex-occ="${k}"><i aria-hidden="true"></i><span><b>${l}</b><small>${s}</small></span></button>`).join('')}</div>
     <p class="ex__h">Sent with your message</p><ul class="ex__fields2 ex__fixed">${EX_FIELDS.map(([l, s]) => `<li>${CHECK}<span><b>${l}</b><small>${s}</small></span></li>`).join('')}
@@ -443,7 +455,7 @@ function mountExplain(sec) {
     clear(); root.dataset.mode = mode;
     $$('[data-ex-mode]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.exMode === mode)));
     const e = mode === 'evidence' ? err : pr, m = HO_META[mode === 'evidence' ? 'error' : 'pr'];
-    $('[data-ex-crumb]').innerHTML = `${dotMark(m.crumb[0], 13)}<span>${esc(m.crumb[1])}</span><i aria-hidden="true">›</i><span>${esc(m.crumb[2])}</span>`;
+    $('[data-ex-crumb]').innerHTML = hoCrumb(mode === 'evidence' ? 'error' : 'pr');
     $('[data-ex-title]').textContent = e.title; $('[data-ex-sub]').textContent = m.sub;
     if (mode === 'evidence') {
       $('[data-ex-left]').innerHTML = evidenceLeft(); $('[data-ex-hint]').textContent = 'Pick an occurrence, then add it to your message.';
@@ -451,10 +463,10 @@ function mountExplain(sec) {
       renderEvidenceOut();
       status('Choose evidence: pick the occurrence; the same safe set of fields travels with it, and personal data never does.');
     } else {
-      $('[data-ex-left]').innerHTML = prLeft(); $('[data-ex-hint]').textContent = `Press ${mode === 'explain' ? 'Explain this PR' : 'Review'} on the left to see what you get.`;
+      $('[data-ex-left]').innerHTML = exPrLeft(mode); $('[data-ex-hint]').textContent = `Press ${mode === 'explain' ? 'Explain this PR' : 'Review'} on the left to see what you get.`;
       sess('idle', 'No session yet', 'Opens here when you press the Action');
-      out.innerHTML = `<div class="tr-idle"><p><b>Nothing started yet</b></p><p>${mode === 'explain' ? 'Explain this PR opens a session with the answer; your files stay as they are.' : 'Review prepares a worktree at the PR’s head and starts your reviewers read-only.'}</p></div>`;
-      status(mode === 'explain' ? 'Explain this PR answers in a session. It never checks out the branch.' : 'Review checks out the PR’s exact head and runs your reviewers read-only.');
+      out.innerHTML = exPrIdle(mode);
+      status(exPrSays(mode));
     }
     paint(root);
   };

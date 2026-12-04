@@ -10,6 +10,7 @@ import { screenOf, deviceHTML, deviceAr, cropStyle, SCREEN_PX } from './engines/
 import { featureHrefFor } from './navigation';
 import { stepRailHTML, stepTabIds } from './engines/step-rail.js';
 import { reserveHTML } from './engines/reserve.js';
+import { ZERO_TWO } from './engines/alpha-shim.js';
 
 const REAL = '/r11/real/';
 const LAB = '/r11/assets/lab/';
@@ -101,10 +102,9 @@ function rewriteHref(href: string): string {
 function heroHTML(slug: string, F: AnyRec, D: AnyRec, localeHref?: (p: string) => string) {
     const H = D.hero;
     const g = groupOf(slug);
-    const dlHref = '/download';
     const dlAttr = localeHref ? ' hreflang="en"' : '';
     const acts = `<button type="button" class="btn btn--solid" data-open-waitlist="hero-${esc(slug)}">Join 0.3 Alpha</button>
-        <a class="ed-quiet" href="${dlHref}"${dlAttr}><span>Using Happier today?</span> Download 0.2${ARROW}</a>`;
+        <a class="ed-quiet" href="${ZERO_TWO.href}" target="_blank" rel="noopener"><span>${ZERO_TWO.ask}</span> ${ZERO_TWO.go}${ARROW}</a>`;
     const crumbHref = `/features${g ? `#${g.id}` : ''}`;
     const crumb = `<p class="ed-crumb">${icon(F.icon, 24)}<a href="${crumbHref}"${dlAttr}>${g ? g.label : 'Features'}</a><span aria-hidden="true">/</span><b>${F.label}</b></p>`;
     const words =
@@ -352,13 +352,16 @@ const barsSays = (S: AnyRec) => {
 };
 
 function barsHTML(s: AnyRec, F: AnyRec) {
+    // The rows are drawn in armBars' first state (its reset()), so the panel has its final height before the script runs.
+    const active = Math.max(0, s.items.findIndex((a: AnyRec) => a.state === 'active'));
     const rows = s.items
-        .map(
-            (a: AnyRec) =>
-                `<li class="ed-bar"><div class="ed-bar__top"><b>${esc(a.name)}</b>${a.plan ? `<small>${esc(a.plan)}</small>` : ''}<span class="ed-bar__here"><i></i>Your session</span>${
+        .map((a: AnyRec, i: number) => {
+            const v = Math.min(100, +a.pct || 0);
+            const flags = `${i === active ? ' data-active' : ''}${v >= 80 ? ' data-low' : ''}${v >= 100 ? ' data-limit' : ''}`;
+            return `<li class="ed-bar"${flags}><div class="ed-bar__top"><b>${esc(a.name)}</b>${a.plan ? `<small>${esc(a.plan)}</small>` : ''}<span class="ed-bar__here"><i></i>Your session</span>${
                     a.reset ? `<time>resets in ${esc(a.reset)}</time>` : ''
-                }</div><span class="ed-bar__dots"><i></i></span><span class="ed-bar__v tnum"></span></li>`,
-        )
+                }</div><span class="ed-bar__dots"><i style="--v:${v}%"></i></span><span class="ed-bar__v tnum">${v >= 100 ? 'Limit reached' : `${Math.round(v)}% used`}</span></li>`;
+        })
         .join('');
     const pic = s.pic
         ? `<figure class="ed-bars__fig"><div class="ed-frame" ${plateAttrs(s.palette || F.palette, '0.5,0.2,1')}>${art}<div class="ed-layer" data-on>${fitted(s.pic)}</div></div>${
@@ -552,7 +555,7 @@ function closeHTML(slug: string, F: AnyRec, D: AnyRec) {
       <div class="ed-close__form" data-inline-waitlist="${esc(slug)}">
         <button type="button" class="btn btn--solid" data-open-waitlist="close-${esc(slug)}">Join 0.3 Alpha</button>
       </div>
-      <p class="ed-close__alt">Using Happier today? <a href="/download" hreflang="en">Download 0.2</a>${guide}</p>
+      <p class="ed-close__alt">${ZERO_TWO.ask} <a href="${ZERO_TWO.href}" target="_blank" rel="noopener">${ZERO_TWO.go}</a>${guide}</p>
     </div></section>`;
 }
 

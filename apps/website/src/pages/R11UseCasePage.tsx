@@ -1,11 +1,11 @@
 import type React from 'react';
-import { InstallCommand } from '../components/InstallCommand';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
 import { fitted, shot, walkHTML } from '../r11/editorialRenderer';
 import USE_CASE_DEMOS from '../r11/useCaseDemos';
+import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
 function resolveRoute(slug: string): string {
     return slug.startsWith('/') ? slug : `/features/${slug}`;
@@ -94,8 +94,8 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 >
                                     Join 0.3 Alpha
                                 </button>
-                                <a className="ed-quiet" href="/download">
-                                    <span>Prefer the stable release?</span> Download 0.2
+                                <a className="ed-quiet" href={ZERO_TWO.href} target="_blank" rel="noopener">
+                                    <span>{ZERO_TWO.ask}</span> {ZERO_TWO.go}
                                     <span className="arrow" aria-hidden="true">→</span>
                                 </a>
                             </div>
@@ -272,7 +272,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 Ready to try this workflow?
                             </h2>
                             <p style={{ color: 'var(--fg-2)', maxWidth: '52ch', margin: '0 auto 24px', fontSize: 17 }}>
-                                Join the 0.3 Alpha for the full workflow suite, or install 0.2 today with one command.
+                                Join the 0.3 Alpha for the full workflow suite.
                             </p>
                             <div className="ed-acts" style={{ justifyContent: 'center', marginBottom: 24 }}>
                                 <button
@@ -282,12 +282,10 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 >
                                     Join 0.3 Alpha
                                 </button>
-                                <a className="btn btn--ghost" href="/download">
-                                    Download 0.2 →
+                                <a className="ed-quiet" href={ZERO_TWO.href} target="_blank" rel="noopener">
+                                    <span>{ZERO_TWO.ask}</span> {ZERO_TWO.go}
+                                    <span className="arrow" aria-hidden="true">→</span>
                                 </a>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <Island name="install-command" component={InstallCommand} />
                             </div>
                         </div>
 

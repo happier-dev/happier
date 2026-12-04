@@ -124,32 +124,35 @@ const WFS_SAY = {
   start: (st) => `${wfsSentence(st)} Change any part, or add a live event.`,
 };
 const wfsSays = () => WFS_STATES.flatMap((st) => [WFS_SAY.edit(st), WFS_SAY.saved(st), WFS_SAY.start(st), ...EVENTS.filter((e) => e.trig === st.trig && st.scope === 'one').map((e) => WFS_SAY.added(st, e))]);
+// The server HTML is the builder's first state (WFS_START), with every state's sentence, step and caption reserved
+// (engines/reserve.js), so the window has its final height before the script arrives and never moves as it plays.
+const WFS_START = { trig: 'pr', scope: 'one', verb: 'start' };
 const sentenceHTML = () => `<div class="wfs" data-wfs>
     <div class="wfs__top" data-quiet><button type="button" class="ed-bars__replay" data-wfs-replay>${AGAIN}<span>Replay</span></button></div>
     <div class="ed-plate wfs__stage" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
       <figure class="wfs__win" aria-label="The Sentence builder">
         <div class="wfs__bar">${dotIcon('workflow', 20)}<span class="wfs__ttl"><b>Automate…</b><small>A one-step Workflow · MacBook Pro · ~/code/happier</small></span></div>
-        <p class="wfs__sentence" data-wfs-sent><span data-wfs-sentence></span></p>
-        <div class="wfs__step" data-wfs-stepbox><div data-wfs-step></div></div>
+        <p class="wfs__sentence ed-reserve" data-wfs-sent><span data-wfs-sentence>${wfsSentenceHTML(WFS_START)}</span>${reserveHTML(WFS_STATES.map(wfsSentenceHTML))}</p>
+        <div class="wfs__step ed-reserve" data-wfs-stepbox><div data-wfs-step>${wfsStepHTML(WFS_START)}</div>${reserveHTML(WFS_STATES.map(wfsStepHTML), 'div')}</div>
         <div class="wfs__pickers">
           ${seg('trig', 'When', Object.entries(TRIG).map(([k, t]) => [k, t.label]), 'pr')}
           ${seg('scope', 'Where', [['one', 'This one'], ['any', 'Any you can see']], 'one')}
           ${seg('verb', 'Then', Object.entries(VERB).map(([k, v]) => [k, v.label]), 'start')}
         </div>
-        <div class="wfs__foot"><span class="wfs__saves">Saves as a workflow</span><code data-wfs-sum></code><button type="button" class="wfs__save" data-wfs-save>Save</button></div>
+        <div class="wfs__foot"><span class="wfs__saves">Saves as a workflow</span><code data-wfs-sum>${esc(wfsSentence(WFS_START).replace(/\.$/, ''))}</code><button type="button" class="wfs__save" data-wfs-save>Save</button></div>
       </figure>
       <aside class="wfs__events" aria-label="Live events">
         <p class="wfs__h"><i></i>Live events</p>
         <ul>${EVENTS.map((e, i) => `<li class="wfs__ev">${e.mark ? dotMark(e.mark, 22) : dotIcon(e.icon, 22)}<span><b>${esc(e.title)}</b><small>${esc(e.meta)}</small></span><button type="button" class="wfs__add" data-wfs-add="${i}" aria-pressed="false" aria-label="Add ${esc(e.title)} to this workflow">${PLUS}<span>Add to this workflow</span></button></li>`).join('')}</ul>
       </aside>
     </div>
-    <div class="wfs__foot2" data-quiet><p class="wfs__status" data-wfs-say><span aria-live="polite" data-wfs-status></span></p><p class="wfs__note">Saved as a one-step Workflow. Open it in Steps or Flow any time.</p></div>
+    <div class="wfs__foot2" data-quiet><p class="wfs__status ed-reserve" data-wfs-say><span aria-live="polite" data-wfs-status>${esc(WFS_SAY.start(WFS_START))}</span>${reserveHTML(wfsSays().map(esc))}</p><p class="wfs__note">Saved as a one-step Workflow. Open it in Steps or Flow any time.</p></div>
   </div>`;
 
 function mountSentence(sec) {
   const root = sec.querySelector('[data-wfs]');
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const st = { trig: 'pr', scope: 'one', verb: 'start' };
+  const st = { ...WFS_START };
   let saved = false, auto = 0, press = 0, autoplay = true, visible = false, beat = 0;
   const sentence = () => wfsSentence(st);
   const render = () => {
@@ -202,13 +205,10 @@ function mountSentence(sec) {
     }, beat ? 2400 : 1600);
   };
   const reset = () => {
-    Object.assign(st, { trig: 'pr', scope: 'one', verb: 'start' }); saved = false; beat = 0;
+    Object.assign(st, WFS_START); saved = false; beat = 0;
     qa('[data-wfs-add]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); b.querySelector('span').textContent = 'Add to this workflow'; });
     render(); say(WFS_SAY.start(st));
   };
-  reserveIn(q('[data-wfs-sent]'), WFS_STATES.map(wfsSentenceHTML));
-  reserveIn(q('[data-wfs-stepbox]'), WFS_STATES.map(wfsStepHTML), 'div');
-  reserveIn(q('[data-wfs-say]'), wfsSays().map(esc));
   q('[data-wfs-replay]').addEventListener('click', () => { autoplay = true; reset(); tick(); });
   reset();
   new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) tick(); else { clearTimeout(auto); clearTimeout(press); } }, { threshold: 0.35 }).observe(q('.wfs__stage'));

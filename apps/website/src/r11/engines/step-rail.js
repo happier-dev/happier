@@ -22,6 +22,9 @@ const phoneQ = typeof matchMedia === 'function' ? matchMedia('(max-width: 720px)
 // The narrowest share of the width a stop takes when all stops fit, and the narrowest stop when the rail scrolls.
 const FIT_CELL = 60;
 const SCROLL_CELL = 80;
+// The server's guess at fit(): the phone width it assumes and a label character's width at the phone size (14px).
+const PHONE_HINT = 360;
+const CHAR_HINT = 7.8;
 const measureCtx = typeof document === 'object' ? document.createElement('canvas').getContext('2d') : null;
 /** The widest single word of a label at its rendered font, so a fitted stop never splits or clips a word. */
 const wordWidth = (el) => {
@@ -65,7 +68,13 @@ export function stepRailHTML({ id, stops, label, selected = 0, panel, progress =
       }<b>${esc(s.label)}</b><em>${esc(note)}</em></button></li>`;
     })
     .join('');
-  return `<div class="ed-loop__rail" data-step-rail data-quiet style="--n:${stops.length}"><ol class="ed-loop__stops"${progress ? '' : ' role="tablist"'} aria-label="${esc(label)}">${items}</ol><span class="ed-loop__agent" aria-hidden="true"></span></div>`;
+  // Phones: armStepRail's fit() decides on the client whether every stop shares the width or the rail scrolls by whole
+  // stops. The server HTML starts in the decision it will most likely reach on a 360 px phone (each label's longest word
+  // against its share), so the rail does not change height when the script arrives; fit() still makes the exact call.
+  // Wider layouts ignore both attributes (step-rail.css styles them only on phones).
+  const word = Math.max(0, ...stops.flatMap((s) => String(s.label ?? '').split(/\s+/).map((w) => w.length)));
+  const fitHint = (PHONE_HINT - 40) / Math.max(1, stops.length) >= Math.max(FIT_CELL, word * CHAR_HINT + 8);
+  return `<div class="ed-loop__rail" data-step-rail data-quiet${fitHint ? ' data-fit' : ' data-scroll'} style="--n:${stops.length}"><ol class="ed-loop__stops"${progress ? '' : ' role="tablist"'} aria-label="${esc(label)}">${items}</ol><span class="ed-loop__agent" aria-hidden="true"></span></div>`;
 }
 
 /**

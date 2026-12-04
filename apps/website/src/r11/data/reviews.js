@@ -22,7 +22,7 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
 
 import { REVIEW_FINDINGS as FINDINGS, REVIEW_FINDINGS_PHONE as FINDINGS_PHONE, FINDING_PHONE } from '../shared/reviewCaptures.js';
-import { reserveHTML, reserveIn } from '../engines/reserve.js';
+import { reserveHTML } from '../engines/reserve.js';
 const START = { lab: 'reviews/start-sheet', size: [2880, 3640] };
 const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
 const FIXED = { lab: 'reviews/detail-fixed', size: [2880, 3006] };
@@ -91,6 +91,52 @@ const REVIEWERS_B = [
 ];
 const FILTERS = [['all', 'All'], ['sessions', 'Sessions'], ['bots', 'Bots'], ['people', 'People'], ['engines', 'Engines']];
 
+/* What the Start a review sheet shows for a state; the server HTML draws RB_START, so the sheet and the panel beside it have
+   their final height before the script runs, and render() draws every later state with the same functions. */
+const RB_FOCUS = 'Check state lifecycle and regressions.';
+const RB_START = { subj: 'pending', on: new Set(REVIEWERS_B.filter((r) => r.on).map((r) => r.id)), dc: false, accept: false, then: 'report', filt: 'all', transcript: false, walk: false };
+const rbUsable = (r, S) => !(r.only && r.only !== S.subj) && !r.not?.[S.subj];
+const rbWhy = (r, S) => (r.only && r.only !== S.subj ? r.onlyWhy : r.not?.[S.subj]);
+const rbSub = (r, S) => (rbUsable(r, S) ? (S.subj === 'repo' && r.repoSub ? r.repoSub : r.sub) : rbWhy(r, S));
+const rbCommand = (S, focusText) => {
+  const sel = REVIEWERS_B.filter((r) => S.on.has(r.id) && rbUsable(r, S));
+  const engines = sel.filter((r) => r.engine).map((r) => r.engine);
+  const focus = focusText.trim().replace(/"/g, '\\"');
+  const appOnly = sel.some((r) => r.app) || S.dc || S.transcript || S.walk || S.then === 'fix';
+  const L = [];
+  if (S.subj === 'pr') {
+    L.push('<span class="c-dim"># PR #2481 is reviewed at its pinned head.</span>', '<span class="c-dim"># Start it from the PR, or let your PR rules start it.</span>', '', '<span class="c-dim"># Then follow it from the shell:</span>', '<span class="c-sun">$</span> happier reviews list --needs-decision --json');
+    return { html: L.join('\n'), copy: 'happier reviews list --needs-decision --json' };
+  }
+  if (S.subj === 'repo') {
+    L.push('<span class="c-dim"># The whole repository runs as a Hunt:</span>', '<span class="c-dim"># a saved Repository review workflow.</span>', '<span class="c-dim"># Save it, then run it now or on a schedule.</span>', '', '<span class="c-sun">$</span> happier reviews list --needs-decision --json');
+    return { html: L.join('\n'), copy: 'happier reviews list --needs-decision --json' };
+  }
+  const subjName = SUBJECTS[S.subj].name || SUBJECTS[S.subj].label;
+  L.push(`<span class="c-dim"># ${esc(subjName)}</span>`, '<span class="c-sun">$</span> happier session review start fix-settings-modal \\');
+  if (engines.length) L.push(`    --engines ${engines.join(',')} \\`);
+  if (S.subj === 'branch') L.push('    --base-branch main \\');
+  if (focus) L.push(`    --instructions "${esc(focus)}" \\`);
+  L.push('    --json');
+  if (appOnly) L.push('', '<span class="c-dim"># Bots, people, extra steps and options:</span>', '<span class="c-dim"># set them in the app or with --input-json.</span>');
+  const copy = ['happier session review start fix-settings-modal', engines.length ? `--engines ${engines.join(',')}` : '', S.subj === 'branch' ? '--base-branch main' : '', focus ? `--instructions "${focus}"` : '', '--json'].filter(Boolean).join(' ');
+  return { html: L.join('\n'), copy };
+};
+const RB_KIND = { sessions: 'Agent', bots: 'Bot', people: 'Teammate', engines: 'Engine' };
+const RB_GIVES = { sessions: 'Findings', bots: 'Findings', people: 'Line comments and a verdict', engines: 'Its own result' };
+const rbSel = (S) => REVIEWERS_B.filter((r) => S.on.has(r.id) && rbUsable(r, S));
+const rbConvHTML = (S) => rbSel(S).map((r) => `<li class="rp-in">${r.person ? rpAv(r.person, 20) : r.mark ? dotMark(r.mark, 18) : dotIcon(r.icon, 18)}<span><b>${esc(r.name)}</b><small>${RB_KIND[r.kind]} · ${RB_GIVES[r.kind]}</small></span></li>`).join('')
+  + (S.dc ? `<li class="rp-in">${dotMark('claude', 18)}<span><b>Double-check</b><small>Step 2 · re-checks every finding, read-only</small></span></li>` : '');
+const rbConvN = (S) => { const n = rbSel(S).length; return `${n} reviewer${n === 1 ? '' : 's'}${S.dc ? ' + double-check' : ''}`; };
+const rbSay = (S) => {
+  const sel = rbSel(S), deep = S.on.has('deepsec'), subjName = SUBJECTS[S.subj].name || SUBJECTS[S.subj].label;
+  let say = sel.length ? `${sel.length} reviewer${sel.length === 1 ? '' : 's'} on ${subjName}${S.dc ? ', then a read-only Double-check of their findings' : ''}.` : 'Pick at least one reviewer.';
+  if (deep && !S.accept) say += ' DeepSec waits for you to acknowledge its paid run before starting.';
+  if (S.subj === 'repo' && S.on.has('coderabbit')) say += ' CodeRabbit reviews changes, not the whole repository, so it sits this one out.';
+  if (S.subj !== 'repo' && S.on.has('clawpatch')) say += ' Clawpatch only reviews the whole repository; it waits for a Hunt.';
+  return say;
+};
+
 const buildHTML = () => `<div class="rv rv-b" data-rb>
     <div class="rv-top" data-quiet>
       <div class="rv-seg" role="radiogroup" aria-label="What to review">${Object.entries(SUBJECTS).map(([k, s], i) => radio('data-rb-subj', k, s.label, i === 0)).join('')}</div>
@@ -103,8 +149,8 @@ const buildHTML = () => `<div class="rv rv-b" data-rb>
           <section class="rv-step" aria-label="Step 1">
             <header><span class="rv-step__n">Step 1</span><b>Who reviews</b><small>Reviews the same changes</small></header>
             <div class="rv-filt" role="group" aria-label="Show reviewers">${FILTERS.map(([k, l], i) => `<button type="button" data-rb-filt="${k}" aria-pressed="${i === 0}">${l}</button>`).join('')}</div>
-            <ul class="rv-chips">${REVIEWERS_B.map((r) => `<li data-kind="${r.kind}"><button type="button" class="rv-chip" data-rb-r="${r.id}" aria-pressed="${!!r.on}">${r.person ? rpAv(r.person, 22) : r.mark ? dotMark(r.mark, 22) : dotIcon(r.icon, 22)}<span><b>${esc(r.name)}</b><small data-rb-sub>${esc(r.sub)}</small></span>${tick}</button></li>`).join('')}</ul>
-            <div class="rv-cost" data-rb-cost hidden>
+            <ul class="rv-chips">${REVIEWERS_B.map((r) => `<li data-kind="${r.kind}"><button type="button" class="rv-chip" data-rb-r="${r.id}" aria-pressed="${!!r.on}">${r.person ? rpAv(r.person, 22) : r.mark ? dotMark(r.mark, 22) : dotIcon(r.icon, 22)}<span><b>${esc(r.name)}</b><small data-rb-sub>${esc(rbSub(r, RB_START))}</small></span>${tick}</button></li>`).join('')}</ul>
+            <div class="rv-cost" data-rb-cost${RB_START.on.has('deepsec') ? '' : ' hidden'}>
               <label class="rv-opt"><input type="checkbox" data-rb-accept><span class="rv-opt__t" aria-hidden="true"></span><span><b>Acknowledge paid DeepSec run</b><small>Billed to your own account, not to Happier. Happier does not calculate an estimate or save consent; asked on every paid start.</small></span></label>
             </div>
             <p class="rv-ready">2 more agents aren’t set up on mac-studio.</p>
@@ -118,52 +164,27 @@ const buildHTML = () => `<div class="rv rv-b" data-rb>
             <label class="rv-opt"><input type="checkbox" data-rb-opt="transcript"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Include the session’s transcript</b><small>Reviewers read the conversation as well as the code</small></span></label>
             <label class="rv-opt"><input type="checkbox" data-rb-opt="walk"><span class="rv-opt__t" aria-hidden="true"></span><span><b>Walk me through it</b><small>One narrator writes a walkthrough from all the findings</small></span></label>
             <div class="rv-then"><b id="rb-then">Then</b><div class="rv-seg rv-seg--sm" role="radiogroup" aria-labelledby="rb-then">${radio('data-rb-then', 'report', 'Report only', true)}${radio('data-rb-then', 'fix', 'Fix in this session', false)}</div></div>
-            <label class="rv-focus"><b>Focus</b><input type="text" data-rb-focus value="Check state lifecycle and regressions." maxlength="80" aria-label="Anything the reviewers should look at first"></label>
+            <label class="rv-focus"><b>Focus</b><input type="text" data-rb-focus value="${RB_FOCUS}" maxlength="80" aria-label="Anything the reviewers should look at first"></label>
           </div>
         </div>
       </figure>
       <aside class="rv-b__side" aria-label="Who lands in the Review, and the same review from a terminal">
-        <section class="rv-b__conv" aria-label="Everyone lands in one Review"><header><b>One Review, one round</b><small data-rb-conv-n></small></header><ul data-rb-conv></ul><p>Agents and engines bring findings. People bring line comments and a verdict. Everything lands on one record.</p></section>
-        <div class="ed-code"><div class="ed-code__bar"><span>Terminal · the same review</span><button type="button" data-rb-copy aria-label="Copy the command"><span class="label">Copy</span></button></div><pre><code data-rb-cmd></code></pre></div>
+        <section class="rv-b__conv" aria-label="Everyone lands in one Review"><header><b>One Review, one round</b><small data-rb-conv-n>${rbConvN(RB_START)}</small></header><ul data-rb-conv>${rbConvHTML(RB_START)}</ul><p>Agents and engines bring findings. People bring line comments and a verdict. Everything lands on one record.</p></section>
+        <div class="ed-code"><div class="ed-code__bar"><span>Terminal · the same review</span><button type="button" data-rb-copy aria-label="Copy the command"><span class="label">Copy</span></button></div><pre><code data-rb-cmd>${rbCommand(RB_START, RB_FOCUS).html}</code></pre></div>
         <button type="button" class="rv-btn" data-rb-save aria-pressed="false">Save as workflow</button>
       </aside>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rb-status></p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rb-status>${esc(rbSay(RB_START))}</p></div>
   </div>`;
 
 function mountBuild(sec) {
   const root = sec.querySelector('[data-rb]');
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const S = { subj: 'pending', on: new Set(REVIEWERS_B.filter((r) => r.on).map((r) => r.id)), dc: false, accept: false, then: 'report', filt: 'all', transcript: false, walk: false };
+  const S = { ...RB_START, on: new Set(RB_START.on) };
   let lastCopy = '';
-  const usable = (r) => !(r.only && r.only !== S.subj) && !r.not?.[S.subj];
-  const why = (r) => (r.only && r.only !== S.subj ? r.onlyWhy : r.not?.[S.subj]);
-
-  const command = () => {
-    const sel = REVIEWERS_B.filter((r) => S.on.has(r.id) && usable(r));
-    const engines = sel.filter((r) => r.engine).map((r) => r.engine);
-    const focus = q('[data-rb-focus]').value.trim().replace(/"/g, '\\"');
-    const appOnly = sel.some((r) => r.app) || S.dc || S.transcript || S.walk || S.then === 'fix';
-    const L = [];
-    if (S.subj === 'pr') {
-      L.push('<span class="c-dim"># PR #2481 is reviewed at its pinned head.</span>', '<span class="c-dim"># Start it from the PR, or let your PR rules start it.</span>', '', '<span class="c-dim"># Then follow it from the shell:</span>', '<span class="c-sun">$</span> happier reviews list --needs-decision --json');
-      return { html: L.join('\n'), copy: 'happier reviews list --needs-decision --json' };
-    }
-    if (S.subj === 'repo') {
-      L.push('<span class="c-dim"># The whole repository runs as a Hunt:</span>', '<span class="c-dim"># a saved Repository review workflow.</span>', '<span class="c-dim"># Save it, then run it now or on a schedule.</span>', '', '<span class="c-sun">$</span> happier reviews list --needs-decision --json');
-      return { html: L.join('\n'), copy: 'happier reviews list --needs-decision --json' };
-    }
-    const subjName = SUBJECTS[S.subj].name || SUBJECTS[S.subj].label;
-    L.push(`<span class="c-dim"># ${esc(subjName)}</span>`, '<span class="c-sun">$</span> happier session review start fix-settings-modal \\');
-    if (engines.length) L.push(`    --engines ${engines.join(',')} \\`);
-    if (S.subj === 'branch') L.push('    --base-branch main \\');
-    if (focus) L.push(`    --instructions "${esc(focus)}" \\`);
-    L.push('    --json');
-    if (appOnly) L.push('', '<span class="c-dim"># Bots, people, extra steps and options:</span>', '<span class="c-dim"># set them in the app or with --input-json.</span>');
-    const copy = ['happier session review start fix-settings-modal', engines.length ? `--engines ${engines.join(',')}` : '', S.subj === 'branch' ? '--base-branch main' : '', focus ? `--instructions "${focus}"` : '', '--json'].filter(Boolean).join(' ');
-    return { html: L.join('\n'), copy };
-  };
-
+  const usable = (r) => rbUsable(r, S);
+  const why = (r) => rbWhy(r, S);
+  const command = () => rbCommand(S, q('[data-rb-focus]').value);
   const render = () => {
     root.dataset.subj = S.subj;
     q('[data-rb-line]').textContent = SUBJECTS[S.subj].line;
@@ -174,7 +195,7 @@ function mountBuild(sec) {
       const b = q(`[data-rb-r="${r.id}"]`), ok = usable(r);
       b.setAttribute('aria-pressed', String(ok && S.on.has(r.id)));
       if (ok) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
-      b.querySelector('[data-rb-sub]').textContent = ok ? (S.subj === 'repo' && r.repoSub ? r.repoSub : r.sub) : why(r);
+      b.querySelector('[data-rb-sub]').textContent = rbSub(r, S);
     });
     const deep = S.on.has('deepsec');
     q('[data-rb-cost]').hidden = !deep;
@@ -184,19 +205,10 @@ function mountBuild(sec) {
     qa('[data-rb-then]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.rbThen === S.then)));
     const cmd = command(); lastCopy = cmd.copy;
     q('[data-rb-cmd]').innerHTML = cmd.html;
-    const sel = REVIEWERS_B.filter((r) => S.on.has(r.id) && usable(r));
-    const KIND = { sessions: 'Agent', bots: 'Bot', people: 'Teammate', engines: 'Engine' };
-    const GIVES = { sessions: 'Findings', bots: 'Findings', people: 'Line comments and a verdict', engines: 'Its own result' };
-    q('[data-rb-conv]').innerHTML = sel.map((r) => `<li class="rp-in">${r.person ? rpAv(r.person, 20) : r.mark ? dotMark(r.mark, 18) : dotIcon(r.icon, 18)}<span><b>${esc(r.name)}</b><small>${KIND[r.kind]} · ${GIVES[r.kind]}</small></span></li>`).join('')
-      + (S.dc ? `<li class="rp-in">${dotMark('claude', 18)}<span><b>Double-check</b><small>Step 2 · re-checks every finding, read-only</small></span></li>` : '');
-    q('[data-rb-conv-n]').textContent = `${sel.length} reviewer${sel.length === 1 ? '' : 's'}${S.dc ? ' + double-check' : ''}`;
+    q('[data-rb-conv]').innerHTML = rbConvHTML(S);
+    q('[data-rb-conv-n]').textContent = rbConvN(S);
     paintAll(q('[data-rb-conv]'));
-    const subjName = SUBJECTS[S.subj].name || SUBJECTS[S.subj].label;
-    let say = sel.length ? `${sel.length} reviewer${sel.length === 1 ? '' : 's'} on ${subjName}${S.dc ? ', then a read-only Double-check of their findings' : ''}.` : 'Pick at least one reviewer.';
-    if (deep && !S.accept) say += ' DeepSec waits for you to acknowledge its paid run before starting.';
-    if (S.subj === 'repo' && S.on.has('coderabbit')) say += ' CodeRabbit reviews changes, not the whole repository, so it sits this one out.';
-    if (S.subj !== 'repo' && S.on.has('clawpatch')) say += ' Clawpatch only reviews the whole repository; it waits for a Hunt.';
-    q('[data-rb-status]').textContent = say;
+    q('[data-rb-status]').textContent = rbSay(S);
   };
   const changed = () => { const s = q('[data-rb-save]'); s.setAttribute('aria-pressed', 'false'); s.removeAttribute('data-done'); s.textContent = 'Save as workflow'; render(); };
 
@@ -313,15 +325,40 @@ const RD_DEST = [['this', 'Fix in this session'], ['other', 'Fix in another sess
 const RD_Q = [['modal', 'Only closing the modal', 'Keep the draft in memory for this window'], ['app', 'Closing the app too', 'Persist the draft on this device'], ['none', 'Neither', 'Discard drafts when the sheet closes']];
 const RD_VERDICT = [['approve', 'Approve'], ['changes', 'Request changes'], ['comment', 'Comment']];
 
-const rdRow = (f, i) => `<li class="rp-f" data-f="${i}" data-sev="${f.sev}">
-    <div class="rp-f__row"><button type="button" class="rp-f__head" aria-expanded="false" aria-controls="rd-b${i}"><span class="rp-f__gl" data-rd-gl></span><span class="rp-f__tx"><b>${esc(f.t)}</b><span class="rp-f__meta"><span>${f.sev}</span><code>${esc(f.loc)}</code><span class="rp-by">${rpBy(f.by)}${esc(f.person ? `${PEOPLE[f.person].name} · line comment` : rpWho(f.by))}</span>${f.ver && !f.person ? `<span${f.ver === 'Verified' ? '' : ' data-tone="warn"'}>${f.ver === 'Verified' ? '✓ ' : ''}${esc(f.ver)}</span>` : ''}</span></span></button>
-      <div class="rp-f__dec" data-rd-dec></div></div>
-    <div class="rp-f__body" id="rd-b${i}" hidden>
+/* What the mount's reset() draws: every finding at its default decision, the first one open, all findings shown. Shared by
+   the server HTML and the mount, so the window has its final height before the script arrives. */
+const RD_PILL = [['all', 'All'], ['pending', 'Pending'], ['accept', 'Implement fix'], ['fixing', 'Fixing'], ['fixed', 'Fixed'], ['ignore', 'Ignore'], ['later', 'Decide later']];
+const rdFilterOf = (f) => (f.state === 'fixing' || f.state === 'sent' || f.state === 'drafted' ? 'fixing' : f.state === 'fixed' ? 'fixed' : f.state);
+const rdDecHTML = (f, i, open) => {
+  if (f.state === 'fixing') return '<span class="rp-spin" aria-hidden="true"></span>Fixing in session';
+  if (f.state === 'fixed') return `${RI.accept}Fixed in <code style="font:400 11.5px/1 var(--mono)">${f.sha}</code>`;
+  if (f.state === 'sent') return `${RI.accept}Sent to another session`;
+  if (f.state === 'drafted') return `${RI.accept}In a new session draft`;
+  if (open === i) return `<span class="rp-dec" role="radiogroup" aria-label="What to do with this finding">${['accept', 'ignore', 'later'].map((k) => `<button type="button" role="radio" aria-checked="${f.state === k}" data-rd-d="${k}">${DEC_LABEL[k]}</button>`).join('')}</span><span class="rp-menu"><button type="button" class="rp-icon" data-rd-row-more aria-haspopup="menu" aria-expanded="false" aria-label="More for this finding">${RI.dots}</button><span class="rp-pop" role="menu" hidden data-rd-row-pop><button type="button" role="menuitem" data-rd-task>Create task</button></span></span>`;
+  return `${f.mine && f.state !== 'pending' ? rpAv('you', 16) : ''}${DEC_LABEL[f.state]}`;
+};
+const rdDecTone = (f) => (f.state === 'fixed' || f.state === 'sent' || f.state === 'drafted' ? 'ok' : '');
+const rdThreadHTML = (f) => f.thread.map(([m, at, t]) => `<div class="rp-msg">${rpMark(m, 14)}<div><p><b>${esc(AGENT_NAME[m] || PEOPLE[m].name)}</b><small>${at}</small></p><p>${esc(t)}</p></div></div>`).join('');
+const rdPillsHTML = (F, filter) => {
+  const counts = {}; F.forEach((f) => { const k = rdFilterOf(f); counts[k] = (counts[k] || 0) + 1; });
+  return RD_PILL.filter(([k]) => k === 'all' || k === 'pending' || counts[k]).map(([k, l]) => `<button type="button" role="radio" class="rp-pill" aria-checked="${filter === k}" data-rd-pill="${k}">${l}${(k === 'all' ? F.length : counts[k]) ? ` <small>${k === 'all' ? F.length : counts[k]}</small>` : ''}</button>`).join('');
+};
+const rdFixesLine = (n) => [n === 1 ? '1 fix to implement' : `${n} fixes to implement`, n === 1 ? 'Implement 1 fix' : `Implement ${n} fixes`];
+const rdGlance = (F, sent, answered) => {
+  const fixed = F.filter((f) => f.state === 'fixed').length, blockers = F.filter((f) => f.sev === 'Blocker').length;
+  return { calm: fixed > 0 && F.filter((f) => f.sev === 'Blocker' && f.state !== 'fixed').length === 0, text: `${blockers} blockers found · ${fixed ? `${fixed} fixed` : sent ? 'fixes in progress' : answered ? '3 pending' : 'Codex has a question'}` };
+};
+const RD_SAY_START = 'Three agents, a double-check and two teammates reviewed the same change. One blocker is already marked Implement fix.';
+const RD_START = RD_FIND.map((f) => ({ ...f, state: f.d }));
+const rdRow = (f, i) => `<li class="rp-f" data-f="${i}" data-sev="${f.sev}" data-state="${RD_START[i].state}">
+    <div class="rp-f__row"><button type="button" class="rp-f__head" aria-expanded="${i === 0}" aria-controls="rd-b${i}"><span class="rp-f__gl" data-rd-gl>${RI[DEC_ICON[RD_START[i].state]]}</span><span class="rp-f__tx"><b>${esc(f.t)}</b><span class="rp-f__meta"><span>${f.sev}</span><code>${esc(f.loc)}</code><span class="rp-by">${rpBy(f.by)}${esc(f.person ? `${PEOPLE[f.person].name} · line comment` : rpWho(f.by))}</span>${f.ver && !f.person ? `<span${f.ver === 'Verified' ? '' : ' data-tone="warn"'}>${f.ver === 'Verified' ? '✓ ' : ''}${esc(f.ver)}</span>` : ''}</span></span></button>
+      <div class="rp-f__dec" data-rd-dec data-tone="${rdDecTone(RD_START[i])}">${rdDecHTML(RD_START[i], i, 0)}</div></div>
+    <div class="rp-f__body" id="rd-b${i}"${i === 0 ? '' : ' hidden'}>
       <p class="rp-f__sum"><b>${esc(f.sum[0])}</b>${esc(f.sum[1])}</p>
       <h6>Where</h6>${rpCode(f.file, f.code, { note: f.note || null })}
       <h6>${f.person ? 'Who left it' : 'How it was verified'}</h6><p class="rp-f__ver">${f.person ? RI.chat : RI.flask}<span>${esc(f.how)}</span></p>
       <h6>Conversation</h6><p class="rp-f__who">${f.found.map(([m, t]) => `<span>${rpMark(m, 13)}${esc(t)}</span>`).join('')}</p>
-      <div data-rd-thread>${f.thread.map(([m, at, t]) => `<div class="rp-msg">${rpMark(m, 14)}<div><p><b>${esc(AGENT_NAME[m] || PEOPLE[m].name)}</b><small>${at}</small></p><p>${esc(t)}</p></div></div>`).join('')}</div>
+      <div data-rd-thread>${rdThreadHTML(f)}</div>
       ${f.ask ? `<form class="rp-ask" data-rd-ask>${RI.chat}<input type="text" aria-label="${f.reply ? `Reply to ${PEOPLE[f.person].short}` : 'Ask for clarification'}" placeholder="${f.reply ? `Reply to ${PEOPLE[f.person].short}…` : 'Ask for clarification…'}"><button type="submit" aria-label="Send" disabled>${RI.up}</button></form>
       <div class="rp-sugg" data-rd-sugg><button type="button" data-rd-sug>${esc(f.ask)}</button></div>` : ''}
     </div>
@@ -335,25 +372,25 @@ const decideHTML = () => `<div class="rv rp" data-rd>
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><span>9 files, +118 −21</span><i>·</i><code>4f2a91c</code><i>·</i><span>${dotMark('claude', 13)}${dotMark('codex', 13)}${dotMark('antigravity', 13)}${rpAv('maya', 16)}</span></p></div>
             <div class="rp-h__acts"><div class="rp-menu"><button type="button" class="rp-icon" data-rd-more aria-haspopup="menu" aria-expanded="false" aria-label="More">${RI.dots}</button><div class="rp-pop" role="menu" data-rd-more-pop hidden><button type="button" role="menuitem" data-rd-explain>Explain the findings</button><button type="button" role="menuitem" data-rd-link>Copy link</button></div></div><button type="button" class="rp-primary" data-rd-submit-open>Submit review</button></div></header>
-          <p class="rp-glance" data-rd-glance><i></i><span></span></p>
+          <p class="rp-glance" data-rd-glance${rdGlance(RD_START, false, false).calm ? ' data-calm' : ''}><i></i><span>${rdGlance(RD_START, false, false).text}</span></p>
           <p class="rp-notice" data-rd-notice hidden></p>
           <div class="rp-explain" data-rd-explain-p hidden><small>Explanation · not a verdict</small><b>Both blockers come from one change:</b> the sheet is keyed by the active tab, so every switch remounts it and drops an unsaved draft with it. Maya’s line comment is the same pattern one file over. The High finding is unconfirmed, and the nit is style only.</div>
           <div class="rp-sheet rp-steps">${RD_STEPS.map(rpStep).join('')}</div>
           <div class="rp-sheet rp-submit" data-rd-submit hidden><p class="rp-submit__t">Submit your review · round 1</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 1}" data-rd-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rd-submit-go>Submit review</button></div></div>
           <nav class="rp-tabs" aria-label="Review sections"><span class="rp-tab" data-on>Findings <small data-rd-count>5</small></span><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Walkthrough</span><span class="rp-tab">Runs <small>4</small></span><span class="rp-tab rp-tab--wide">Activity</span></nav>
-          <div class="rp-pills" role="radiogroup" aria-label="Findings" data-rd-pills></div>
+          <div class="rp-pills" role="radiogroup" aria-label="Findings" data-rd-pills>${rdPillsHTML(RD_START, 'all')}</div>
           <div data-rd-qwrap><h5 class="rp-gt">Questions from reviewer <small>1</small></h5>
             <div class="rp-sheet" data-rd-q><div class="rp-q"><p class="rp-q__who">${dotMark('codex', 13)}<b>Codex asks</b><span>· choose one</span></p><p class="rp-q__t">Should drafts survive closing the app, or only closing the modal?</p>
               <div class="rp-q__opts" role="radiogroup" aria-label="Your answer">${RD_Q.map(([k, l, s], i) => `<button type="button" role="radio" class="rp-q__opt" aria-checked="${i === 0}" data-rd-qa="${k}"><i aria-hidden="true"></i><b>${l}</b><small>${s}</small></button>`).join('')}</div>
               <div class="rp-q__foot"><span>Answering continues the review.</span><button type="button" class="rp-btn" data-rd-answer>Answer</button></div></div></div></div>
-          <div data-rd-groups>${['Blockers', 'Should fix', 'Nits'].map((g) => `<section data-rd-group="${g}"><h5 class="rp-gt">${g} <small data-rd-gn></small></h5><ul class="rp-sheet">${RD_FIND.map((f, i) => (SEV_GROUP[f.sev] === g ? rdRow(f, i) : '')).join('')}</ul></section>`).join('')}</div>
-          <div class="rp-dock" data-rd-dock hidden><p class="rp-dock__t"><b data-rd-dock-n></b><small>Each is verified first, then fixed</small></p>
+          <div data-rd-groups>${['Blockers', 'Should fix', 'Nits'].map((g) => { const n = RD_FIND.filter((f) => SEV_GROUP[f.sev] === g).length; return `<section data-rd-group="${g}"${n ? '' : ' hidden'}><h5 class="rp-gt">${g} <small data-rd-gn>${n}</small></h5><ul class="rp-sheet">${RD_FIND.map((f, i) => (SEV_GROUP[f.sev] === g ? rdRow(f, i) : '')).join('')}</ul></section>`; }).join('')}</div>
+          <div class="rp-dock" data-rd-dock${RD_START.some((f) => f.state === 'accept') ? '' : ' hidden'}><p class="rp-dock__t"><b data-rd-dock-n>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[0]}</b><small>Each is verified first, then fixed</small></p>
             <div class="rp-menu"><button type="button" class="rp-btn" data-rd-dest-btn aria-haspopup="menu" aria-expanded="false"><span data-rd-dest-l>Fix in this session</span>${RI.chev}</button><div class="rp-pop rp-pop--up" role="menu" data-rd-dest-pop hidden>${RD_DEST.map(([k, l], i) => `<button type="button" role="menuitemradio" aria-checked="${i === 0}" data-rd-dest="${k}">${l}</button>`).join('')}</div></div>
-            <button type="button" class="rp-btn" data-rd-copy>Copy fix prompt</button><button type="button" class="rp-primary" data-rd-impl></button></div>
+            <button type="button" class="rp-btn" data-rd-copy>Copy fix prompt</button><button type="button" class="rp-primary" data-rd-impl>${rdFixesLine(RD_START.filter((f) => f.state === 'accept').length)[1]}</button></div>
         </div>
       </figure>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rd-status></p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status" aria-live="polite" data-rd-status>${RD_SAY_START}</p></div>
   </div>`;
 
 function mountDecide(sec) {
@@ -364,40 +401,27 @@ function mountDecide(sec) {
   const say = (t) => { q('[data-rd-status]').textContent = t; };
   const chosen = () => F.filter((f) => f.state === 'accept');
   const decOf = (f) => (['fixing', 'fixed', 'sent', 'drafted'].includes(f.state) ? 'accept' : f.state);
-  const filterOf = (f) => (f.state === 'fixing' || f.state === 'sent' || f.state === 'drafted' ? 'fixing' : f.state === 'fixed' ? 'fixed' : f.state);
-  const PILL = [['all', 'All'], ['pending', 'Pending'], ['accept', 'Implement fix'], ['fixing', 'Fixing'], ['fixed', 'Fixed'], ['ignore', 'Ignore'], ['later', 'Decide later']];
-  const decHTML = (f, i) => {
-    if (f.state === 'fixing') return '<span class="rp-spin" aria-hidden="true"></span>Fixing in session';
-    if (f.state === 'fixed') return `${RI.accept}Fixed in <code style="font:400 11.5px/1 var(--mono)">${f.sha}</code>`;
-    if (f.state === 'sent') return `${RI.accept}Sent to another session`;
-    if (f.state === 'drafted') return `${RI.accept}In a new session draft`;
-    if (open === i) return `<span class="rp-dec" role="radiogroup" aria-label="What to do with this finding">${['accept', 'ignore', 'later'].map((k) => `<button type="button" role="radio" aria-checked="${f.state === k}" data-rd-d="${k}">${DEC_LABEL[k]}</button>`).join('')}</span><span class="rp-menu"><button type="button" class="rp-icon" data-rd-row-more aria-haspopup="menu" aria-expanded="false" aria-label="More for this finding">${RI.dots}</button><span class="rp-pop" role="menu" hidden data-rd-row-pop><button type="button" role="menuitem" data-rd-task>Create task</button></span></span>`;
-    return `${f.mine && f.state !== 'pending' ? rpAv('you', 16) : ''}${DEC_LABEL[f.state]}`;
-  };
   const paintRow = (i) => {
     const li = q(`[data-f="${i}"]`), f = F[i], dec = li.querySelector('[data-rd-dec]');
     li.dataset.state = f.state;
     li.querySelector('[data-rd-gl]').innerHTML = RI[DEC_ICON[f.state]];
-    dec.innerHTML = decHTML(f, i);
-    dec.dataset.tone = f.state === 'fixed' || f.state === 'sent' || f.state === 'drafted' ? 'ok' : '';
+    dec.innerHTML = rdDecHTML(f, i, open);
+    dec.dataset.tone = rdDecTone(f);
     paintAll(dec);
   };
   const paintList = () => {
-    const counts = {}; F.forEach((f) => { const k = filterOf(f); counts[k] = (counts[k] || 0) + 1; });
-    q('[data-rd-pills]').innerHTML = PILL.filter(([k]) => k === 'all' || k === 'pending' || counts[k]).map(([k, l]) => `<button type="button" role="radio" class="rp-pill" aria-checked="${filter === k}" data-rd-pill="${k}">${l}${(k === 'all' ? F.length : counts[k]) ? ` <small>${k === 'all' ? F.length : counts[k]}</small>` : ''}</button>`).join('');
+    q('[data-rd-pills]').innerHTML = rdPillsHTML(F, filter);
     qa('[data-rd-group]').forEach((g) => {
       let n = 0;
-      g.querySelectorAll('[data-f]').forEach((li) => { const show = filter === 'all' || filterOf(F[+li.dataset.f]) === filter; li.hidden = !show; if (show) n += 1; });
+      g.querySelectorAll('[data-f]').forEach((li) => { const show = filter === 'all' || rdFilterOf(F[+li.dataset.f]) === filter; li.hidden = !show; if (show) n += 1; });
       g.hidden = !n; g.querySelector('[data-rd-gn]').textContent = n;
     });
     const n = chosen().length;
     q('[data-rd-dock]').hidden = !n;
-    q('[data-rd-dock-n]').textContent = n === 1 ? '1 fix to implement' : `${n} fixes to implement`;
-    q('[data-rd-impl]').textContent = n === 1 ? 'Implement 1 fix' : `Implement ${n} fixes`;
-    const fixed = F.filter((f) => f.state === 'fixed').length, blockers = F.filter((f) => f.sev === 'Blocker').length;
-    const g = q('[data-rd-glance]');
-    g.toggleAttribute('data-calm', fixed > 0 && F.filter((f) => f.sev === 'Blocker' && f.state !== 'fixed').length === 0);
-    g.querySelector('span').textContent = `${blockers} blockers found · ${fixed ? `${fixed} fixed` : sent ? 'fixes in progress' : answered ? '3 pending' : 'Codex has a question'}`;
+    [q('[data-rd-dock-n]').textContent, q('[data-rd-impl]').textContent] = rdFixesLine(n);
+    const g = q('[data-rd-glance]'), gl = rdGlance(F, sent, answered);
+    g.toggleAttribute('data-calm', gl.calm);
+    g.querySelector('span').textContent = gl.text;
   };
   const setOpen = (i) => {
     const prev = open; open = open === i ? -1 : i;
@@ -410,7 +434,7 @@ function mountDecide(sec) {
     F = RD_FIND.map((f) => ({ ...f, state: f.d })); dest = 'this'; open = -1; filter = 'all'; answered = false; sent = false;
     RD_FIND.forEach((f, i) => {
       const li = q(`[data-f="${i}"]`);
-      li.querySelector('[data-rd-thread]').innerHTML = f.thread.map(([m, at, t]) => `<div class="rp-msg">${rpMark(m, 14)}<div><p><b>${esc(AGENT_NAME[m] || PEOPLE[m].name)}</b><small>${at}</small></p><p>${esc(t)}</p></div></div>`).join('');
+      li.querySelector('[data-rd-thread]').innerHTML = rdThreadHTML(f);
       const sg = li.querySelector('[data-rd-sugg]'); if (sg) sg.hidden = false;
       const inp = li.querySelector('[data-rd-ask] input'); if (inp) inp.value = '';
       paintRow(i);
@@ -419,7 +443,7 @@ function mountDecide(sec) {
     q('[data-rd-notice]').hidden = true; q('[data-rd-explain-p]').hidden = true; q('[data-rd-submit]').hidden = true;
     qa('[data-rd-dest]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.rdDest === 'this'))); q('[data-rd-dest-l]').textContent = RD_DEST[0][1];
     closePops(); setOpen(0); paintList();
-    say('Three agents, a double-check and two teammates reviewed the same change. One blocker is already marked Implement fix.');
+    say(RD_SAY_START);
     paintAll(root);
   };
   /** Ask (or reply) in the finding's own thread; the reviewer answers there with the review's context. */
@@ -559,6 +583,25 @@ const RR_STEP_STATES = [{ round: 1 }, { round: 1, retried: true }, ...[false, tr
 // The steps sheet: the Round switch over the round's steps. Its ghosts carry the same switch without the live hooks.
 const rrStepsSheet = (live, steps) => `<div class="rp-sheet rp-steps"><div class="rp-steps__head"><div class="rp-seg"${live ? ' role="radiogroup" aria-label="Round"' : ''}>${[1, 2].map((n) => `<button type="button"${live ? ` role="radio" aria-checked="${n === 1}" data-rr-round="${n}"` : ''}>Round ${n}</button>`).join('')}</div></div><div${live ? ' data-rr-steps' : ''}>${steps}</div></div>`;
 
+/* The findings list for a Review state, as render() leaves it: the server HTML draws round 1, and both rounds' lists sit
+   invisibly in the same cell (engines/reserve.js), so the list has its final height before the script and never moves. */
+const RR_START = { round: 1, retried: false, maya: false, verdict: null, tab: 'findings' };
+const rrRow = (r, S) => {
+  const absent = S.round === 1 && !r.r1;
+  if (absent) return { absent };
+  const dec = S.round === 1 ? r.r1 : r.r2[1];
+  const m = S.round === 2 ? RR_MARK[r.r2[0]] : null;
+  return { absent, dec, m, tone: dec === 'fixed' ? 'ok' : '', html: dec === 'fixed' ? `${RI.accept}Fixed in <code style="font:400 11.5px/1 var(--mono)">a5c09e2</code>` : `${r.r1 && S.round === 1 ? rpAv('you', 16) : ''}${DEC_LABEL[dec]}` };
+};
+const rrCounts = (S) => {
+  let shown = 0; const gn = {};
+  RR_ROWS.forEach((r) => { if (rrRow(r, S).absent) return; shown += 1; gn[SEV_GROUP[r.sev]] = (gn[SEV_GROUP[r.sev]] || 0) + 1; });
+  return { shown, gn };
+};
+const rrFindingsHTML = (S) => { const { gn } = rrCounts(S); return `<div data-rr-findings>${['Blockers', 'Should fix'].map((g) => `<section><h5 class="rp-gt">${g} <small data-rr-gn="${g}">${gn[g] || 0}</small></h5><ul class="rp-sheet">${RR_ROWS.map((r, i) => { if (SEV_GROUP[r.sev] !== g) return ''; const x = rrRow(r, S); return `<li class="rp-f" data-rr-row="${i}"${x.absent ? ' hidden' : ` data-state="${x.dec}"`}><div class="rp-f__row"><div class="rp-f__head"><span class="rp-f__gl" data-rr-gl>${x.absent ? '' : RI[DEC_ICON[x.dec]]}</span><span class="rp-f__tx"><b>${esc(r.t)}</b><span class="rp-f__meta"><span>${r.sev}</span><code>${esc(r.loc)}</code><span class="rp-by">${rpBy(r.by)}${esc(r.person ? `${PEOPLE[r.person].name} · line comment` : rpWho(r.by))}</span><span data-rr-mark${x.m ? ` data-tone="${x.m[1]}"` : ' hidden'}>${x.m ? x.m[0] : ''}</span></span></span></div><div class="rp-f__dec" data-rr-dec${x.tone ? ` data-tone="${x.tone}"` : ''}>${x.absent ? '' : x.html}</div></div></li>`; }).join('')}</ul></section>`).join('')}
+<div class="rp-foot-lines"><p>${RI.history}<span>1 finding was already on main before these changes. <button type="button" class="rp-link" data-rr-before>Show</button></span></p><p data-rr-before-row hidden>${RI.later}<span><b style="font-weight:500;color:var(--fg)">Settings import skips schema validation</b> · Seen before · also in Security sweep, 3 days ago</span></p></div></div>`; };
+const rrFindingsGhost = (S) => rrFindingsHTML(S).replace(/ data-rr-(?!row)[a-z-]+(="[^"]*")?/g, '');
+const RR_NOTICE0 = rrNotice(RR_START);
 const roundsHTML = () => `<div class="rv rp" data-rr>
     <div class="rv-top" data-quiet><p class="rv-hint">Switch rounds in the steps, then open Activity to see every step on one record.</p></div>
     <div class="ed-plate rv-stage" data-rr-stage data-palette="indigo" data-disc="0.5,0.18,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -566,25 +609,24 @@ const roundsHTML = () => `<div class="rv rp" data-rr>
         ${rpTitlebar([['chat', 'Fix settings modal remount', false], ['list', 'Review · Fix settings modal remount', true]])}
         <div class="rp-page">
           <header class="rp-h"><span class="rp-h__mk">${RI.chat}</span><div><h4>Fix settings modal remount</h4><p class="rp-h__meta"><span>${RI.chat}This session</span><i>·</i><code data-rr-sha>4f2a91c</code><i>·</i><span data-rr-sub>Round 1 · 3 steps</span></p></div>
-            <div class="rp-h__acts"><button type="button" class="rp-primary" data-rr-submit-open>Submit review</button></div></header>
-          <p class="rp-glance" data-rr-glance><i></i><span class="ed-reserve"><span data-rr-glance-t></span>${reserveHTML(Object.values(RR_GLANCE))}</span></p>
-          <div class="ed-reserve"><p class="rp-notice" data-rr-notice></p>${reserveHTML(RR_STEP_STATES.slice(0, 3).map((st) => { const nt = rrNotice(st); return `<p class="rp-notice"${nt.warn ? ' data-warn' : ''}>${nt.html.replace(' data-rr-retry', '')}</p>`; }), 'div')}</div>
-          <div class="ed-reserve rr-steps">${rrStepsSheet(true, '')}${reserveHTML(RR_STEP_STATES.map((st) => rrStepsSheet(false, rrSteps(st.round, st).map(rpStep).join(''))), 'div')}</div>
+            <div class="rp-h__acts"><button type="button" class="rp-primary" data-rr-submit-open hidden>Submit review</button></div></header>
+          <p class="rp-glance" data-rr-glance><i></i><span class="ed-reserve"><span data-rr-glance-t>${RR_GLANCE[1]}</span>${reserveHTML(Object.values(RR_GLANCE))}</span></p>
+          <div class="ed-reserve"><p class="rp-notice" data-rr-notice${RR_NOTICE0.warn ? ' data-warn' : ''}>${RR_NOTICE0.html}</p>${reserveHTML(RR_STEP_STATES.slice(0, 3).map((st) => { const nt = rrNotice(st); return `<p class="rp-notice"${nt.warn ? ' data-warn' : ''}>${nt.html.replace(' data-rr-retry', '')}</p>`; }), 'div')}</div>
+          <div class="ed-reserve rr-steps">${rrStepsSheet(true, rrSteps(1, RR_START).map(rpStep).join(''))}${reserveHTML(RR_STEP_STATES.map((st) => rrStepsSheet(false, rrSteps(st.round, st).map(rpStep).join(''))), 'div')}</div>
           <div class="rp-sheet rp-submit" data-rr-submit hidden><p class="rp-submit__t">Submit your review · round 2</p><div class="rp-submit__row"><div class="rp-seg" role="radiogroup" aria-label="Your verdict">${RD_VERDICT.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-rr-v="${k}">${l}</button>`).join('')}</div><textarea rows="1" aria-label="Summary" placeholder="Add a summary (optional)"></textarea><button type="button" class="rp-primary" data-rr-submit-go>Submit review</button></div></div>
-          <div class="rp-tabs" role="tablist" aria-label="Review sections"><button type="button" role="tab" class="rp-tab" aria-selected="true" data-rr-tab="findings">Findings <small data-rr-n></small></button><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Runs <small>8</small></span><button type="button" role="tab" class="rp-tab" aria-selected="false" data-rr-tab="activity">Activity</button></div>
-          <div class="rr-body"><div data-rr-findings>${['Blockers', 'Should fix'].map((g) => `<section><h5 class="rp-gt">${g} <small data-rr-gn="${g}"></small></h5><ul class="rp-sheet">${RR_ROWS.map((r, i) => (SEV_GROUP[r.sev] === g ? `<li class="rp-f" data-rr-row="${i}"><div class="rp-f__row"><div class="rp-f__head"><span class="rp-f__gl" data-rr-gl></span><span class="rp-f__tx"><b>${esc(r.t)}</b><span class="rp-f__meta"><span>${r.sev}</span><code>${esc(r.loc)}</code><span class="rp-by">${rpBy(r.by)}${esc(r.person ? `${PEOPLE[r.person].name} · line comment` : rpWho(r.by))}</span><span data-rr-mark></span></span></span></div><div class="rp-f__dec" data-rr-dec></div></div></li>` : '')).join('')}</ul></section>`).join('')}
-            <div class="rp-foot-lines"><p>${RI.history}<span>1 finding was already on main before these changes. <button type="button" class="rp-link" data-rr-before>Show</button></span></p><p data-rr-before-row hidden>${RI.later}<span><b style="font-weight:500;color:var(--fg)">Settings import skips schema validation</b> · Seen before · also in Security sweep, 3 days ago</span></p></div></div>
-          <ol class="rp-log" data-rr-log hidden aria-label="Activity"></ol></div>
+          <div class="rp-tabs" role="tablist" aria-label="Review sections"><button type="button" role="tab" class="rp-tab" aria-selected="true" data-rr-tab="findings">Findings <small data-rr-n>${rrCounts(RR_START).shown}</small></button><span class="rp-tab">Changes <small>9</small></span><span class="rp-tab rp-tab--wide">Runs <small>8</small></span><button type="button" role="tab" class="rp-tab" aria-selected="false" data-rr-tab="activity">Activity</button></div>
+          <div class="rr-body ed-reserve">${rrFindingsHTML(RR_START)}
+          <ol class="rp-log" data-rr-log hidden aria-label="Activity"></ol>${reserveHTML([rrFindingsGhost({ ...RR_START, round: 1 }), rrFindingsGhost({ ...RR_START, round: 2 })], 'div')}</div>
         </div>
       </figure>
     </div>
-    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rr-status></span>${reserveHTML([RR_SAY.r1, RR_SAY.r2, RR_SAY.maya, RR_SAY.activity, RR_SAY.retry, ...RR_VERDICTS.map(RR_SAY.verdict)].map(esc))}</p></div>
+    <div class="rv-foot" data-quiet><p class="rv-status ed-reserve"><span aria-live="polite" data-rr-status>${esc(RR_SAY.r1)}</span>${reserveHTML([RR_SAY.r1, RR_SAY.r2, RR_SAY.maya, RR_SAY.activity, RR_SAY.retry, ...RR_VERDICTS.map(RR_SAY.verdict)].map(esc))}</p></div>
   </div>`;
 
 function mountRounds(sec) {
   const root = sec.querySelector('[data-rr]');
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const S = { round: 1, retried: false, maya: false, verdict: null, tab: 'findings' };
+  const S = { ...RR_START };
   let touched = false, timers = [];
   const later = (ms, fn) => timers.push(setTimeout(fn, reduced() ? 0 : ms));
   const say = (t) => { q('[data-rr-status]').textContent = t; };
@@ -599,18 +641,17 @@ function mountRounds(sec) {
     const n = q('[data-rr-notice]'), nt = rrNotice(S);
     n.toggleAttribute('data-warn', nt.warn); n.innerHTML = nt.html;
     q('[data-rr-submit-open]').hidden = S.round !== 2 || !!S.verdict;
-    let shown = 0; const gn = {};
+    const { shown, gn } = rrCounts(S);
     RR_ROWS.forEach((r, i) => {
-      const li = q(`[data-rr-row="${i}"]`), absent = S.round === 1 && !r.r1; li.hidden = absent;
-      if (absent) return; shown += 1; gn[SEV_GROUP[r.sev]] = (gn[SEV_GROUP[r.sev]] || 0) + 1;
-      const dec = S.round === 1 ? r.r1 : r.r2[1];
-      li.dataset.state = dec;
-      li.querySelector('[data-rr-gl]').innerHTML = RI[DEC_ICON[dec]];
-      const mk = li.querySelector('[data-rr-mark]'), m = S.round === 2 ? RR_MARK[r.r2[0]] : null;
-      mk.textContent = m ? m[0] : ''; mk.dataset.tone = m ? m[1] : ''; mk.hidden = !m;
+      const li = q(`[data-rr-row="${i}"]`), x = rrRow(r, S); li.hidden = x.absent;
+      if (x.absent) return;
+      li.dataset.state = x.dec;
+      li.querySelector('[data-rr-gl]').innerHTML = RI[DEC_ICON[x.dec]];
+      const mk = li.querySelector('[data-rr-mark]');
+      mk.textContent = x.m ? x.m[0] : ''; mk.dataset.tone = x.m ? x.m[1] : ''; mk.hidden = !x.m;
       const d = li.querySelector('[data-rr-dec]');
-      d.innerHTML = dec === 'fixed' ? `${RI.accept}Fixed in <code style="font:400 11.5px/1 var(--mono)">a5c09e2</code>` : `${r.r1 && S.round === 1 ? rpAv('you', 16) : ''}${DEC_LABEL[dec]}`;
-      d.dataset.tone = dec === 'fixed' ? 'ok' : '';
+      d.innerHTML = x.html;
+      d.dataset.tone = x.tone;
       if (anim) { li.classList.remove('rp-in'); void li.offsetWidth; li.classList.add('rp-in'); }
     });
     q('[data-rr-n]').textContent = shown;
@@ -638,10 +679,7 @@ function mountRounds(sec) {
       q('[data-rr-submit]').hidden = true; render(false); say(RR_SAY.verdict(S.verdict));
     }
   });
-  // The findings keep the height of both rounds' rows (round 2 adds one and marks each), at every width.
-  const body = q('.rr-body'), ghost = () => q('[data-rr-findings]').outerHTML.replace(/ data-rr-(?!row)[a-z-]+(="[^"]*")?/g, '');
-  S.round = 2; render(false); const r2 = ghost(); S.round = 1; render(false);
-  reserveIn(body, [ghost(), r2], 'div');
+  render(false);
   say(RR_SAY.r1);
   let armed = false;
   new IntersectionObserver(([e]) => {

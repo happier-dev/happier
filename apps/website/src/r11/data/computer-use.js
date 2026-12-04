@@ -503,6 +503,15 @@ const SIM_ACTIONS = [
   },
 ];
 
+/* The summary and every row's verdict for one setting; the server HTML draws the first (CSIM_START), so the panel has its
+   height before the script runs. */
+const CSIM_START = { access: 'use', approval: 'ask' };
+const csimSummary = (st) =>
+  st.access === 'see'
+    ? '<strong>See only:</strong> the agent can look and read, but every click, keystroke, and paste is refused.'
+    : st.approval === 'ask'
+      ? '<strong>Ask before each click:</strong> the agent works the app, and every click or keystroke waits for your Allow.'
+      : '<strong>Let it work:</strong> the agent clicks and types on its own in the shared window, until you press Take control or Escape.';
 const controlSimHTML = () => `<div class="csim" data-csim>
   <div class="csim__ctl" data-quiet>
     <div class="csim__group">
@@ -519,23 +528,24 @@ const controlSimHTML = () => `<div class="csim" data-csim>
         <button type="button" role="radio" data-v="allow" aria-checked="false" tabindex="-1">Let it work</button>
       </div>
     </div>
-    <p class="csim__summary" aria-live="polite" data-csim-summary></p>
+    <p class="csim__summary" aria-live="polite" data-csim-summary>${csimSummary(CSIM_START)}</p>
   </div>
   <div class="csim__out" data-quiet>
     <div class="csim__head"><p>Five things an agent does on a sign-in screen</p></div>
-    <ul class="csim__list">${SIM_ACTIONS.map(
-      (a) => `<li class="csim__row" data-csim-row="${a.id}">
+    <ul class="csim__list">${SIM_ACTIONS.map((a) => {
+      const res = a.eval(CSIM_START.access, CSIM_START.approval);
+      return `<li class="csim__row" data-csim-row="${a.id}">
       ${dotIcon(a.icon, 28)}
-      <div class="csim__txt"><b>${esc(a.title)}</b><p data-why></p></div>
-      <span class="csim__badge" data-badge><i></i><span></span></span>
-    </li>`,
-    ).join('')}</ul>
+      <div class="csim__txt"><b>${esc(a.title)}</b><p data-why>${esc(res.why)}</p></div>
+      <span class="csim__badge" data-badge data-tone="${res.tone}"><i></i><span>${esc(res.badge)}</span></span>
+    </li>`;
+    }).join('')}</ul>
   </div>
 </div>`;
 
 function mountControlSim(sec) {
   const root = sec.querySelector('[data-csim]');
-  const state = { access: 'use', approval: 'ask' };
+  const state = { ...CSIM_START };
   const prevBadges = new Map();
   const q = (s) => root.querySelector(s);
   const qa = (s) => [...root.querySelectorAll(s)];
@@ -554,13 +564,7 @@ function mountControlSim(sec) {
       state.access === 'see',
     );
 
-    const sum =
-      state.access === 'see'
-        ? '<strong>See only:</strong> the agent can look and read, but every click, keystroke, and paste is refused.'
-        : state.approval === 'ask'
-          ? '<strong>Ask before each click:</strong> the agent works the app, and every click or keystroke waits for your Allow.'
-          : '<strong>Let it work:</strong> the agent clicks and types on its own in the shared window, until you press Take control or Escape.';
-    q('[data-csim-summary]').innerHTML = sum;
+    q('[data-csim-summary]').innerHTML = csimSummary(state);
 
     SIM_ACTIONS.forEach((a) => {
       const row = q(`[data-csim-row="${a.id}"]`);

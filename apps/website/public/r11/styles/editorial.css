@@ -499,6 +499,30 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 /* Ghosts come first in the cell's order, so the container's baseline stays on a real line while the live child is empty. */
 .ed-ghost { order: -1; visibility: hidden; pointer-events: none; animation: none !important; }
 .ed-ghost__art { display: inline-block; flex: none; vertical-align: middle; }
+/* Dotted marks and icons are painted on the client at their data-size (engines/marks-r11.js, doticon.js set that size
+   inline). Until then the server HTML holds the same size, so nothing grows when the page's script arrives. */
+canvas[data-size="11"]:is([data-mark], [data-dot-icon]):not([style]) { width: 11px; height: 11px; }
+canvas[data-size="12"]:is([data-mark], [data-dot-icon]):not([style]) { width: 12px; height: 12px; }
+canvas[data-size="13"]:is([data-mark], [data-dot-icon]):not([style]) { width: 13px; height: 13px; }
+canvas[data-size="14"]:is([data-mark], [data-dot-icon]):not([style]) { width: 14px; height: 14px; }
+canvas[data-size="15"]:is([data-mark], [data-dot-icon]):not([style]) { width: 15px; height: 15px; }
+canvas[data-size="16"]:is([data-mark], [data-dot-icon]):not([style]) { width: 16px; height: 16px; }
+canvas[data-size="17"]:is([data-mark], [data-dot-icon]):not([style]) { width: 17px; height: 17px; }
+canvas[data-size="18"]:is([data-mark], [data-dot-icon]):not([style]) { width: 18px; height: 18px; }
+canvas[data-size="20"]:is([data-mark], [data-dot-icon]):not([style]) { width: 20px; height: 20px; }
+canvas[data-size="22"]:is([data-mark], [data-dot-icon]):not([style]) { width: 22px; height: 22px; }
+canvas[data-size="24"]:is([data-mark], [data-dot-icon]):not([style]) { width: 24px; height: 24px; }
+canvas[data-size="26"]:is([data-mark], [data-dot-icon]):not([style]) { width: 26px; height: 26px; }
+canvas[data-size="28"]:is([data-mark], [data-dot-icon]):not([style]) { width: 28px; height: 28px; }
+canvas[data-size="30"]:is([data-mark], [data-dot-icon]):not([style]) { width: 30px; height: 30px; }
+canvas[data-size="32"]:is([data-mark], [data-dot-icon]):not([style]) { width: 32px; height: 32px; }
+canvas[data-size="34"]:is([data-mark], [data-dot-icon]):not([style]) { width: 34px; height: 34px; }
+canvas[data-size="36"]:is([data-mark], [data-dot-icon]):not([style]) { width: 36px; height: 36px; }
+canvas[data-size="40"]:is([data-mark], [data-dot-icon]):not([style]) { width: 40px; height: 40px; }
+canvas[data-size="44"]:is([data-mark], [data-dot-icon]):not([style]) { width: 44px; height: 44px; }
+canvas[data-size="48"]:is([data-mark], [data-dot-icon]):not([style]) { width: 48px; height: 48px; }
+canvas[data-size="56"]:is([data-mark], [data-dot-icon]):not([style]) { width: 56px; height: 56px; }
+canvas[data-size="58"]:is([data-mark], [data-dot-icon]):not([style]) { width: 58px; height: 58px; }
 .ed-loop__html { width: min(100%, 560px); max-height: 100%; overflow: hidden; }
 .ed-loop__stage { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 28px; }
 .ed-loop--pic .ed-loop__stage { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); column-gap: var(--gap); row-gap: 28px; align-items: center; }

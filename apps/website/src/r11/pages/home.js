@@ -15,7 +15,7 @@ import { armStepRail } from '../engines/step-rail.js';
 import * as DL_SRC from '../engines/downloads.js';
 import { FEATURES as FEATURE_PAGES, featureHref } from '../engines/features-index.js';
 import { NAMED_AGENTS } from '../agentRoster';
-import { ALPHA_MODE } from '../engines/alpha-shim.js';
+import { ALPHA_MODE, ZERO_TWO } from '../engines/alpha-shim.js';
 import { screenOf, deviceHTML, deviceAr, cropStyle } from '../engines/phone.js';
 
 // ── Captures: the one place every real app image on this page is chosen. ───────────────────────────────────────────
@@ -637,9 +637,8 @@ const iconCanvas = (id, size = 24) => `<canvas data-mark="${id}" data-size="${si
 // waitlist dialog, [data-open-waitlist]), with one quiet link to the 0.2 site for anyone who came for the released app. The
 // download count stays out: it counts 0.2, and the proof row right under the hero already carries it. After launch the
 // visitor's own download leads again.
-const ZERO_TWO_SITE = 'https://happier.dev';
 function ctaHTML(place) {
-  if (ALPHA_MODE) return `<div class="dla"><div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><a class="dla__web" href="${ZERO_TWO_SITE}" target="_blank" rel="noopener">Looking for 0.2? Go to happier.dev ${ARROW}</a></div>`;
+  if (ALPHA_MODE) return `<div class="dla"><div class="dla__row"><div class="dlb dlb--lead"><button type="button" class="dlb__go" data-open-waitlist="home-${place}"><span>Join 0.3 Alpha</span></button></div></div><a class="dla__web" href="${ZERO_TWO.href}" target="_blank" rel="noopener">${ZERO_TWO.ask} ${ZERO_TWO.go} ${ARROW}</a></div>`;
   const lead = !handheld;
   const target = DESKTOP_PLATFORMS.find((p) => p.id === desktopTarget());
   const desktopLabel = OS_NAME[platform] ? `Download for ${OS_NAME[platform]}` : 'Download the desktop app';

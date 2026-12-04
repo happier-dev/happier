@@ -77,12 +77,25 @@ const PRIVACY_MODES = [
   },
 ];
 
+/** The card for one storage model; the server HTML draws the first, so the plate has its height before the script runs. */
+const psimCardHTML = (m) => `
+      <div class="psim__head">
+        <div class="psim__title">${dotIcon(m.icon, 28)}<h3>${esc(m.label)}</h3></div>
+        <span class="psim__badge" data-tone="${m.tone}"><i></i>${esc(m.badge)}</span>
+      </div>
+      <div class="psim__flow">
+        ${m.flow.map((n) => `<div class="psim__node"${n.hot ? ' data-hot' : ''}><span class="psim__node-top">${dotIcon(n.icon, 16)}<span>${esc(n.k)}</span></span><b>${esc(n.title)}</b><small>${esc(n.sub)}</small></div>`).join('')}
+      </div>
+      <dl class="psim__grid">
+        ${m.rows.map(([k, v]) => `<div class="psim__row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
+      </dl>`;
+
 const privacySimHTML = () => `<div class="psim" data-psim>
   <div class="psim__rail" role="radiogroup" aria-label="Search storage models">
     ${PRIVACY_MODES.map((m, i) => `<button type="button" class="psim__btn" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-pm="${m.id}">${dotIcon(m.icon, 18)}<span>${esc(m.label)}</span></button>`).join('')}
   </div>
   <div class="ed-plate psim__plate" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-    <div class="psim__card" data-psim-card aria-live="polite"></div>
+    <div class="psim__card" data-psim-card aria-live="polite">${psimCardHTML(PRIVACY_MODES[0])}</div>
   </div>
 </div>`;
 
@@ -98,17 +111,7 @@ function mountPrivacySim(sec) {
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     });
-    card.innerHTML = `
-      <div class="psim__head">
-        <div class="psim__title">${dotIcon(m.icon, 28)}<h3>${esc(m.label)}</h3></div>
-        <span class="psim__badge" data-tone="${m.tone}"><i></i>${esc(m.badge)}</span>
-      </div>
-      <div class="psim__flow">
-        ${m.flow.map((n) => `<div class="psim__node"${n.hot ? ' data-hot' : ''}><span class="psim__node-top">${dotIcon(n.icon, 16)}<span>${esc(n.k)}</span></span><b>${esc(n.title)}</b><small>${esc(n.sub)}</small></div>`).join('')}
-      </div>
-      <dl class="psim__grid">
-        ${m.rows.map(([k, v]) => `<div class="psim__row"><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
-      </dl>`;
+    card.innerHTML = psimCardHTML(m);
     paintIcons(root);
   };
 

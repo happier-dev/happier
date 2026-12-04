@@ -206,6 +206,40 @@ const fieldRow = (f) =>
     right: `<button type="button" class="pp-sw" role="switch" aria-checked="${f.on}" aria-label="${esc(f.label)}" data-pp-field="${f.id}">${auiToggle(f.on)}</button>`,
   });
 
+const ppFirstState = () => ({
+  preset: 'dataRich',
+  fields: new Set(FIELDS.filter((f) => f.on).map((f) => f.id)),
+});
+const ppList = (xs) =>
+  xs.length < 2
+    ? xs.join('')
+    : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+/** What visitors see under a preset and field choice: the line under the controls (render() below). The server HTML
+ *  carries the first state's line, so the panel does not grow when the script arrives. */
+const ppSays = (state) => {
+  const preset = PRESETS.find((p) => p.id === state.preset);
+  const labelOf = (id) => FIELDS.find((f) => f.id === id)?.label || id;
+  const shown = preset.blocks
+    .filter(([id]) => !NEEDS[id] || state.fields.has(NEEDS[id]))
+    .map(([id]) => TITLES[id]);
+  const hiddenBy = new Map();
+  preset.blocks.forEach(([id]) => {
+    const need = NEEDS[id];
+    if (need && !state.fields.has(need))
+      hiddenBy.set(need, [...(hiddenBy.get(need) || []), TITLES[id]]);
+  });
+  const hidden = [...hiddenBy].map(
+    ([need, titles]) =>
+      `${ppList(titles)} ${titles.length > 1 ? 'stay' : 'stays'} off the page while ${labelOf(need)} is private.`,
+  );
+  const prs =
+    !state.fields.has('mergedPrs') &&
+    preset.blocks.some(([id]) => id === 'totals')
+      ? ' Totals drops its merged pull requests figure.'
+      : '';
+  return `Visitors see ${ppList(shown)}.${hidden.length ? ` ${hidden.join(' ')}` : ''}${prs}`;
+};
+
 const TRY_HTML = `<div class="pp-try" data-pp>
   <div class="pp-try__stage">
     <div class="win pp-win pp-try__win">
@@ -237,30 +271,21 @@ const TRY_HTML = `<div class="pp-try" data-pp>
         }),
       ],
     })}
-    <p class="pp-say" data-pp-say aria-live="polite"></p>
+    <p class="pp-say" data-pp-say aria-live="polite">${ppSays(ppFirstState())}</p>
   </div></div>
 </div>`;
 
 function mountTry(sec) {
   const root = sec.querySelector('[data-pp]');
   if (!root) return;
-  const state = {
-    preset: 'dataRich',
-    fields: new Set(FIELDS.filter((f) => f.on).map((f) => f.id)),
-  };
+  const state = ppFirstState();
   const presetBtns = [...root.querySelectorAll('[data-pp-preset]')];
   const switches = [...root.querySelectorAll('[data-pp-field]')];
   const blocks = [...root.querySelectorAll('.pp-blk')];
   const say = root.querySelector('[data-pp-say]');
   const scroller = root.querySelector('.pp-try__scroll');
-  const labelOf = (id) => FIELDS.find((f) => f.id === id)?.label || id;
-  const list = (xs) =>
-    xs.length < 2
-      ? xs.join('')
-      : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
 
   const render = () => {
-    const preset = PRESETS.find((p) => p.id === state.preset);
     presetBtns.forEach((b) => {
       const on = b.dataset.ppPreset === state.preset;
       b.setAttribute('aria-checked', String(on));
@@ -281,26 +306,7 @@ function mountTry(sec) {
           (v.dataset.variant === 'np') === state.fields.has('mergedPrs');
       });
     });
-    if (!say) return;
-    const shown = preset.blocks
-      .filter(([id]) => !NEEDS[id] || state.fields.has(NEEDS[id]))
-      .map(([id]) => TITLES[id]);
-    const hiddenBy = new Map();
-    preset.blocks.forEach(([id]) => {
-      const need = NEEDS[id];
-      if (need && !state.fields.has(need))
-        hiddenBy.set(need, [...(hiddenBy.get(need) || []), TITLES[id]]);
-    });
-    const hidden = [...hiddenBy].map(
-      ([need, titles]) =>
-        `${list(titles)} ${titles.length > 1 ? 'stay' : 'stays'} off the page while ${labelOf(need)} is private.`,
-    );
-    const prs =
-      !state.fields.has('mergedPrs') &&
-      preset.blocks.some(([id]) => id === 'totals')
-        ? ' Totals drops its merged pull requests figure.'
-        : '';
-    say.textContent = `Visitors see ${list(shown)}.${hidden.length ? ` ${hidden.join(' ')}` : ''}${prs}`;
+    if (say) say.textContent = ppSays(state);
   };
 
   presetBtns.forEach((b, i) => {

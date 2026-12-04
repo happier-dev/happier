@@ -5,7 +5,8 @@
 // approved in place, scheduled posts on one-shot Automations, replies), packages/plugins/seo (manifest, crawler, audit,
 // history, gsc), packages/plugins/social (providers: X, LinkedIn, Bluesky), packages/plugins/seo-dataforseo, and the approved
 // lab .happier/design-lab/growth-pack-1202/. Copy: R19 copy deck § 4 (social accounts follow the plan and the plugin code:
-// Bluesky, X and LinkedIn). Every demo shows one fictional site, fathom.dev, so the page reads as one piece of work.
+// Bluesky, X and LinkedIn). Every demo shows one fictional site, northwind.coffee (Northwind, the coffee roaster /features/design, /features/insights and
+// /use-cases/marketing also draw), so the page reads as one piece of work.
 import { icon, mark } from '../engines/aui.js';
 
 const SVG = (d, s = 14, w = 1.9) =>
@@ -76,9 +77,9 @@ const I = {
   ),
 };
 
-/* ── fathom.dev: the one site every demo shows ────────────────────────────────────────────────────────────────────────── */
+/* ── northwind.coffee: the one site every demo shows ──────────────────────────────────────────────────────────────────── */
 
-const site = (letter = 'F') =>
+const site = (letter = 'N') =>
   `<span class="gr-site" aria-hidden="true">${letter}</span>`;
 const path = (p) => `<code class="gr-path">${p}</code>`;
 const dot = (tone) =>
@@ -86,7 +87,7 @@ const dot = (tone) =>
 const btn = (label, kind = '', glyph = '') =>
   `<span class="gr-btn${kind ? ` gr-btn--${kind}` : ''}">${glyph}${label}</span>`;
 
-/** Daily Search Console totals for Nov 2 – Nov 29: v1.41 (Nov 12) lifts both, v1.42 (Nov 19) costs impressions. */
+/** Daily Search Console totals for Nov 2 – Nov 29: v1.4.1 (Nov 12) lifts both, v1.4.2 (Nov 19) costs impressions. */
 const DAYS = 28;
 const SERIES = (() => {
   const clicks = [];
@@ -104,48 +105,48 @@ const SERIES = (() => {
 const DEPLOYS = [
   {
     id: 'v140',
-    v: 'v1.40',
-    name: 'Docs search',
+    v: 'v1.4.0',
+    name: 'Brew guides',
     day: 3,
     when: 'Thu, Nov 5',
     sha: '2d8b41e',
     site: '+3%',
     rows: [
-      ['/docs/search', 1320, 1860],
-      ['/docs', 4210, 4590],
-      ['/pricing', 7980, 8060],
-      ['/blog/launch-week', 2040, 1990],
+      ['/brew-guides/espresso', 1320, 1860],
+      ['/brew-guides', 4210, 4590],
+      ['/subscriptions', 7980, 8060],
+      ['/journal/harvest-notes', 2040, 1990],
     ],
   },
   {
     id: 'v141',
-    v: 'v1.41',
-    name: 'Faster indexer',
+    v: 'v1.4.1',
+    name: 'Faster shop pages',
     day: 10,
     when: 'Thu, Nov 12',
     sha: '9c1e07b',
     site: '+9%',
     rows: [
-      ['/docs/indexing', 2650, 3660],
-      ['/blog/monorepos', 1810, 2210],
-      ['/pricing', 8020, 8140],
-      ['/features', 6140, 6020],
+      ['/shop/house-espresso', 2650, 3660],
+      ['/journal/grind-size', 1810, 2210],
+      ['/subscriptions', 8020, 8140],
+      ['/shop', 6140, 6020],
     ],
   },
   {
     id: 'v142',
-    v: 'v1.42',
-    name: 'Pricing redesign',
+    v: 'v1.4.2',
+    name: 'Subscriptions redesign',
     day: 17,
     when: 'Thu, Nov 19',
     sha: '4f2a91c',
     site: '−11%',
     crit: true,
     rows: [
-      ['/pricing', 8140, 3090],
-      ['/docs/webhooks', 2410, 0],
-      ['/blog/launch-week', 1980, 1120],
-      ['/features', 6020, 6310],
+      ['/subscriptions', 8140, 3090],
+      ['/brew-guides/pour-over', 2410, 0],
+      ['/journal/harvest-notes', 1980, 1120],
+      ['/shop', 6020, 6310],
     ],
   },
 ];
@@ -172,7 +173,7 @@ const spark = (vals, w = 120, h = 26) => {
   return `<svg class="gr-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" vector-effect="non-scaling-stroke"/></svg><i class="gr-spark__end" style="--y:${((ly / h) * 100).toFixed(1)}%" aria-hidden="true"></i>`;
 };
 
-/* ── Hero: Growth for fathom.dev, the site after its latest crawl ─────────────────────────────────────────────────────── */
+/* ── Hero: Growth for northwind.coffee, the site after its latest crawl────────────────────────────────────────────────── */
 
 const KPIS = [
   { k: 'Clicks', v: '11.7k', d: '↑ 6%', vals: SERIES.clicks },
@@ -192,26 +193,26 @@ const KPIS = [
 ];
 
 const HERO_STAGE = `<div class="gr-hero">
-  <div class="aui gr-win gr-app" role="img" aria-label="Happier Growth for fathom.dev: Search Console totals for 28 days, site health from the crawl after the latest deploy with three critical issues, and the list of crawls and deploys.">
+  <div class="aui gr-win gr-app" role="img" aria-label="Happier Growth for northwind.coffee: Search Console totals for 28 days, site health from the crawl after the latest deploy with three critical issues, and the list of crawls and deploys.">
     <aside class="gr-side" aria-hidden="true">
       <p class="gr-side__h"><b>Growth</b>${I.plus}</p>
       <p class="gr-cap">Sites</p>
       <ul class="gr-nav">
-        <li class="is-on">${site()}<span>fathom.dev</span><small class="gr-crit">${dot('crit')}3 critical</small></li>
-        <li>${site('D')}<span>docs.fathom.dev</span><small>Weekly crawl</small></li>
-        <li>${site('A')}<span>adalin.dev</span><small>No Search Console</small></li>
+        <li class="is-on">${site()}<span>Northwind</span><small class="gr-crit">${dot('crit')}3 critical</small></li>
+        <li>${site('W')}<span>Wholesale</span><small>Weekly crawl</small></li>
+        <li>${site('C')}<span>Café</span><small>No Search Console</small></li>
       </ul>
       <p class="gr-cap">Social</p>
       <ul class="gr-nav">
         <li>${I.posts}<span>Posts</span><small class="gr-warn">${dot('warn')}1 needs you</small></li>
-        <li>${I.x}<span>@fathomdev</span><small>X</small></li>
-        <li>${I.bluesky}<span>@fathom.dev</span><small>Bluesky</small></li>
+        <li>${I.x}<span>@northwindcoffee</span><small>X</small></li>
+        <li>${I.bluesky}<span>@northwind.coffee</span><small>Bluesky</small></li>
       </ul>
     </aside>
     <div class="gr-main" aria-hidden="true">
       <div class="gr-id">
         ${site()}
-        <p class="gr-id__t"><b>fathom.dev</b><small>Production · History on dev-box-2 · Search Console through Nov 29</small></p>
+        <p class="gr-id__t"><b>northwind.coffee</b><small>Production · History on dev-box-2 · Search Console through Nov 29</small></p>
         ${btn('Crawl now', '', I.refresh)}<span class="gr-btn gr-btn--icon">${I.more}</span>
       </div>
       <div class="ed-seg gr-tabs"><span data-on>Overview</span><span>Audit</span><span>Growth</span></div>
@@ -221,23 +222,23 @@ const HERO_STAGE = `<div class="gr-hero">
       ).join('')}</ul>
       <div class="gr-cols">
         <section class="gr-card gr-health">
-          <p class="gr-card__h"><b>Site health</b><small>Crawl after v1.42 · 412 pages</small></p>
-          <p class="gr-health__n tnum"><b>398</b><span>/ 412 indexable</span><em>96.6%</em></p>
-          <p class="gr-meter" aria-hidden="true"><i style="--w:94.9%"></i><i class="w" style="--w:1.7%"></i><i class="c" style="--w:.7%"></i></p>
+          <p class="gr-card__h"><b>Site health</b><small>Crawl after v1.4.2 · 138 pages</small></p>
+          <p class="gr-health__n tnum"><b>134</b><span>/ 138 indexable</span><em>97.1%</em></p>
+          <p class="gr-meter" aria-hidden="true"><i style="--w:96.4%"></i><i class="w" style="--w:1.4%"></i><i class="c" style="--w:2.2%"></i></p>
           <ul class="gr-issues">
-            <li>${dot('crit')}<p><span>${path('/pricing')} is hidden from search</span><small><code>noindex</code> since v1.42</small></p></li>
-            <li>${dot('crit')}<p><span>${path('/docs/webhooks')} returns 404</span><small>Linked from 14 pages</small></p></li>
-            <li>${dot('crit')}<p><span>${path('/blog/launch-week')} points its canonical away</span><small>To <code>/blog</code> since v1.42</small></p></li>
+            <li>${dot('crit')}<p><span>${path('/subscriptions')} is hidden from search</span><small><code>noindex</code> since v1.4.2</small></p></li>
+            <li>${dot('crit')}<p><span>${path('/brew-guides/pour-over')} returns 404</span><small>Linked from 14 pages</small></p></li>
+            <li>${dot('crit')}<p><span>${path('/journal/harvest-notes')} points its canonical away</span><small>To <code>/journal</code> since v1.4.2</small></p></li>
           </ul>
           <p class="gr-card__acts">${btn('Fix 3 critical with agent', 'solid', I.spark)}${btn('Open audit', 'quiet')}</p>
         </section>
         <section class="gr-card gr-crawls">
           <p class="gr-card__h"><b>Crawls and deploys</b><small>Each Production deploy starts a crawl</small></p>
           <ul class="gr-rows">
-            <li>${I.clock}<p>Weekly crawl<small>Sun, Nov 29 · 412 pages</small></p><em class="gr-crit">${dot('crit')}3 critical</em></li>
-            <li>${I.rocket}<p>After v1.42 deploy<small>Thu, Nov 19 · 412 pages · 4f2a91c</small></p><em class="gr-crit">${dot('crit')}+3 critical</em></li>
-            <li>${I.rocket}<p>After v1.41 deploy<small>Thu, Nov 12 · 409 pages · 9c1e07b</small></p><em>No changes</em></li>
-            <li>${I.rocket}<p>After v1.40 deploy<small>Thu, Nov 5 · 409 pages · 2d8b41e</small></p><em>11 pages added</em></li>
+            <li>${I.clock}<p>Weekly crawl<small>Sun, Nov 29 · 138 pages</small></p><em class="gr-crit">${dot('crit')}3 critical</em></li>
+            <li>${I.rocket}<p>After v1.4.2 deploy<small>Thu, Nov 19 · 138 pages · 4f2a91c</small></p><em class="gr-crit">${dot('crit')}+3 critical</em></li>
+            <li>${I.rocket}<p>After v1.4.1 deploy<small>Thu, Nov 12 · 135 pages · 9c1e07b</small></p><em>No changes</em></li>
+            <li>${I.rocket}<p>After v1.4.0 deploy<small>Thu, Nov 5 · 135 pages · 2d8b41e</small></p><em>6 pages added</em></li>
           </ul>
         </section>
       </div>
@@ -249,38 +250,38 @@ const HERO_STAGE = `<div class="gr-hero">
 
 const DIFF_ROWS = [
   {
-    p: '/pricing',
+    p: '/subscriptions',
     t: 'became hidden from search',
     s: 'Robots meta changed in this deploy',
     a: 'index',
     b: 'noindex',
   },
   {
-    p: '/docs/webhooks',
+    p: '/brew-guides/pour-over',
     t: 'stopped loading',
     s: 'Linked from 14 pages, still in the sitemap',
     a: '200',
     b: '404',
   },
   {
-    p: '/blog/launch-week',
+    p: '/journal/harvest-notes',
     t: 'points its canonical away',
-    s: 'Search may drop it in favour of /blog',
+    s: 'Search may drop it in favour of /journal',
     a: 'self',
-    b: '/blog',
+    b: '/journal',
   },
 ];
-const DIFF_HTML = `<div class="aui gr-win gr-diff" role="img" aria-label="The crawl after the v1.42 deploy of fathom.dev compared with v1.41: three critical changes on /pricing, /docs/webhooks and /blog/launch-week, two warnings, and a button to inspect the three pages.">
+const DIFF_HTML = `<div class="aui gr-win gr-diff" role="img" aria-label="The crawl after the v1.4.2 deploy of northwind.coffee compared with v1.4.1: three critical changes on /subscriptions, /brew-guides/pour-over and /journal/harvest-notes, two warnings, and a button to inspect the three pages.">
   <div class="gr-diff__h" aria-hidden="true">
     <span class="gr-diff__ic">${I.rocket}</span>
-    <p><b>After the v1.42 deploy</b><small>Production · compared with v1.41 · 412 pages</small></p>
+    <p><b>After the v1.4.2 deploy</b><small>Production · compared with v1.4.1 · 138 pages</small></p>
     <em class="gr-crit">${dot('crit')}3 critical</em>
   </div>
   <ul class="gr-diff__rows" aria-hidden="true">${DIFF_ROWS.map(
     (r) =>
       `<li>${dot('crit')}<p><span>${path(r.p)} ${r.t}</span><small>${r.s}</small></p><span class="gr-chg"><s>${r.a}</s>${I.chevR}<code>${r.b}</code></span></li>`,
   ).join('')}
-    <li class="is-warn">${dot('warn')}<p>2 warnings<small>Title changed on ${path('/features')} · description removed on ${path('/security')}</small></p>${I.chevR}</li>
+    <li class="is-warn">${dot('warn')}<p>2 warnings<small>Title changed on ${path('/shop')} · description removed on ${path('/wholesale')}</small></p>${I.chevR}</li>
   </ul>
   <div class="gr-diff__f" aria-hidden="true">
     ${btn('Inspect 3 pages', 'line')}
@@ -292,75 +293,75 @@ const DIFF_HTML = `<div class="aui gr-win gr-diff" role="img" aria-label="The cr
 
 const FIX = [
   {
-    id: 'pricing',
-    p: '/pricing',
+    id: 'subscriptions',
+    p: '/subscriptions',
     t: 'became hidden from search',
     short: 'noindex',
     facts: [
       ['Robots meta', '<s>index, follow</s> → <code>noindex</code>'],
       ['Impressions', '8,140 in the week before'],
-      ['Found by', 'the crawl after v1.42 · <code>4f2a91c</code>'],
+      ['Found by', 'the crawl after v1.4.2 · <code>4f2a91c</code>'],
     ],
-    session: 'Fix noindex on /pricing',
+    session: 'Fix noindex on /subscriptions',
     tools: [
-      ['Read', 'crawl diff v1.41 → v1.42'],
-      ['Read', 'app/pricing/page.tsx'],
+      ['Read', 'crawl diff v1.4.1 → v1.4.2'],
+      ['Read', 'app/subscriptions/page.tsx'],
       ['Opened', 'draft pull request'],
     ],
     pr: {
       n: 318,
-      title: 'Restore indexing on /pricing',
-      file: 'app/pricing/page.tsx',
+      title: 'Restore indexing on /subscriptions',
+      file: 'app/subscriptions/page.tsx',
       del: 'robots: { index: false },',
       add: 'robots: { index: true },',
     },
   },
   {
-    id: 'webhooks',
-    p: '/docs/webhooks',
+    id: 'pour-over',
+    p: '/brew-guides/pour-over',
     t: 'stopped loading',
     short: '404',
     facts: [
       ['Status', '<s>200</s> → <code>404</code>'],
       ['Links in', '14 pages and the sitemap'],
-      ['Found by', 'the crawl after v1.42 · <code>4f2a91c</code>'],
+      ['Found by', 'the crawl after v1.4.2 · <code>4f2a91c</code>'],
     ],
-    session: 'Fix 404 on /docs/webhooks',
+    session: 'Fix 404 on /brew-guides/pour-over',
     tools: [
-      ['Read', 'crawl diff v1.41 → v1.42'],
-      ['Searched', 'content/docs for webhooks'],
+      ['Read', 'crawl diff v1.4.1 → v1.4.2'],
+      ['Searched', 'content/guides for pour-over'],
       ['Opened', 'draft pull request'],
     ],
     pr: {
       n: 319,
-      title: 'Bring back /docs/webhooks after the docs move',
+      title: 'Bring back /brew-guides/pour-over after the guides move',
       file: 'next.config.ts',
       del: '',
-      add: "{ source: '/docs/webhooks', destination: '/docs/api/webhooks' },",
+      add: "{ source: '/brew-guides/pour-over', destination: '/journal/brew-guides/pour-over' },",
     },
   },
   {
     id: 'canonical',
-    p: '/blog/launch-week',
+    p: '/journal/harvest-notes',
     t: 'points its canonical away',
     short: 'canonical',
     facts: [
-      ['Canonical', '<s>self</s> → <code>/blog</code>'],
+      ['Canonical', '<s>self</s> → <code>/journal</code>'],
       ['Impressions', '1,980 in the week before'],
-      ['Found by', 'the crawl after v1.42 · <code>4f2a91c</code>'],
+      ['Found by', 'the crawl after v1.4.2 · <code>4f2a91c</code>'],
     ],
-    session: 'Fix canonical on /blog/launch-week',
+    session: 'Fix canonical on /journal/harvest-notes',
     tools: [
-      ['Read', 'crawl diff v1.41 → v1.42'],
-      ['Read', 'app/blog/[slug]/page.tsx'],
+      ['Read', 'crawl diff v1.4.1 → v1.4.2'],
+      ['Read', 'app/journal/[slug]/page.tsx'],
       ['Opened', 'draft pull request'],
     ],
     pr: {
       n: 320,
-      title: 'Point blog post canonicals at the post',
-      file: 'app/blog/[slug]/page.tsx',
-      del: "alternates: { canonical: '/blog' },",
-      add: 'alternates: { canonical: `/blog/${slug}` },',
+      title: 'Point journal post canonicals at the post',
+      file: 'app/journal/[slug]/page.tsx',
+      del: "alternates: { canonical: '/journal' },",
+      add: 'alternates: { canonical: `/journal/${slug}` },',
     },
   },
 ];
@@ -378,11 +379,11 @@ const fixPane = (
       <ul class="gr-fix__gets">
         <li>${I.layers}The before-and-after crawl diff</li>
         <li>${I.rocket}Commit <code>4f2a91c</code> from the deployment receipt</li>
-        <li>${I.branch}The fathom-web repository</li>
+        <li>${I.branch}The northwind-web repository</li>
       </ul>
     </div>
     <div class="gr-fix__run" aria-live="polite">
-      <p class="gr-fix__sess">${mark('claude', 16)}<b>${f.session}</b><small>fathom-web · dev-box-2</small></p>
+      <p class="gr-fix__sess">${mark('claude', 16)}<b>${f.session}</b><small>northwind-web · dev-box-2</small></p>
       <ul class="gr-fix__tools">${f.tools.map(([a, b]) => `<li>${icon('circleCheck', 13)}<b>${a}</b><span>${b}</span></li>`).join('')}</ul>
       <div class="gr-pr">
         <p class="gr-pr__h">${I.branch}<b>Draft PR #${f.pr.n}</b><span>${f.pr.title}</span></p>
@@ -397,8 +398,8 @@ const fixPane = (
 const FIX_HTML = `<div class="ed-plate gr-stage" data-palette="moss" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
   <div class="aui gr-win gr-fix" data-gr-fix>
     <div class="gr-fix__list">
-      <p class="gr-fix__lh"><b>Deploy diff</b><small>v1.42 compared with v1.41</small></p>
-      <div class="gr-fix__rows" role="radiogroup" aria-label="Critical findings after v1.42">${FIX.map(
+      <p class="gr-fix__lh"><b>Deploy diff</b><small>v1.4.2 compared with v1.4.1</small></p>
+      <div class="gr-fix__rows" role="radiogroup" aria-label="Critical findings after v1.4.2">${FIX.map(
         (f, i) =>
           `<button type="button" role="radio" aria-checked="${i === 0}" data-gr-pick="${f.id}">${dot('crit')}<span>${path(f.p)}<small>${f.t}</small></span><em>${f.short}</em></button>`,
       ).join('')}</div>
@@ -482,7 +483,7 @@ const SEARCH_HTML = (() => {
   <div class="aui gr-win gr-sc" data-gr-sc>
     <div class="gr-sc__chart">
       <div class="gr-sc__h">
-        <p><b>fathom.dev</b><small>Search Console · last 28 days</small></p>
+        <p><b>northwind.coffee</b><small>Search Console · last 28 days</small></p>
         <ul class="gr-legend" aria-hidden="true"><li><i class="l"></i>Clicks</li><li><i class="a"></i>Impressions</li></ul>
       </div>
       <div class="gr-plot">
@@ -490,7 +491,7 @@ const SEARCH_HTML = (() => {
           (d) =>
             `<button type="button" role="radio" aria-checked="${!!d.crit}" data-gr-dep="${d.id}" style="--x:${((d.day / (DAYS - 1)) * 100).toFixed(2)}%"${d.crit ? ' data-crit' : ''}><span>${d.v}</span></button>`,
         ).join('')}</div>
-        <svg class="gr-plot__svg" viewBox="0 0 ${CH.w} ${CH.h}" preserveAspectRatio="none" role="img" aria-label="Daily clicks and impressions for fathom.dev from November 2 to November 29, with deploy markers at v1.40, v1.41 and v1.42. Impressions fall after v1.42.">
+        <svg class="gr-plot__svg" viewBox="0 0 ${CH.w} ${CH.h}" preserveAspectRatio="none" role="img" aria-label="Daily clicks and impressions for northwind.coffee from November 2 to November 29, with deploy markers at v1.4.0, v1.4.1 and v1.4.2. Impressions fall after v1.4.2.">
           ${[0.25, 0.5, 0.75].map((f) => `<line class="gr-plot__grid" x1="0" x2="${CH.w}" y1="${(CH.top + f * (CH.h - CH.top - CH.bottom)).toFixed(1)}" y2="${(CH.top + f * (CH.h - CH.top - CH.bottom)).toFixed(1)}" vector-effect="non-scaling-stroke"/>`).join('')}
           ${DEPLOYS.map((d) => `<line class="gr-plot__dep${d.crit ? ' is-crit' : ''}" data-gr-line="${d.id}" x1="${xAt(d.day).toFixed(1)}" x2="${xAt(d.day).toFixed(1)}" y1="0" y2="${P.base}" vector-effect="non-scaling-stroke"/>`).join('')}
           <path class="gr-plot__area" d="${P.area}"/>
@@ -529,8 +530,8 @@ function mountSearch(sec) {
 
 const X_MAX = 280;
 const PARTS = [
-  'Fathom 1.42 is out. Pricing you can read in ten seconds, webhooks you can replay from the dashboard, and search that finds the line, not just the file.',
-  'Also in 1.42: inline PR previews and a dark mode that follows your editor. Full notes: fathom.dev/changelog/1-42',
+  'Subscriptions got simpler. Pick a roast and a size, choose every one, two or four weeks, and skip or pause any delivery from your account.',
+  'Every bag is roasted on Monday and at your door by Thursday. Start yours: northwind.coffee/subscriptions',
 ];
 const ring = (n) => {
   const r = 6.5;
@@ -538,22 +539,22 @@ const ring = (n) => {
   return `<svg class="gr-ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="${r}"/><circle class="gr-ring__v" cx="8" cy="8" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - Math.min(n, X_MAX) / X_MAX)).toFixed(2)}"/></svg>`;
 };
 const postPart = (text, i) => `<li class="gr-part" data-gr-part>
-  <span class="gr-av" aria-hidden="true">F</span>
+  <span class="gr-av" aria-hidden="true">N</span>
   <div class="gr-part__b">
-    <p class="gr-part__who"><b>Fathom</b><small>@fathomdev</small><span class="gr-part__n tnum"><span data-gr-ring>${ring(text.length)}</span><span><span data-gr-count>${text.length}</span>/${X_MAX}</span><i>${i + 1}/2</i></span></p>
+    <p class="gr-part__who"><b>Northwind</b><small>@northwindcoffee</small><span class="gr-part__n tnum"><span data-gr-ring>${ring(text.length)}</span><span><span data-gr-count>${text.length}</span>/${X_MAX}</span><i>${i + 1}/2</i></span></p>
     <p class="gr-part__txt" data-gr-text spellcheck="false">${text}</p>
     ${
       i === 0
-        ? `<div class="gr-media"><div class="gr-shot" aria-hidden="true"><b>Fathom 1.42</b><span><i></i><i class="on"></i><i></i></span></div><p class="gr-alt"><em>${dot('ok')}ALT</em>Fathom 1.42 release graphic with three feature tiles</p></div>`
+        ? `<div class="gr-media"><div class="gr-shot" aria-hidden="true"><b>New subscriptions</b><span><i></i><i class="on"></i><i></i></span></div><p class="gr-alt"><em>${dot('ok')}ALT</em>Three Northwind bags with the new subscription sizes</p></div>`
         : ''
     }
   </div>
 </li>`;
 
 const POST_HTML = `<div class="gr-post" data-gr-post data-state="ask">
-  <p class="gr-post__say">I read the 1.42 notes and checked X’s limits for <b>@fathomdev</b>: 280 characters a post, up to 4 images. It goes out once you approve.</p>
+  <p class="gr-post__say">I read the v1.4.2 release notes and checked X’s limits for <b>@northwindcoffee</b>: 280 characters a post, up to 4 images. It goes out once you approve.</p>
   <div class="aui gr-win gr-card gr-approve">
-    <p class="gr-approve__h">${I.lock}<span><b>Post a 2-part thread on X</b><small>${I.x}@fathomdev · 1 image</small></span></p>
+    <p class="gr-approve__h">${I.lock}<span><b>Post a 2-part thread on X</b><small>${I.x}@northwindcoffee · 1 image</small></span></p>
     <ol class="gr-thread">${PARTS.map(postPart).join('')}</ol>
     <div class="gr-approve__f">
       <div class="gr-approve__ask">
@@ -621,8 +622,8 @@ const QUEUE_HTML = `<div class="aui gr-win gr-queue" data-gr-queue>
     <div role="tabpanel" data-gr-panel="queue">
       <p class="gr-group">Tomorrow <small>Wed, Dec 3</small></p>
       <article class="gr-qcard" data-gr-sched data-state="on">
-        <p class="gr-qcard__who">${I.x}<b>@fathomdev</b><span class="gr-chip">3 posts</span><small class="tnum">${I.cal}<span data-gr-time>Wed, 9:00</span></small></p>
-        <p class="gr-qcard__txt">Fathom 1.42 is out. Pricing you can read in ten seconds, webhooks you can replay from the dashboard…</p>
+        <p class="gr-qcard__who">${I.x}<b>@northwindcoffee</b><span class="gr-chip">3 posts</span><small class="tnum">${I.cal}<span data-gr-time>Wed, 9:00</span></small></p>
+        <p class="gr-qcard__txt">Subscriptions got simpler. Pick a roast and a size, choose every one, two or four weeks…</p>
         <p class="gr-qcard__media" aria-hidden="true"><i class="gr-thumb gr-thumb--rel"></i><i class="gr-thumb gr-thumb--vid"></i></p>
         <div class="gr-qcard__acts">
           <div class="gr-qcard__on">
@@ -638,33 +639,33 @@ const QUEUE_HTML = `<div class="aui gr-win gr-queue" data-gr-queue>
       </article>
       <p class="gr-group">Next week <small>Thu, Dec 10</small></p>
       <article class="gr-qcard">
-        <p class="gr-qcard__who">${I.bluesky}<b>@fathom.dev</b><small class="tnum">${I.cal}Thu, 14:00</small></p>
-        <p class="gr-qcard__txt">Webhook retries you can see, with the reason for each one.</p>
+        <p class="gr-qcard__who">${I.bluesky}<b>@northwind.coffee</b><small class="tnum">${I.cal}Thu, 14:00</small></p>
+        <p class="gr-qcard__txt">New pour-over guide: 15 grams, 250 of water, three minutes, and why the bloom matters.</p>
       </article>
     </div>
     <div role="tabpanel" data-gr-panel="published" hidden>
       <p class="gr-group">This week</p>
       <article class="gr-qcard">
-        <p class="gr-qcard__who">${I.x}<b>@fathomdev</b><small class="tnum">Mon, Nov 30, 14:02</small></p>
-        <p class="gr-qcard__txt">Dark mode that finally matches your editor. Every theme follows yours, down to the diff colours.</p>
+        <p class="gr-qcard__who">${I.x}<b>@northwindcoffee</b><small class="tnum">Mon, Nov 30, 14:02</small></p>
+        <p class="gr-qcard__txt">This week’s single origin: a washed Ethiopia from Guji, with peach and black tea. Roasting Monday.</p>
         <p class="gr-qcard__link">View on X${I.ext}</p>
       </article>
       <article class="gr-qcard">
-        <p class="gr-qcard__who">${I.linkedin}<b>Ada Lin</b><small class="tnum">Fri, Nov 27, 8:30</small></p>
-        <p class="gr-qcard__txt">What we learned indexing 40,000 monorepos, and the three changes that made search fast.</p>
+        <p class="gr-qcard__who">${I.linkedin}<b>Northwind Coffee</b><small class="tnum">Fri, Nov 27, 8:30</small></p>
+        <p class="gr-qcard__txt">What we learned shipping 4,000 subscriptions a month from one small roastery.</p>
         <p class="gr-qcard__link">View on LinkedIn${I.ext}</p>
       </article>
     </div>
     <div role="tabpanel" data-gr-panel="replies" hidden>
-      <p class="gr-group">To “Fathom 1.42 is out”</p>
+      <p class="gr-group">To “Subscriptions got simpler”</p>
       <article class="gr-qcard">
         <p class="gr-qcard__who">${I.bluesky}<b>@mira.bsky.social</b><small class="tnum">2 h</small></p>
-        <p class="gr-qcard__txt">Does the new indexer handle git submodules, or only the main repo?</p>
+        <p class="gr-qcard__txt">Can I switch roasts between deliveries, or only when I skip one?</p>
         <p class="gr-qcard__acts">${btn('Draft reply with agent', 'line', I.reply)}</p>
       </article>
       <article class="gr-qcard">
-        <p class="gr-qcard__who">${I.x}<b>@tomasz_dev</b><small class="tnum">5 h</small></p>
-        <p class="gr-qcard__txt">Replaying webhooks from the dashboard is exactly what we needed last week.</p>
+        <p class="gr-qcard__who">${I.x}<b>@tomasz_brews</b><small class="tnum">5 h</small></p>
+        <p class="gr-qcard__txt">Skipping a week from the app is exactly what I needed over the holidays.</p>
         <p class="gr-qcard__acts">${btn('Draft reply with agent', 'line', I.reply)}</p>
       </article>
     </div>
@@ -729,7 +730,7 @@ export default {
     title: 'Catch SEO regressions after every deploy and publish with approval',
     lede: 'Crawl your site automatically on each release, track Search Console history against deploys, and let agents draft social posts that publish only after you say yes.',
     stage: HERO_STAGE,
-    cap: 'Growth for fathom.dev: 28 days of Search Console, the crawl after the latest deploy, and what it found.',
+    cap: 'Growth for northwind.coffee: 28 days of Search Console, the crawl after the latest deploy, and what it found.',
     disc: '0.5,0.12,1.15',
   },
   sections: [

@@ -844,9 +844,14 @@ function everywhereHTML() {
         `<button type="button" role="radio" data-ev-a="${k}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(EV_LABEL[k])}</button>`,
     )
     .join('');
+  // The server HTML carries the mount's first state (Notify, started by a button), chips included, so nothing grows.
+  const evChip = (k) => {
+    const v = gateVerdict('notify', k, {});
+    return `<span class="ac-ev__v" data-ev-v="${k}" data-tone="${v.tone}">${esc(v.short)}</span>`;
+  };
   const who = EV_WAYS.map(
     ([k, w, how], i) =>
-      `<li><button type="button" role="tab" id="ac-ev-t-${k}" aria-controls="ac-ev-p" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ev-w="${k}"><span class="ac-ev__wic">${EV_ICON[k]}</span><span class="ac-ev__wt"><b>${esc(w)}</b><small>${esc(how)}</small></span><span class="ac-ev__v" data-ev-v="${k}"></span></button></li>`,
+      `<li><button type="button" role="tab" id="ac-ev-t-${k}" aria-controls="ac-ev-p" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-ev-w="${k}"><span class="ac-ev__wic">${EV_ICON[k]}</span><span class="ac-ev__wt"><b>${esc(w)}</b><small>${esc(how)}</small></span>${evChip(k)}</button></li>`,
   ).join('');
   return `<div class="ac-ev" data-ac-ev>
   <div class="ac-ev__top">
@@ -861,7 +866,7 @@ function everywhereHTML() {
     <div class="ac-ev__wcol">
     <p class="ac-ev__lab">What happens</p>
     <ol class="ac-ev__flow">
-      <li class="ac-ev__step is-start"><p class="ac-ev__k">How it starts<span data-ev-how></span></p><div class="ac-ev__pane" id="ac-ev-p" role="tabpanel" aria-labelledby="ac-ev-t-button" data-ev-pane>${evPane('notify', 'button')}</div><p class="ac-ev__say" data-ev-say>${esc(EV_SAY.button)}</p></li>
+      <li class="ac-ev__step is-start"><p class="ac-ev__k">How it starts<span data-ev-how>${esc(EV_WAYS.find((x) => x[0] === 'button')[1])}</span></p><div class="ac-ev__pane" id="ac-ev-p" role="tabpanel" aria-labelledby="ac-ev-t-button" data-ev-pane>${evPane('notify', 'button')}</div><p class="ac-ev__say" data-ev-say>${esc(EV_SAY.button)}</p></li>
       <li class="ac-ev__same" data-ev-same><ol>${sameHTML('notify', 'button')}</ol></li>
     </ol>
     </div>
@@ -1041,14 +1046,14 @@ function approvalsHTML() {
   const P = SETTINGS.profiles;
   const profiles = PROFILES.map(
     (p, i) =>
-      `<button type="button" role="radio" class="ac-prof${p.id === 'account' ? ' is-account' : ''}" data-prof="${p.id}" aria-checked="${i === 1}" tabindex="${i === 1 ? 0 : -1}"><span class="ac-prof__ic">${p.id === 'account' ? PH(PH_SHIELD_CHECK, 18) : PH(PH_LIST_CHECKS, 18)}</span><span class="ac-prof__tx"><b>${esc(p.name)}</b><small data-prof-n="${p.id}"></small></span><span class="ac-prof__chev">${PH(PH_CARET, 14)}</span></button>`,
+      `<button type="button" role="radio" class="ac-prof${p.id === 'account' ? ' is-account' : ''}" data-prof="${p.id}" aria-checked="${i === 1}" tabindex="${i === 1 ? 0 : -1}"><span class="ac-prof__ic">${p.id === 'account' ? PH(PH_SHIELD_CHECK, 18) : PH(PH_LIST_CHECKS, 18)}</span><span class="ac-prof__tx"><b>${esc(p.name)}</b><small data-prof-n="${p.id}">${esc(apProfNote(p))}</small></span><span class="ac-prof__chev">${PH(PH_CARET, 14)}</span></button>`,
   ).join('');
   const fams = AP_FAMS.map(
     (f) =>
       `<p class="ac-ap__fam">${esc(SETTINGS.families[f] ?? f)}</p><ul class="ac-ap__group">${AP_ROWS.filter((r) => r.fam === f)
         .map(
           (r) =>
-            `<li><button type="button" class="ac-ap__act" data-act="${r.id}" aria-pressed="${r.id === AP_ROWS[2].id}"><span class="ac-ap__at"><b>${esc(r.t)}</b><small data-status="${r.id}"></small></span><span class="ac-prof__chev">${PH(PH_CARET, 14)}</span></button></li>`,
+            `<li><button type="button" class="ac-ap__act" data-act="${r.id}" aria-pressed="${r.id === AP_ROWS[2].id}"><span class="ac-ap__at"><b>${esc(r.t)}</b><small data-status="${r.id}" data-v="${apFirstStatus(r.id)}">${esc(SETTINGS.status[apFirstStatus(r.id)])}</small></span><span class="ac-prof__chev">${PH(PH_CARET, 14)}</span></button></li>`,
         )
         .join('')}</ul>`,
   ).join('');
@@ -1097,22 +1102,45 @@ function approvalsHTML() {
 </div>`;
 }
 
+// Account defaults are the approval owner's own answer for each surface (FEATURED_DEFAULTS).
+const apStartBase = () =>
+  Object.fromEntries(
+    AP_ROWS.map((r) => [
+      r.id,
+      Object.fromEntries(
+        AP_SURF.map((s) => [s.id, r.defaults?.[s.id] || 'allowed']),
+      ),
+    ]),
+  );
+// One rule, as in the app: a profile row overlays the Account row; a profile that reached the session through a
+// Team, Group or project default can only make a row stricter until the person picks it themselves.
+const apResolve = (base, pp, src, id, s) => {
+  const own = base[id][s];
+  const set = pp.id === 'account' ? undefined : pp.rows[id]?.[s];
+  if (set === undefined) return { v: own, set: false, held: false };
+  if (src === 'team' && STRICT[set] < STRICT[own])
+    return { v: own, set: true, held: true, wanted: set };
+  return { v: set, set: true, held: false };
+};
+const apProfNote = (pp) => {
+  const acts = Object.keys(pp.rows).length;
+  return pp.id === 'account'
+    ? pp.note
+    : acts
+      ? `${acts === 1 ? SETTINGS.profiles.changedOne : SETTINGS.profiles.changedMany.replace('{n}', acts)}${pp.machines ? ` · Default on ${pp.machines}` : ''}`
+      : SETTINGS.profiles.followsAccount;
+};
+// The server HTML draws each profile's note and each Action's status in the mount's first state (the Fast profile,
+// picked by you), so the window has its final height before the script arrives.
+const apFirstStatus = (id) => apResolve(apStartBase(), PROFILES.find((p) => p.id === 'fast'), 'me', id, 'agent').v;
+
 function mountApprovals(sec) {
   const root = sec.querySelector('[data-ac-ap]');
   if (!root) return;
   const clone = () =>
     PROFILES.map((p) => ({ ...p, rows: JSON.parse(JSON.stringify(p.rows)) }));
   let profs = clone();
-  // Account defaults are the approval owner's own answer for each surface (FEATURED_DEFAULTS).
-  const startBase = () =>
-    Object.fromEntries(
-      AP_ROWS.map((r) => [
-        r.id,
-        Object.fromEntries(
-          AP_SURF.map((s) => [s.id, r.defaults?.[s.id] || 'allowed']),
-        ),
-      ]),
-    );
+  const startBase = apStartBase;
   let base = startBase();
   const S = { prof: 'fast', src: 'me', act: AP_ROWS[2].id, answer: null };
   const row = (id) => AP_ROWS.find((r) => r.id === id);
@@ -1123,16 +1151,7 @@ function mountApprovals(sec) {
   const q = (s) => root.querySelector(s);
   const P = () => profs.find((p) => p.id === S.prof);
 
-  // One rule, as in the app: a profile row overlays the Account row; a profile that reached the session through a
-  // Team, Group or project default can only make a row stricter until the person picks it themselves.
-  const resolve = (id, s) => {
-    const own = base[id][s];
-    const set = S.prof === 'account' ? undefined : P().rows[id]?.[s];
-    if (set === undefined) return { v: own, set: false, held: false };
-    if (S.src === 'team' && STRICT[set] < STRICT[own])
-      return { v: own, set: true, held: true, wanted: set };
-    return { v: set, set: true, held: false };
-  };
+  const resolve = (id, s) => apResolve(base, P(), S.src, id, s);
 
   const paintSim = () => {
     const r = resolve(S.act, 'agent');
@@ -1156,14 +1175,7 @@ function mountApprovals(sec) {
       const on = b.dataset.prof === S.prof;
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
-      const pp = profs.find((x) => x.id === b.dataset.prof);
-      const acts = Object.keys(pp.rows).length;
-      b.querySelector('small').textContent =
-        pp.id === 'account'
-          ? pp.note
-          : acts
-            ? `${acts === 1 ? SETTINGS.profiles.changedOne : SETTINGS.profiles.changedMany.replace('{n}', acts)}${pp.machines ? ` · Default on ${pp.machines}` : ''}`
-            : SETTINGS.profiles.followsAccount;
+      b.querySelector('small').textContent = apProfNote(profs.find((x) => x.id === b.dataset.prof));
     });
     srcBtns.forEach((b) => {
       const on = b.dataset.src === S.src;

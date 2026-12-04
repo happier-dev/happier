@@ -173,6 +173,19 @@ const dsrPanel = (pol) => `<p class="dsr__ph">${PEOPLE}<span><b>Participants</b>
   <p class="dsr__pfoot">${LOCK}<span>Only invited people can read this. A mention never grants permission.</span></p>
   <div class="dsr__menu" role="menu" data-dsr-menu hidden></div>`;
 
+// How each agent answers when the page opens; the server HTML draws the first scene with it (what the mount paints first),
+// so the room has its final height before the script arrives.
+const DSR_POL = { checkout: 'addressed', anti: 'addressed', release: 'drafts' };
+const DSR_ST = { drafts: {}, sent: false, asked: false };
+function dsrSummary(sc, pol, st) {
+  if (sc.id === 'people') return ['0 agents asked · 0 turns', 'A message with no mention reaches people only. No agent wakes, and none is billed.'];
+  if (sc.id === 'unselected') return st.asked ? ['1 agent asked', 'You picked Antigravity, so it was asked and answered in the room.']
+    : st.sent ? ['Sent as text · 0 turns', 'Posted to people only. Antigravity was not asked.']
+    : ['Held in the composer', 'A typed @name that isn’t selected never asks an agent by accident, and never gets missed silently either.'];
+  const n = (p) => sc.asked.filter((k) => pol[k] === p).length;
+  const drafts = sc.asked.filter((k) => pol[k] === 'drafts' && !st.drafts[k]).length;
+  return [`${sc.asked.length} asked${drafts ? ` · ${drafts} draft for you` : ''}`, `${sc.asked.length - n('reads')} of ${sc.asked.length} asked agents could answer. ${drafts ? 'A Drafts for approval answer waits privately for your Post or Decline.' : n('reads') ? 'Reads only agents follow along but never answer here.' : 'Each answers in its own session, with its own machine and approvals.'}`];
+}
 const askByNameHTML = () => `
   <div class="dsr" data-dsr>
     <div class="dsr__tabs" role="tablist" aria-label="What happens when you post">
@@ -190,14 +203,14 @@ const askByNameHTML = () => `
         <div class="dsr__body">
           <div class="dsr__main">
             <p class="dsr__day"><span>Today</span></p>
-            <ol class="dsr__thread" data-dsr-thread aria-live="polite"></ol>
-            <div class="dsr__dock" data-dsr-dock></div>
+            <ol class="dsr__thread" data-dsr-thread aria-live="polite">${dsrThread(DSR_SCENES[0], DSR_POL, DSR_ST)}</ol>
+            <div class="dsr__dock" data-dsr-dock>${dsrComposer(DSR_SCENES[0], DSR_ST)}</div>
           </div>
-          <aside class="dsr__panel dsc-glass" aria-label="Participants" data-dsr-panel></aside>
+          <aside class="dsr__panel dsc-glass" aria-label="Participants" data-dsr-panel>${dsrPanel(DSR_POL)}</aside>
         </div>
       </div>
     </div>
-    <p class="dsr__status" aria-live="polite" data-dsr-status></p>
+    <p class="dsr__status" aria-live="polite" data-dsr-status>${dsrSummary(DSR_SCENES[0], DSR_POL, DSR_ST)[1]}</p>
   </div>`;
 
 function mountAskByName(sec) {
@@ -206,24 +219,14 @@ function mountAskByName(sec) {
   const q = (s) => root.querySelector(s);
   const tabs = [...root.querySelectorAll('[data-dsr-i]')];
   const thread = q('[data-dsr-thread]'), dock = q('[data-dsr-dock]'), panel = q('[data-dsr-panel]'), status = q('[data-dsr-status]');
-  const pol = { checkout: 'addressed', anti: 'addressed', release: 'drafts' };
+  const pol = { ...DSR_POL };
   let cur = 0, st = { drafts: {}, sent: false, asked: false }, menuFor = null;
 
-  const summary = () => {
-    const sc = DSR_SCENES[cur];
-    if (sc.id === 'people') return ['0 agents asked · 0 turns', 'A message with no mention reaches people only. No agent wakes, and none is billed.'];
-    if (sc.id === 'unselected') return st.asked ? ['1 agent asked', 'You picked Antigravity, so it was asked and answered in the room.']
-      : st.sent ? ['Sent as text · 0 turns', 'Posted to people only. Antigravity was not asked.']
-      : ['Held in the composer', 'A typed @name that isn’t selected never asks an agent by accident, and never gets missed silently either.'];
-    const n = (p) => sc.asked.filter((k) => pol[k] === p).length;
-    const drafts = sc.asked.filter((k) => pol[k] === 'drafts' && !st.drafts[k]).length;
-    return [`${sc.asked.length} asked${drafts ? ` · ${drafts} draft for you` : ''}`, `${sc.asked.length - n('reads')} of ${sc.asked.length} asked agents could answer. ${drafts ? 'A Drafts for approval answer waits privately for your Post or Decline.' : n('reads') ? 'Reads only agents follow along but never answer here.' : 'Each answers in its own session, with its own machine and approvals.'}`];
-  };
   const paintThread = () => {
     const sc = DSR_SCENES[cur];
     thread.innerHTML = dsrThread(sc, pol, st);
     dock.innerHTML = dsrComposer(sc, st);
-    const [, s] = summary(); status.textContent = s;
+    const [, s] = dsrSummary(sc, pol, st); status.textContent = s;
     paintAll(thread); paintAll(dock);
   };
   const paintPanel = () => { panel.innerHTML = dsrPanel(pol); paintAll(panel); };
@@ -383,20 +386,23 @@ function wfBody(kind, step) {
       : `<li class="dwf__row" style="--i:${i}">${wfAv(r.a)}<div><p class="dsr__mh"><b>${esc(A[r.a].name)}</b><span class="dsr__tag">${r.tag ? esc(r.tag) : S[step].label === 'Plans' ? `Plan ${i + 1}` : esc(now.label)}</span><span class="dwf__chip" data-tone="${r.tone}">${esc(r.chip)}</span></p><p class="dsr__mb">${r.text}</p></div></li>`).join('')}</ul></li>`;
   return `<p class="dwf__ask">${avatar(YOU, 26)}<span><b>You</b> ${esc(W.q)}</span><small>${PLAY}You ran <b>${esc(W.label)}</b></small></p>${strip}<ol class="dwf__log">${past}${curr}</ol>`;
 }
+/** The round buttons under the room; the server HTML draws the first pattern's first round (what render() draws first). */
+const dwfSteps = (kind, step) => WF[kind].steps.map((s, i) => `<button type="button" aria-current="${i === step ? 'step' : 'false'}" data-dwf-step="${i}"${i < step ? ' data-done' : ''}><i aria-hidden="true">${i < step ? CHECK : i + 1}</i><span>${esc(s.label)}</span></button>`).join('');
+const DWF_FIRST = Object.keys(WF)[0];
 const workflowsHTML = () => `
   <div class="dwf" data-dwf>
     <div class="dwf__top" data-quiet>
       <div class="seg dwf__kinds" role="radiogroup" aria-label="Pattern">
         ${Object.entries(WF).map(([id, w], i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-dwf-kind="${id}">${esc(w.label)}</button>`).join('')}
       </div>
-      <p class="dwf__desc" data-dwf-desc></p>
+      <p class="dwf__desc" data-dwf-desc>${esc(WF[DWF_FIRST].desc)}</p>
     </div>
     <div class="ed-plate dwf__stage" data-palette="glacier" data-disc="0.5,0.2,1.05">
       <canvas class="art" aria-hidden="true"></canvas>
       <div class="dsc-glass dwf__win">
         <header class="dwf__hdr"><b>Retry cap during deploys</b><span>Run… in the composer · answers post here as replies</span></header>
-        <div class="dwf__body" data-dwf-body aria-live="polite"></div>
-        <nav class="dwf__steps" aria-label="Rounds" data-dwf-steps></nav>
+        <div class="dwf__body" data-dwf-body aria-live="polite">${wfBody(DWF_FIRST, 0)}</div>
+        <nav class="dwf__steps" aria-label="Rounds" data-dwf-steps>${dwfSteps(DWF_FIRST, 0)}</nav>
       </div>
     </div>
   </div>`;
@@ -411,7 +417,7 @@ function mountWorkflows(sec) {
     const W = WF[kind];
     kinds.forEach((b) => { const on = b.dataset.dwfKind === kind; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
     desc.textContent = W.desc;
-    steps.innerHTML = W.steps.map((s, i) => `<button type="button" aria-current="${i === step ? 'step' : 'false'}" data-dwf-step="${i}"${i < step ? ' data-done' : ''}><i aria-hidden="true">${i < step ? CHECK : i + 1}</i><span>${esc(s.label)}</span></button>`).join('');
+    steps.innerHTML = dwfSteps(kind, step);
     body.innerHTML = wfBody(kind, step);
     if (!reduced()) { body.classList.remove('is-in'); void body.offsetWidth; body.classList.add('is-in'); }
     paintAll(body);

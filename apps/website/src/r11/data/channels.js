@@ -231,6 +231,9 @@ const tsSay = (p, phase) =>
   ][phase];
 const TS_SAY_GHOSTS = reserveHTML(TS_IDS.flatMap((id) => [0, 1, 2, 3, 4, 5].map((n) => esc(tsSay(TS_PROVIDERS[id], n)))));
 
+// The server HTML carries the first provider's names and composer (what render() draws first), so the windows have their
+// final height before the script arrives.
+const TS_FIRST = TS_PROVIDERS[TS_IDS[0]];
 const threadSyncHTML = () => `<div class="cts" data-cts>
   <div class="tm__top" data-quiet>
     <div class="seg" role="radiogroup" aria-label="Where the conversation starts">
@@ -244,10 +247,10 @@ const threadSyncHTML = () => `<div class="cts" data-cts>
       <figure class="cts__win cgl" aria-label="The conversation in your chat app">
         <div class="cts__bar">
           <span class="cts__brand" data-cts-mark>${dotMark('slack', 20)}</span>
-          <span class="cts__ttl"><b data-cts-where></b><small data-cts-ctx></small></span>
+          <span class="cts__ttl"><b data-cts-where>${esc(TS_FIRST.where)}</b><small data-cts-ctx>${esc(TS_FIRST.ctx)}</small></span>
         </div>
         <div class="cts__feed" role="log" aria-label="Thread"><div class="cts__items" data-cts-thread></div></div>
-        <div class="cts__compose" data-cts-compose></div>
+        <div class="cts__compose" data-cts-compose><span class="cts__ph">${esc(TS_FIRST.compose)}</span></div>
       </figure>
     </div>
     <div class="cts__flow" role="img" aria-label="The message travels end-to-end encrypted between the bot on your machine and your Happier Session, and the reply travels back the same way.">
@@ -259,7 +262,7 @@ const threadSyncHTML = () => `<div class="cts" data-cts>
       <figure class="cts__win cgl" aria-label="The same conversation inside a Happier Session">
         <div class="cts__bar">
           <span class="cts__brand cts__brand--agent">${dotIcon('agent', 18)}</span>
-          <span class="cts__ttl"><b data-cts-ses></b><small data-cts-ses-sub></small></span>
+          <span class="cts__ttl"><b data-cts-ses>${esc(TS_FIRST.session)}</b><small data-cts-ses-sub>${esc(TS_FIRST.sessionSub)}</small></span>
           <span class="cts__badge"><i></i>Live</span>
         </div>
         <div class="cts__feed" role="log" aria-label="Session transcript"><div class="cts__items" data-cts-ses-feed></div></div>
@@ -575,18 +578,81 @@ const QR_BITS = '1110111101010111101110001000101101001001011110101';
 const qrHTML = () =>
   `<div class="clf__qr" aria-label="Pairing QR code">${[...QR_BITS].map((b) => `<i${b === '0' ? ' class="o"' : ''}></i>`).join('')}</div>`;
 
+/* One setup card per step, shared by the server HTML and the mount. The card keeps the height of its tallest state
+   (engines/reserve.js: every state sits invisibly in the card), so stepping through it never moves the page and the
+   server HTML already has that height. */
+const clfHead = (title, pill, tone = '') =>
+  `<div class="clf__card-h"><span class="clf__win" aria-hidden="true"><i></i><i></i><i></i></span><b>${title}</b><span class="clf__pill${tone ? ` clf__pill--${tone}` : ''}">${pill}</span></div>`;
+const clfRow = (icon, title, sub, end) =>
+  `<div class="clf__item"><span class="clf__ic">${icon}</span><div class="clf__it"><b>${title}</b><small>${sub}</small></div>${end}</div>`;
+const clfOk = (t) => `<span class="clf__pill clf__pill--ok">${CHECK}${t}</span>`;
+function clfCard(step, audience, tested) {
+  const head = clfHead, row = clfRow, ok = clfOk;
+  if (step === 0) {
+    return `${head('Link a conversation', 'Zero tokens in forms', 'ok')}
+      <p class="clf__lbl">Connected Account</p>
+      <div class="clf__select"><span class="clf__ic">${dotMark('discord', 16)}</span><span><b>Discord · Happier Bot</b><small>Runs on MacBook Pro</small></span><span class="clf__caret" aria-hidden="true">▾</span></div>
+      <div class="clf__list">
+        ${row(dotMark('discord', 16), 'Exact permissions on #releases', 'Send Messages · Read History · Create Public Threads', ok('Verified'))}
+        ${row(dotMark('telegram', 16), 'Telegram · Ops Bot', 'No other app or webhook is using this bot', ok('No conflicts'))}
+      </div>`;
+  } else if (step === 1) {
+    return `${head('Find the conversation', 'Live lookup via your bot')}
+      <div class="clf__search"><span aria-hidden="true">⌕</span><span>rel</span><i aria-hidden="true"></i></div>
+      <div class="clf__list clf__list--pick" role="list">
+        ${row(dotMark('slack', 16), '#releases', 'Slack · shared channel · 14 members', '<span class="clf__radio" data-on aria-label="Selected"></span>')}
+        ${row(dotMark('discord', 16), '#release-0-3', 'Discord · Happier Labs', '<span class="clf__radio"></span>')}
+        ${row(dotMark('telegram', 16), 'Release 0.3', 'Telegram · forum topic in Ops on-call', '<span class="clf__radio"></span>')}
+      </div>`;
+  } else if (step === 2) {
+    return `${head('Who can talk to it', 'Shared room lands paused', 'attn')}
+      <div class="clf__codebox">
+        <div><small class="clf__codelbl">Pairing code · share it in the room</small><span class="clf__code">H7K2-9P4M</span><small class="clf__codelbl">Also as a link and QR</small></div>
+        ${qrHTML()}
+      </div>
+      <p class="clf__lbl">Allowed senders</p>
+      <div class="clf__people"><span class="clf__person"><i>M</i>Maya Park</span><span class="clf__person"><i>A</i>Ana Silva</span><span class="clf__person clf__person--add">+ Add</span></div>
+      <p class="clf__fine">Forwarded messages stay plain text and can never run commands.</p>`;
+  } else if (step === 3) {
+    const shared = audience === 'shared';
+    const seg = (label, opts, on) =>
+      `<div class="clf__pol"><span>${label}</span><span class="clf__seg">${opts.map((o) => `<span${o === on ? ' aria-current="true"' : ''}>${o}</span>`).join('')}</span></div>`;
+    return `${head('Room policy', `Ceiling: ${shared ? 'Read-only (auto-lowered)' : 'Safe edits'}`, shared ? 'attn' : 'ok')}
+      <div class="clf__pol"><span>Audience</span>
+        <span class="clf__opts" role="group" aria-label="Audience">
+          <button type="button" class="clf__opt" data-clf-aud="owner" aria-pressed="${!shared}">Only me</button>
+          <button type="button" class="clf__opt" data-clf-aud="shared" aria-pressed="${shared}">Shared team room</button>
+        </span></div>
+      ${seg('Listens to', ['Mentions', 'Addressed', 'All'], 'Addressed')}
+      ${seg('Sends back', ['Replies', 'Mirror', 'Nothing'], 'Replies')}
+      ${seg('Approvals', ['Off', 'One', 'Session'], 'One')}
+      <div class="clf__pol"><span>Permission ceiling</span><span class="clf__meter" data-level="${shared ? 1 : 2}"><i></i><i></i><i></i><i></i><b>${shared ? 'Read-only' : 'Safe edits'}</b></span></div>
+      <p class="clf__fine">Widening the audience lowers the ceiling automatically.</p>`;
+  } else {
+    return `${head('Review and test', tested ? `${CHECK}Verified` : 'Ready to test', tested ? 'ok' : '')}
+      <div class="clf__summary">
+        <span class="clf__sum-a">${dotMark('slack', 18)}<b>#releases</b></span>
+        <span class="clf__sum-x" aria-hidden="true">${ARROW}</span>
+        <span class="clf__sum-b">${dotIcon('sessions', 18)}<b>Release 0.3</b></span>
+      </div>
+      <ul class="clf__facts"><li>MacBook Pro</li><li>Addressed</li><li>${audience === 'shared' ? 'Read-only' : 'Safe edits'}</li><li>Replies only</li></ul>
+      ${row(dotIcon('chat', 16), 'Send a first message', tested ? 'Delivered to #releases and acknowledged.' : 'Proves the link works end to end.', `<button type="button" class="clf__testbtn" data-clf-test ${tested ? 'data-done' : ''}>${tested ? `${CHECK}Delivered` : 'Send test'}</button>`)}`;
+  }
+}
+const CLF_GHOSTS = reserveHTML([0, 1, 2, 3, 4].flatMap((i) => (i === 3 ? [clfCard(3, 'owner', false), clfCard(3, 'shared', false)] : i === 4 ? [clfCard(4, 'owner', false), clfCard(4, 'owner', true)] : [clfCard(i, 'owner', false)])), 'div');
+
 const linkFlowHTML = () => `<div class="clf" data-clf>
   ${stepRailHTML({ id: 'clf', label: 'Guided link setup steps', panel: 'clf-panel', stops: LINK_STEPS })}
   <div class="ed-plate clf__stage" data-palette="lagoon" data-disc="0.48,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <div class="clf__copy cgl" id="clf-panel" role="tabpanel">
-      <h3 data-clf-title></h3>
-      <p data-clf-text></p>
+      <h3 data-clf-title>${LINK_STEPS[0].label}</h3>
+      <p data-clf-text>${LINK_STEPS[0].text}</p>
       <div class="clf__nav">
-        <button type="button" data-clf-prev>← Previous</button>
+        <button type="button" data-clf-prev disabled>← Previous</button>
         <button type="button" data-clf-next>Next step →</button>
       </div>
     </div>
-    <div class="clf__card cgl" data-clf-card aria-live="polite"></div>
+    <div class="clf__card cgl" data-clf-card aria-live="polite"><div class="clf__deck ed-reserve">${CLF_GHOSTS}<div data-clf-face>${clfCard(0, 'owner', false)}</div></div></div>
   </div>
 </div>`;
 
@@ -598,74 +664,20 @@ function mountLinkFlow(sec) {
   let audience = 'owner'; // 'owner' -> Safe edits, 'shared' -> Read-only automatically
   let tested = false;
 
-  const head = (title, pill, tone = '') =>
-    `<div class="clf__card-h"><span class="clf__win" aria-hidden="true"><i></i><i></i><i></i></span><b>${title}</b><span class="clf__pill${tone ? ` clf__pill--${tone}` : ''}">${pill}</span></div>`;
-  const row = (icon, title, sub, end) =>
-    `<div class="clf__item"><span class="clf__ic">${icon}</span><div class="clf__it"><b>${title}</b><small>${sub}</small></div>${end}</div>`;
-  const ok = (t) => `<span class="clf__pill clf__pill--ok">${CHECK}${t}</span>`;
+  const face = q('[data-clf-face]');
   const renderCard = () => {
-    const card = q('[data-clf-card]');
-    if (step === 0) {
-      card.innerHTML = `${head('Link a conversation', 'Zero tokens in forms', 'ok')}
-        <p class="clf__lbl">Connected Account</p>
-        <div class="clf__select"><span class="clf__ic">${dotMark('discord', 16)}</span><span><b>Discord · Happier Bot</b><small>Runs on MacBook Pro</small></span><span class="clf__caret" aria-hidden="true">▾</span></div>
-        <div class="clf__list">
-          ${row(dotMark('discord', 16), 'Exact permissions on #releases', 'Send Messages · Read History · Create Public Threads', ok('Verified'))}
-          ${row(dotMark('telegram', 16), 'Telegram · Ops Bot', 'No other app or webhook is using this bot', ok('No conflicts'))}
-        </div>`;
-    } else if (step === 1) {
-      card.innerHTML = `${head('Find the conversation', 'Live lookup via your bot')}
-        <div class="clf__search"><span aria-hidden="true">⌕</span><span>rel</span><i aria-hidden="true"></i></div>
-        <div class="clf__list clf__list--pick" role="list">
-          ${row(dotMark('slack', 16), '#releases', 'Slack · shared channel · 14 members', '<span class="clf__radio" data-on aria-label="Selected"></span>')}
-          ${row(dotMark('discord', 16), '#release-0-3', 'Discord · Happier Labs', '<span class="clf__radio"></span>')}
-          ${row(dotMark('telegram', 16), 'Release 0.3', 'Telegram · forum topic in Ops on-call', '<span class="clf__radio"></span>')}
-        </div>`;
-    } else if (step === 2) {
-      card.innerHTML = `${head('Who can talk to it', 'Shared room lands paused', 'attn')}
-        <div class="clf__codebox">
-          <div><small class="clf__codelbl">Pairing code · share it in the room</small><span class="clf__code">H7K2-9P4M</span><small class="clf__codelbl">Also as a link and QR</small></div>
-          ${qrHTML()}
-        </div>
-        <p class="clf__lbl">Allowed senders</p>
-        <div class="clf__people"><span class="clf__person"><i>M</i>Maya Park</span><span class="clf__person"><i>A</i>Ana Silva</span><span class="clf__person clf__person--add">+ Add</span></div>
-        <p class="clf__fine">Forwarded messages stay plain text and can never run commands.</p>`;
-    } else if (step === 3) {
-      const shared = audience === 'shared';
-      const seg = (label, opts, on) =>
-        `<div class="clf__pol"><span>${label}</span><span class="clf__seg">${opts.map((o) => `<span${o === on ? ' aria-current="true"' : ''}>${o}</span>`).join('')}</span></div>`;
-      card.innerHTML = `${head('Room policy', `Ceiling: ${shared ? 'Read-only (auto-lowered)' : 'Safe edits'}`, shared ? 'attn' : 'ok')}
-        <div class="clf__pol"><span>Audience</span>
-          <span class="clf__opts" role="group" aria-label="Audience">
-            <button type="button" class="clf__opt" data-clf-aud="owner" aria-pressed="${!shared}">Only me</button>
-            <button type="button" class="clf__opt" data-clf-aud="shared" aria-pressed="${shared}">Shared team room</button>
-          </span></div>
-        ${seg('Listens to', ['Mentions', 'Addressed', 'All'], 'Addressed')}
-        ${seg('Sends back', ['Replies', 'Mirror', 'Nothing'], 'Replies')}
-        ${seg('Approvals', ['Off', 'One', 'Session'], 'One')}
-        <div class="clf__pol"><span>Permission ceiling</span><span class="clf__meter" data-level="${shared ? 1 : 2}"><i></i><i></i><i></i><i></i><b>${shared ? 'Read-only' : 'Safe edits'}</b></span></div>
-        <p class="clf__fine">Widening the audience lowers the ceiling automatically.</p>`;
-      card.querySelectorAll('[data-clf-aud]').forEach((b) =>
-        b.addEventListener('click', () => {
-          audience = b.dataset.clfAud;
-          renderCard();
-        }),
-      );
-    } else {
-      card.innerHTML = `${head('Review and test', tested ? `${CHECK}Verified` : 'Ready to test', tested ? 'ok' : '')}
-        <div class="clf__summary">
-          <span class="clf__sum-a">${dotMark('slack', 18)}<b>#releases</b></span>
-          <span class="clf__sum-x" aria-hidden="true">${ARROW}</span>
-          <span class="clf__sum-b">${dotIcon('sessions', 18)}<b>Release 0.3</b></span>
-        </div>
-        <ul class="clf__facts"><li>MacBook Pro</li><li>Addressed</li><li>${audience === 'shared' ? 'Read-only' : 'Safe edits'}</li><li>Replies only</li></ul>
-        ${row(dotIcon('chat', 16), 'Send a first message', tested ? 'Delivered to #releases and acknowledged.' : 'Proves the link works end to end.', `<button type="button" class="clf__testbtn" data-clf-test ${tested ? 'data-done' : ''}>${tested ? `${CHECK}Delivered` : 'Send test'}</button>`)}`;
-      card.querySelector('[data-clf-test]').addEventListener('click', () => {
-        tested = true;
+    face.innerHTML = clfCard(step, audience, tested);
+    face.querySelectorAll('[data-clf-aud]').forEach((b) =>
+      b.addEventListener('click', () => {
+        audience = b.dataset.clfAud;
         renderCard();
-      });
-    }
-    paintAll(card);
+      }),
+    );
+    face.querySelector('[data-clf-test]')?.addEventListener('click', () => {
+      tested = true;
+      renderCard();
+    });
+    paintAll(face);
   };
 
   const last = LINK_STEPS.length - 1;
@@ -685,23 +697,6 @@ function mountLinkFlow(sec) {
 
   prev.addEventListener('click', () => go(step - 1));
   next.addEventListener('click', () => go(step === last ? 0 : step + 1));
-  // Reserve the tallest step's card so the page never moves as the steps change: render each once, keep the tallest.
-  const card = q('[data-clf-card]');
-  const reserve = () => {
-    const at = step;
-    card.style.minHeight = '';
-    let tallest = 0;
-    for (let i = 0; i <= last; i++) {
-      step = i;
-      renderCard();
-      tallest = Math.max(tallest, card.offsetHeight);
-    }
-    card.style.minHeight = `${tallest}px`;
-    step = at;
-    renderCard();
-  };
-  reserve();
-  window.addEventListener('resize', reserve);
   go(0);
 }
 

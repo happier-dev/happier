@@ -117,13 +117,13 @@ export const switchHTML = () => `<div class="sw" data-sw data-step="0" data-to="
           <span class="sw__ttl"><b>Auth redirect fix</b><small>acme-web · mac-studio</small></span>
           <span class="sw__ids"><code>sess_8f2c</code><em>${SHIELD}Default</em></span>
         </div>
-        <div class="sw__feed" role="log" aria-label="The session transcript"><div class="sw__items" data-sw-feed></div></div>
+        <div class="sw__feed" role="log" aria-label="The session transcript"><div class="sw__items" data-sw-feed>${swItems(0, 'codex').join('')}</div></div>
         <div class="sw__compose">
           <div class="sw__pick" data-sw-pick role="menu" aria-label="Continue with another agent" hidden>
             <p>Continue this session with</p>
             ${Object.entries(SW_AGENTS).map(([id, a]) => `<button type="button" role="menuitemradio" aria-checked="${id === 'claude'}" data-sw-opt="${id}"${id === 'claude' ? ' aria-disabled="true"' : ''}>${dotMark(id, 18)}<span><b>${esc(a.name)}</b><small>${esc(a.sub)}</small></span>${id === 'claude' ? `<i>${CHECK}</i>` : ''}</button>`).join('')}
           </div>
-          <p class="sw__runs" data-sw-runs style="visibility:hidden" aria-hidden="true"><i></i><span data-sw-runs-t></span></p>
+          <p class="sw__runs" data-sw-runs style="visibility:hidden" aria-hidden="true"><i></i><span data-sw-runs-t>${esc(SW_AGENTS.codex.runs)}</span></p>
           <div class="sw__row">
             <button type="button" class="sw__agent" data-sw-agent aria-haspopup="menu" aria-expanded="false" aria-label="Agent: Claude Code. Change agent"><span data-sw-chipmark>${dotMark('claude', 16)}</span><span data-sw-chipname>Claude Code</span>${CHEV}</button>
             <span class="sw__ph" data-sw-ph>Reply to Auth redirect fix…</span>

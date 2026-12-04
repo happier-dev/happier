@@ -8,7 +8,7 @@
 // from the app's sessionFollowTranslations (policy / policyEditor). Styles live in /r11/styles/editorial.css (.efl).
 import { theme } from './runtime.ts';
 import { paintMarks } from './marks-r11.js';
-import { reserveIn } from './reserve.js';
+import { reserveHTML } from './reserve.js';
 
 const esc = (s) =>
   String(s)
@@ -58,6 +58,58 @@ const avatar = (f) => {
   return `<span class="efl__av" aria-hidden="true">${esc(f.av)}</span>`;
 };
 
+const list = (names) =>
+  names.length < 2
+    ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+const verb = (names, one, many) =>
+  `${list(names)} ${names.length === 1 ? one : many}`;
+/** Who hears event `ev` and how: the product route, or 'ask' for a direct @ask. */
+const followRouteFor = (cfg, ev, levels, i) =>
+  ev.direct?.includes(cfg.followers[i].name) ? 'ask' : followRoute(levels[i], ev.kind);
+/** The caption under the figure: what every follower gets for `ev` at `levels`. */
+export function followSummary(cfg, ev, levels) {
+  const route = (i) => followRouteFor(cfg, ev, levels, i);
+  const by = { ask: [], interrupt: [], quiet: [], off: [] };
+  cfg.followers.forEach((f, i) => by[route(i)].push(f));
+  const names = (arr, k) =>
+    arr.filter((f) => !k || f.kind === k).map((f) => f.name);
+  const parts = [];
+  if (by.ask.length)
+    parts.push(
+      verb(
+        names(by.ask),
+        'is asked directly and answers, whatever its level',
+        'are asked directly and answer, whatever their level',
+      ),
+    );
+  if (names(by.interrupt, 'person').length)
+    parts.push(
+      verb(names(by.interrupt, 'person'), 'gets a push', 'get a push'),
+    );
+  if (names(by.interrupt, 'session').length)
+    parts.push(verb(names(by.interrupt, 'session'), 'is woken', 'are woken'));
+  if (names(by.quiet, 'person').length)
+    parts.push(
+      verb(
+        names(by.quiet, 'person'),
+        'finds it in Inbox',
+        'find it in Inbox',
+      ),
+    );
+  if (names(by.quiet, 'session').length)
+    parts.push(
+      verb(
+        names(by.quiet, 'session'),
+        'reads it on its next turn',
+        'read it on their next turn',
+      ),
+    );
+  if (by.off.length)
+    parts.push(verb(names(by.off), 'isn’t included', 'aren’t included'));
+  return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
+}
+
 /**
  * cfg: { id, palette, disc, label, source: { icon, title, sub }, events: [{ id, kind, seg, card, say?, direct?: [name] }],
  *        followers: [{ name, sub, kind: 'person'|'session', level, av? | icon? | mark? }], note }
@@ -65,6 +117,10 @@ const avatar = (f) => {
  */
 export function followHTML(cfg) {
   const ev0 = cfg.events[0];
+  const levels0 = cfg.followers.map((f) => f.level);
+  // The caption keeps the height of the longest event's summary at the starting levels (engines/reserve.js), and each
+  // row already holds its outcome (invisible until the walkthrough reaches it), so nothing grows when the script arrives.
+  const sayGhosts = reserveHTML(cfg.events.map((e) => esc(followSummary(cfg, e, levels0))));
   return `<div class="efl" data-fl="${esc(cfg.id)}">
     <div class="efl__top" data-quiet>
       <div class="seg efl__events" role="radiogroup" aria-label="${esc(cfg.label)}">
@@ -96,23 +152,17 @@ export function followHTML(cfg) {
                   `<button type="button" role="radio" aria-checked="${id === f.level}" tabindex="${id === f.level ? 0 : -1}" title="${esc(l.hint)}" data-fl-lv="${id}">${l.label}</button>`,
               )
               .join('')}</span>
-            <span class="efl__out" data-fl-out><i aria-hidden="true"></i><span></span></span>
+            <span class="efl__out" data-fl-out><i aria-hidden="true"></i><span>${esc(OUTCOME[f.kind][followRouteFor(cfg, ev0, levels0, i)])}</span></span>
           </li>`,
             )
             .join('')}
         </ul>
       </section>
     </div>
-    <div class="efl__foot" data-quiet><p class="efl__status" data-fl-say><span aria-live="polite" data-fl-status></span></p><p class="efl__note">${cfg.note}</p></div>
+    <div class="efl__foot" data-quiet><p class="efl__status ed-reserve" data-fl-say><span aria-live="polite" data-fl-status></span>${sayGhosts}</p><p class="efl__note">${cfg.note}</p></div>
   </div>`;
 }
 
-const list = (names) =>
-  names.length < 2
-    ? names.join('')
-    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-const verb = (names, one, many) =>
-  `${list(names)} ${names.length === 1 ? one : many}`;
 
 export function mountFollow(sec, cfg) {
   const root = sec.querySelector(`[data-fl="${cfg.id}"]`);
@@ -147,10 +197,8 @@ export function mountFollow(sec, cfg) {
         ),
     );
   };
-  const route = (i) =>
-    ev.direct?.includes(cfg.followers[i].name)
-      ? 'ask'
-      : followRoute(levels[i], ev.kind);
+  const route = (i) => followRouteFor(cfg, ev, levels, i);
+  const summary = () => followSummary(cfg, ev, levels);
   const paintRow = (i) => {
     const r = route(i),
       f = cfg.followers[i];
@@ -163,57 +211,6 @@ export function mountFollow(sec, cfg) {
       b.tabIndex = on ? 0 : -1;
     });
   };
-  const summary = () => {
-    const by = { ask: [], interrupt: [], quiet: [], off: [] };
-    cfg.followers.forEach((f, i) => by[route(i)].push(f));
-    const names = (arr, k) =>
-      arr.filter((f) => !k || f.kind === k).map((f) => f.name);
-    const parts = [];
-    if (by.ask.length)
-      parts.push(
-        verb(
-          names(by.ask),
-          'is asked directly and answers, whatever its level',
-          'are asked directly and answer, whatever their level',
-        ),
-      );
-    if (names(by.interrupt, 'person').length)
-      parts.push(
-        verb(names(by.interrupt, 'person'), 'gets a push', 'get a push'),
-      );
-    if (names(by.interrupt, 'session').length)
-      parts.push(verb(names(by.interrupt, 'session'), 'is woken', 'are woken'));
-    if (names(by.quiet, 'person').length)
-      parts.push(
-        verb(
-          names(by.quiet, 'person'),
-          'finds it in Inbox',
-          'find it in Inbox',
-        ),
-      );
-    if (names(by.quiet, 'session').length)
-      parts.push(
-        verb(
-          names(by.quiet, 'session'),
-          'reads it on its next turn',
-          'read it on their next turn',
-        ),
-      );
-    if (by.off.length)
-      parts.push(verb(names(by.off), 'isn’t included', 'aren’t included'));
-    return `${ev.say ? `${ev.say} ` : ''}${parts.join('; ')}.`;
-  };
-  // The caption keeps the height of the longest event's summary at the starting levels (engines/reserve.js).
-  reserveIn(
-    q('[data-fl-say]'),
-    cfg.events.map((e) => {
-      const keep = ev;
-      ev = e;
-      const t = summary();
-      ev = keep;
-      return t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    }),
-  );
   const play = (anim = true) => {
     stop();
     started = true;

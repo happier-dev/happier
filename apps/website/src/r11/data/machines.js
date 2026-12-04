@@ -10,6 +10,7 @@ import { pickerOrbitHTML, pickerFigure, providerOrbitHTML } from '../engines/mac
 import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/machine-providers.js';
 import { RUNNER_HTML } from '../shared/happierRunner.js';
 import { head, you, say, tools, composer, mark, icon, spin, seg, state } from '../engines/aui.js';
+import { reserveHTML } from '../engines/reserve.js';
 
 // Verified 2x lab assets already in r11/assets/lab/
 const ISOLATION_PAGE = { lab: 'machines/isolation-page', size: [2880, 1892] };
@@ -424,13 +425,18 @@ const HO_BRANCH = 'fix/login-redirect';
 const HO_MSGS = 142;
 const HO_TITLE = 'Fix the login redirect loop';
 
+// Every line a machine's folder shows during the handoff (paint() below), reserved so the node keeps one height
+// (engines/reserve.js); the server HTML starts in paint()'s idle state, so nothing grows when the script arrives.
+const HO_DISK_FIRST = { mac: '3 uncommitted changes', vps: 'Empty folder' };
+const HO_PILL_FIRST = { mac: ['Running', 'live'], vps: ['Ready', ''] };
+const HO_DISK_ALL = () => ['3 uncommitted changes', 'Left as it was', 'Empty folder', 'Checking the folder', 'Copying 3 changed files', 'Left exactly as it is', `${HO_BRANCH} · checked out`].map(esc);
 const hoNodeHTML = (id) => {
   const h = HO_HOSTS[id];
   return `<div class="ms-ho__node" data-host="${id}">
     <span class="ms-ho__ni ms-svg" aria-hidden="true">${ico(h.icon)}</span>
     <span class="ms-ho__nt"><b>${esc(h.name)}</b><small>${esc(h.sub)}</small></span>
-    <i class="ms-ho__pill" data-ho-pill="${id}"></i>
-    <span class="ms-ho__disk"><code>${esc(h.path)}</code><span data-ho-disk="${id}"></span></span>
+    <i class="ms-ho__pill" data-ho-pill="${id}" data-tone="${HO_PILL_FIRST[id][1]}">${HO_PILL_FIRST[id][0]}</i>
+    <span class="ms-ho__disk"><code>${esc(h.path)}</code><span class="ed-reserve"><span data-ho-disk="${id}">${HO_DISK_FIRST[id]}</span>${reserveHTML(HO_DISK_ALL())}</span></span>
   </div>`;
 };
 

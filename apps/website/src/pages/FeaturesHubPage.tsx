@@ -4,6 +4,7 @@ import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
 import { FEATURE_COUNT, R11_MEGA_DOORS, R11_MEGA_GROUPS } from '../r11/navigation';
 import { STYLE } from '../r11/pages/html/features';
+import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
 /**
  * All Happier 0.3 features hub, grouped in the same 6 balanced families as
@@ -36,8 +37,8 @@ export function FeaturesHubPage() {
                                 <button type="button" className="btn btn--solid" data-open-waitlist="features-hero">
                                     Join 0.3 Alpha
                                 </button>
-                                <a className="ed-quiet" href="/download">
-                                    <span>Using Happier today?</span> Download 0.2 →
+                                <a className="ed-quiet" href={ZERO_TWO.href} target="_blank" rel="noopener">
+                                    <span>{ZERO_TWO.ask}</span> {ZERO_TWO.go} →
                                 </a>
                             </div>
                         </div>
