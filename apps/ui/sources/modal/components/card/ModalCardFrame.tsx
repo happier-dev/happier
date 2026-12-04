@@ -168,7 +168,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
     },
     // A flow sheet's footer stands on its body's gutter (`useFlowSheetGutterPx`), 24 below the last field
-    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone sheet keeps the same edge and room, with the home-indicator strip
+    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone uses 12 above / 24 below, with the home-indicator strip
     // added under it by `SheetSafeAreaFoot`.
     questionFooter: {
         paddingTop: theme.space.s24,
@@ -426,7 +426,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
 
                 {framed && props.footer != null ? (
                     <View testID="modal-card-footer" style={[styles.footer, props.header === 'question'
-                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet) }] : null, props.footerStyle]}>
+                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet), ...(sheet ? { paddingTop: theme.space.s12, paddingBottom: theme.space.s24 } : null) }] : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
                         <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>

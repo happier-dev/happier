@@ -73,9 +73,9 @@ describe('BaseModal (web)', () => {
         const style = flattenStyleProp(container?.props?.style);
         expect(style.minHeight).toBe('100%');
         expect(style.justifyContent).toBe('flex-start');
-        // A command surface starts about an eighth down the window (lab `.am-card.pal`), never above the gap.
-        expect(style.paddingTop).toBe('max(48px, 12vh)');
-        expect(style.paddingBottom).toBe(24 * 2);
+        // Top-placed sheets share the lab's fixed 40 px offset.
+        expect(style.paddingTop).toBe('40px');
+        expect(style.paddingBottom).toBe(40);
         expect(style.boxSizing).toBe('border-box');
 
         // The content frame is the modal's motion frame (its children sit inside the card boundary).
@@ -89,7 +89,7 @@ describe('BaseModal (web)', () => {
         const { BaseModal } = await import('./BaseModal');
         const screen = await renderBaseModalScreen(BaseModal, { webPlacement: 'top', topPlacementDepth: 1 });
         const container = findNodeWithStyle(screen, (style) => style.minHeight === '100%');
-        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe('calc(max(48px, 12vh) + 40px)');
+        expect(flattenStyleProp(container?.props?.style).paddingTop).toBe('calc(40px + 40px)');
     });
 
     // R3 D3: a flow that keeps its top edge on a computer (Deploy an app) is still a bottom sheet on a phone: a short

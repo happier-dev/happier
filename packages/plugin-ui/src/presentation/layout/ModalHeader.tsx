@@ -68,6 +68,7 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
       gutterPx: 20,
       closeTopPx: -2,
       closeRightPx: 22,
+      backLeftPx: 12,
     }),
   }),
 });
@@ -272,8 +273,8 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
           </View>
         ) : null}
         {props.leading ? (
-          // A flow's way back stands opposite the close, at its mirrored inset (a phone flow sheet's back chevron).
-          <View testID={`${testID}-leading-slot`} style={{ position: 'absolute', top: phone?.closeTopPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, left: phone?.closeRightPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
+          // A phone chevron uses its own optical inset; its ink aligns with the body's gutter.
+          <View testID={`${testID}-leading-slot`} style={{ position: 'absolute', top: phone?.closeTopPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, left: phone?.backLeftPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
             {props.leading}
           </View>
         ) : null}

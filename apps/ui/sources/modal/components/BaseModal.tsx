@@ -27,7 +27,7 @@ import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/
 import { type FocusReturnRef, useRestoreFocusToTrigger } from '@/keyboard/focusReturn';
 import { visuallyHiddenDomStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { SheetDismissProvider } from './card/sheetDragDismiss';
-import { MODAL_CARD_TOP_PLACEMENT_GAP_PX, MODAL_CARD_TOP_PLACEMENT_SHARE, MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX } from './card/useModalCardDimensions';
+import { MODAL_CARD_TOP_PLACEMENT_GAP_PX, MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX } from './card/useModalCardDimensions';
 import { MODAL_Z_INDEX, resolveModalWebPortalTarget } from '@/components/ui/overlays/overlayLayers';
 
 const BASE_MODAL_FOCUS_RETURN = { kind: 'activation-time' } as const;
@@ -41,8 +41,6 @@ const WEB_MODAL_CARD_BOUNDARY_SELECTOR = '[data-happy-modal-card-boundary]';
 
 // On web, stop events from propagating to expo-router's modal overlay
 // which intercepts clicks when it applies pointer-events: none to body
-/** How far down the window a top-placed command surface starts (lab `.am-card.pal`: about an eighth). */
-const COMMAND_SURFACE_TOP_SHARE_VH = MODAL_CARD_TOP_PLACEMENT_SHARE * 100;
 const stopPropagation = (e: { stopPropagation: () => void }) => e.stopPropagation();
 const webEventHandlers = isWeb
     ? { onClick: stopPropagation, onPointerDown: stopPropagation, onTouchStart: stopPropagation }
@@ -315,7 +313,7 @@ export function BaseModal({
 
         const topPlacementGap = MODAL_CARD_TOP_PLACEMENT_GAP_PX;
         // A card opened over another top-placed card sits a step lower (`resolveModalCardTopPlacementOffset` bounds it).
-        const topPlacementBase = `max(${Math.max(insets.top, topPlacementGap)}px, ${COMMAND_SURFACE_TOP_SHARE_VH}vh)`;
+        const topPlacementBase = `${Math.max(insets.top, topPlacementGap)}px`;
         const topPlacementOffset = topPlacementDepth > 0
             ? `calc(${topPlacementBase} + ${topPlacementDepth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX}px)` : topPlacementBase;
         const autoPlacementContainerStyle = {

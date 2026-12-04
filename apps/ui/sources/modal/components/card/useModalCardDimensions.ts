@@ -41,20 +41,16 @@ const DEFAULT_MODAL_CARD_VIEWPORT_MARGIN = {
 
 const MODAL_CARD_MIN_VERTICAL_VIEWPORT_MARGIN = DEFAULT_MODAL_CARD_VIEWPORT_MARGIN.vertical;
 
-/**
- * Where a top-placed card's top edge sits: this share of the window height, never closer to the top than the shell's
- * gap (`BaseModal` places it; this bound keeps the card's bottom inside the window by the same gap).
- */
-export const MODAL_CARD_TOP_PLACEMENT_SHARE = 0.12;
-export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 48;
+/** The shared lab offset for top-placed web sheets, also reserved below the card. */
+export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 40;
 /** Deploy flow phone lab: the sheet starts immediately below the status area. */
 export const MODAL_SHEET_TOP_BOUND_PX = 54;
 /** How far a top-placed card opened over another sits below it: the card beneath keeps its title band in view (lab dt13). */
 export const MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX = 40;
 
 /** The top edge of a top-placed card in a window of this height, `depth` top-placed cards over the first. */
-export function resolveModalCardTopPlacementOffset(windowHeight: number, depth: number): number {
-    return Math.max(MODAL_CARD_TOP_PLACEMENT_GAP_PX, Math.round(windowHeight * MODAL_CARD_TOP_PLACEMENT_SHARE))
+export function resolveModalCardTopPlacementOffset(_windowHeight: number, depth: number): number {
+    return MODAL_CARD_TOP_PLACEMENT_GAP_PX
         + depth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX;
 }
 

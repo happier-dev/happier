@@ -12,12 +12,12 @@ describe('resolveModalCardDimensions', () => {
     });
 
     it('keeps a top-placed card (a flow, a command surface) clear of the bottom edge by the gap it keeps under itself (R6 D3)', () => {
-        // The shell places it at 12% of the height (never under its 48 px gap) and keeps 48 px under it.
+        // The shell places it at lab's 40 px top offset and keeps 40 px under it.
         const flow = { width: 720, maxHeightRatio: 0.88, size: 'lg' as const };
-        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, topPlacementDepth: 0 }).maxHeight).toBe(940 - 113 - 48);
-        expect(resolveModalCardDimensions({ width: 1440, height: 300 }, { ...flow, topPlacementDepth: 0 }).maxHeight).toBe(300 - 48 - 48);
+        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, maxHeightRatio: 1, topPlacementDepth: 0 }).maxHeight).toBe(940 - 40 - 40);
+        expect(resolveModalCardDimensions({ width: 1440, height: 300 }, { ...flow, topPlacementDepth: 0 }).maxHeight).toBe(300 - 40 - 40);
         // Opened over another top-placed card (Compare plans over Deploy an app), it sits one step lower and ends as far up.
-        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, topPlacementDepth: 1 }).maxHeight).toBe(940 - 153 - 48);
+        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, topPlacementDepth: 1 }).maxHeight).toBe(940 - 80 - 40);
         // A centred card keeps its own bound.
         expect(resolveModalCardDimensions({ width: 1440, height: 940 }, flow).maxHeight).toBe(827);
     });

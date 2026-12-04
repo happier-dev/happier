@@ -220,7 +220,7 @@ function StartBody(
         options={[
           {
             id: 'machine', title: 'A machine you have', tag: 'Last used',
-            description: 'vps-1, vps-ams, build-box · deploys are free', leading: glyph('hard-drives'),
+            description: 'vps-1, vps-ams, build-box · deploys are free', leading: glyph('server'),
             detail: (
               <HappierField label="Machine" theme={pluginTheme}>
                 <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
@@ -237,7 +237,7 @@ function StartBody(
         ]}
       />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 }}>
-        <TextLinkButton label="Compare plans" size="body" icon="chart-bar" onPress={() => undefined} />
+        <TextLinkButton label="Compare plans" size="body" icon="chart-line" onPress={() => undefined} />
         <TextLinkButton label="More platforms" size="body" icon="puzzle-piece" onPress={() => undefined} />
       </View>
     </View>

@@ -15,18 +15,20 @@ function actionsDirection(count: number): string {
 
 describe('HappierModalCardFooterActions on a phone sheet', () => {
   // SOS-SURFACES-1112 / FIX-RERUN-1113: three full-width actions in one phone row clip their labels ("Initialize rep…").
-  it('keeps two actions side by side and stacks three, each at the sheet width', () => {
-    expect(actionsDirection(2)).toBe('row');
+  it('stacks two or more non-dismiss actions at the sheet width', () => {
+    expect(actionsDirection(2)).toBe('column');
     expect(actionsDirection(3)).toBe('column');
   });
 
-  // DESIGN-ACCEPT-WIZARD-1201 #14: two equal halves clipped the primary to "Create Worker and de…".
-  it('gives the primary of two actions the room the quiet one leaves', () => {
-    const view = mountThroughReactNativeWeb(<HappierModalCardFooterActions phoneSheet gap={8}>
-      <View testID="back" /><View testID="primary" />
+  it('puts the primary first while dismissal stays in the head', () => {
+    const view = mountThroughReactNativeWeb(<HappierModalCardFooterActions phoneSheet gap={8}
+      cancel={<View testID="dismiss" />}>
+      <View testID="secondary" /><View testID="primary" />
     </HappierModalCardFooterActions>);
-    const slot = (id: string) => getComputedStyle(view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.parentElement!);
-    expect(slot('back').flexGrow).not.toBe('1');
-    expect(slot('primary').flexGrow).toBe('1');
+    expect(view.container.querySelector('[data-testid="dismiss"]')).toBeNull();
+    const primary = view.container.querySelector<HTMLElement>('[data-testid="primary"]')!;
+    const row = primary.parentElement!.parentElement!;
+    expect(row.firstElementChild).toBe(primary.parentElement);
+    expect(getComputedStyle(row).alignItems).toBe('stretch');
   });
 });

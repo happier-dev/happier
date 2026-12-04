@@ -62,7 +62,7 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
       {(state) => (
         <View style={{
           borderRadius: 4,
-          ...(props.leading ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4 } : null),
+          ...(props.leading ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4, marginLeft: -3 } : null),
           ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),
         }}>
           {props.leading}
