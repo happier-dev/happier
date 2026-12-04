@@ -5,7 +5,7 @@ import {
   buildManagedProgressStatusBadge,
   type ManagedProgressModel,
 } from '@/components/machines/managed/managedComposerBadges';
-import { describeManagedCreationProgress } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { describeManagedCreationProgress, presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
@@ -41,9 +41,9 @@ export function buildSessionIsolationProgressBadge(
       state: step.state,
     }),
   );
-  const current = stages.find(
-    (stage) => stage.state === 'running' || stage.state === 'failed',
-  );
+  // One short line, the same words the transcript run's projection gives: "Starting vercel-1 · 2 of 4" (lab G).
+  const line = presentManagedCreationRun(machine, progress,
+    { projectFiles: isolation.projectFilesOutcome?.source !== undefined })?.line;
   return buildManagedProgressStatusBadge({
     machineName: machine,
     mark: <Icon name="cube" size={15} />,
@@ -53,9 +53,7 @@ export function buildSessionIsolationProgressBadge(
     failureTitle: t('machineDetailPage.isolation.progress.failed', { machine }),
     failureLabel: t('machineDetailPage.isolation.progress.failed', { machine }),
     tone: described.tone,
-    label:
-      current?.label ??
-      t('machineDetailPage.isolation.progress.title', { machine }),
+    label: line ?? t('machineDetailPage.isolation.progress.title', { machine }),
     message: described.failureMessage ?? (described.failed
       ? t('machineDetailPage.isolation.progress.failed', { machine })
       : t('machineDetailPage.isolation.progress.waiting')),

@@ -3,6 +3,11 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
+import { SessionManagedRunContext, type SessionManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { BrandMark } from '@/app/dev/flow-parts';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { t } from '@/text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -21,11 +26,15 @@ import type {
  * `queued`: two waiting messages. `held`: queued behind a withdrawn Machine grant. `stopped`: a person stopped
  * the Session and its message waits (menu: the way forward, then Remove). `notSent`: a message the Session refused
  * (a reset Team model connection). `approvalResult`: a decided approval's failed result waiting to reach the Agent.
+ * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
+ * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'approvalResult'] as const;
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'approvalResult',
+  'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
 const SESSION_ID = 'dev-pending-messages';
+const PENDING_RUN_SCENES: ReadonlySet<PendingMessagesScene> = new Set(['run', 'runCopy', 'runFailed', 'wake', 'ready']);
 const NO_DISCARDED = Object.freeze([]);
 
 function queuedMessage(
@@ -72,11 +81,39 @@ const APPROVAL_RESULT: readonly PendingMessage[] = [{
 } as PendingMessage];
 
 const STOPPED: readonly PendingMessage[] = MESSAGES.slice(0, 1);
+const RUN_MESSAGES: readonly PendingMessage[] = [
+  queuedMessage('dev-pending-run', 'Fix the flaky checkout test and open a PR against main.', 6),
+];
+const RUN_MACHINE = 'vercel-node22-7f3a';
+const RUN_OPERATION: ActionOperationSnapshotV1 = {
+  version: 1, operationId: 'dev-run', revision: 1, actionId: 'session.spawn_new', state: 'running',
+  scope: { accountId: 'dev', machineId: 'dev-controller' }, title: 'Start Session', createdAt: 1, cancellation: 'supported',
+};
+const RUN_ADDRESS = { serverId: 'dev', machineId: 'dev-controller', operationId: RUN_OPERATION.operationId };
+const NO_ACTION = () => {};
+
+/** The Session's run for a scene, built by the same projections the composer line reads. */
+function sceneRun(scene: PendingMessagesScene, mark: React.ReactNode): SessionManagedRunPresentation | null {
+  const rowId = RUN_MESSAGES[0]!.id;
+  if (scene === 'wake') return { kind: 'line', rowId, label: t('managedMachines.creation.starting', { name: 'gpu-box' }),
+    startedAtMs: Date.now() - 4_000, busy: false, onCancel: NO_ACTION };
+  if (scene === 'ready') return { kind: 'ready', rowId, text: t('managedMachines.creation.readyIn', { name: RUN_MACHINE, time: '0:41' }) };
+  const phase = scene === 'runCopy' ? 'project_files_copy' : scene === 'runFailed' ? 'machines.managed.acquire' : 'ssh.installCli';
+  const run = presentManagedCreationRun(RUN_MACHINE, { kind: 'session_starting', operationAddress: RUN_ADDRESS,
+    operation: { ...RUN_OPERATION, ...(scene === 'runFailed' ? { state: 'failed' as const,
+      error: { errorCode: 'managed_start_refused', error: 'refused' } } : {}),
+    progress: { kind: 'phase', phase, label: phase } } }, { projectFiles: scene === 'runCopy' });
+  if (!run) return null;
+  return { kind: 'run', rowId, title: run.title, mark, steps: run.steps, activeStepStartedAtMs: Date.now() - 9_000,
+    failure: run.failure, busy: false,
+    ...(scene === 'runFailed' ? { onRetry: NO_ACTION, onChooseAnother: NO_ACTION } : { onCancel: NO_ACTION }) };
+}
 
 function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'notSent') return [];
   if (scene === 'stopped') return STOPPED;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
+  if (PENDING_RUN_SCENES.has(scene)) return RUN_MESSAGES;
   return MESSAGES;
 }
 
@@ -134,16 +171,20 @@ export function PendingMessagesSpecimen(
 ) {
   const scope = useActiveServerAccountScope();
   const seeded = useSeededSession(scope?.serverId ?? null, props.scene);
+  const mark = React.useMemo(() => <BrandMark brand="vercel" size={16} />, []);
+  const run = React.useMemo(() => sceneRun(props.scene, mark), [props.scene, mark]);
   if (!scope || !seeded) return null;
   return (
     <View style={styles.page} testID="dev-pending-messages">
       <View style={styles.column}>
-        <PendingMessagesTranscriptBlock
-          sessionId={SESSION_ID}
-          serverId={scope.serverId}
-          pendingMessages={sceneMessages(props.scene)}
-          discardedMessages={props.scene === 'notSent' ? NOT_SENT : NO_DISCARDED}
-        />
+        <SessionManagedRunContext.Provider value={run}>
+          <PendingMessagesTranscriptBlock
+            sessionId={SESSION_ID}
+            serverId={scope.serverId}
+            pendingMessages={sceneMessages(props.scene)}
+            discardedMessages={props.scene === 'notSent' ? NOT_SENT : NO_DISCARDED}
+          />
+        </SessionManagedRunContext.Provider>
       </View>
     </View>
   );
@@ -154,7 +195,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     justifyContent: 'flex-end',
     backgroundColor: theme.colors.background.canvas,
-    padding: theme.space.s16,
+    // Vertical only: the block brings the transcript's own queue gutter, as it does in a Session.
+    paddingVertical: theme.space.s16,
   },
   column: {
     width: '100%',
