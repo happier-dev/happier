@@ -1,6 +1,7 @@
 import type { PluginUiPlatform, PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
 import type { HappierRaisedEdge } from '../presentation/layout/raisedEdge.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
+import type { PluginTranslate } from './translation.js';
 
 /** Semantic theme facts presentation may consume without importing host transport. */
 export type HappierUiTheme = PluginUiThemeV1;
@@ -200,11 +201,7 @@ export type HappierUiLocalization = Readonly<{
    * never to the raw key — so a missing translation degrades to author-supplied
    * text instead of rendering `plugin.some.key` at the user.
    */
-  translate: (
-    key: string,
-    fallback?: string,
-    values?: Readonly<Record<string, string | number>>,
-  ) => string;
+  translate: PluginTranslate;
 }>;
 
 /**

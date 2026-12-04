@@ -2045,6 +2045,17 @@ Declaration: `dist/index.d.ts`
 - value `withHappierPageSectionDividers` from `dist/index.d.ts`
 - value `writeHappierActionInputPath` from `dist/index.d.ts`
 
+### `./actionSettlement`
+
+Declaration: `dist/actionSettlement/index.d.ts`
+
+- type `PluginActionExecution` from `dist/actionSettlement/index.d.ts`
+- type `PluginTranslate` from `dist/actionSettlement/index.d.ts`
+- type `PluginTranslationValues` from `dist/actionSettlement/index.d.ts`
+- value `isPluginActionConfirmationDeclined` from `dist/actionSettlement/index.d.ts`
+- value `projectPluginActionControlExecutionV1` from `dist/actionSettlement/index.d.ts`
+- value `projectPluginActionRejectionV1` from `dist/actionSettlement/index.d.ts`
+
 ### `./advanced`
 
 Declaration: `dist/advanced/index.d.ts`
@@ -4075,6 +4086,13 @@ Declaration: `dist/data/index.d.ts`
 - value `usePluginCollectionQuery` from `dist/data/index.d.ts`
 - value `usePluginUiDataClient` from `dist/data/index.d.ts`
 - value `usePluginUiDataClientOrNull` from `dist/data/index.d.ts`
+
+### `./databaseWorkbench`
+
+Declaration: `dist/databaseWorkbench/index.d.ts`
+
+- type `HostDatabaseActivityResource` from `dist/databaseWorkbench/index.d.ts`
+- type `HostDatabaseLastLook` from `dist/databaseWorkbench/index.d.ts`
 
 ### `./declarative`
 

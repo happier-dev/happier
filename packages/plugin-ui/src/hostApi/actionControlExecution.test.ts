@@ -1,5 +1,6 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it } from 'vitest';
-import { projectPluginActionControlExecutionV1 } from './executeAction.js';
+import { projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 const text = (_key: string, fallback?: string) => fallback ?? _key;
 describe('original host control settlement', () => {
   it('preserves success', () => {

@@ -20,6 +20,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./actionSettlement": {
+      "happier-source": "./src/actionSettlement/index.ts",
+      "types": "./dist/actionSettlement/index.d.ts",
+      "default": "./dist/actionSettlement/index.js"
+    },
     "./components": {
       "happier-source": "./src/components/index.ts",
       "types": "./dist/components/index.d.ts",
@@ -64,6 +69,11 @@
       "happier-source": "./src/presentation/controlMetrics.ts",
       "types": "./dist/presentation/controlMetrics.d.ts",
       "default": "./dist/presentation/controlMetrics.js"
+    },
+    "./databaseWorkbench": {
+      "happier-source": "./src/databaseWorkbench/index.ts",
+      "types": "./dist/databaseWorkbench/index.d.ts",
+      "default": "./dist/databaseWorkbench/index.js"
     },
     "./declarative": {
       "happier-source": "./src/declarative/index.ts",

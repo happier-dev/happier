@@ -11,3 +11,4 @@ export * from './runtime/logs/selection.js';
 export * from './runtime/logs/page.js';
 export * from './runtime/triggerFields.js';
 export * from './runtime/failureSummary.js';
+export type { ForgeCiMountedViewV1 } from './ui/mountedCiIntent.js';

@@ -15475,6 +15475,12 @@ contributed `PluginError` envelope and also accepts details carried directly
 by a settlement, such as a recorded approval. Surfaces read the same field
 and validate it against their domain schema before offering recovery.
 
+In 0.3 development source, headless callers import `PluginActionExecution`,
+the settlement projections and translation types from
+`@happier-dev/plugin-ui/actionSettlement`. This entry has no React or host
+context dependency. Mounted surfaces use `useExecutePluginAction` through the
+Plugin UI host API, which shares the same settlement projection.
+
 `Action.Failure` accepts a Plugin UI execution from `useExecutePluginAction` or
 `projectPluginActionControlExecutionV1`. It uses the host presenter for the
 reason and safe details. An optional `onRetry` callback adds a recovery control
