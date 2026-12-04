@@ -21,21 +21,15 @@ import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenEx
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
+import { useMachineExecutionRuns } from '@/hooks/machine/useMachineExecutionRuns';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { machineExecutionRunsList } from '@/sync/ops';
 import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
 import { t } from '@/text';
 import { showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcFailure } from '@/utils/errors/daemonUnavailableAlert';
-import { fireAndForget } from '@/utils/system/fireAndForget';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
-
-type ExecutionRunsState =
-    | { status: 'idle' | 'loading'; runs: readonly DaemonExecutionRunEntry[] }
-    | { status: 'loaded'; runs: readonly DaemonExecutionRunEntry[] }
-    | { status: 'error'; runs: readonly DaemonExecutionRunEntry[]; error: string };
 
 /**
  * The processes sessions started on this machine (Project work), grouped by session, each stoppable
@@ -60,12 +54,15 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
     const machineId = machine.id;
     const machineServerId = props.serverId;
     const stopExecution = useMountedActionExecution(machineServerId);
-    const [executionRunsState, setExecutionRunsState] = React.useState<ExecutionRunsState>({ status: 'idle', runs: [] });
+    const presented = useLayoutPresentationActive();
+    const { state: executionRunsState, runningRuns, refresh: refreshExecutionRuns } = useMachineExecutionRuns({
+        machineId, accountScope: stopExecution.binding?.scope ?? null,
+        enabled: presented && isOnline === true && !isServerSwitching,
+        refreshKey: props.refreshKey, accessRole: machine.access?.role,
+    });
     const [showFinishedRuns, setShowFinishedRuns] = React.useState(false);
     const [stoppingRunId, setStoppingRunId] = React.useState<string | null>(null);
-    const visibleRuns = React.useMemo(() => showFinishedRuns
-        ? executionRunsState.runs
-        : executionRunsState.runs.filter(run => run.status === 'running'), [executionRunsState.runs, showFinishedRuns]);
+    const visibleRuns = showFinishedRuns ? executionRunsState.runs : runningRuns;
     const sessionAddresses = React.useMemo(() => Array.from(new Set(visibleRuns.flatMap(run => {
         const sessionId = readExecutionRunSessionAssociation(run);
         return sessionId === null ? [] : [sessionId];
@@ -73,38 +70,6 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
     const sessionTitles = useSessionDisplayTitles(sessionAddresses);
     const isSessionVisible = useSessionRecordingVisibility();
     const sessionTitleById = new Map(sessionAddresses.map((address, index) => [address.sessionId, sessionTitles[index]]));
-    const readLifetime = React.useMemo(() => ({ controller: new AbortController() }), [machineId, machineServerId]);
-    React.useEffect(() => {
-        if (readLifetime.controller.signal.aborted) readLifetime.controller = new AbortController();
-        const controller = readLifetime.controller;
-        return () => controller.abort();
-    }, [readLifetime]);
-
-    React.useEffect(() => {
-        if (!machineId) return;
-        if (!isOnline) return;
-        if (isServerSwitching) return;
-
-        const controller = new AbortController();
-        setExecutionRunsState((prev) => ({ status: 'loading', runs: prev.runs }));
-        fireAndForget((async () => {
-            const res = await machineExecutionRunsList(machineId, { serverId: machineServerId, signal: controller.signal });
-            if (controller.signal.aborted) return;
-            if (res.ok) {
-                setExecutionRunsState({ status: 'loaded', runs: res.runs });
-            } else {
-                setExecutionRunsState((prev) => ({ status: 'error', runs: prev.runs, error: res.error }));
-            }
-        })(), { tag: 'MachineRunsSection.fetchExecutionRuns' });
-
-        return () => {
-            controller.abort();
-            // A load abandoned because the machine went offline (or the Home changed) has no answer
-            // coming: leave "Loading…" rather than hold it forever. Loaded rows stay as they were.
-            setExecutionRunsState((prev) => (prev.status === 'loading' ? { status: 'idle', runs: prev.runs } : prev));
-        };
-    }, [isOnline, isServerSwitching, machineId, machineServerId, machine.access?.role, props.refreshKey]);
-
     // On the Overview (MPG-8) Runs is there once the machine has some: no section, and no loading line, for a machine
     // that has none or whose first read is still out. A failed read still says so once.
     if (executionRunsState.runs.length === 0 && executionRunsState.status !== 'error') return null;
@@ -239,17 +204,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                 } finally {
                                     setStoppingRunId(null);
                                     if (refreshRuns && stopExecution.isCurrent()) {
-                                        const cancellation = mergeAbortSignals([readLifetime.controller.signal, stopExecution.getSignal()]);
-                                        try {
-                                            const refreshed = await machineExecutionRunsList(machineId, {
-                                                serverId: machineServerId, signal: cancellation.signal,
-                                            });
-                                            if (refreshed.ok && !cancellation.signal.aborted && stopExecution.isCurrent()) {
-                                                setExecutionRunsState({ status: 'loaded', runs: refreshed.runs });
-                                            }
-                                        } finally {
-                                            cancellation.dispose();
-                                        }
+                                        refreshExecutionRuns();
                                     }
                                 }
                             };
@@ -257,7 +212,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                             return (
                                 <ExecutionRunRow
                                     key={run.runId}
-                                    run={run as any}
+                                    run={run}
                                     serverId={machineServerId}
                                     machineId={machineId}
                                     subtitle={formatDaemonRunProcessFacts(run)}

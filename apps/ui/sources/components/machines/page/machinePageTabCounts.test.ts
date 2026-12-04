@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { act, renderHook, standardCleanup } from '@/dev/testkit';
 
-import { machinePageTabCounts } from './machinePageTabCounts';
+import { machinePageTabCounts, useMachinePageInventoryAttentionCount } from './machinePageTabCounts';
 
 const updates = (pendingSecurity: number) => ({
   status: 'drifted' as const,
@@ -45,6 +46,15 @@ describe('Machine page tab counts (lab mOv "Services 9", siaGrade "Security • 
     expect(counts.has('security')).toBe(false);
   });
 
+  it('counts acquired Agents & tools attention, leaving unknown, empty and offline inventory quiet', () => {
+    const input = { online: true, managedServices: null, updates: null };
+    expect(machinePageTabCounts({ ...input, inventoryAttentionCount: 2 }).get('tools'))
+      .toEqual({ count: '2', countTone: 'warning' });
+    expect(machinePageTabCounts({ ...input, inventoryAttentionCount: null }).has('tools')).toBe(false);
+    expect(machinePageTabCounts({ ...input, inventoryAttentionCount: 0 }).has('tools')).toBe(false);
+    expect(machinePageTabCounts({ ...input, online: false, inventoryAttentionCount: 2 }).has('tools')).toBe(false);
+  });
+
   it("shows no count it cannot stand behind: nothing reported, nothing waiting, or an offline Machine's last answer", () => {
     expect(
       machinePageTabCounts({
@@ -68,4 +78,26 @@ describe('Machine page tab counts (lab mOv "Services 9", siaGrade "Security • 
       }).size,
     ).toBe(0);
   });
+});
+
+
+afterEach(standardCleanup);
+
+it('keeps acquired attention scoped to the routed Account and Machine', async () => {
+  const hook = await renderHook((target: { serverId: string; machineId: string; accountId: string }) => {
+    const summary = useMachinePageInventoryAttentionCount(target.serverId, target.machineId, target.accountId);
+    return summary;
+  }, { initialProps: { serverId: 'home', machineId: 'first', accountId: 'owner' } });
+  const firstPublisher = hook.getCurrent().publish;
+  expect(hook.getCurrent().count).toBeNull();
+  await act(async () => firstPublisher(2));
+  expect(hook.getCurrent().count).toBe(2);
+  await hook.rerender({ serverId: 'home', machineId: 'second', accountId: 'owner' });
+  expect(hook.getCurrent().count).toBeNull();
+  await act(async () => hook.getCurrent().publish(1));
+  await act(async () => firstPublisher(5));
+  expect(hook.getCurrent().count).toBe(1);
+  await hook.rerender({ serverId: 'home', machineId: 'second', accountId: 'another-owner' });
+  expect(hook.getCurrent().count).toBeNull();
+  await hook.unmount();
 });

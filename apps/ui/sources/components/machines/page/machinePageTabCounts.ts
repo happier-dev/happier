@@ -24,6 +24,8 @@ export function machinePageTabCounts(
     online: boolean | null;
     managedServices: MachineManagedServicesSummaryV1 | null;
     updates: MachineUpdatesPageEntry['observation'];
+    /** Unknown until the person opens and acquires this Machine's inventory. */
+    inventoryAttentionCount?: number | null;
   }>,
 ): ReadonlyMap<string, MachinePageTabCount> {
   if (input.online !== true) return NO_COUNTS;
@@ -43,6 +45,8 @@ export function machinePageTabCounts(
   const fixes = ((facts.security ?? 0) > 0 ? 1 : 0) + (facts.restartNeeded ? 1 : 0);
   if (fixes > 0)
     counts.set('security', { count: String(fixes), countTone: 'warning' });
+  if (input.inventoryAttentionCount != null && input.inventoryAttentionCount > 0)
+    counts.set('tools', { count: String(input.inventoryAttentionCount), countTone: 'warning' });
   return counts;
 }
 
@@ -50,6 +54,7 @@ export function machinePageTabCounts(
 export function useMachinePageTabCounts(
   serverId: string,
   machineId: string,
+  inventoryAttentionCount: number | null = null,
 ): ReadonlyMap<string, MachinePageTabCount> {
   const online = useMachinePageOnline(serverId, machineId);
   const enabled = online === true && machineId.length > 0;
@@ -70,7 +75,19 @@ export function useMachinePageTabCounts(
         online,
         managedServices: managedServices ?? null,
         updates,
+        inventoryAttentionCount,
       }),
-    [managedServices, online, updates],
+    [inventoryAttentionCount, managedServices, online, updates],
   );
+}
+
+/** Retain only the opened inventory's scalar, scoped to this page's routed Account and Machine. No acquisition. */
+export function useMachinePageInventoryAttentionCount(serverId: string, machineId: string, accountId: string | null) {
+  const target = JSON.stringify([serverId, machineId, accountId]);
+  const [held, setHeld] = React.useState<{ target: string; count: number | null }>(() => ({ target, count: null }));
+  if (held.target !== target) setHeld({ target, count: null });
+  const publish = React.useCallback((count: number) => {
+    setHeld(current => current.target !== target || current.count === count ? current : { target, count });
+  }, [target]);
+  return { count: held.target === target ? held.count : null, publish };
 }

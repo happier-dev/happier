@@ -159,7 +159,8 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
                 onOpenComputer={openComputer} onOpenGuard={openGuard} onOpenAgents={openTools} onOpenSettings={openSettings} />
 
             {/* Work here: sessions, terminals, and runs and workflows, each one row pushing its full list. */}
-            <MachineWorkHereSection serverId={props.serverId} machineId={props.machineId} />
+            <MachineWorkHereSection serverId={props.serverId} machineId={props.machineId} accountScope={machineAccountScope}
+                online={props.online} isServerSwitching={target.isServerSwitching} refreshKey={refreshKey} accessRole={machine.access?.role} />
 
             {/* What runs here (pfc-redesign mOv): the Environments this Machine runs, with the one environment row. */}
             <MachineWhatRunsHereSection serverId={props.serverId} machineId={props.machineId} lifetime={binding ?? null} />

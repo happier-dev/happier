@@ -44,6 +44,7 @@ it('reads operational rules and details from the shared Guard watch, keeping an 
     });
     const screen = await renderScreen(<MachineGuardLine serverId={serverId} machineId="machine" onOpenGuard={() => {}} />);
     expect(screen.getTextContent()).not.toContain(t('machineGuard.lineOn'));
+    expect(screen.findByTestId('machine-processes-guard-open')).not.toBeNull();
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
     const base = createMachineGuardViewFixture();
     const view = createMachineGuardViewFixture({ policy: { ...base.policy, memoryGuard: { ...base.policy.memoryGuard, enabled: true } } });

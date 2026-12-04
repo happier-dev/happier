@@ -24,12 +24,11 @@ export const MachineGuardLine = React.memo(function MachineGuardLine(props: Read
     const { theme } = useUnistyles();
     const guard = useMachineGuardView({ serverId: props.serverId, machineId: props.machineId });
     const view = guard.view;
-    if (!view) return null;
-    const latest = view.recentActivity[0];
+    const latest = view?.recentActivity[0];
     const activity = latest ? describeGuardActivityRow(latest) : null;
     const detail = activity
         ? [activity.title, activity.figure].filter(Boolean).join(' · ')
-        : describeMemoryGuardRow(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, t('machine.thisMachineInSentence'));
+        : view ? describeMemoryGuardRow(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, t('machine.thisMachineInSentence')) : null;
     return (
         <ItemGroup header="none" surface="none">
             <View testID="machine-processes-guard-line" style={styles.line}>

@@ -13,6 +13,7 @@ import { buildSessionListRenderableFromSession } from '@/sync/domains/session/li
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { checkCollectionFilterValue, readCollectionFilterProperty, removeCollectionFilterCondition } from '@/dev/testkit/harness/collectionFilterDriver';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -211,6 +212,24 @@ describe('SidebarMachinesPopoverContent', () => {
         ]);
         expect(await labels(screen)).toEqual([...column.sections.map(section => section.title), 'machinePools.title']);
         expect(screen.findByTestId(`settings.machinePools.row.${HOME}.${pool.pool.id}`)).toBeTruthy();
+    });
+
+    it('filters held machines by kind and status through the shared menu without offering unsupported facts', async () => {
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        const trigger = 'sidebar-machines-filter-open';
+        expect(readCollectionFilterProperty(screen.root, trigger, 'kind')).toBeDefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'status')).toBeDefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'home')).toBeUndefined();
+        expect(readCollectionFilterProperty(screen.root, trigger, 'pool')).toBeUndefined();
+        await checkCollectionFilterValue(screen.root, trigger, 'kind', 'machine');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.${pending.id}`)).toBeNull();
+        await checkCollectionFilterValue(screen.root, trigger, 'status', 'offline');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.edge`)).toBeTruthy();
+        await removeCollectionFilterCondition(screen.root, trigger, 'status');
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
     });
 
     it('keeps the recovery row accessible after the last active creation moves to Archive', async () => {

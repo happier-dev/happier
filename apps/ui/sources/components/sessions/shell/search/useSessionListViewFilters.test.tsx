@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import type { ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import {
     buildQualifiedAudienceSelectionKey,
     buildSessionListFilterQueryHomes,
@@ -15,6 +16,7 @@ import {
     type UseSessionListViewFiltersInput,
     removeAuthoritativelyDeletedSessionListTagsForAccount,
     showOnlyCoordinatorsInSessionList,
+    showMachineSessionsInSessionList,
     retireSessionListViewFilterCredentialContributions,
     useSessionListViewFilters,
 } from './useSessionListViewFilters';
@@ -31,6 +33,50 @@ afterEach(() => {
 });
 
 describe('useSessionListViewFilters', () => {
+    it('retires a pending machine navigation on a credential change before the global list mounts', async () => {
+        showMachineSessionsInSessionList({ serverId: 'home-a', accountId: 'account-a' }, 'machine-a');
+        retireSessionListViewFilterCredentialContributions('home-a');
+        const hook = await renderHook(() => useSessionListViewFilters({ contextKey: 'global',
+            defaults: { homeServerIds: ['home-a'] },
+            accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-b' }),
+        }));
+        expect(hook.getCurrent().navigationRequest).toBeNull();
+        expect(hook.getCurrent().filters.machines).toBeUndefined();
+    });
+
+    it('drops a machine intent for another Account while preserving a separate Home contribution', async () => {
+        const input: UseSessionListViewFiltersInput = { contextKey: 'global',
+            defaults: { homeServerIds: ['home-a', 'home-b'] }, accountScopeResolutions: boundAccountScopes(
+                { serverId: 'home-a', accountId: 'account-a' }, { serverId: 'home-b', accountId: 'account-b' }),
+        };
+        const hook = await renderHook((value: UseSessionListViewFiltersInput) => useSessionListViewFilters(value), { initialProps: input });
+        await act(async () => showMachineSessionsInSessionList({ serverId: 'home-a', accountId: 'account-a' }, 'machine-a'));
+        expect(hook.getCurrent().navigationRequest?.kind).toBe('machine');
+        const next = await hook.rerender({ ...input, accountScopeResolutions: boundAccountScopes(
+            { serverId: 'home-a', accountId: 'replacement' }, { serverId: 'home-b', accountId: 'account-b' }) });
+        expect(next.navigationRequest).toBeNull();
+        expect(next.filters.homeServerIds).toEqual(['home-b']);
+    });
+
+    it('waits for the machine Home credential resolution and drops an authoritatively removed Home intent', async () => {
+        const scope = { serverId: 'home-a', accountId: 'account-a' };
+        const otherScope = { serverId: 'home-b', accountId: 'account-b' };
+        showMachineSessionsInSessionList(scope, 'machine-a');
+        const input: UseSessionListViewFiltersInput = { contextKey: 'global', defaults: { homeServerIds: ['home-a', 'home-b'] },
+            authoritativeHomeServerIds: ['home-a', 'home-b'],
+            accountScopeResolutions: new Map<string, ServerCredentialAccountScopeResolution>([
+                ...boundAccountScopes(otherScope), ['home-a', { kind: 'resolving' }],
+            ]),
+        };
+        const hook = await renderHook((value: UseSessionListViewFiltersInput) => useSessionListViewFilters(value), { initialProps: input });
+        expect(hook.getCurrent().navigationRequest).toBeNull();
+        const resolved = { ...input, accountScopeResolutions: boundAccountScopes(scope, otherScope) };
+        expect((await hook.rerender(resolved)).navigationRequest)
+            .toMatchObject({ kind: 'machine', accountScope: scope, machineId: 'machine-a' });
+        expect((await hook.rerender({ ...resolved, authoritativeHomeServerIds: ['home-b'] })).navigationRequest).toBeNull();
+        expect((await hook.rerender(resolved)).navigationRequest).toBeNull();
+    });
+
     it.each([[[]], [['home-a']]])('uses the same admitted Home selections for a saved lens and its draft (%j)', async availableSelection => {
         const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a', 'home-b'], 'all').defaults;
         const savedHomeServerIds = [...availableSelection, 'removed-space-home'];
@@ -90,7 +136,7 @@ describe('useSessionListViewFilters', () => {
         }));
         await act(async () => hook.getCurrent().setSearchQuery('pending catalog draft'));
         if (!beforeMount) await act(async () => showOnlyCoordinatorsInSessionList());
-        expect(hook.getCurrent().showCoordinatorsRequest).toBe(1);
+        expect(hook.getCurrent().navigationRequest).toEqual({ kind: 'coordinators' });
         expect(hook.getCurrent().filters).toMatchObject({ searchQuery: 'pending catalog draft' });
         expect(hook.getCurrent().filters.coordinator).toBeUndefined();
     });
@@ -100,14 +146,14 @@ describe('useSessionListViewFilters', () => {
         const saved = { accountScopeKey: 'account-a', id: 'saved', filter: { ...defaults, source: 'direct' as const } };
         const hook = await renderHook(() => useSessionListViewFilters({ contextKey: 'global', defaults,
             savedSpace: saved, accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }) }));
-        expect(hook.getCurrent().showCoordinatorsRequest).toBe(0);
+        expect(hook.getCurrent().navigationRequest).toBeNull();
         await act(async () => showOnlyCoordinatorsInSessionList());
-        expect(hook.getCurrent().showCoordinatorsRequest).toBeGreaterThan(0);
+        expect(hook.getCurrent().navigationRequest).toEqual({ kind: 'coordinators' });
         expect(saved.filter.source).toBe('direct');
         expect(hook.getCurrent().filters).toMatchObject({ source: 'direct' });
         expect(hook.getCurrent().filters.coordinator).toBeUndefined();
-        await act(async () => hook.getCurrent().acknowledgeShowCoordinatorsRequest());
-        expect(hook.getCurrent().showCoordinatorsRequest).toBe(0);
+        await act(async () => hook.getCurrent().acknowledgeNavigationRequest());
+        expect(hook.getCurrent().navigationRequest).toBeNull();
     });
     it('retains one draft per authority/context and resets to the selected saved definition', async () => {
         const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;

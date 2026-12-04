@@ -11,7 +11,7 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
 const { storage } = await import('@/sync/domains/state/storage');
-const { collectManagedInventoryAttention, groupManagedInventoryAttention } = await import('./inventoryAttention');
+const { collectManagedInventoryAttention, countManagedInventoryToolsAttention, groupManagedInventoryAttention } = await import('./inventoryAttention');
 afterEach(async () => { standardCleanup(); clearPluginAccountAvailabilityProjection(); await account.reset(); });
 
 it('keeps native health conditions for the exact Machine and removes recovered, dismissed and foreign-Home notices', async () => {
@@ -28,6 +28,7 @@ it('keeps native health conditions for the exact Machine and removes recovered, 
     const collect = (artifacts: readonly typeof open[], input = query) => collectManagedInventoryAttention({
         query: input, rows: [], notices: notices(artifacts), machines: [], capabilities: [],
     });
+    expect(countManagedInventoryToolsAttention(collect([open]))).toBe(0);
     expect(collect([open])).toMatchObject([{ kind: 'notice', key: `notice:${scope.serverId}:health-open`,
         href: expect.stringContaining('health-open') }]);
     expect(collect([open], { ...query, machine: { ...query.machine, machineId: 'other' } })).toEqual([]);
@@ -68,6 +69,7 @@ it('joins only admitted managed notices, keeps read unresolved conditions and fo
     const notices = project([open, independent, foreign, unowned, usage]);
     const query = { scope, machine: null, projectKey: null };
     const attention = collectManagedInventoryAttention({ query, rows: [row], notices: notices.openAccountNotices, machines: [], capabilities: [] });
+    expect(countManagedInventoryToolsAttention(attention)).toBe(2);
     expect(attention.map(entry => entry.key)).toEqual([`notice:${scope.serverId}:independent`, `notice:${scope.serverId}:open`]);
     expect(open.header?.readAt).toBe(5);
     const settled = createAccountNoticeArtifactFixture({ ...open, header: { ...open.header, resolved: true } });

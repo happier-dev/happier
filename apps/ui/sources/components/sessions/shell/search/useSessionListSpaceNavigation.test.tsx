@@ -29,6 +29,55 @@ afterEach(() => {
 });
 
 describe('Session space navigation', () => {
+    it.each([false, true])('opens the machine row in global Sessions from a saved Space (cold list: %s)', async cold => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+        const { useSessionListViewFilterController } = await import('./useSessionListViewFilterController');
+        const { useSessionListSpaceNavigation } = await import('./useSessionListSpaceNavigation');
+        const { MachineWorkHereSection } = await import('@/components/machines/page/MachineWorkHereSection');
+        const { router } = await import('expo-router');
+        const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
+        const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { loadEffectiveHomeViewState, updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const homeViewBefore = loadEffectiveHomeViewState();
+        const other = await upsertServerProfile({ serverUrl: 'https://other-machine-home.test', name: 'Other Home', source: 'manual' });
+        await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: other.id }), { scope: 'device' });
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, collectionSpacesV1: { v: 1, spaces: [{
+            entityKind: 'sessionWork', id: 'saved', name: 'Saved', icon: { kind: 'icon', name: 'filter' },
+            includeNeedsYouEverywhere: false, filter: normalizeSessionListFilterV1({ source: 'direct' }),
+        }] } }));
+        selectCollectionSpace(account.scope, 'sessionWork', 'saved');
+        const mountList = () => renderHook(() => {
+            const controller = useSessionListViewFilterController();
+            return { controller, navigation: useSessionListSpaceNavigation(controller) };
+        });
+        let list = cold ? null : await mountList();
+        try {
+            if (list) {
+                await vi.waitFor(() => expect(list!.getCurrent().controller.spacesReady).toBe(true));
+                await act(async () => list!.getCurrent().controller.setSearchQuery('discard previous narrowing'));
+            }
+            const work = await renderScreen(<MachineWorkHereSection serverId={account.scope.serverId}
+                machineId="target-machine" accountScope={account.scope} online={false} isServerSwitching={false} />);
+            vi.mocked(router.navigate).mockClear();
+            await work.pressByTestIdAsync('machine-work-here-sessions');
+            await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/'));
+            if (!list) list = await mountList();
+            await vi.waitFor(() => expect(list!.getCurrent().controller.filters.machines).toEqual({
+                include: [{ serverId: account.scope.serverId, machineId: 'target-machine' }], exclude: [],
+            }));
+            expect(list.getCurrent().controller.selectedSpaceId).toBe('my-work');
+            expect(list.getCurrent().controller.filters).toMatchObject({ homeServerIds: [account.scope.serverId],
+                searchQuery: '', source: 'all' });
+            expect(list.getCurrent().controller.queryHomes.map(home => home.serverId)).toEqual([account.scope.serverId]);
+            expect(account.settingsWrites).toEqual([]);
+        } finally {
+            standardCleanup();
+            await updateEffectiveHomeViewState(current => homeViewBefore ?? { ...current, activeTargetKind: null, activeTargetId: null }, { scope: 'device' });
+            await account.dispose();
+        }
+    });
+
     it('switches the mounted Session list source without changing other filters or Account settings', async () => {
         vi.stubGlobal('window', new EventTarget());
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
@@ -150,8 +199,8 @@ describe('Session space navigation', () => {
             const after = await renderList();
             await vi.waitFor(() => expect({ coordinator: after.getCurrent().controller.filters.coordinator,
                 selectedSpaceId: after.getCurrent().controller.selectedSpaceId,
-                pending: after.getCurrent().controller.showCoordinatorsRequest,
-            }).toEqual({ coordinator: 'coordinator', selectedSpaceId: 'my-work', pending: 0 }));
+                pending: after.getCurrent().controller.navigationRequest,
+            }).toEqual({ coordinator: 'coordinator', selectedSpaceId: 'my-work', pending: null }));
             expect(after.getCurrent().controller.selectedSpaceId).toBe('my-work');
             expect(account.settingsWrites).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
@@ -203,7 +252,7 @@ describe('Session space navigation', () => {
             expect(probe.getCurrent().controller.spacesReady).toBe(false);
             expect(probe.getCurrent().controller.filters.searchQuery).toBe('wait for the same Account catalog');
             expect(probe.getCurrent().controller.filters.coordinator).toBeUndefined();
-            expect(probe.getCurrent().controller.showCoordinatorsRequest).toBe(1);
+            expect(probe.getCurrent().controller.navigationRequest).toEqual({ kind: 'coordinators' });
             expect(probe.getCurrent().navigation.filterOpenRequested).toBe(false);
             await act(async () => { storage.setState({ settingsVersion: admittedVersion }); });
             await vi.waitFor(() => expect(probe.getCurrent().controller.selectedSpaceId).toBe('my-work'));

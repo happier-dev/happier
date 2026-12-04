@@ -143,7 +143,7 @@ describe('the Sessions filter menu', () => {
         const controller: SessionListViewFilterController = {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
             removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
-            showCoordinatorsRequest: 0, acknowledgeShowCoordinatorsRequest: vi.fn(),
+            navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
             corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true,
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,
             sourceAvailable: true, homeOptions: [{ serverId: 'home-a', label: 'Home A' }],

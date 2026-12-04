@@ -18,7 +18,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { useMachinePageTabCounts } from './machinePageTabCounts';
+import { useMachinePageInventoryAttentionCount, useMachinePageTabCounts } from './machinePageTabCounts';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -187,7 +187,8 @@ export function MachinePageScreen() {
             props: resolveMachineNavigationCustomizer({ items: navigation.model.items, device: phone ? 'phone' : 'desktop' }) });
     }), { tag: 'MachinePageScreen.customize' });
     // What the tabs count (lab mOv "Services 9", "Security • 3"), from the Machine's published facts.
-    const tabCounts = useMachinePageTabCounts(serverId, machineId);
+    const inventoryAttention = useMachinePageInventoryAttentionCount(serverId, machineId, scope?.accountId ?? null);
+    const tabCounts = useMachinePageTabCounts(serverId, machineId, inventoryAttention.count);
     const tabDescriptor = (item: (typeof navigation.model.items)[number]) => ({ id: item.id, label: item.title,
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined, ...tabCounts.get(item.id) });
     const headerBackTitle = t('machine.back');
@@ -198,7 +199,9 @@ export function MachinePageScreen() {
         headerBackTitle,
     } as const), [headerBackTitle, hostedInCollection, phone]);
 
-    const pageState = React.useMemo((): MachinePageState => ({ target, managedEnrolled, refreshKey, reload }), [managedEnrolled, refreshKey, reload, target]);
+    const publishInventoryAttention = inventoryAttention.publish;
+    const pageState = React.useMemo((): MachinePageState => ({ target, managedEnrolled, refreshKey, reload,
+        onInventoryAttentionCountChange: publishInventoryAttention }), [managedEnrolled, publishInventoryAttention, refreshKey, reload, target]);
     // One scroller for every tab and every page a tab pushes: a pushed page opens at its top (FA1 #9).
     const scroll = useMachinePageScroll(tab.params);
     // A phone pins a page's decision above the floating tab bar (MR10); a wide page keeps it in flow.

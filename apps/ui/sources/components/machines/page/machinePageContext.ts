@@ -17,6 +17,8 @@ export type MachinePageState = Readonly<{
     refreshKey: number;
     /** Reloads what the Overview shows (the unavailable banner's Retry and pull-to-refresh). */
     reload(): Promise<void>;
+    /** The opened inventory publishes its settled summary; tab chrome never acquires the rows. */
+    onInventoryAttentionCountChange?(count: number): void;
 }>;
 
 export const MachinePageStateContext = React.createContext<MachinePageState | null>(null);

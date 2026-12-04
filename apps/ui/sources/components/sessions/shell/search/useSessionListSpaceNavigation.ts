@@ -25,21 +25,24 @@ export function useSessionListSpaceNavigation(controller: SessionListViewFilterC
     }, [controller.selectedSpaceId, controller.spaces, controller.spacesEnabled, selectSpace]);
     const [filterOpenRequested, setFilterOpenRequested] = React.useState(false);
     const acknowledgeFilterOpenRequest = React.useCallback(() => setFilterOpenRequested(false), []);
-    const { showCoordinatorsRequest, spacesReady, spacesEnabled, selectedSpaceId, retentionScopeKey,
-        contextDefaultFilters, updateFilters, acknowledgeShowCoordinatorsRequest } = controller;
+    const { navigationRequest, spacesReady, spacesEnabled, selectedSpaceId, retentionScopeKey,
+        contextDefaultFilters, updateFilters, acknowledgeNavigationRequest } = controller;
     React.useEffect(() => {
-        if (!showCoordinatorsRequest || !spacesReady) return;
+        if (!navigationRequest || !spacesReady) return;
         if (!spacesEnabled || selectedSpaceId === 'my-work') {
-            updateFilters({ ...contextDefaultFilters, coordinator: 'coordinator' });
+            updateFilters(navigationRequest.kind === 'coordinators'
+                ? { ...contextDefaultFilters, coordinator: 'coordinator' }
+                : { ...contextDefaultFilters, homeServerIds: [navigationRequest.accountScope.serverId],
+                    machines: { include: [{ serverId: navigationRequest.accountScope.serverId, machineId: navigationRequest.machineId }], exclude: [] } });
             // Consume the retained intent only after its destination carries the filter.
-            acknowledgeShowCoordinatorsRequest();
-            setFilterOpenRequested(true);
+            acknowledgeNavigationRequest();
+            if (navigationRequest.kind === 'coordinators') setFilterOpenRequested(true);
             return;
         }
         // The selected Space's next projection carries the retained intent.
         void selectSpace('my-work');
-    }, [acknowledgeShowCoordinatorsRequest, contextDefaultFilters, retentionScopeKey,
-        selectSpace, selectedSpaceId, showCoordinatorsRequest, spacesReady, spacesEnabled, updateFilters]);
+    }, [acknowledgeNavigationRequest, contextDefaultFilters, retentionScopeKey,
+        selectSpace, selectedSpaceId, navigationRequest, spacesReady, spacesEnabled, updateFilters]);
     return React.useMemo(() => ({ selectSpace, selectOrdinal, selectRelative, filterOpenRequested, acknowledgeFilterOpenRequest }),
         [acknowledgeFilterOpenRequest, filterOpenRequested, selectOrdinal, selectRelative, selectSpace]);
 }

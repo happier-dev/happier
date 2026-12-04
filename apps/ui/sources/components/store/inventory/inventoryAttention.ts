@@ -21,6 +21,11 @@ export type ManagedInventoryAttention =
             | Readonly<{ kind: 'agent'; value: AgentCollectionRow }>;
         href: string }>;
 
+/** Tools count their own conditions; Machine health and Services notices keep their existing homes. */
+export function countManagedInventoryToolsAttention(attention: readonly ManagedInventoryAttention[]): number {
+    return attention.filter(entry => entry.kind === 'capability' || entry.kind === 'notice' && entry.row !== undefined).length;
+}
+
 export function collectManagedInventoryAttention(input: Readonly<{
     query: StoreInstalledInput;
     rows: readonly InstalledRow[];

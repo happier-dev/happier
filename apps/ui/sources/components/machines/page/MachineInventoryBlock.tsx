@@ -35,6 +35,7 @@ export function MachineInventoryBlock(
     scope: ServerAccountScope | null;
     /** The page already says this Machine is offline; the section adds no outage line of its own. */
     offline?: boolean;
+    onAttentionCountChange?: (count: number) => void;
   }>,
 ) {
   const focused = useOptionalScreenIsFocused() !== false;
@@ -81,6 +82,7 @@ export function MachineInventoryBlock(
   return (
     <MachineManagedInventorySection
       query={query}
+      onAttentionCountChange={props.onAttentionCountChange}
       groupBy="kind"
       openKey={null}
       onOpenChange={NO_OPEN}

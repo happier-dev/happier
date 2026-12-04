@@ -83,7 +83,7 @@ export function MachineSecurityHubTab(props: MachinePageTabBodyProps) {
  * what Happier manages here (installed tools, apps, plugins), then what the machine is set up with.
  */
 export function MachineToolsTab(props: MachinePageTabBodyProps) {
-  const { target } = useMachinePageState();
+  const { target, onInventoryAttentionCountChange } = useMachinePageState();
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
   const scope = binding?.isCurrent() ? binding.scope : null;
   return (
@@ -104,6 +104,7 @@ export function MachineToolsTab(props: MachinePageTabBodyProps) {
         machineId={props.machineId}
         scope={scope}
         offline={props.online === false}
+        onAttentionCountChange={onInventoryAttentionCountChange}
       />
       <MachineSetupTab {...foldedBody(props, SETUP_ROOT)} />
     </>

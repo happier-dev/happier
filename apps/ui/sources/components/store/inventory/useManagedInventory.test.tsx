@@ -177,21 +177,59 @@ it('keeps Plugins loading, not failed, until the Account availability projection
     } finally { await hook.unmount(); }
 });
 
-it('reports a missing held MCP secret through its canonical reference reader without material acquisition', async () => {
-    const home = await account.restore({ serverIdentityId: 'srv_inventory_secret_attention', machines: [] });
-    const scope = storage.getState().settingsScope!;
-    account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: {
-        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, bindings: [], servers: [{
-            id: 'needs-key', name: 'needs-key', transport: 'stdio', stdio: { command: 'server', args: [] },
-            env: { TOKEN: { t: 'savedSecret', secretId: 'missing-token' } }, createdAt: 1, updatedAt: 1,
-        }] } },
+it('publishes the opened Machine inventory attention to tab chrome without acquisition while unopened or hidden', async () => {
+    const identity = 'srv_inventory_secret_attention';
+    const machine = createMachineFixture({ id: 'inventory-machine', activeAt: Date.now(), metadata: {
+        ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] },
     } });
-    const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true }), { wrapper: Boundary });
-    await vi.waitFor(() => expect(hook.getCurrent().attention).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'capability', native: expect.objectContaining({ kind: 'key' }) }),
-    ])));
-    expect(rpc.state.requests).toHaveLength(0);
-    await hook.unmount();
+    const home = await account.restore({ serverIdentityId: identity, machines: [machine] });
+    const scope = storage.getState().settingsScope!;
+    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machine.id, accountId: scope.accountId, machine })]);
+    let reads = 0;
+    let needsKey = true;
+    account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { select: () => {
+        reads++;
+        return { body: { status: 'present', revision: reads, content: { t: 'plain', v: { v: 1,
+            bindings: [{ id: 'needs-key-here', serverId: 'needs-key', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }],
+            servers: [{ id: 'needs-key', name: 'needs-key', transport: 'stdio', stdio: { command: 'server', args: [] },
+                env: needsKey ? { TOKEN: { t: 'savedSecret', secretId: 'missing-token' } } : {}, createdAt: 1, updatedAt: 1 }],
+        } } } };
+    } });
+    const { MachineManagedInventorySection } = await import('@/components/machines/page/MachineManagedInventorySection');
+    const { useMachinePageInventoryAttentionCount } = await import('@/components/machines/page/machinePageTabCounts');
+    const { Text } = await import('@/components/ui/text/Text');
+    const frames: Array<number | null> = [];
+    function Probe(props: { open: boolean; presented: boolean }) {
+        const summary = useMachinePageInventoryAttentionCount(scope.serverId, machine.id, scope.accountId);
+        frames.push(summary.count);
+        return <>
+            <Text testID="inventory-tools-count">{summary.count === null ? 'unknown' : String(summary.count)}</Text>
+            {props.open ? <MachineManagedInventorySection query={{ scope, machine: { serverIdentityId: identity, machineId: machine.id },
+                projectKey: null, presented: props.presented, kinds: ['mcpServer'] }} groupBy="kind" openKey={null}
+                onOpenChange={() => {}} onAttentionCountChange={summary.publish}>{() => null}</MachineManagedInventorySection> : null}
+        </>;
+    }
+    const screen = await renderScreen(<Boundary><Probe open={false} presented={false} /></Boundary>);
+    try {
+        await flushHookEffects();
+        expect(reads).toBe(0);
+        expect(frames).toEqual([null]);
+        await screen.update(<Boundary><Probe open presented /></Boundary>);
+        await vi.waitFor(() => expect(frames.at(-1)).toBe(1));
+        expect(frames.filter(value => value !== null)).not.toContain(0);
+        expect(reads).toBe(1);
+        expect(rpc.state.requests).toHaveLength(0);
+        await screen.update(<Boundary><Probe open presented={false} /></Boundary>);
+        await flushHookEffects();
+        expect(frames.at(-1)).toBe(1);
+        expect(reads).toBe(1);
+        needsKey = false;
+        await act(async () => { await refreshMcpServerCatalog(scope); });
+        expect(frames.at(-1)).toBe(1);
+        await screen.update(<Boundary><Probe open presented /></Boundary>);
+        await vi.waitFor(() => expect(frames.at(-1)).toBe(0));
+        expect(rpc.state.requests).toHaveLength(0);
+    } finally { await screen.unmount(); }
 });
 
 it('shares exact selected-Machine details across both doors and fences hidden, offline, foreign-Home and delayed answers', async () => {

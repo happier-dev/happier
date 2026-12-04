@@ -18,6 +18,10 @@ import {
     type SessionListViewContext,
 } from './sessionListViewFilters';
 
+export type SessionListNavigationRequest =
+    | Readonly<{ kind: 'coordinators' }>
+    | Readonly<{ kind: 'machine'; accountScope: ServerAccountScope; machineId: string }>;
+
 type RetainedEntry = {
     filters: SessionListViewFilters;
     /**
@@ -36,7 +40,7 @@ type RetainedEntry = {
     spaceSettingsAccountScopeKey?: string | null;
     savedSpace?: UseSessionListViewFiltersInput['savedSpace'];
     savedLens?: SessionListViewFilters;
-    showCoordinatorsRequest: 0 | 1;
+    navigationRequest: SessionListNavigationRequest | null;
 };
 
 function sameHomeSelection(a: readonly string[], b: readonly string[]): boolean {
@@ -54,7 +58,7 @@ const retainedFiltersByKey = new Map<string, RetainedEntry>();
 const GLOBAL_SESSION_LIST_CONTEXT_KEY = 'global';
 const retainedFilterListeners = new Set<() => void>();
 /** Asked for before the list ever mounted: its first mount opens already narrowed. */
-let coordinatorsOnlyPending = false;
+let pendingGlobalNavigationRequest: SessionListNavigationRequest | null = null;
 let unsubscribeCredentialChanges: (() => void) | null = null;
 
 function ensureCredentialChangeSubscription(): void {
@@ -76,15 +80,15 @@ function getOrCreateEntry(
     const key = retentionKey(contextKey);
     const existing = retainedFiltersByKey.get(key);
     if (existing) return existing;
-    const showCoordinatorsRequest = key === GLOBAL_SESSION_LIST_CONTEXT_KEY && coordinatorsOnlyPending ? 1 : 0;
+    const navigationRequest = key === GLOBAL_SESSION_LIST_CONTEXT_KEY ? pendingGlobalNavigationRequest : null;
     const filters = createSessionListViewFilterDefaults(defaults);
-    if (key === GLOBAL_SESSION_LIST_CONTEXT_KEY) coordinatorsOnlyPending = false;
+    if (key === GLOBAL_SESSION_LIST_CONTEXT_KEY) pendingGlobalNavigationRequest = null;
     const entry: RetainedEntry = {
         filters,
         defaultHomeServerIds: filters.homeServerIds,
         accountIdByServerId: new Map(),
         defaults,
-        showCoordinatorsRequest,
+        navigationRequest,
     };
     retainedFiltersByKey.set(key, entry);
     return entry;
@@ -123,7 +127,7 @@ function retireHomeAccountContribution(
     if (entry.accountIdByServerId.size === 0) {
         resetRetainedEntry(entry, defaults);
         entry.savedSpace = undefined;
-        entry.showCoordinatorsRequest = 0;
+        entry.navigationRequest = null;
         return;
     }
     removeAuthoritativelyDeletedHomes(entry, entry.filters, [serverId]);
@@ -138,13 +142,19 @@ function reconcileAccountScopeResolutions(
     const authoritativeHomes = authoritativeHomeServerIds
         ? new Set(authoritativeHomeServerIds)
         : null;
-    for (const [serverId, accountId] of [...entry.accountIdByServerId]) {
+    const isRetired = (serverId: string, accountId: string): boolean => {
         const resolution = resolutions.get(serverId);
-        const retired = authoritativeHomes?.has(serverId) === false
+        return authoritativeHomes?.has(serverId) === false
             || resolution?.kind === 'signed_out'
             || resolution?.kind === 'unknown_home'
             || (resolution?.kind === 'bound' && resolution.scope.accountId !== accountId);
-        if (retired) retireHomeAccountContribution(entry, serverId, defaults);
+    };
+    const request = entry.navigationRequest;
+    if (request?.kind === 'machine' && isRetired(request.accountScope.serverId, request.accountScope.accountId)) {
+        entry.navigationRequest = null;
+    }
+    for (const [serverId, accountId] of [...entry.accountIdByServerId]) {
+        if (isRetired(serverId, accountId)) retireHomeAccountContribution(entry, serverId, defaults);
     }
     for (const [serverId, resolution] of resolutions) {
         if (resolution.kind === 'bound') {
@@ -168,7 +178,13 @@ export function removeAuthoritativelyDeletedSessionListTagsForAccount(
 export function retireSessionListViewFilterCredentialContributions(serverIdRaw: string): void {
     const serverId = serverIdRaw.trim();
     if (!serverId) return;
+    if (pendingGlobalNavigationRequest?.kind === 'machine' && pendingGlobalNavigationRequest.accountScope.serverId === serverId) {
+        pendingGlobalNavigationRequest = null;
+    }
     for (const entry of retainedFiltersByKey.values()) {
+        if (entry.navigationRequest?.kind === 'machine' && entry.navigationRequest.accountScope.serverId === serverId) {
+            entry.navigationRequest = null;
+        }
         // The next render supplies the current context defaults if this was the
         // final contribution. Until then, pruning the exact Home prevents the old
         // Account's qualified selections from remaining authoritative while its
@@ -177,7 +193,7 @@ export function retireSessionListViewFilterCredentialContributions(serverIdRaw: 
         if (entry.accountIdByServerId.size === 0) {
             resetRetainedEntry(entry, entry.defaults);
             entry.savedSpace = undefined;
-            entry.showCoordinatorsRequest = 0;
+            entry.navigationRequest = null;
         } else {
             removeAuthoritativelyDeletedHomes(entry, entry.filters, [serverId]);
         }
@@ -205,18 +221,28 @@ export function buildSessionListViewCredentialScopeKey(
  * Resetting also clears any other facet, so the list is never left narrowed two ways.
  */
 export function showOnlyCoordinatorsInSessionList(contextKey = GLOBAL_SESSION_LIST_CONTEXT_KEY): void {
+    requestSessionListNavigation({ kind: 'coordinators' }, contextKey);
+}
+
+/** Opens the one global list through its retained Space/filter owner. */
+export function showMachineSessionsInSessionList(accountScope: ServerAccountScope, machineId: string): void {
+    requestSessionListNavigation({ kind: 'machine', accountScope, machineId }, GLOBAL_SESSION_LIST_CONTEXT_KEY);
+}
+
+function requestSessionListNavigation(request: SessionListNavigationRequest, contextKey: string): void {
+    ensureCredentialChangeSubscription();
     const entry = retainedFiltersByKey.get(retentionKey(contextKey));
     if (!entry) {
-        if (contextKey === GLOBAL_SESSION_LIST_CONTEXT_KEY) coordinatorsOnlyPending = true;
+        if (contextKey === GLOBAL_SESSION_LIST_CONTEXT_KEY) pendingGlobalNavigationRequest = request;
         return;
     }
-    // The current draft remains untouched until the Settings selection is accepted.
-    entry.showCoordinatorsRequest = 1;
+    // Keep the draft until its destination Space can accept this navigation.
+    entry.navigationRequest = request;
     for (const listener of retainedFilterListeners) listener();
 }
 
 export function clearSessionListViewFilterRetentionForTests(): void {
-    coordinatorsOnlyPending = false;
+    pendingGlobalNavigationRequest = null;
     retainedFiltersByKey.clear();
     unsubscribeCredentialChanges?.();
     unsubscribeCredentialChanges = null;
@@ -259,8 +285,8 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
     /** Applies only identities an owning producer has explicitly proved deleted. */
     removeAuthoritativelyDeletedSelections: (deleted: SessionListFilterDeletedSelections) => void;
     resetFilters: () => void;
-    showCoordinatorsRequest: 0 | 1;
-    acknowledgeShowCoordinatorsRequest: () => void;
+    navigationRequest: SessionListNavigationRequest | null;
+    acknowledgeNavigationRequest: () => void;
 }> {
     const defaults = { ...input.defaults,
         ...(input.fixedShow ? { show: input.fixedShow } : {}),
@@ -286,7 +312,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         && retained.spaceSettingsAccountScopeKey !== authorityKey) {
         resetRetainedEntry(retained, defaults);
         retained.savedSpace = undefined;
-        retained.showCoordinatorsRequest = 0;
+        retained.navigationRequest = null;
     }
     if (authorityKey !== undefined) retained.spaceSettingsAccountScopeKey = authorityKey;
     if (savedSpace === null && retained.savedSpace) {
@@ -331,7 +357,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         filters: SessionListViewFilters;
     }>>(() => ({ key, filters: retained.filters }));
 
-    // A retained view can be changed from outside the list (Show coordinators); follow it.
+    // Follow navigation intents sent from outside this retained list.
     const [, followRetained] = React.useReducer((version: number) => version + 1, 0);
     React.useEffect(() => {
         retainedFilterListeners.add(followRetained);
@@ -416,11 +442,15 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         updateFilters(defaults);
     }, [retained, updateFilters]);
 
-    const acknowledgeShowCoordinatorsRequest = React.useCallback(() => {
-        retained.showCoordinatorsRequest = 0;
+    const acknowledgeNavigationRequest = React.useCallback(() => {
+        retained.navigationRequest = null;
         for (const listener of retainedFilterListeners) listener();
     }, [retained]);
-    const showCoordinatorsRequest = retained.showCoordinatorsRequest;
+    let navigationRequest = retained.navigationRequest;
+    if (navigationRequest?.kind === 'machine'
+        && input.accountScopeResolutions.get(navigationRequest.accountScope.serverId)?.kind !== 'bound') {
+        navigationRequest = null;
+    }
     const savedLens = retained.savedLens ?? null;
     const refinements = React.useMemo(() => {
         if (!savedLens) return currentState.filters;
@@ -447,7 +477,7 @@ export function useSessionListViewFilters(input: UseSessionListViewFiltersInput)
         setSearchQuery,
         removeAuthoritativelyDeletedSelections,
         resetFilters,
-        showCoordinatorsRequest,
-        acknowledgeShowCoordinatorsRequest,
-    }), [acknowledgeShowCoordinatorsRequest, currentState.filters, refinements, savedLens, savedMembershipFilter, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, showCoordinatorsRequest, updateFilters]);
+        navigationRequest,
+        acknowledgeNavigationRequest,
+    }), [acknowledgeNavigationRequest, currentState.filters, refinements, savedLens, savedMembershipFilter, unavailableSavedHomes.length, removeAuthoritativelyDeletedSelections, resetFilters, setSearchQuery, navigationRequest, updateFilters]);
 }

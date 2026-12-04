@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
@@ -8,7 +9,13 @@ import {
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { MachineRunsSummaryRow } from '@/components/machines/runs/MachineRunsSummaryRow';
 import { t } from '@/text';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { showMachineSessionsInSessionList } from '@/components/sessions/shell/search/useSessionListViewFilters';
+import { selectClientHome } from '@/sync/domains/server/activeServerSwitch';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import {
@@ -24,14 +31,25 @@ const ROW_ICONS: Readonly<Record<MachineWorkPageId, IconName>> = {
   runs: 'play',
 };
 
+type Props = Readonly<{
+  serverId: string;
+  machineId: string;
+  accountScope: ServerAccountScope | null;
+  online: boolean | null;
+  isServerSwitching: boolean;
+  refreshKey?: unknown;
+  accessRole?: string;
+}>;
+
 /**
  * Work here (machine-surfaces-1204 b1): the machine's sessions, terminals, and runs and workflows as one row each, every
- * row pushing that work's full list, in place of the lists the Overview used to hold. The title says how many
+ * row opening that work's full list, in place of the lists the Overview used to hold. Sessions uses the
+ * global list's retained machine selection. The title says how many
  * sessions are working now, from the one working-count owner.
  */
 export const MachineWorkHereSection = React.memo(
   function MachineWorkHereSection(
-    props: Readonly<{ serverId: string; machineId: string }>,
+    props: Props,
   ) {
     return (
       <MachineWorkingCountsProvider>
@@ -42,7 +60,7 @@ export const MachineWorkHereSection = React.memo(
 );
 
 function MachineWorkHereRows(
-  props: Readonly<{ serverId: string; machineId: string }>,
+  props: Props,
 ) {
   const router = useRouter();
   const door = useMachinesDoor();
@@ -63,7 +81,12 @@ function MachineWorkHereRows(
       testID="machine-work-here"
       title={t('machineDetailPage.workHere.title')}
     >
-      {MACHINE_WORK_PAGES.map((page) => (
+      {MACHINE_WORK_PAGES.map((page) => page === 'runs' ? (
+        <MachineRunsSummaryRow key={page} machineId={props.machineId} accountScope={props.accountScope}
+          online={props.online} isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey}
+          accessRole={props.accessRole} onPress={() => router.push(machinePageHref({ door,
+            target: { machineId: props.machineId, serverId: props.serverId }, page }) as never)} />
+      ) : (
         <Item
           key={page}
           testID={`machine-work-here-${page}`}
@@ -71,7 +94,16 @@ function MachineWorkHereRows(
           subtitle={summaries[page]}
           icon={<Icon name={ROW_ICONS[page]} />}
           showChevron
-          onPress={() =>
+          disabled={page === 'sessions' && !props.accountScope}
+          onPress={async () => {
+            if (page === 'sessions' && props.accountScope) {
+              const selected = await selectClientHome({ serverId: props.accountScope.serverId,
+                scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
+              if (selected === 'blocked') return;
+              showMachineSessionsInSessionList(props.accountScope, props.machineId);
+              router.navigate('/');
+              return;
+            }
             router.push(
               machinePageHref({
                 door,
@@ -81,8 +113,8 @@ function MachineWorkHereRows(
                 },
                 page,
               }) as never,
-            )
-          }
+            );
+          }}
         />
       ))}
     </ItemGroup>

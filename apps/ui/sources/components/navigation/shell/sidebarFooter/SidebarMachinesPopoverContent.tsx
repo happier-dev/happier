@@ -43,6 +43,10 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
+import { compileEntityListFilterV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
+import { machineColumnAdapter, machineColumnFacts } from '@/components/settings/machines/collection/machineColumnAdapter';
+import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
+import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -91,6 +95,10 @@ export function SidebarMachinesPopoverContent(props: SidebarFooterPopoverContent
     );
 }
 
+const EMPTY_MACHINE_FILTER: SettingsCollectionFilter = Object.freeze({});
+// This short roster offers only the approved facts; the Machine column owns their registry.
+const POPOVER_FILTER_REGISTRY = machineColumnAdapter.registry.filter(field => field.id === 'kind' || field.id === 'status');
+
 const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: SidebarFooterPopoverContentProps & Readonly<{ guardSeenAt: number }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -124,25 +132,41 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const [query, setQuery] = React.useState<string | null>(null);
     const [foldOpen, setFoldOpen] = React.useState(false);
     const [foldQuery, setFoldQuery] = React.useState('');
+    const [filters, setFilters] = React.useState(EMPTY_MACHINE_FILTER);
     const searching = query !== null;
+    const readHeldFacts = React.useCallback(() => livePresenceRows.map(machineColumnFacts), [livePresenceRows]);
+    const filterBindings = React.useMemo(() => ({ fields: {
+        kind: { label: t('storeInstalled.groupKind'), icon: 'grid' as const,
+            valueOptions: [...new Set(searching ? livePresenceRows.map(row => row.kind) : [])].map(value => ({ value,
+                label: value === 'managed' ? t('machines.destinations.created') : t('settings.machines') })) },
+        status: { label: t('storeInstalled.status'), icon: 'pulse' as const,
+            valueOptions: [...new Set(searching ? livePresenceRows.flatMap(row => row.status === 'unknown' ? [] : [row.status]) : [])]
+                .map(value => ({ value, label: value === 'online' ? t('settingsOverview.machineOnline') : t('settingsOverview.machineOffline') })) },
+    } }), [livePresenceRows, searching]);
+    const filter = useCollectionConditionHeader({ testIDPrefix: 'sidebar-machines', registry: POPOVER_FILTER_REGISTRY,
+        bindings: filterBindings, filters, setFilters, baseFilter: EMPTY_MACHINE_FILTER, readHeldFacts });
+    const matchesConditions = React.useMemo(() => compileEntityListFilterV1(POPOVER_FILTER_REGISTRY, filters), [filters]);
+    const currentRows = React.useMemo(() => new Map(searching ? livePresenceRows.map(row => [machineCollectionRowKey(row), row]) : []), [livePresenceRows, searching]);
     const normalizedQuery = (query ?? '').trim();
     const matches = React.useCallback((row: MachineCollectionRow) => {
+        if (matchesConditions(machineColumnFacts(currentRows.get(machineCollectionRowKey(row)) ?? row)) !== 'match') return false;
         if (!normalizedQuery) return true;
         const needle = normalizedQuery.toLocaleLowerCase();
         return row.title.toLocaleLowerCase().includes(needle) || (row.host?.toLocaleLowerCase().includes(needle) ?? false);
-    }, [normalizedQuery]);
+    }, [currentRows, matchesConditions, normalizedQuery]);
     // When the last Machine retires, keep its recovery row within reach. Needs you rows appear only once.
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
         ...section,
-        rows: section.rows.filter(row => !offlineKeys.has(machineCollectionRowKey(row))
+        rows: section.rows.filter(row => (searching && filter.activeCount > 0 || !offlineKeys.has(machineCollectionRowKey(row)))
             && (searching || row.kind !== 'machine' || !needsYouKeys.has(JSON.stringify([row.serverId, row.machineId])))),
-    })), [collection.sections, machineCount, needsYouKeys, offlineKeys, searching]);
+    })), [collection.sections, filter.activeCount, machineCount, needsYouKeys, offlineKeys, searching]);
     const shownSections = React.useMemo(() => sections
-        .map(section => searching ? { ...section, rows: section.rows.filter(matches) } : section)
-        .filter(section => section.rows.length > 0), [matches, searching, sections]);
+        .map(section => searching ? { ...section, rows: section.rows.filter(matches),
+            ...(filter.activeCount > 0 && !section.title ? { title: t('settings.machines') } : {}) } : section)
+        .filter(section => section.rows.length > 0), [filter.activeCount, matches, searching, sections]);
     const onlineTotal = React.useMemo(() => sections.reduce((count, section) => count + section.rows.length, 0), [sections]);
-    const offlineMatches = React.useMemo(() => searching && normalizedQuery ? offlineRows.filter(matches).length : 0,
-        [matches, normalizedQuery, offlineRows, searching]);
+    const offlineMatches = React.useMemo(() => searching && normalizedQuery && filter.activeCount === 0 ? offlineRows.filter(matches).length : 0,
+        [filter.activeCount, matches, normalizedQuery, offlineRows, searching]);
     const latestGuardAction = React.useMemo(() => selectLatestGuardAction(attention.entries, props.guardSeenAt), [attention.entries, props.guardSeenAt]);
     const demandKeys = React.useMemo(() => presenceRows
         .filter(row => row.kind === 'machine')
@@ -208,7 +232,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     }
 
     const fleetSentence = describeFleetTitle({ subjects: attention.entries, reportingCount: attention.reportingCount }) ?? t('settings.machines');
-    const closeSearch = () => { setQuery(null); };
+    const closeSearch = () => { setQuery(null); setFilters(EMPTY_MACHINE_FILTER); };
     const showOfflineMatches = () => { setQuery(null); setFoldOpen(true); setFoldQuery(normalizedQuery); };
     // One hairline between each section that shows (round 3): blocks are listed in order, and every one after the
     // first carries the rule above it.
@@ -244,7 +268,11 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             accessibilityLabel={fleetSentence}
             holdHeight={searching}
             head={searching ? (
-                <MachinesPopoverSearch value={query ?? ''} onChangeText={setQuery} onClose={closeSearch} />
+                <View>
+                    <MachinesPopoverSearch value={query ?? ''} onChangeText={setQuery} onClose={closeSearch}
+                        filterButton={filter.filterButton} />
+                    {filter.tokenRow}
+                </View>
             ) : undefined}
             summary={(
                 <>
@@ -588,7 +616,8 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
 });
 
 /** Search (round 3 a5): the search field takes the whole head row; closing it brings the counts back. */
-function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (value: string) => void; onClose: () => void }>) {
+function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (value: string) => void; onClose: () => void;
+    filterButton: React.ReactNode }>) {
     const inputRef = React.useRef<TextInput>(null);
     // Opening search is asking to type: the field takes focus once, as it appears.
     React.useEffect(() => { inputRef.current?.focus(); }, []);
@@ -608,8 +637,11 @@ function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (v
                 if (key === 'Escape') { event.preventDefault?.(); props.onClose(); }
             }}
             rightAdornment={(
+                <>
+                {props.filterButton}
                 <IconButton testID="sidebar-machines-search-close" iconName="x" variant="plain" size={ICON_SIZE.md + 4}
                     accessibilityLabel={t('common.close')} onPress={props.onClose} />
+                </>
             )}
         />
     );

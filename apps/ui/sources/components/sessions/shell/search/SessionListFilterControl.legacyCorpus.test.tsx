@@ -30,7 +30,7 @@ function controller(
         setSearchQuery: vi.fn(),
         removeAuthoritativelyDeletedSelections: vi.fn(),
         resetFilters: vi.fn(),
-        showCoordinatorsRequest: 0, acknowledgeShowCoordinatorsRequest: vi.fn(),
+        navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
         includeInactive: true,
         corpusStorage: 'active',
         setIncludeInactive: vi.fn(),
