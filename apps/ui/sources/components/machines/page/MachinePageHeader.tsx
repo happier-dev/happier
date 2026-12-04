@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -143,15 +144,20 @@ export function composeMachinePageHeaderFacts(input: Readonly<{
     /** Opens an Environment a role chip names, when the chip names exactly one. */
     onOpenEnvironment?: (environment: MachineRoleEnvironment) => void;
     nowMs?: number;
+    /** The presence fact's dot, drawn by the caller in the theme's presence ink. */
+    presenceMark?: React.ReactNode;
 }>): PageHeaderMetaFact[] {
     const { machine } = input;
     // The shared runtime sentence already names an unavailable or native-transition state.
     const presence = input.managedPowerWord || (input.online ? t('machineDetailPage.online') : null);
+    // Every fact carries its glyph (machine-surfaces-1204 header): the row reads as instruments, wrapping to the first
+    // glyph's edge, with no "·" between facts. Presence is its dot.
     const facts: PageHeaderMetaFact[] = [...(!presence ? [] : [{
         key: 'presence',
         text: presence,
         testID: 'machine-detail-presence',
-    }]), ...(input.managedMeta ?? [])];
+        ...(input.presenceMark ? { mark: input.presenceMark } : { icon: 'pulse' as const }),
+    }]), ...(input.managedMeta ?? []).map(fact => fact.icon !== undefined || fact.mark !== undefined ? fact : { ...fact, icon: 'cloud' as const })];
     // What the Machine does for Environments follows its presence (lab J13 "Online · Controller · Hetzner"): each role
     // once, saying what it means and for which Environments. A Machine with no role names none.
     const { onOpenEnvironment } = input;
@@ -161,6 +167,7 @@ export function composeMachinePageHeaderFacts(input: Readonly<{
             key: `role-${role}`,
             testID: `machine-detail-role-${role}`,
             text: t(`machineServices.roles.role.${role}`),
+            icon: 'stack' as const,
             // Which Environments it does this for, read out with the role (the chip's title in lab J13).
             accessibilityLabel: [t(`machineServices.roles.role.${role}`), ...environments.map(environment => environment.title)].join(' · '),
             ...(only && onOpenEnvironment ? { onPress: () => onOpenEnvironment(only) } : {}),
@@ -171,33 +178,34 @@ export function composeMachinePageHeaderFacts(input: Readonly<{
     // A machine shared with you says whose it is next (lab `m-share` T "Online · Ben's"); an owner without a public
     // name is left out, never drawn as a bare "'s".
     const owner = machine.isShared ? machine.access?.custodian.displayName?.trim() : undefined;
-    if (owner) facts.push({ key: 'owner', testID: 'machine-detail-owner', text: t('machines.destinations.ownerOnly', { owner }) });
+    if (owner) facts.push({ key: 'owner', testID: 'machine-detail-owner', icon: 'user-circle', text: t('machines.destinations.ownerOnly', { owner }) });
     const platform = formatOSPlatform(machine.metadata?.platform);
     const arch = machine.metadata?.arch?.trim();
-    if (platform) facts.push({ key: 'platform', text: arch ? t('machineDetailPage.platformFact', { platform, arch }) : platform });
+    if (platform) facts.push({ key: 'platform', icon: 'desktop', text: arch ? t('machineDetailPage.platformFact', { platform, arch }) : platform });
+    // Cores and memory are two facts, each with its glyph.
     if (!input.hostFacts && input.daemonStateOpening) {
-        facts.push({ key: 'host-size', pending: true, text: t('machineVitals.header.coresMemory', {
-            cores: REPRESENTATIVE_HOST.cores, memory: formatMachineBytes(REPRESENTATIVE_HOST.memoryBytes, 'memory') }) });
-        if (input.online) facts.push({ key: 'uptime', pending: true, text: t('machineVitals.header.upDaysHours', REPRESENTATIVE_UPTIME) });
+        facts.push({ key: 'host-size', icon: 'cpu', pending: true, text: t('machineVitals.cpu.cores', { count: REPRESENTATIVE_HOST.cores }) });
+        facts.push({ key: 'memory', icon: 'memory', pending: true, text: formatMachineBytes(REPRESENTATIVE_HOST.memoryBytes, 'memory') });
+        if (input.online) facts.push({ key: 'uptime', icon: 'clock', pending: true, text: t('machineVitals.header.upDaysHours', REPRESENTATIVE_UPTIME) });
     }
     if (input.hostFacts) {
-        facts.push({ key: 'host-size', testID: 'machine-detail-host-size', text: t('machineVitals.header.coresMemory', {
-            cores: resolveMachineCoreCount(input.hostFacts), memory: formatMachineBytes(input.hostFacts.memoryTotalBytes, 'memory'),
-        }) });
+        facts.push({ key: 'host-size', testID: 'machine-detail-host-size', icon: 'cpu',
+            text: t('machineVitals.cpu.cores', { count: resolveMachineCoreCount(input.hostFacts) }) });
+        facts.push({ key: 'memory', testID: 'machine-detail-memory', icon: 'memory', text: formatMachineBytes(input.hostFacts.memoryTotalBytes, 'memory') });
         // Uptime is counted from the published boot time, so it never goes stale between reports.
-        if (input.online) facts.push({ key: 'uptime', testID: 'machine-detail-uptime', text: describeMachineUptime(input.hostFacts.bootedAt, input.nowMs ?? Date.now()) });
+        if (input.online) facts.push({ key: 'uptime', testID: 'machine-detail-uptime', icon: 'clock', text: describeMachineUptime(input.hostFacts.bootedAt, input.nowMs ?? Date.now()) });
     }
     const host = machine.metadata?.host;
     // Managed identity has provider/native facts; the raw host remains in the machine's technical details. A guest
     // Happier created keeps its generated host there too when this Account can't read its managed record.
-    if (input.managedMeta === undefined && !machine.managedMachineRef && host && machine.metadata?.displayName && host !== machine.metadata.displayName) facts.push({ key: 'host', text: host });
+    if (input.managedMeta === undefined && !machine.managedMachineRef && host && machine.metadata?.displayName && host !== machine.metadata.displayName) facts.push({ key: 'host', icon: 'globe', text: host });
     const encryption = projectMachineEncryptionFact(machine);
     if (encryption) facts.push(encryption);
     const cliVersion = machine.daemonState?.cliVersion;
-    if (cliVersion) facts.push({ key: 'cli', text: t('machineDetailPage.cliVersionFact', { version: cliVersion }) });
-    else if (input.daemonStateOpening) facts.push({ key: 'cli', pending: true, text: t('machineDetailPage.cliVersionFact', REPRESENTATIVE_CLI) });
+    if (cliVersion) facts.push({ key: 'cli', icon: 'terminal', text: t('machineDetailPage.cliVersionFact', { version: cliVersion }) });
+    else if (input.daemonStateOpening) facts.push({ key: 'cli', icon: 'terminal', pending: true, text: t('machineDetailPage.cliVersionFact', REPRESENTATIVE_CLI) });
     if (input.replacedByMachineLabel) {
-        facts.push({ key: 'replaced', text: t('machineDetailPage.replacedByFact', { machine: input.replacedByMachineLabel }) });
+        facts.push({ key: 'replaced', icon: 'arrows-left-right', text: t('machineDetailPage.replacedByFact', { machine: input.replacedByMachineLabel }) });
     }
     return facts;
 }
@@ -314,6 +322,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const meta = React.useMemo((): PageHeaderMetaFact[] => namePending
         ? [{ key: 'presence', text: t('machineDetailPage.online'), pending: true }] : machine ? composeMachinePageHeaderFacts({
         machine,
+        presenceMark: <StatusDot color={theme.colors.state.success.foreground} />,
         online: target.online && !runtimePresence?.showStatus,
         managedPowerWord,
         managedMeta: props.managedIdentity?.meta,
@@ -322,7 +331,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         daemonStateOpening: machine.metadata !== null && !hasCurrentMachineContent(machine),
         roleEnvironments,
         onOpenEnvironment: openRoleEnvironment,
-    }) : [], [language, machine, namePending, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, target.online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
+    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, target.online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const { onRename, renaming } = props;

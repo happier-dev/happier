@@ -2,7 +2,9 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { CapacityBar, StackedSeriesChart, formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import type { MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 
 import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -28,14 +30,22 @@ import {
 /**
  * Where the strip stands: `under` a row's name (popover, phone list; fixed value slots), `inline` on the
  * name's line (the machine list column; instruments without figures), one metric per table `cells`,
- * a card's `tiles`, a static `preview` (the style tiles) and the one-line memory `fact` (New Session).
+ * a card's `tiles`, a static `preview` (the style tiles), the one-line memory `fact` (New Session), the popover row's
+ * aligned `columns` (a used figure over a short meter, under `MachineSummaryColumnCaptions`) and the Needs-you
+ * `readings` (each metric named, its figure, a meter and its free amount; machine-surfaces-1204 a1).
  */
-export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' | 'preview' | 'fact';
+export type MachineSummaryStripLayout = 'under' | 'inline' | 'cells' | 'tiles' | 'preview' | 'fact' | 'columns' | 'readings';
 
 /** The instrument widths the layouts draw (the figure slots are tabular and fixed so live values never shift). */
 const LINE_WIDTH = { under: 44, inline: 28, cells: 56, tiles: 120, preview: 36, fact: 0 } as const;
 const LINE_HEIGHT = { under: 12, inline: 10, cells: 14, tiles: 24, preview: 10, fact: 0 } as const;
 const RING_SIZE = { under: 16, inline: 14, cells: 16, tiles: 28, preview: 14, fact: 0 } as const;
+/** The popover row's aligned columns (machine-surfaces-1204 round 3): one fixed cell per metric, its meter inside it. */
+const COLUMN_WIDTH = 46;
+const COLUMN_METER_WIDTH = 36;
+/** The Needs-you readings' meter is one step heavier than a row's, so the reading that needs you leads. */
+const READING_METER_HEIGHT = 4;
+const ROW_METER_HEIGHT = 3;
 /** A card's rings stand as instruments (lab `rw` V): the ring, its figure, then its name, centred. */
 const RING_FIGURE_SIZE = 52;
 /** The lab's ring (`rw` V) draws its arc at about a tenth of its diameter, on a track one step up from a hairline. */
@@ -104,6 +114,10 @@ export const MachineSummaryStrip = React.memo(function MachineSummaryStrip(props
     // A failed watch or read keeps its values, one step dimmer: the freshness line says why (M-15).
     const stale = props.availability?.kind === 'reporting' && (props.availability.freshness === 'stale' || props.availability.readStatus !== undefined);
     if (props.layout === 'fact') return <MachineMemoryFact instruments={instruments} stale={stale} testID={props.testID} />;
+    if (props.layout === 'columns' || props.layout === 'readings') {
+        return <MachineSummaryColumns instruments={instruments} metrics={props.metrics} summary={summary}
+            readings={props.layout === 'readings'} stale={stale} testID={props.testID} />;
+    }
     // Held in a const so the narrowing reaches the instruments drawn below.
     const layout = props.layout;
     // Only what the machine measured is drawn; an unknown fact leaves no dash or empty track. The row itself stays
@@ -271,13 +285,13 @@ function renderInstrument(props: Readonly<{
 }
 
 /** A level meter through the shared capacity owner: fills by used, coloured by tone. */
-function MachineSummaryMeter(props: Readonly<{ used: number | null; color: string; trackColor: string; width: number | undefined }>) {
+function MachineSummaryMeter(props: Readonly<{ used: number | null; color: string; trackColor: string; width: number | undefined; height?: number }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     return (
         <View style={props.width === undefined ? stylesheet.meterFill : { width: props.width }}>
             <CapacityBar theme={pluginTheme} label="" value={props.used} capacity={1} color={props.color}
-                trackColor={props.trackColor} size="inline" height={3} showCaption={false} />
+                trackColor={props.trackColor} size="inline" height={props.height ?? ROW_METER_HEIGHT} showCaption={false} />
         </View>
     );
 }
@@ -357,6 +371,101 @@ function MachineSummaryFillLine(props: Readonly<{ line: readonly (number | null)
     );
 }
 
+/** The figure a column or reading shows: CPU as it is, memory and disk as the share in use ("62% used"). */
+function usedFigure(metric: MachineSummaryMetric, instrument: MachineSummaryInstrument | null, withWord: boolean): string | null {
+    if (!instrument) return null;
+    if (metric === 'cpu' || metric === 'network' || instrument.used === null) return instrument.figure;
+    const percent = Math.round(instrument.used * 100);
+    return withWord ? t('machineSummary.percentUsed', { percent }) : `${percent}%`;
+}
+
+/** What a reading says under its meter: CPU its cores, memory and disk what is free. */
+function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSummaryV1 | null): string | null {
+    if (!summary) return null;
+    if (metric === 'cpu') {
+        const host = summary.cpu.logicalCores === undefined ? null : { logicalCores: summary.cpu.logicalCores,
+            ...(summary.cpu.effectiveCores !== undefined ? { effectiveCores: summary.cpu.effectiveCores } : {}) };
+        const count = host ? resolveMachineCoreCount(host) : null;
+        return count === null ? null : t('machineVitals.cpu.cores', { count });
+    }
+    const available = metric === 'memory' ? summary.memory.availableBytes : metric === 'disk' ? summary.disk.availableBytes : null;
+    return available === null ? null
+        : t('machineSummary.memoryFreeFact', { free: formatHappierDataBytes(available, { kind: metric === 'disk' ? 'storage' : 'memory' }) });
+}
+
+/**
+ * The aligned columns of a popover row, or the named readings of a machine that needs you: one cell per metric, its
+ * figure over its meter. A metric in trouble takes the attention tone (memory under pressure says its level word in a
+ * reading); calm is ink. An unmeasured metric keeps its cell, empty, so every row's columns stay aligned.
+ */
+const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: Readonly<{
+    instruments: Readonly<Record<MachineSummaryMetric, MachineSummaryInstrument>> | null;
+    metrics: readonly MachineSummaryMetric[];
+    summary: MachineResourceSummaryV1 | null;
+    readings: boolean;
+    stale: boolean;
+    testID?: string;
+}>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const shown = props.metrics.filter(metric => metric !== 'network');
+    return (
+        <View testID={props.testID} accessible accessibilityLabel={describeMachineSummary(props.instruments, shown)}
+            style={[props.readings ? styles.readings : styles.columns, props.stale ? styles.stale : null]}>
+            {shown.map(metric => {
+                const instrument = props.instruments?.[metric] ?? null;
+                const tone = instrument?.tone ?? 'calm';
+                const toneColor = resolveMachineResourceToneColor(tone, theme.colors);
+                const meterColor = tone === 'calm' ? theme.colors.text.secondary : toneColor;
+                const pressureWord = metric === 'memory' && tone !== 'calm' && props.summary
+                    ? props.summary.memory.pressure === 'critical' ? t('machineVitals.memory.levels.critical')
+                        : props.summary.memory.pressure === 'elevated' ? t('machineVitals.memory.levels.elevated') : null
+                    : null;
+                const figure = props.readings ? pressureWord ?? usedFigure(metric, instrument, metric !== 'cpu') : usedFigure(metric, instrument, false);
+                const meter = <MachineSummaryMeter used={instrument?.used ?? null} color={meterColor} trackColor={theme.colors.border.subtle}
+                    width={props.readings ? undefined : COLUMN_METER_WIDTH} height={props.readings ? READING_METER_HEIGHT : ROW_METER_HEIGHT} />;
+                if (!props.readings) {
+                    return (
+                        <Tooltip key={metric} label={instrument?.exact ?? ''}>
+                            <View style={styles.column}>
+                                <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
+                                {instrument?.used == null ? <View style={styles.columnMeterSlot} /> : meter}
+                            </View>
+                        </Tooltip>
+                    );
+                }
+                const detail = readingDetail(metric, props.summary);
+                return (
+                    <View key={metric} style={styles.reading}>
+                        <Text numberOfLines={1} style={styles.readingName}>{machineSummaryMetricTitle(metric)}</Text>
+                        <Text numberOfLines={1} style={[styles.readingFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
+                        {meter}
+                        <Text numberOfLines={1} style={styles.readingDetail}>{detail ?? ' '}</Text>
+                    </View>
+                );
+            })}
+        </View>
+    );
+});
+
+/** The column names over the rows' `columns` ("CPU · Memory · Disk"), in the same cells, so each name stands on its column. */
+export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryColumnCaptions(props: Readonly<{
+    metrics: readonly MachineSummaryMetric[];
+}>) {
+    const styles = stylesheet;
+    const shown = props.metrics.filter(metric => metric !== 'network');
+    if (shown.length === 0) return null;
+    return (
+        <View style={styles.columns} testID="machines.summary.column-captions">
+            {shown.map(metric => (
+                <View key={metric} style={styles.columnCaptionCell}>
+                    <Text numberOfLines={1} style={styles.columnCaption}>{machineSummaryMetricTitle(metric)}</Text>
+                </View>
+            ))}
+        </View>
+    );
+});
+
 /**
  * "19 GB free" in meta ink (MPG-35). Pressure reads as a sentence, never a bare level word: tight memory stays
  * quiet ink, and only memory that is short speaks, in the attention tone (healthy is quiet; amber needs you).
@@ -409,6 +518,63 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     stale: {
         opacity: 0.55,
+    },
+    // The columns keep their width beside a long name: the name shortens first.
+    columns: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: theme.space.s8,
+    },
+    column: {
+        width: COLUMN_WIDTH,
+        alignItems: 'flex-end',
+        gap: theme.space.s4,
+    },
+    columnFigure: {
+        ...Typography.variant('meta'),
+        ...Typography.tabular(),
+        textAlign: 'right',
+    },
+    columnMeterSlot: {
+        width: COLUMN_METER_WIDTH,
+        height: ROW_METER_HEIGHT,
+    },
+    // A caption cell borrows a few pixels of the gap on its left, so a name a hair wider than its column ("Memory")
+    // still ends on the column's right edge, never clipped.
+    columnCaptionCell: {
+        width: COLUMN_WIDTH + theme.space.s4,
+        marginLeft: -theme.space.s4,
+        alignItems: 'flex-end',
+    },
+    columnCaption: {
+        ...Typography.variant('meta'),
+        flexShrink: 0,
+        color: theme.colors.text.tertiary,
+        textAlign: 'right',
+    },
+    readings: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s14,
+    },
+    reading: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s4,
+    },
+    readingName: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+    readingFigure: {
+        ...Typography.variant('label'),
+        ...Typography.tabular(),
+    },
+    readingDetail: {
+        ...Typography.variant('meta'),
+        ...Typography.tabular(),
+        color: theme.colors.text.tertiary,
     },
     instrument: {
         flexDirection: 'row',

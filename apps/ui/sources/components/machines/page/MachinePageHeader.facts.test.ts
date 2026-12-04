@@ -35,10 +35,12 @@ describe('machine page header facts', () => {
     const machine = { ...createMachineFixture(), daemonState: null };
     const opening = composeMachinePageHeaderFacts({ machine, online: true, managedMeta: undefined, replacedByMachineLabel: null,
       daemonStateOpening: true });
-    expect(opening.filter(fact => fact.pending).map(fact => fact.key)).toEqual(['host-size', 'uptime', 'cli']);
+    expect(opening.filter(fact => fact.pending).map(fact => fact.key)).toEqual(['host-size', 'memory', 'uptime', 'cli']);
     const offline = composeMachinePageHeaderFacts({ machine, online: false, managedMeta: undefined, replacedByMachineLabel: null,
       daemonStateOpening: true });
-    expect(offline.filter(fact => fact.pending).map(fact => fact.key)).toEqual(['host-size', 'cli']);
+    expect(offline.filter(fact => fact.pending).map(fact => fact.key)).toEqual(['host-size', 'memory', 'cli']);
+    // Every fact carries its glyph, pending ones included, so the row's look never changes when they arrive.
+    expect(opening.every(fact => fact.icon !== undefined || fact.mark !== undefined)).toBe(true);
     const opened = composeMachinePageHeaderFacts({ machine, online: true, managedMeta: undefined, replacedByMachineLabel: null,
       daemonStateOpening: false });
     expect(opened.some(fact => fact.pending)).toBe(false);
@@ -49,7 +51,7 @@ describe('machine page header facts', () => {
     machine.metadata = { ...machine.metadata!, displayName: 'Build box', host: 'lima-generated-host' };
     const input = { machine, online: true, replacedByMachineLabel: null } as const;
     expect(composeMachinePageHeaderFacts({ ...input, managedMeta: [] }).map(fact => fact.key)).not.toContain('host');
-    expect(composeMachinePageHeaderFacts({ ...input, managedMeta: undefined })).toContainEqual({ key: 'host', text: 'lima-generated-host' });
+    expect(composeMachinePageHeaderFacts({ ...input, managedMeta: undefined })).toContainEqual({ key: 'host', icon: 'globe', text: 'lima-generated-host' });
     // A guest Happier created whose managed record this Account cannot read still has a generated host, never a name.
     const created = { ...machine, managedMachineRef: { homeId: 'home', managedId: 'managed' } };
     expect(composeMachinePageHeaderFacts({ ...input, machine: created, managedMeta: undefined }).map(fact => fact.key)).not.toContain('host');
@@ -58,8 +60,8 @@ describe('machine page header facts', () => {
     const facts = composeMachinePageHeaderFacts({ machine: createMachineFixture(), online: false, managedPowerWord: 'Asleep',
       managedMeta: [{ key: 'managed-kind', text: 'Lima machine' }], replacedByMachineLabel: null });
     expect(facts.slice(0, 2)).toEqual([
-      { key: 'presence', text: 'Asleep', testID: 'machine-detail-presence' },
-      { key: 'managed-kind', text: 'Lima machine' },
+      { key: 'presence', text: 'Asleep', testID: 'machine-detail-presence', icon: 'pulse' },
+      { key: 'managed-kind', text: 'Lima machine', icon: 'cloud' },
     ]);
     expect(facts.filter(fact => fact.text === 'Asleep')).toHaveLength(1);
   });

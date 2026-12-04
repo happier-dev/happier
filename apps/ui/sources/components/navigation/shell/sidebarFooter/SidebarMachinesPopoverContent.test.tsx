@@ -174,6 +174,11 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     }
 });
 
+/** The field a test types into: the component instance under that test id that takes text. */
+function typing(screen: Awaited<ReturnType<typeof renderPopover>>, testID: string): (text: string) => void {
+    return screen.findAll(node => node.props?.testID === testID && typeof node.props?.onChangeText === 'function')[0]!.props.onChangeText;
+}
+
 async function labels(screen: Awaited<ReturnType<typeof renderPopover>>) {
     const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
     return screen.findAllByType(CollectionListGroupLabel).map(node => node.props.title);
@@ -222,41 +227,78 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(await labels(screen)).toContain('managedCleanup.archiveTitle');
     });
 
-    it("says what each machine is doing from the Activity classifier's per-machine count", async () => {
+    it("says what each machine is doing from the Activity classifier's per-machine count, and folds offline machines", async () => {
         const screen = await renderPopover();
         const { Item } = await import('@/components/ui/lists/Item');
         const row = (id: string) => screen.findAllByType(Item).find(node => node.props.testID === `sidebar-machines-row.${HOME}.${id}`);
-        // The work word sits on the name's line (the row's title meta), never in the detail slot that centres
-        // against the strip beneath the name.
-        const meta = (id: string) => (row(id)?.props.titleMeta as React.ReactElement<{ children: unknown }> | undefined)?.props.children;
-        expect(row('mine')?.props.titleAccessory).toBeTruthy();
-        expect(row('mine')?.props.detail).toBeUndefined();
-        expect(meta('mine')).toBe('machineDetailPage.work.working:2');
-        expect(meta('shared')).toBe('machineDetailPage.work.working:1');
-        // Offline says why, never "No work": one quiet line under the name where the strip would be, as the
-        // Machines column reads it, never wrapped right-aligned off the name's line (QA-RERUN-1113 F4).
-        const edge = row('edge')?.props;
-        expect(meta('edge')).toBeUndefined();
-        const offlineLine = (edge?.subtitle as React.ReactElement<{ children: unknown }> | undefined)?.props.children;
-        expect(offlineLine).toEqual(expect.stringMatching(/./));
-        expect(offlineLine).not.toBe('machineDetailPage.work.none');
+        // The second line says what the machine is (This computer) and what it is doing (round 3).
+        const line = (id: string) => (row(id)?.props.subtitle as React.ReactElement<{ children: unknown }> | undefined)?.props.children;
+        expect(line('mine')).toBe('settingsMachines.thisComputerTitle · machineDetailPage.work.working:2');
+        expect(line('shared')).toBe('machineDetailPage.work.working:1');
+        // An offline machine is not a row: it is counted in the one fold pinned under the list.
+        expect(row('edge')).toBeUndefined();
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-working')?.props.children).toBe('machineDetailPage.work.working:3');
     });
 
-    it('names the instruments only while a listed machine is online to show them', async () => {
-        const { MachineSummaryCaption } = await import('@/components/machines/summary/MachineSummaryCaption');
+    it('opens the offline fold as a short window with type-to-find, the rest left to All machines', async () => {
+        const offline = Array.from({ length: 9 }, (_, index) => machine(`away-${index}`, { active: false, activeAt: 1_000 + index }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [machine('mine'), ...offline] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        const toggle = screen.findByTestId('sidebar-machines-offline.toggle')!;
+        expect(toggle.props.accessibilityLabel).toContain('allMachines.offlineCount:9');
+        expect(screen.findByTestId('sidebar-machines-offline.window')).toBeNull();
+        await act(async () => { toggle.props.onPress(); });
+        // One instance per row (the pressable's host nodes repeat its test id).
+        const rows = () => [...new Map(screen.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.startsWith('sidebar-machines-offline.row.')
+            && typeof node.props?.onPress === 'function').map(node => [node.props.testID as string, node] as const)).values()];
+        // Never every offline machine at rest: the newest few, then where the rest are.
+        expect(rows()).toHaveLength(7);
+        expect(rows()[0]!.props.testID).toBe(`sidebar-machines-offline.row.machine:${HOME}:away-8`);
+        expect(screen.findByTestId('sidebar-machines-offline.all')).toBeTruthy();
+        await act(async () => { typing(screen, 'sidebar-machines-offline.search')('away-3'); });
+        expect(rows().map(node => node.props.testID)).toEqual([`sidebar-machines-offline.row.machine:${HOME}:away-3`]);
+        await act(async () => { rows()[0]!.props.onPress(); });
+        await vi.waitFor(() => expect(routerPush).toHaveBeenLastCalledWith(`/machines/away-3?serverId=${HOME}`));
+    });
+
+    it('searches the online machines in place of the head, and points to the offline ones that match', async () => {
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('nl2'), machine('nl3'), machine('mac3'), machine('nl-old', { active: false, activeAt: 1 }),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeTruthy();
+        expect(screen.findByTestId('sidebar-machines-presence')).toBeNull();
+        await act(async () => { typing(screen, 'sidebar-machines-search-header')('nl'); });
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.nl2`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.nl3`)).toBeTruthy();
+        expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mac3`)).toBeNull();
+        // The offline match opens the fold with the same words.
+        await act(async () => { screen.findByTestId('sidebar-machines-search-offline')!.props.onPress(); });
+        expect(screen.findByTestId('sidebar-machines-search-header')).toBeNull();
+        expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:nl-old`)).toBeTruthy();
+    });
+
+    it('names the columns only while a listed machine is online to show them', async () => {
+        const { MachineSummaryColumnCaptions } = await import('@/components/machines/summary/MachineSummaryStrip');
         resourceRpc.mockImplementation(() => new Promise(() => {}));
         try {
             const online = await renderPopover();
-            await act(async () => { await vi.waitFor(() => expect(online.findAllByType(MachineSummaryCaption)).toHaveLength(1)); });
+            expect(online.findAllByType(MachineSummaryColumnCaptions).length).toBeGreaterThan(0);
             await online.unmount();
-            // Every machine away: no row carries a strip, so no caption promises CPU, memory or disk.
+            // Every machine away: no group is listed, so no column promises CPU, Memory or Disk.
             state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
                 machine('edge', { active: false, activeAt: 1 }), machine('old', { active: false, activeAt: 2 }),
             ] }];
+            state.managed = {};
             const offline = await renderPopover();
-            expect(offline.findAllByTestId('sidebar-machines-row.' + HOME + '.edge').length).toBeGreaterThan(0);
-            expect(offline.findAllByType(MachineSummaryCaption)).toHaveLength(0);
+            expect(offline.findByTestId('sidebar-machines-offline.toggle')).toBeTruthy();
+            expect(offline.findAllByType(MachineSummaryColumnCaptions)).toHaveLength(0);
         } finally {
             machineResourceStore.reset(); resourceRpc.mockReset();
         }
@@ -271,20 +313,23 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(routerPush).toHaveBeenLastCalledWith('/machines');
     });
 
-    it('titles the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
+    it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
                 nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } };
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
             machines: [machine('mine', { daemonState: { resources } as never }), machine('other')] }];
         const screen = await renderPopover();
-        expect(screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content' && typeof node.props?.title === 'string')[0]?.props.title)
+        // The head has no title (round 3); the sentence stays the popover's accessible name.
+        expect(screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content' && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel)
             .toContain('machineAttention.phrases.memoryCritical');
         expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine`)).toBeTruthy();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.other`)).toBeTruthy();
         await act(async () => { screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine.action`)!.props.onPress(); });
         expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}&tab=processes&sort=memory`);
+        await act(async () => { screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine.open`)!.props.onPress(); });
+        expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}`);
     });
 
     it('builds only the rows near its scrolled list for a census-sized fleet, and builds later rows as it scrolls', async () => {

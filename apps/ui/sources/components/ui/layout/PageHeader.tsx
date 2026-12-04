@@ -44,6 +44,8 @@ export type PageHeaderMetaFact = Readonly<{
     text: string;
     /** A small glyph before the text (a lock for encryption). */
     icon?: IconName;
+    /** An already drawn mark in the glyph's place (a presence dot, a provider's brand mark). */
+    mark?: React.ReactNode;
     /** The fact is an address, path or id: drawn in the mono face. */
     mono?: boolean;
     /** Still being read: a quiet bar as wide as `text` (a representative value) holds its place (`HappierPageHeader`). */
@@ -208,7 +210,13 @@ export type PageHeaderProps = Readonly<{
 /** The header's meta facts as its presentation draws them: one icon size and ink for every header. */
 function usePageHeaderMeta(facts: readonly PageHeaderMetaFact[] | undefined) {
     const { theme } = useUnistyles();
-    return React.useMemo(() => facts?.map((fact) => ({
+    return React.useMemo(() => {
+        // Facts that all carry a glyph read as a row of instruments (the shared meta line drops its "·"): their glyphs
+        // step up to the row size in the quiet tertiary ink, so the words lead.
+        const glyphed = facts !== undefined && facts.length > 1 && facts.every((fact) => fact.icon !== undefined || fact.mark !== undefined);
+        const size = glyphed ? ICON_SIZE.sm : ICON_SIZE.xs;
+        const color = glyphed ? theme.colors.text.tertiary : theme.colors.text.secondary;
+        return facts?.map((fact) => ({
         key: fact.key,
         text: fact.text,
         ...(fact.mono ? { mono: true } : {}),
@@ -217,10 +225,11 @@ function usePageHeaderMeta(facts: readonly PageHeaderMetaFact[] | undefined) {
         ...(fact.onPress === undefined ? {} : { onPress: fact.onPress }),
         ...(fact.accessibilityLabel === undefined ? {} : { accessibilityLabel: fact.accessibilityLabel }),
         ...(fact.prefix === undefined ? {} : { prefix: fact.prefix }),
-        ...(fact.icon
-            ? { icon: <Icon name={fact.icon} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> }
+        ...(fact.mark !== undefined ? { icon: fact.mark } : fact.icon
+            ? { icon: <Icon name={fact.icon} size={size} color={color} /> }
             : {}),
-    })), [facts, theme.colors.text.secondary]);
+        }));
+    }, [facts, theme.colors.text.secondary, theme.colors.text.tertiary]);
 }
 
 /**

@@ -173,6 +173,7 @@ import { MagnifyingGlassIcon } from 'phosphor-react-native/src/icons/MagnifyingG
 import { MailboxIcon } from 'phosphor-react-native/src/icons/Mailbox';
 import { MapPinIcon } from 'phosphor-react-native/src/icons/MapPin';
 import { MarkdownLogoIcon } from 'phosphor-react-native/src/icons/MarkdownLogo';
+import { MemoryIcon } from 'phosphor-react-native/src/icons/Memory';
 import { MicrophoneIcon } from 'phosphor-react-native/src/icons/Microphone';
 import { MicrophoneSlashIcon } from 'phosphor-react-native/src/icons/MicrophoneSlash';
 import { MinusCircleIcon } from 'phosphor-react-native/src/icons/MinusCircle';
@@ -463,6 +464,7 @@ export const ICON_REGISTRY = {
     get 'mailbox'() { return MailboxIcon; },
     get 'map-pin'() { return MapPinIcon; },
     get 'markdown-logo'() { return MarkdownLogoIcon; },
+    get 'memory'() { return MemoryIcon; },
     get 'microphone'() { return MicrophoneIcon; },
     get 'microphone-slash'() { return MicrophoneSlashIcon; },
     get 'minus'() { return MinusIcon; },

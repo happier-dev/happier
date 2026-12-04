@@ -70,41 +70,82 @@ export function RailPopoverRosterList(
 }
 
 /**
- * The one anatomy of a rail roster popover (Bots, Machines): what it lists and a quiet summary of
- * those things on one line (or on a second header line), the list itself, a hairline, then the rows
- * that add to it. The list owns
- * its scrolling: put it in `RailPopoverRosterList` so it shrinks within `maxHeight`.
+ * The one hairline between a roster's sections (machine-surfaces-1204 round 3): full width, with the one rhythm on both
+ * sides, so the text above and below it sits the same distance from it wherever a break falls.
+ */
+export function RailPopoverRosterRule(props: Readonly<{
+  /**
+   * The next section opens with a collection group label, whose own row already stands its text a little under its top:
+   * the rule keeps only what is left of the rhythm, so the label's text still sits the one rhythm under the line.
+   */
+  beforeGroupLabel?: boolean;
+}>) {
+  return <View style={[styles.rule, props.beforeGroupLabel ? styles.ruleBeforeGroupLabel : null]} />;
+}
+
+/**
+ * The one anatomy of a rail roster popover (Bots, Machines): a head (a title with a quiet summary of
+ * what it lists, or that summary alone on one line), the list itself, any blocks pinned under it, a
+ * hairline, then the rows that add to it. Exactly one hairline parts each section. The list owns its
+ * scrolling: put it in `RailPopoverRosterList` so it shrinks within `maxHeight`.
  */
 export function RailPopoverRoster(
   props: Readonly<{
     testID: string;
     /** The popover's height: the header and the action rows stay whole, the list gives way. */
     maxHeight: number;
-    title: string;
-    /** What the listed things are doing, at the end of the title line. */
+    /** The roster's name. A roster whose summary says it all (Machines) has none: the summary is its head. */
+    title?: string;
+    /** What the listed things are doing: at the end of the title line, or the head row itself without a title. */
     summary?: React.ReactNode;
-    /** A second header line under the title (Machines: presence and work counts, then All machines). */
+    /** Replaces the head row while the roster is searched: the search field takes the whole row. */
+    head?: React.ReactNode;
+    /** The roster's name for assistive technology when it shows no title. */
+    accessibilityLabel?: string;
+    /** A second header line under the title (Bots: readiness). */
     subheader?: React.ReactNode;
     children?: React.ReactNode;
+    /** Blocks that stay put under the scrolling list (Machines: the offline fold), each after one hairline. */
+    pinned?: React.ReactNode;
     actions: ReadonlyArray<ActionListItem | null>;
+    /**
+     * While searching, the roster keeps the height it had: a popover grows from its anchor, so a list that narrows
+     * would pull its head (and the field being typed in) out from under the pointer.
+     */
+    holdHeight?: boolean;
   }>,
 ) {
+  const titled = props.title !== undefined;
+  const height = React.useRef(0);
+  const [held, setHeld] = React.useState<number | null>(null);
+  const { holdHeight } = props;
+  React.useLayoutEffect(() => { setHeld(holdHeight ? height.current : null); }, [holdHeight]);
   return (
-    <View testID={props.testID} style={{ maxHeight: props.maxHeight }}>
-      <View style={styles.header}>
-        {/* A sentence title ("edge-1's system disk is nearly full") reads whole on two lines (F4). */}
-        <Text style={styles.title} accessibilityRole="header" numberOfLines={2}>
-          {props.title}
-        </Text>
-        {props.summary}
-      </View>
-      {props.subheader ? (
+    <View testID={props.testID} accessibilityLabel={props.accessibilityLabel}
+      onLayout={(event) => { if (!holdHeight) height.current = event.nativeEvent.layout.height; }}
+      style={{ maxHeight: props.maxHeight, ...(held ? { minHeight: Math.min(held, props.maxHeight) } : null) }}>
+      {props.head ?? (titled ? (
+        <View style={styles.header}>
+          {/* A sentence title ("edge-1's system disk is nearly full") reads whole on two lines (F4). */}
+          <Text style={styles.title} accessibilityRole="header" numberOfLines={2}>
+            {props.title}
+          </Text>
+          {props.summary}
+        </View>
+      ) : (
+        <View style={styles.headRow}>{props.summary}</View>
+      ))}
+      {titled && props.subheader ? (
         <View style={styles.subheader}>{props.subheader}</View>
       ) : null}
+      {/* A search head draws its own line under it; the summary head takes the roster's one hairline. */}
+      {titled || props.head ? null : <View style={[styles.rule, styles.headRule, styles.ruleBeforeGroupLabel]} />}
+      {props.head ? <View style={styles.searchGap} /> : null}
       {props.children}
+      {props.pinned}
       {/* A roster used to pick one of its things (choose a Bot) has no actions of its own beneath it. */}
       {props.actions.length > 0 ? <>
-        <View style={styles.divider} />
+        <View style={[styles.rule, styles.actionsRule]} />
         <ActionListSection style={styles.actions} actions={props.actions} />
       </> : null}
     </View>
@@ -112,7 +153,8 @@ export function RailPopoverRoster(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  listHost: { flexShrink: 1, minHeight: 0 },
+  // The list takes any height the roster holds (a search keeps the popover's height), so the add rows stay at its foot.
+  listHost: { flexGrow: 1, flexShrink: 1, minHeight: 0 },
   list: { flexShrink: 1, minHeight: 0 },
   fade: { position: 'absolute', left: 0, right: 0, height: ROSTER_LIST_FADE_SIZE_PX },
   fadeTop: { top: 0 },
@@ -145,13 +187,31 @@ const styles = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('sectionTitle'),
     color: theme.colors.text.primary,
   },
-  divider: {
+  // The head row without a title (Machines): the counts on the left, icon buttons on the right, one line.
+  headRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    paddingLeft: theme.space.s16,
+    paddingRight: theme.space.s8,
+    paddingTop: theme.space.s6,
+    minHeight: theme.space.s32 + theme.space.s2,
+  },
+  // One rhythm (s12) from every hairline to the text on each side.
+  rule: {
+    flexShrink: 0,
     height: StyleSheet.hairlineWidth,
-    marginHorizontal: theme.space.s12,
+    marginVertical: theme.space.s12,
     backgroundColor: theme.colors.border.default,
   },
+  headRule: { marginTop: theme.space.s6 },
+  // Under a search head's own line, the list's first label keeps the same rhythm as under the hairline.
+  searchGap: { height: theme.space.s4 },
+  // A group label (`first`) stands its text 8 px under its top: 4 + 8 keeps the one 12 px rhythm.
+  ruleBeforeGroupLabel: { marginBottom: theme.space.s4 },
+  actionsRule: { marginBottom: theme.space.s2 },
   actions: {
-    paddingTop: theme.space.s4,
+    paddingTop: 0,
     paddingBottom: theme.space.s4,
   },
 }));

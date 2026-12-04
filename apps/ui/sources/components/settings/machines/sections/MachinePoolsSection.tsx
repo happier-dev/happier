@@ -75,6 +75,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
     query?: string;
     /** Optional pre-read projections shared from the parent collection/index to avoid duplicate subscriptions. */
     projections?: ReturnType<typeof useMachinePoolProjections>;
+    /** Rail only: drawn before each Home's pools when they show (the Machines popover's one hairline between sections). */
+    leading?: React.ReactNode;
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
@@ -224,7 +226,8 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
                 if (rows.length === 0 && !hasStatus) return null;
                 return (
                     <React.Fragment key={group.serverId}>
-                        <CollectionListGroupLabel title={title} count={rows.length > 0 ? rows.length : undefined} />
+                        {props.leading}
+                        <CollectionListGroupLabel first={props.leading !== undefined} title={title} count={rows.length > 0 ? rows.length : undefined} />
                         {statusRows}
                         {poolRows}
                         {loadingRow}

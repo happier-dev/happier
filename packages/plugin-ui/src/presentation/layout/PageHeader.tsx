@@ -12,6 +12,7 @@ import { useHappierCollectionDetailWidth, useHappierCollectionLayout } from '../
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, resolveHappierPageBackMeasuringLine, resolveHappierPageBackPlacement } from './pageMetrics.js';
 import { HappierPageHeaderFlushTopContext, HappierShellTitleRowContext, resolveHappierTitleRowInsetPx } from './shellTitleRow.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, type HappierPageTextRole } from './pageText.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { useHappierColumnEdgeRemainder } from './columnEdge.js';
 import { formatHappierPageCount, HappierPageCountLine, type HappierPageCountPart } from './PageCountLine.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -730,6 +731,11 @@ function PageHeaderMetaLine(props: Readonly<{
     const centre = y + height / 2;
     setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
   };
+  // Facts that each carry their own glyph (a machine's presence, OS, cores, memory, uptime) read as a row of
+  // instruments (machine-surfaces-1204 header): the glyph parts them, so no "·" is drawn and the gap is wider. A wrapped
+  // line starts on the first glyph's edge.
+  const glyphed = props.facts.length > 1 && props.facts.every((fact) => fact.icon != null);
+  const textRole = 'meta';
   const endsLine = (index: number) => {
     const here = centres[props.facts[index]!.key];
     const next = centres[props.facts[index + 1]!.key];
@@ -743,7 +749,9 @@ function PageHeaderMetaLine(props: Readonly<{
         setLineWidth((current) => (current === width ? current : width));
       }}
       style={[
-        { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start', columnGap: 6, minHeight: props.minHeight ?? HAPPIER_PAGE_TEXT.meta.lineHeight,
+        { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start',
+          columnGap: glyphed ? HAPPIER_SPACE_STEPS.s16 : 6, ...(glyphed ? { rowGap: HAPPIER_SPACE_STEPS.s4 } : null),
+          minHeight: props.minHeight ?? HAPPIER_PAGE_TEXT[textRole].lineHeight,
           ...(props.minHeight === undefined ? null : { alignContent: 'flex-start' }) },
         props.spaced ? { marginTop: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx } : null,
       ]}
@@ -753,9 +761,10 @@ function PageHeaderMetaLine(props: Readonly<{
         // across lines, so a line never ends on a lone "·" after half a fact.
         <View key={`${fact.key}@${lineWidth}@${factsSignature}`} testID={fact.testID} onLayout={measureFact(fact.key)} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
           {fact.pending === true ? (
-            <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative' }}>
+            <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {glyphed ? fact.icon : null}
               <View style={{ opacity: 0 }}>
-                {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+                {props.renderText({ role: textRole, text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
               </View>
               <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center' }}>
                 <HappierSkeletonBlock color={skeletonColor} width="100%" height={HAPPIER_SKELETON_BAR.height} radius={HAPPIER_SKELETON_BAR.radius} />
@@ -765,11 +774,11 @@ function PageHeaderMetaLine(props: Readonly<{
             {fact.tone === undefined || theme === null ? null
               : <HappierStatusDot color={theme.colors[HAPPIER_TONE_COLOR_TOKEN[fact.tone]]} size={HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize} />}
             {fact.icon ?? null}
-            {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}),
+            {props.renderText({ role: textRole, text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}),
               ...(fact.tone === undefined ? {} : { tone: fact.tone }) })}
           </> : (
             <>
-            {fact.prefix ? props.renderText({ role: 'meta', text: fact.prefix, header: false }) : null}
+            {fact.prefix ? props.renderText({ role: textRole, text: fact.prefix, header: false }) : null}
             <HappierPressable
               accessibilityRole="link"
               {...(fact.accessibilityLabel === undefined ? {} : { accessibilityLabel: fact.accessibilityLabel })}
@@ -781,11 +790,11 @@ function PageHeaderMetaLine(props: Readonly<{
               ]}
             >
               {fact.icon ?? null}
-              {props.renderText({ role: 'meta', text: fact.text, header: false, link: true, ...(fact.mono ? { mono: true } : {}) })}
+              {props.renderText({ role: textRole, text: fact.text, header: false, link: true, ...(fact.mono ? { mono: true } : {}) })}
             </HappierPressable>
             </>
           )}
-          {index < props.facts.length - 1 ? (
+          {index < props.facts.length - 1 && !glyphed ? (
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden style={endsLine(index) ? { opacity: 0 } : undefined}>
               {props.renderText({ role: 'meta', text: '·', header: false })}
             </View>

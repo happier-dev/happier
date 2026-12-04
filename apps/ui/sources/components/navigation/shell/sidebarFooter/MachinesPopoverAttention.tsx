@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import { HappierCollectionListMark, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
@@ -19,26 +19,27 @@ import { useMachineSummarySettingValue } from '@/components/machines/summary/use
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
-import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { t } from '@/text';
+import { useMachineField } from '@/sync/store/hooks';
 import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 
 /**
- * "Needs you" (lab `rm` P): each machine that needs you or is worth a look, worst first, opening in
- * place — the strip under its name with the one wrong metric in tone, the reason, one line of detail and
- * its one action. Absent when every machine is calm.
+ * "Needs you" (machine-surfaces-1204 a1, a3): each machine that needs you or is worth a look, worst first. The worst
+ * one stands open: the reason in words, one line of detail, CPU, Memory and Disk named with their meters, its one
+ * action and "Open <machine>". Each further one folds to its name and reason on one line and opens in place.
+ * Absent when every machine is calm.
  */
 export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(props: Readonly<{
     entries: readonly MachineAttentionEntry[];
-    caption?: React.ReactNode;
     nowMs: number;
     onOpen: (href: string, tag: string) => void;
 }>) {
@@ -46,22 +47,26 @@ export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(p
     if (subjects.length === 0) return null;
     return (
         <View testID="sidebar-machines-needs-you">
-            <CollectionListGroupLabel title={t('machineAttention.groups.needsYou')} count={subjects.length} trailing={props.caption ?? undefined} />
-            {subjects.map(entry => <MachineNeedsYouRow key={entry.key} entry={entry} nowMs={props.nowMs} onOpen={props.onOpen} />)}
+            <CollectionListGroupLabel first title={t('machineAttention.groups.needsYou')} count={subjects.length} />
+            {subjects.map((entry, index) => (
+                <MachineNeedsYouRow key={entry.key} entry={entry} first={index === 0} nowMs={props.nowMs} onOpen={props.onOpen} />
+            ))}
         </View>
     );
 });
 
 const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonly<{
     entry: MachineAttentionEntry;
+    /** The worst one opens; the others fold to one line until pressed. */
+    first: boolean;
     nowMs: number;
     onOpen: (href: string, tag: string) => void;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { entry } = props;
-    const [expanded, setExpanded] = React.useState(true);
-    const summaryRef = React.useRef<View>(null);
+    const { entry, onOpen } = props;
+    const [expanded, setExpanded] = React.useState(props.first);
+    const readingsRef = React.useRef<View>(null);
     const summarySetting = useMachineSummarySettingValue();
     const availability = useMachineResourceSummary({ serverId: entry.serverId, machineId: entry.machineId });
     const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId });
@@ -69,74 +74,90 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
     const action = resolveMachineReasonAction(reason);
     const word = describeMachineAttentionWord(reason);
+    const detail = describeMachineReasonDetail(reason, props.nowMs);
     const workText = working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none');
+    const target = { machineId: entry.machineId, serverId: entry.serverId };
+    const id = `sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}`;
+    const platform = useMachineField(entry.machineId, 'metadata', 'platform', { serverId: entry.serverId });
+    const glyph = resolveMachineKindGlyph({ isThisComputer: false, platform: typeof platform === 'string' ? platform : null });
     return (
-        <ExpandableItem
-            testID={`sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}`}
-            expanded={expanded}
-            onExpandedChange={setExpanded}
-            showDivider={false}
-            header={({ headerProps }) => (
-                <HappierPressable
-                    testID={`sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}.header`}
-                    onPress={headerProps.onPress}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${entry.name}, ${word}`}
-                    expanded={expanded}
-                    style={(state) => [
-                        styles.header,
-                        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
-                        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
-                    ]}
-                >
-                    <HappierCollectionListMark>
-                        <Icon name="desktop" size={20} color={theme.colors.text.secondary} />
-                    </HappierCollectionListMark>
+        <View testID={id} style={props.first ? styles.entry : [styles.entry, styles.entryAfter]}>
+            <HappierPressable
+                testID={`${id}.header`}
+                onPress={() => setExpanded(value => !value)}
+                accessibilityRole="button"
+                accessibilityLabel={`${entry.name}, ${word}`}
+                expanded={expanded}
+                style={(state) => [
+                    styles.header,
+                    state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
+                ]}
+            >
+                <View style={styles.mark}><Icon name={glyph} size={20} color={theme.colors.text.secondary} /></View>
+                <Text style={styles.name} numberOfLines={1}>{entry.name}</Text>
+                <Text style={styles.work} numberOfLines={1}>{workText}</Text>
+            </HappierPressable>
+            {expanded ? (
+                <View style={styles.body}>
+                    <View style={styles.reason}>
+                        <Text style={[styles.word, { color: toneColor }]} numberOfLines={1}>{word}</Text>
+                        <Text style={styles.detail} numberOfLines={2}>{detail}</Text>
+                    </View>
                     <MachineResourceLiveDemand
-                        machineKeys={[{ serverId: entry.serverId, machineId: entry.machineId }]}
+                        machineKeys={[target]}
                         detail="summary"
                         enabled={entry.online && summarySetting.metrics.length > 0}
-                        viewportRef={summaryRef}
+                        viewportRef={readingsRef}
                     >
                         {(measure) => (
-                            <View ref={summaryRef} collapsable={false} onLayout={measure} style={styles.headerText}>
-                                <View style={styles.titleLine}>
-                                    <Text style={styles.name} numberOfLines={1}>{entry.name}</Text>
-                                    <Text style={styles.work} numberOfLines={1}>{workText}</Text>
-                                </View>
+                            <View ref={readingsRef} collapsable={false} onLayout={measure}>
                                 <MachineSummaryStrip availability={availability} style={summarySetting.style}
-                                    metrics={summarySetting.metrics} layout="under"
-                                    testID={`sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}.strip`} />
+                                    metrics={summarySetting.metrics} layout="readings" testID={`${id}.readings`} />
                             </View>
                         )}
                     </MachineResourceLiveDemand>
-                </HappierPressable>
-            )}
-        >
-            <View style={styles.body}>
-                <Text style={[styles.reason, { color: toneColor }]} numberOfLines={1}>{word}</Text>
-                <Text style={styles.detail} numberOfLines={2}>{describeMachineReasonDetail(reason, props.nowMs)}</Text>
-                {action ? (
                     <View style={styles.actions}>
+                        {action ? (
+                            <RoundButton
+                                testID={`${id}.action`}
+                                size="small"
+                                display="secondary"
+                                title={action.label}
+                                onPress={() => {
+                                    beginMachinePageTabIntent(target, action.tab);
+                                    onOpen(machinePageHref({ door: 'rail', target, tab: action.tab }), 'SidebarMachines.needsYouAction');
+                                }}
+                            />
+                        ) : null}
                         <RoundButton
-                            testID={`sidebar-machines-needs-you.${entry.serverId}.${entry.machineId}.action`}
+                            testID={`${id}.open`}
                             size="small"
-                            display="secondary"
-                            title={action.label}
-                            onPress={() => {
-                                beginMachinePageTabIntent({ machineId: entry.machineId, serverId: entry.serverId }, action.tab);
-                                props.onOpen(
-                                    machinePageHref({ door: 'rail', target: { machineId: entry.machineId, serverId: entry.serverId }, tab: action.tab }),
-                                    'SidebarMachines.needsYouAction',
-                                );
-                            }}
+                            display="ghost"
+                            title={t('allMachines.openMachine', { machine: entry.name })}
+                            onPress={() => onOpen(machinePageHref({ door: 'rail', target }), 'SidebarMachines.needsYouOpen')}
                         />
                     </View>
-                ) : null}
-            </View>
-        </ExpandableItem>
+                </View>
+            ) : (
+                <View style={styles.folded}>
+                    <Text style={[styles.foldedWord, { color: toneColor }]} numberOfLines={1}>{word}</Text>
+                    <Text style={styles.foldedDetail} numberOfLines={1}>{t('allMachines.foldedDetail', { detail })}</Text>
+                </View>
+            )}
+        </View>
     );
 });
+
+/** The newest thing the guard did since this device last opened the popover, if any. */
+export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[], guardSeenAt: number): MachineAttentionEntry | null {
+    let found: MachineAttentionEntry | null = null;
+    for (const entry of entries) {
+        const at = entry.lastAutomaticAction?.at ?? 0;
+        if (at > guardSeenAt && at > (found?.lastAutomaticAction?.at ?? 0)) found = entry;
+    }
+    return found;
+}
 
 /**
  * "Since you last looked" (lab `rm` PS 6): what the guard did since the popover was last opened, with Undo
@@ -147,18 +168,11 @@ export const MachinesSinceYouLastLooked = React.memo(function MachinesSinceYouLa
     /** When this device last opened the popover, read before this opening recorded itself. */
     guardSeenAt: number;
 }>) {
-    const latest = React.useMemo(() => {
-        let found: MachineAttentionEntry | null = null;
-        for (const entry of props.entries) {
-            const at = entry.lastAutomaticAction?.at ?? 0;
-            if (at > props.guardSeenAt && at > (found?.lastAutomaticAction?.at ?? 0)) found = entry;
-        }
-        return found;
-    }, [props.entries, props.guardSeenAt]);
+    const latest = React.useMemo(() => selectLatestGuardAction(props.entries, props.guardSeenAt), [props.entries, props.guardSeenAt]);
     if (!latest?.lastAutomaticAction) return null;
     return (
         <View testID="sidebar-machines-since-last-looked">
-            <CollectionListGroupLabel title={t('machineAttention.groups.sinceYouLastLooked')} />
+            <CollectionListGroupLabel first title={t('machineAttention.groups.sinceYouLastLooked')} />
             <GuardActionRow entry={latest} action={latest.lastAutomaticAction} />
         </View>
     );
@@ -201,52 +215,72 @@ const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entr
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
+    entry: {
+        paddingHorizontal: theme.space.s16,
+        gap: theme.space.s10,
+    },
+    // A second machine that needs you sits after the one hairline, with the rhythm on both sides of it.
+    entryAfter: {
+        marginTop: theme.space.s12,
+        paddingTop: theme.space.s12,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.default,
+    },
     header: {
         flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s12,
-        paddingHorizontal: theme.space.s16,
-        paddingVertical: theme.space.s8,
-    },
-    headerText: {
-        flex: 1,
-        minWidth: 0,
-        gap: theme.space.s4,
-    },
-    titleLine: {
-        flexDirection: 'row',
-        alignItems: 'baseline',
+        alignItems: 'center',
         gap: theme.space.s8,
     },
+    mark: {
+        width: ICON_SIZE.md,
+        alignItems: 'center',
+    },
     name: {
-        ...Typography.variant('label', 'semiBold'),
+        ...Typography.variant('label'),
         flex: 1,
+        minWidth: 0,
+        paddingLeft: theme.space.s2,
         color: theme.colors.text.primary,
     },
     work: {
-        ...Typography.default(),
-        ...happierPageTextMetrics('meta'),
+        ...Typography.variant('meta'),
         ...Typography.tabular(),
         color: theme.colors.text.secondary,
     },
+    // Everything under the name stands on the name's edge.
     body: {
-        paddingLeft: theme.space.s48,
-        paddingRight: theme.space.s16,
-        paddingBottom: theme.space.s12,
-        gap: theme.space.s2,
+        marginLeft: ICON_SIZE.md + theme.space.s10,
+        gap: theme.space.s10,
     },
     reason: {
-        ...Typography.default('semiBold'),
-        ...happierPageTextMetrics('meta'),
+        gap: theme.space.s2,
+    },
+    word: {
+        ...Typography.variant('label'),
     },
     detail: {
-        ...Typography.default(),
-        ...happierPageTextMetrics('meta'),
+        ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
     actions: {
         flexDirection: 'row',
-        paddingTop: theme.space.s8,
+        alignItems: 'center',
+        gap: theme.space.s8,
+    },
+    folded: {
+        marginLeft: ICON_SIZE.md + theme.space.s10,
+        flexDirection: 'row',
+        alignItems: 'baseline',
+        gap: theme.space.s6,
+    },
+    foldedWord: {
+        ...Typography.variant('body'),
+        flexShrink: 0,
+    },
+    foldedDetail: {
+        ...Typography.variant('body'),
+        flexShrink: 1,
+        color: theme.colors.text.secondary,
     },
     guard: {
         flexDirection: 'row',

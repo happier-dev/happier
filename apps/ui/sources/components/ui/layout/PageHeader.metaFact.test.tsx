@@ -107,3 +107,22 @@ it('keeps as much of a data-named title at 200% text as at the default: the line
     storage.setState({ localSettings: previous });
   }
 });
+
+const drawnSeparators = (node: NonNullable<ReturnType<Screen['findByTestId']>>) =>
+  node.findAll((child) => typeof child.type === 'string' && child.props?.children === '·').length;
+
+it('parts facts that each carry a glyph by the glyph alone, and keeps the "·" when any fact has none', async () => {
+  const facts = [
+    { key: 'presence', text: 'Online', mark: <React.Fragment /> },
+    { key: 'platform', text: 'Ubuntu 24.04 · x64', icon: 'desktop' as const },
+    { key: 'cores', text: '8 cores', icon: 'cpu' as const },
+  ];
+  screen = await renderScreen(<PageHeader testID="header" title="devbox-fsn1" meta={facts} />);
+  // A "·" inside a fact's own words stays; none is drawn between the facts.
+  expect(drawnSeparators(screen.findByTestId('header')!)).toBe(0);
+  await screen.unmount();
+  screen = await renderScreen(
+    <PageHeader testID="header" title="devbox-fsn1" meta={[...facts, { key: 'host', text: 'devbox.local' }]} />,
+  );
+  expect(drawnSeparators(screen.findByTestId('header')!)).toBe(3);
+});
