@@ -61,3 +61,68 @@ index 647d803..c9de4dd 100644
            });
  
            response.addListener('didFailWithError', (error: string) => {
+diff --git a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+index c65b510..59a615d 100644
+--- a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
++++ b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+@@ -59,6 +59,10 @@ class ExpoFetchModule : Module() {
+       }
+     }
+ 
++    AsyncFunction("retireConnections") {
++      client.connectionPool.evictAll()
++    }
++
+     Class(NativeResponse::class) {
+       Constructor {
+         return@Constructor NativeResponse(appContext, moduleCoroutineScope)
+diff --git a/ios/Fetch/ExpoFetchModule.swift b/ios/Fetch/ExpoFetchModule.swift
+index 8608ccd..b3478c4 100644
+--- a/ios/Fetch/ExpoFetchModule.swift
++++ b/ios/Fetch/ExpoFetchModule.swift
+@@ -9,7 +9,8 @@ private let fetchRequestQueue = DispatchQueue(label: "expo.modules.fetch.Request
+ nonisolated(unsafe) internal var urlSessionConfigurationProvider: URLSessionConfigurationProvider?
+ 
+ public final class ExpoFetchModule: Module {
+-  private lazy var urlSession = createURLSession()
++  private var urlSession: URLSession?
++  private let retiringSessions = NSHashTable<URLSession>.weakObjects()
+   private let urlSessionDelegate: URLSessionSessionDelegateProxy
+ 
+   public required init(appContext: AppContext) {
+@@ -21,9 +22,22 @@ public final class ExpoFetchModule: Module {
+     Name("ExpoFetchModule")
+ 
+     OnDestroy {
+-      urlSession.invalidateAndCancel()
++      fetchRequestQueue.async {
++        self.urlSession?.invalidateAndCancel()
++        for session in self.retiringSessions.allObjects {
++          session.invalidateAndCancel()
++        }
++      }
+     }
+ 
++    AsyncFunction("retireConnections") {
++      guard let session = self.urlSession else { return }
++      self.urlSession = nil
++      self.retiringSessions.add(session)
++      // The next request gets a fresh connection pool. Issued tasks finish on their original session.
++      session.finishTasksAndInvalidate()
++    }.runOnQueue(fetchRequestQueue)
++
+     // swiftlint:disable:next closure_body_length
+     Class(NativeResponse.self) {
+       Constructor {
+@@ -80,8 +94,10 @@ public final class ExpoFetchModule: Module {
+       }
+ 
+       AsyncFunction("start") { (request: NativeRequest, url: URL, requestInit: NativeRequestInit, requestBody: Data?, promise: Promise) in
++        let session = urlSession ?? createURLSession()
++        urlSession = session
+         request.start(
+-          urlSession: urlSession,
++          urlSession: session,
+           urlSessionDelegate: urlSessionDelegate,
+           url: url,
+           requestInit: requestInit,
