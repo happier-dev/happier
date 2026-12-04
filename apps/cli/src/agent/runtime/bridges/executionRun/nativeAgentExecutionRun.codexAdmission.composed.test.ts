@@ -312,6 +312,47 @@ describe('native start admission through the host Run adapter', () => {
     }, { turnStartFailure: { code, message: 'PRIVATE_PROVIDER_DETAIL', data } });
   });
 
+  it('keeps a provider refusal private through the native retained Run host', async () => {
+    await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests }) => {
+      const controller = new AbortController();
+      const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+        agent: { id: 'codex' }, signal: controller.signal });
+      const runId = 'retained-refused-run';
+      const host = createNativeAgentSessionInteractionHostRuntime({
+        runtime, generationSignal: controller.signal,
+        createSessionContext: ({ services, signal }) =>
+          createVoiceSessionContextLease({ services: { ...services, exec, logger: {
+            debug() {}, info() {}, warn() {}, error() {},
+          } }, signal, async dispose() {} }),
+        lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex', localAgentId: 'codex',
+          occurrenceId: runId, isCurrent: () => true },
+        options: { cwd: directory, runId, scope: 'session_owned', backendId: 'codex',
+          permissionMode: 'read_only', isolation: { env: launchEnvironment.values },
+          configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
+            permissionIntent: { value: 'read-only', updatedAtMs: 1 }, unlistedTools: 'deny', options: {} },
+          start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      });
+      const observeOutcome = vi.fn();
+      const unsubscribe = host.subscribeProviderInputOutcomes?.(observeOutcome);
+      try {
+        const { runtimeId } = await host.provisionRuntime();
+        await expect(host.deliverInput(runtimeId, { text: 'Reply OK.' }, { localId: 'refused-input' })
+          .then(() => null, readExecutionRunErrorCode)).resolves.toBe('provider_request_rejected');
+        expect(requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
+        expect(observeOutcome).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'rejected_before_effect', localId: 'refused-input',
+          diagnostic: expect.objectContaining({ code: 'provider_request_rejected' }),
+        }));
+        expect(JSON.stringify(observeOutcome.mock.calls)).not.toContain('PRIVATE_PROVIDER_DETAIL');
+      } finally {
+        unsubscribe?.();
+        await host.dispose();
+        controller.abort();
+      }
+    }, { turnStartFailure: { code: -32000, message: 'PRIVATE_PROVIDER_DETAIL' } });
+  });
+
   it('keeps a disconnect without a response unknown and discards unaccepted lifecycle', async () => {
     await withCodexNativeAttachFixture(async ({ openConfiguredSession }) => {
       const session = await openConfiguredSession();

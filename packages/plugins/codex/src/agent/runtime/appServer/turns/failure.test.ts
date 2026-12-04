@@ -113,6 +113,26 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');
   });
 
+  it('keeps correlated turn/start response content out of the public failure cause', () => {
+    const rejection = createJsonRpcApplicationError({
+      method: 'turn/start',
+      code: -32602,
+      message: 'PRIVATE_PROVIDER_MESSAGE',
+      data: { message: 'PRIVATE_PROVIDER_DATA', requestId: 'PRIVATE_PROVIDER_REQUEST_ID' },
+    });
+    const classified = createCodexAppServerTurnFailure({
+      phase: 'turn_start', value: rejection, providerStartRejected: 'turn/start',
+    });
+    for (const error of [rejection, classified]) {
+      const cause = readCodexAppServerFailureCause(error);
+      expect(cause).toMatchObject({
+        providerErrorCode: -32602,
+        providerErrorMessage: 'Codex rejected turn/start (JSON-RPC -32602).',
+      });
+      expect(JSON.stringify(cause)).not.toContain('PRIVATE_PROVIDER_');
+    }
+  });
+
   it('bounds retained provider text to the existing sanitized preview budget after redaction', () => {
     const rejection = createJsonRpcApplicationError({
       method: 'thread/start',

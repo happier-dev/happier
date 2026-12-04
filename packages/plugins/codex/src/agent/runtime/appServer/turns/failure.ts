@@ -249,6 +249,13 @@ function readRetainedFailureCause(error: unknown, phase?: CodexFailureCause['pha
 function readRedactedProviderErrorMessage(error: unknown, nativeStartup = false, nativeProviderMessage?: string | null): string | undefined {
   const startupDetails = readAgentStartupFailureDetails(error);
   if (startupDetails) return STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview;
+  const applicationRejection = readJsonRpcApplicationRejection(error);
+  if (applicationRejection?.method === 'turn/start') {
+    const { providerErrorCode } = applicationRejection;
+    return providerErrorCode === undefined
+      ? 'Codex rejected turn/start.'
+      : `Codex rejected turn/start (JSON-RPC ${providerErrorCode}).`;
+  }
   // Native host PluginErrors already carry their owner's failure message.
   // Retain it under the same redaction and preview budget as native output.
   let message = nativeProviderMessage;
@@ -256,7 +263,7 @@ function readRedactedProviderErrorMessage(error: unknown, nativeStartup = false,
     const preview = readRecord(error)?.stderrPreview;
     const nativeError = error instanceof CodexSharedAppServerStartupError && error.cause instanceof Error
       ? error.cause : error;
-    message = readJsonRpcApplicationRejection(error) ? error.message
+    message = applicationRejection ? error.message
       : typeof preview === 'string' ? preview
         : nativeStartup && (!readSessionRuntimeIssueCode(readRecord(nativeError)?.code)
           || (isPluginError(nativeError)
@@ -749,6 +756,7 @@ export function createCodexAppServerTurnFailure(
     !authContext.groupId;
   const sanitizedClassification =
     sanitizeCodexAppServerRuntimeAuthClassification(runtimeAuthClassification);
+  const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
     payload?.providerErrorCode ??
     [...CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES].find(
@@ -756,7 +764,7 @@ export function createCodexAppServerTurnFailure(
         normalizeCodexErrorInfo(code) ===
         normalizeCodexErrorInfo(payload?.codexErrorInfo ?? null),
     ) ??
-    readJsonRpcApplicationRejection(params.value)?.providerErrorCode;
+    applicationRejection?.providerErrorCode;
   const knownCode =
     readAgentStartupFailureCode(rawCode) ??
     readSessionPreparationFailureCode(rawCode) ??
@@ -848,7 +856,8 @@ export function createCodexAppServerTurnFailure(
       failureCause: {
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
-        ...(payload?.requestId ? { requestId: payload.requestId } : {}),
+        ...(payload?.requestId && applicationRejection?.method !== 'turn/start'
+          ? { requestId: payload.requestId } : {}),
         ...(providerErrorMessage ? { providerErrorMessage } : {}),
         ...(preparationCause ? { preparationCause } : {}),
       },
