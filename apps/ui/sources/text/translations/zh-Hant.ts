@@ -8315,7 +8315,7 @@ settingsSession: {
             conversation: {
                 handsFree: {
                     pushToTalkTitle: '按鍵說話',
-                    pushToTalkSubtitle: '此提供商會轉寫完成的錄音，再次點按麥克風即可傳送。如需免持操作，請選擇裝置或本機神經語音辨識。',
+                    pushToTalkSubtitle: '此提供商會轉寫完成的錄音，再次點按麥克風即可停止錄音。如需免持操作，請選擇裝置或本機神經語音辨識。',
                 },
             },
             neuralStt: {

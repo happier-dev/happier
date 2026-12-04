@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
     emitSpeechRecEvent,
@@ -35,10 +36,10 @@ describe('local voice engine (turn-based) smoke', () => {
     }, 120_000);
 
     it.each([
-        { provider: 'openai_compat', transcript: '  dictated text  ', expectedDraft: 'existing draft dictated text' },
-        { provider: 'device', transcript: '  dictated text  ', expectedDraft: 'existing draft dictated text' },
-        { provider: 'local_neural', transcript: '  dictated text  ', expectedDraft: 'existing draft dictated text' },
-        { provider: 'openai_compat', transcript: '  ', expectedDraft: 'existing draft  ' },
+        { provider: 'openai_compat', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
+        { provider: 'device', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
+        { provider: 'local_neural', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
+        { provider: 'openai_compat', transcript: '  ', expectedDraft: 'existing draft\n  ' },
     ])(
         'handles $provider dictation "$transcript" in the target session draft without submitting a turn',
         async ({ provider, transcript, expectedDraft }) => {
@@ -85,7 +86,7 @@ describe('local voice engine (turn-based) smoke', () => {
             expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: 's1', error: null });
 
             const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
-            let draft = 'existing draft  ';
+            let draft = 'existing draft\n  ';
             const wrongSession = subscribeToVoiceComposerDraft('s2', () => {
                 throw new Error('Dictation was delivered to the wrong session');
             });
@@ -93,6 +94,60 @@ describe('local voice engine (turn-based) smoke', () => {
             unsubscribe();
             wrongSession();
             expect(draft).toBe(expectedDraft);
+        },
+    );
+
+    it.each(['replaced', 'aborted', 'hung up'] as const)(
+        'handles a pending composer transcript when the voice turn is %s',
+        async (end) => {
+            const storage = await getStorage();
+            const { settings } = storage.getState();
+            storage.__setState({
+                settings: {
+                    ...settings,
+                    voice: {
+                        ...settings.voice,
+                        adapters: {
+                            ...settings.voice.adapters,
+                            local_conversation: {
+                                ...settings.voice.adapters.local_conversation,
+                                transcriptDelivery: 'composer',
+                            },
+                        },
+                    },
+                },
+            });
+            const { toggleLocalVoiceTurn, abortLocalVoiceTurn, stopLocalVoiceSession, getLocalVoiceState } =
+                await import('./localVoiceEngine');
+            const { patchLocalVoiceState } = await import('./localVoiceState');
+            const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+            const transcript = createDeferred<{ text: string }>();
+            vi.mocked(globalThis.fetch).mockResolvedValueOnce({
+                ok: true,
+                json: () => transcript.promise,
+            } as Response);
+
+            await toggleLocalVoiceTurn('s1');
+            const stopping = toggleLocalVoiceTurn('s1');
+            await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(1));
+
+            if (end === 'replaced') {
+                patchLocalVoiceState({ status: 'recording', sessionId: 's2' });
+            } else if (end === 'aborted') {
+                await abortLocalVoiceTurn('s1');
+            } else {
+                await stopLocalVoiceSession();
+            }
+            const current = getLocalVoiceState();
+            transcript.resolve({ text: 'dictated' });
+            await stopping;
+
+            let draft = 'existing';
+            const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+            unsubscribe();
+            expect(draft).toBe(end === 'replaced' ? 'existing dictated' : 'existing');
+            expect(getLocalVoiceState()).toEqual(current);
+            expect(submitMessage).not.toHaveBeenCalled();
         },
     );
 

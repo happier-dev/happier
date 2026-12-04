@@ -9673,7 +9673,7 @@ settingsSession: {
           silenceTitle: "静默超时（毫秒）",
           minSpeechTitle: "最短语音（毫秒）",
           pushToTalkTitle: "按键说话",
-          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可发送。如需免提，请选择设备或本地神经语音识别。",
+          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可停止录音。如需免提，请选择设备或本地神经语音识别。",
         },
         customBackendIdSubtitle: "输入自定义后端 ID。",
         searchBackendsPlaceholder: "搜索后端",

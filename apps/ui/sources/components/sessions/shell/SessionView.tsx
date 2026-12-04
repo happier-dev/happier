@@ -4362,11 +4362,10 @@ function SessionViewLoaded({
         draftConflict,
         draftStatus,
         draftScope,
-    } = useDraft(sessionId, composerTextStore, { active: surfaceFocused });
-    React.useEffect(() => {
-        if (!surfaceFocused) return;
-        return subscribeToVoiceComposerDraft(sessionId, setDraftValue);
-    }, [sessionId, setDraftValue, surfaceFocused]);
+    } = useDraft(sessionId, composerTextStore, {
+        active: surfaceFocused,
+        subscribeAfterHydration: subscribeToVoiceComposerDraft,
+    });
     const draftConflictBanner = useSessionDraftConflictComposerBanner(draftConflict);
     const draftSyncStatusBadge = React.useMemo(
         () => buildSessionDraftSyncStatusBadge(

@@ -9531,7 +9531,7 @@ settingsSession: {
                     silenceTitle: 'Silence timeout (ms)',
                     minSpeechTitle: 'Minimum speech (ms)',
                     pushToTalkTitle: 'Push-to-talk',
-                    pushToTalkSubtitle: 'This provider transcribes a finished recording, so tap the mic again to send. Choose Device or Local neural speech recognition for hands-free.',
+                    pushToTalkSubtitle: 'This provider transcribes a finished recording, so tap the mic again to stop recording. Choose Device or Local neural speech recognition for hands-free.',
                 },
                 customBackendIdSubtitle: 'Enter a custom backend id.',
                 searchBackendsPlaceholder: 'Search backends',

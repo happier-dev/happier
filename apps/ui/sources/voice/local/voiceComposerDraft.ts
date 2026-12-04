@@ -10,10 +10,7 @@ function deliverPendingTranscript(sessionId: string): void {
   if (!consume || !text) return;
 
   pendingTranscripts.delete(sessionId);
-  consume((draft) => {
-    const prefix = draft.trimEnd();
-    return prefix ? prefix + ' ' + text : text;
-  });
+  consume((draft) => draft + (draft && !/\s$/.test(draft) ? ' ' : '') + text);
 }
 
 export function insertVoiceTranscriptIntoComposer(sessionId: string, transcript: string): void {

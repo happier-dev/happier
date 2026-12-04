@@ -192,29 +192,30 @@ describe('local voice engine device STT (experimental)', () => {
         }
     });
 
-    it('hands-free mode auto-sends final device STT turns and restarts listening', async () => {
+    it.each(['send', 'composer'] as const)('hands-free mode delivers via %s and restarts device listening', async (delivery) => {
         const storage = await getStorage();
         storage.__setState({
             settings: {
                 ...storage.getState().settings,
                 voice: {
                     ...storage.getState().settings.voice,
-                    providerId: 'local_direct',
+                    providerId: 'local_conversation',
                     adapters: {
                         ...storage.getState().settings.voice.adapters,
-                        local_direct: {
-                            ...storage.getState().settings.voice.adapters.local_direct,
+                        local_conversation: {
+                            ...storage.getState().settings.voice.adapters.local_conversation,
+                            transcriptDelivery: delivery,
                             stt: {
-                                ...storage.getState().settings.voice.adapters.local_direct.stt,
-                                useDeviceStt: true,
+                                ...storage.getState().settings.voice.adapters.local_conversation.stt,
+                                provider: 'device',
                                 baseUrl: null,
                             },
                             tts: {
-                                ...storage.getState().settings.voice.adapters.local_direct.tts,
+                                ...storage.getState().settings.voice.adapters.local_conversation.tts,
                                 autoSpeakReplies: false,
                             },
                             handsFree: {
-                                ...storage.getState().settings.voice.adapters.local_direct.handsFree,
+                                ...storage.getState().settings.voice.adapters.local_conversation.handsFree,
                                 enabled: true,
                                 endpointing: { silenceMs: 0, minSpeechMs: 0 },
                             },
@@ -234,12 +235,20 @@ describe('local voice engine device STT (experimental)', () => {
         expect(speechRecStop).toHaveBeenCalledTimes(1);
         emitSpeechRecEvent('end', {});
 
-        await waitForCallCount(submitMessage, 1);
         await waitForCallCount(speechRecStart, 2);
-        expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free message', undefined, undefined, {
-            callerSurface: 'voice_turn',
-            forceImmediate: true,
-        });
+        if (delivery === 'composer') {
+            const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+            let draft = 'existing';
+            const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+            unsubscribe();
+            expect(draft).toBe('existing hands free message');
+            expect(submitMessage).not.toHaveBeenCalled();
+        } else {
+            expect(submitMessage).toHaveBeenCalledWith('s1', 'hands free message', undefined, undefined, {
+                callerSurface: 'voice_turn',
+                forceImmediate: true,
+            });
+        }
         expect(speechRecStart).toHaveBeenCalledTimes(2);
         expect(getLocalVoiceState().status).toBe('recording');
     });
