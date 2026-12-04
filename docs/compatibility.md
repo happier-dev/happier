@@ -5651,6 +5651,14 @@ It shares the canonical Team audience and cannot overwrite a pending `teams`
 coalescing row. Current credential views and retained recipient currentness consume
 it; source census subscriptions continue to consume Team authority changes.
 
+The unreleased 0.3 Direct material payload uses an explicit null Provider
+definition for custom external API-key connections. Contribution-backed material
+keeps its existing definition binding. The material and its recipient-mode
+envelope remain closed. Team Agent application binding still requires the
+matching plugin definition. Use matching 0.3 daemon, Home and recipient readers
+for custom Direct material. The inspected 0.2 frontier `fefcd09158e` has no
+Team Direct material schema.
+
 The immutable 0.2.17 UI reader at
 `b8d1c449c46ab4dfa8637db36b66f643d149e66d` admits arbitrary Account entity ids
 and uses its existing broad Account refresh. Its planner rejects an unknown

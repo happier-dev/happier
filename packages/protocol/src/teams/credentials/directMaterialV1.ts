@@ -96,7 +96,7 @@ const RecipientContentPublicKeySchema = lazyZodSchema(() => z.string().check(z.m
     return false;
   }
 }, 'Expected a canonical base64 X25519 public key')));
-const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([
+export const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([
   'preparing',
   'source_changed',
   'recipient_binding_changed',
@@ -161,10 +161,12 @@ const ProviderMaterialSchema = lazyZodSchema(() => z.strictObject({
     }
   })),
   runtimeBinding: z.strictObject({
-    provider: z.strictObject({
+    // Custom connections have a configured HTTP endpoint and transport but
+    // no plugin definition for an Agent application to match.
+    provider: z.nullable(z.strictObject({
       identity: asProtocolZod(PluginContributionIdentityV1Schema),
       definitionRevision: z.number().check(z.int(), z.nonnegative()),
-    }),
+    })),
     endpoint: z.strictObject({
       endpointTemplateId: BoundedIdentitySchema,
       normalizedUrl: ProviderEndpointUrlSyntaxSchema,

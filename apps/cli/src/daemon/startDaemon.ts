@@ -2418,10 +2418,11 @@ export async function startDaemon(
             });
           },
           async resolveProviderSource(source, signal) {
-            const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: resolveAccountSettingsScopeKey(credentials), signal });
-            if (catalog.status !== 'ready') return null;
+            const expectedScopeKey = resolveAccountSettingsScopeKey(credentials);
+            const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey, signal });
+            if (catalog.status !== 'ready') throw createProviderErrorV1('provider_catalog_unavailable');
             const accountSnapshot = getActiveAccountSettingsSnapshot();
-            if (!accountSnapshot) return null;
+            if (!accountSnapshot) throw createProviderErrorV1('provider_authorization_changed');
             const lease = await acquireAuthoritativePluginRuntimeRegistryLease({
               happyHomeDir: configuration.happyHomeDir,
               controller: pluginReloadController,
@@ -2444,21 +2445,21 @@ export async function startDaemon(
               const resolved = await resolveAdmittedProviderConnectionDirectSourceSnapshot({
                 source,
                 machineId,
-                expectedScopeKey: resolveAccountSettingsScopeKey(credentials),
+                expectedScopeKey,
                 registry,
                 dnsEvidenceByEndpointUrl,
                 getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
                 signal,
               });
-              if (!resolved.ok) return null;
+              if (!resolved.ok) throw resolved.error;
               const credential = await materializeProviderConnectionDirectCredential({
                 expected: resolved.snapshot,
                 registry,
                 dnsEvidenceByEndpointUrl,
                 getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
               });
-              if (!credential.ok) return null;
-              return createProviderConnectionTeamCredentialSourceSnapshot({
+              if (!credential.ok) throw credential.error;
+              const directSnapshot = createProviderConnectionTeamCredentialSourceSnapshot({
                 sourceAccountId: externalActionAccountId,
                 expected: resolved.snapshot,
                 resolvedCredential: credential.credential,
@@ -2496,6 +2497,8 @@ export async function startDaemon(
                   }
                 },
               });
+              if (!directSnapshot) throw createProviderErrorV1('provider_credential_transport_unavailable');
+              return directSnapshot;
             } finally {
               await lease.release();
             }

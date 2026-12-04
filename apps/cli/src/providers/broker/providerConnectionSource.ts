@@ -40,12 +40,14 @@ import {
 
 type ProviderConnectionSource = Extract<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
 
-export type ProviderConnectionBrokerSourceSnapshot = Readonly<{
+type ProviderDefinitionBinding = Readonly<{
+  identity: Readonly<{ pluginId: string; localId: string }>;
+  definitionRevision: number;
+}>;
+
+type ProviderConnectionSourceSnapshot<TProvider> = Readonly<{
   source: ProviderConnectionSource;
-  provider: Readonly<{
-    identity: Readonly<{ pluginId: string; localId: string }>;
-    definitionRevision: number;
-  }>;
+  provider: TProvider;
   machineId: string;
   connectionRevision: number;
   endpointSetFingerprint: string;
@@ -63,6 +65,9 @@ export type ProviderConnectionBrokerSourceSnapshot = Readonly<{
   credentialRef: ProviderProbeHostCredentialReference;
 }>;
 
+export type ProviderConnectionBrokerSourceSnapshot = ProviderConnectionSourceSnapshot<ProviderDefinitionBinding>;
+export type ProviderConnectionDirectSourceSnapshot = ProviderConnectionSourceSnapshot<ProviderDefinitionBinding | null>;
+
 export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   source: ProviderConnectionSource;
   machineId: string;
@@ -77,9 +82,11 @@ export type ResolveProviderConnectionBrokerSourceInput = Readonly<{
   localCandidateUrlsByConnectionId?: Parameters<typeof resolveProviderConnectionForMachine>[0]['localCandidateUrlsByConnectionId'];
 }>;
 
-type ResolveResult =
-  | Readonly<{ ok: true; snapshot: ProviderConnectionBrokerSourceSnapshot }>
+type ResolveResult<TSnapshot = ProviderConnectionBrokerSourceSnapshot> =
+  | Readonly<{ ok: true; snapshot: TSnapshot }>
   | Readonly<{ ok: false; error: ProviderErrorV1 }>;
+
+type ResolveDirectResult = ResolveResult<ProviderConnectionDirectSourceSnapshot>;
 
 type ProviderConnectionOpenInput = TeamCredentialBrokerSourceOpenInput & Readonly<{
   source: ProviderConnectionSource;
@@ -143,6 +150,15 @@ function selectCredential(input: Readonly<{
 export function resolveProviderConnectionBrokerSource(
   input: ResolveProviderConnectionBrokerSourceInput,
 ): ResolveResult {
+  return resolveProviderConnectionSource(input, false);
+}
+
+function resolveProviderConnectionSource(input: ResolveProviderConnectionBrokerSourceInput, allowCustom: false): ResolveResult;
+function resolveProviderConnectionSource(input: ResolveProviderConnectionBrokerSourceInput, allowCustom: true): ResolveDirectResult;
+function resolveProviderConnectionSource(
+  input: ResolveProviderConnectionBrokerSourceInput,
+  allowCustom: boolean,
+): ResolveDirectResult {
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.source.connectionId,
     machineId: input.machineId,
@@ -169,7 +185,7 @@ export function resolveProviderConnectionBrokerSource(
   const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
   if (
     !supportsTeamProviderConnectionDeployment(record.deployment)
-    || record.source.kind !== 'contribution'
+    || (!allowCustom && record.source.kind !== 'contribution')
     || !sourceFingerprint.matches
   ) {
     return fail('provider_authorization_changed', input.source, input.machineId);
@@ -214,33 +230,35 @@ export function resolveProviderConnectionBrokerSource(
       }
     }
   }
+  const contribution = record.source.kind === 'contribution' ? record.source : null;
   return {
     ok: true,
     snapshot: {
       source: input.source,
-      provider: {
+      provider: contribution && {
         identity: {
-          pluginId: record.source.pluginId,
-          localId: record.source.definition.id,
+          pluginId: contribution.pluginId,
+          localId: contribution.definition.id,
         },
-        definitionRevision: record.source.definition.v,
+        definitionRevision: contribution.definition.v,
       },
       machineId: input.machineId,
       connectionRevision: record.connection.revision,
       endpointSetFingerprint: record.endpointSetFingerprint,
-      ...(record.source.definition.requestCost?.endpointTemplateIds.includes(endpoint.endpointTemplateId)
+      ...(contribution?.definition.requestCost?.endpointTemplateIds.includes(endpoint.endpointTemplateId)
         ? { requestCostDeclared: true as const } : {}),
-      ...(record.source.definition.quotaTelemetry ? { quotaTelemetry: record.source.definition.quotaTelemetry } : {}),
+      ...(contribution?.definition.quotaTelemetry ? { quotaTelemetry: contribution.definition.quotaTelemetry } : {}),
       grantFingerprint: record.authorization.grantFingerprint,
-      activationOccurrenceId:
-        input.registry.providerActivationOccurrenceIdsByPluginId?.get(record.source.pluginId)
+      activationOccurrenceId: contribution ? (
+        input.registry.providerActivationOccurrenceIdsByPluginId?.get(contribution.pluginId)
         ?? input.registry.providersByContributionKey.get(
-          record.source.contributionKey,
+          contribution.contributionKey,
         )?.managedRuntime?.activationOccurrenceId
         ?? input.registry.providersByContributionKey.get(
-          record.source.contributionKey,
+          contribution.contributionKey,
         )?.catalogParsers?.activationOccurrenceId
-        ?? null,
+        ?? null
+      ) : null,
       endpoint: {
         endpointTemplateId: endpoint.endpointTemplateId,
         normalizedUrl: endpoint.normalizedUrl,
@@ -268,7 +286,7 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   savedSecretMaterializer: SavedSecretMaterializerV1;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
-}>): ResolveResult {
+}>): ResolveDirectResult {
   const resolution = resolveProviderConnectionForMachine({
     connectionId: input.source.connectionId,
     machineId: input.machineId,
@@ -296,11 +314,11 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
       .localeCompare([right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000')));
   const endpoint = candidates[0];
   if (!endpoint) return fail('provider_credential_transport_unavailable', input.source, input.machineId);
-  return resolveProviderConnectionBrokerSource({
+  return resolveProviderConnectionSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
-  });
+  }, true);
 }
 
 /**
@@ -319,7 +337,7 @@ export async function resolveAdmittedProviderConnectionDirectSourceSnapshot(inpu
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   signal?: AbortSignal;
-}>): Promise<ResolveResult> {
+}>): Promise<ResolveDirectResult> {
   return resolveAdmittedProviderConnectionSourceSnapshot(input);
 }
 
@@ -336,7 +354,7 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
   operationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   endpoint?: Readonly<{ endpointTemplateId: string; protocol: ProviderWireProtocol; credentialTransport: ProviderCredentialTransportV1 }>;
   signal?: AbortSignal;
-}>): Promise<ResolveResult> {
+}>): Promise<ResolveDirectResult> {
   const resolveFrom = (snapshot: ActiveAccountSettingsSnapshot) => snapshot.providerConnectionsCatalog?.status !== 'ready'
     || snapshot.scopeKey !== input.expectedScopeKey || input.signal?.aborted
     ? fail('provider_authorization_changed', input.source, input.machineId) : (input.endpoint
@@ -395,7 +413,7 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
  * latest value for every request, a rotated direct credential must invalidate
  * the captured snapshot before it can be published. */
 export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
-  expected: ProviderConnectionBrokerSourceSnapshot;
+  expected: ProviderConnectionDirectSourceSnapshot;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
@@ -404,7 +422,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
   try {
     const accountSnapshot = input.getAccountSettingsSnapshot();
     if (!accountSnapshot) return false;
-    const current = resolveProviderConnectionBrokerSource({
+    const current = resolveProviderConnectionSource({
       source: input.expected.source,
       machineId: input.expected.machineId,
       endpointTemplateId: input.expected.endpoint.endpointTemplateId,
@@ -418,7 +436,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
       ...(input.localCandidateUrlsByConnectionId
         ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
         : {}),
-    });
+    }, true);
     if (!current.ok) return false;
     const expectedReference = input.expected.credentialRef.reference;
     const currentReference = current.snapshot.credentialRef.reference;
@@ -438,7 +456,7 @@ export async function isProviderConnectionDirectSourceCurrent(input: Readonly<{
  * the rendered, redaction-leased HTTP projection.
  */
 export async function materializeProviderConnectionDirectCredential(input: Readonly<{
-  expected: ProviderConnectionBrokerSourceSnapshot;
+  expected: ProviderConnectionDirectSourceSnapshot;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
@@ -454,7 +472,7 @@ export async function materializeProviderConnectionDirectCredential(input: Reado
       }),
     };
   }
-  const current = resolveProviderConnectionBrokerSource({
+  const current = resolveProviderConnectionSource({
     source: input.expected.source,
     machineId: input.expected.machineId,
     endpointTemplateId: input.expected.endpoint.endpointTemplateId,
@@ -468,7 +486,7 @@ export async function materializeProviderConnectionDirectCredential(input: Reado
     ...(input.localCandidateUrlsByConnectionId
       ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
       : {}),
-  });
+  }, true);
   if (!current.ok) return current;
   const reference = current.snapshot.credentialRef.reference;
   if (reference.kind === 'team_direct') {

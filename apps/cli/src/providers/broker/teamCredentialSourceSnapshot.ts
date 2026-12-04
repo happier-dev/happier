@@ -9,7 +9,7 @@ import type {
 import type { ProviderResolvedCredential } from '@/providers/spawn/credentials';
 import { QualifiedConnectedAccountMaterialError } from '@/daemon/connectedServices/qualifiedConnectedAccountMaterialError';
 import type {
-  ProviderConnectionBrokerSourceSnapshot,
+  ProviderConnectionDirectSourceSnapshot,
 } from './providerConnectionSource';
 
 type ConnectedAccountSource = Extract<
@@ -217,10 +217,10 @@ function stableHeaders(headers: Readonly<Record<string, string>>): string {
 
 export function createProviderConnectionTeamCredentialSourceSnapshot(input: Readonly<{
   sourceAccountId: string;
-  expected: ProviderConnectionBrokerSourceSnapshot;
+  expected: ProviderConnectionDirectSourceSnapshot;
   resolvedCredential: ProviderResolvedCredential;
   isPersistedSourceCurrent(source: ProviderConnectionSource): boolean | Promise<boolean>;
-  isProviderSourceCurrent(expected: ProviderConnectionBrokerSourceSnapshot): boolean | Promise<boolean>;
+  isProviderSourceCurrent(expected: ProviderConnectionDirectSourceSnapshot): boolean | Promise<boolean>;
 }>): TeamCredentialSourceSnapshot<ProviderDirectMaterial> | null {
   if (
     input.resolvedCredential.kind !== 'apiKey'
@@ -239,9 +239,11 @@ export function createProviderConnectionTeamCredentialSourceSnapshot(input: Read
     [
       String(input.expected.connectionRevision),
       source.connectionSecurityFingerprint,
-      input.expected.provider.identity.pluginId,
-      input.expected.provider.identity.localId,
-      String(input.expected.provider.definitionRevision),
+      ...(input.expected.provider ? [
+        input.expected.provider.identity.pluginId,
+        input.expected.provider.identity.localId,
+        String(input.expected.provider.definitionRevision),
+      ] : ['custom']),
       input.expected.endpointSetFingerprint,
       input.expected.grantFingerprint,
       input.expected.activationOccurrenceId ?? 'no-activation-occurrence',

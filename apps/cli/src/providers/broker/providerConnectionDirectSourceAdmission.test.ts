@@ -6,10 +6,16 @@ import {
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
+  TeamCredentialDirectMaterialPreparationResponseV1Schema,
   formatSavedSecretCatalogReferenceV1,
   sealSavedSecretResourceStoredContentV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import {
+  computeTeamCredentialSourceMemberKeyV1,
+  materializeTeamCredentialDirectMaterialV1,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
@@ -26,9 +32,12 @@ import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibility';
+import { reconcileTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial';
+import { createProviderConnectionTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
 import { prepareTeamCredentialNativeProviderSource, type TeamCredentialNativeProviderSourceAuthority } from './teamCredentialNativeProviderSource';
 
 import {
+  isProviderConnectionDirectSourceCurrent,
   materializeProviderConnectionDirectCredential,
   resolveAdmittedProviderConnectionDirectSourceSnapshot,
   resolveAdmittedProviderConnectionSourceSnapshot,
@@ -126,12 +135,23 @@ const sharedRow = {
   recipientEnvelope: null,
 };
 
-function sourceSettings() {
+function sourceSettings(custom = false) {
+  const connectionSource = custom
+    ? { kind: 'custom', template: {
+      v: 1, name: 'Custom gateway',
+      endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+        transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+    } }
+    : { kind: 'contribution', contributionKey };
   const initial = ProviderSettingsV1Schema.parse({
     ...DEFAULT_PROVIDER_SETTINGS_V1,
     connections: [{
-      v: 1, id: connectionId, source: { kind: 'contribution', contributionKey },
-      role: 'default', displayName: 'Gateway', displayNameMode: 'automatic',
+      v: 1, id: connectionId, source: connectionSource,
+      role: custom ? 'named' : 'default', displayName: 'Gateway', displayNameMode: custom ? 'custom' : 'automatic',
       revision: 1, createdAt: 1, updatedAt: 1,
     }],
   });
@@ -142,11 +162,17 @@ function sourceSettings() {
   if (resolution.status !== 'resolved') throw new Error('expected resolved connection');
   const { catalog, defaults } = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({
     ...initial,
-    accountGrants: [{
+    accountGrants: custom ? [] : [{
       v: 1, connectionId,
       connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
       confirmedAt: 1,
     }],
+    machineGrants: custom ? [{
+      v: 1, connectionId, machineId: 'machine-a',
+      connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
+      endpointSetFingerprint: resolution.record.endpointSetFingerprint,
+      confirmedAt: 1,
+    }] : [],
     secretBindingsByConnectionId: {
       [connectionId]: { account: { apiKey: sharedRef } },
     },
@@ -203,6 +229,72 @@ describe('Provider direct source admits its shared Saved Secret before preparati
   afterEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['contribution', 'custom', 'custom without Machine grant'] as const)('publishes the prepared %s static key only with current consent for a distinct E2EE recipient', async kind => {
+    const observed = sourceSettings(kind !== 'contribution');
+    const snapshot = getActiveAccountSettingsSnapshot()!;
+    const catalog = observed.providerConnectionsCatalog.catalog;
+    setActiveAccountSettingsSnapshot({ ...snapshot, settings: observed.settings, settingsVersion: 2,
+      providerConnectionsCatalog: { status: 'ready', revision: 2,
+        catalog: kind === 'custom without Machine grant' ? { ...catalog, machineGrants: [] } : catalog } });
+    const custodianAccountId = 'custodian';
+    const recipientAccountId = 'recipient';
+    const seed = new Uint8Array(32).fill(7);
+    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId, credentialSlotId: 'apiKey' };
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+    const page = TeamCredentialDirectMaterialPreparationResponseV1Schema.parse({
+      homeServerIdentityId: 'home', teamId: 'team', resourceId: 'resource', resourceRevision: 0,
+      source: { ...source, connectionSecurityFingerprint: observed.fingerprint },
+      sourceMember, sourceCredentialIncarnation: null, publishedSourceVersion: null,
+      recipients: [{ recipientAccountId, recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: 'recipient-key',
+        recipientContentPublicKey: Buffer.from(deriveBoxPublicKeyFromSeed(seed)).toString('base64'),
+        expectedStoredSourceVersion: null, storedTupleCurrent: false }],
+      nextCursor: null,
+    });
+    const facts = { registry, dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot };
+    const upsert = vi.fn<Parameters<typeof reconcileTeamCredentialDirectMaterial>[0]['upsert']>(async ({ items }) => ({
+      results: items.map(item => ({ status: 'stored', recipientAccountId: item.recipientAccountId,
+        sourceMemberKey: item.sourceMemberKey, sourceVersion: item.sourceVersion })),
+    }));
+    const result = await reconcileTeamCredentialDirectMaterial({
+      teamId: page.teamId, resourceId: page.resourceId, sourceMemberKey, fetchPreparation: async () => page,
+      resolveSourceSnapshot: async ({ source: preparedSource }) => {
+        if (preparedSource.kind !== 'provider_connection') throw new Error('Expected Provider source');
+        const admitted = await resolveAdmittedProviderConnectionDirectSourceSnapshot({
+          ...facts, source: preparedSource, machineId: 'machine-a', expectedScopeKey: scopeKey,
+        });
+        if (!admitted.ok) throw admitted.error;
+        const materialized = await materializeProviderConnectionDirectCredential({ ...facts, expected: admitted.snapshot });
+        if (!materialized.ok) throw materialized.error;
+        return createProviderConnectionTeamCredentialSourceSnapshot({
+          sourceAccountId: custodianAccountId, expected: admitted.snapshot, resolvedCredential: materialized.credential,
+          isPersistedSourceCurrent: () => true,
+          isProviderSourceCurrent: expected => isProviderConnectionDirectSourceCurrent({ ...facts, expected }),
+        });
+      },
+      upsert, withdrawPublication: async () => ({ ok: true }),
+    });
+    if (kind === 'custom without Machine grant') {
+      expect(result).toEqual({ ok: false, reason: 'provider_not_enabled_on_machine', prepared: 0 });
+      expect(upsert).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result, JSON.stringify(result)).toEqual({ ok: true, prepared: 1 });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const [item] = upsert.mock.calls[0]![0].items;
+    expect(item).toMatchObject({ recipientAccountId, sourceMemberKey, expectedPublishedSourceVersion: null,
+      stored: { t: 'encrypted' } });
+    expect(item!.sourceVersion).toBeTruthy();
+    const expected = { homeServerIdentityId: page.homeServerIdentityId, teamId: page.teamId, resourceId: page.resourceId,
+      resourceRevision: page.resourceRevision, sourceMemberKey, sourceVersion: item!.sourceVersion, recipientAccountId };
+    expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
+      recipientSecretKeyOrSeed: seed, expected })).toMatchObject({
+      material: { kind: 'provider_api_key', value: 'shared-provider-value',
+        runtimeBinding: { provider: kind === 'custom' ? null : { identity: contribution.identity, definitionRevision: 1 } } },
+    });
+    expect(materializeTeamCredentialDirectMaterialV1({ stored: item!.stored, recipientMode: 'e2ee',
+      recipientSecretKeyOrSeed: seed, expected: { ...expected, recipientAccountId: custodianAccountId } })).toBeNull();
   });
 
   it.each(['direct', 'native'] as const)('admits the selected shared key from a cold catalog for %s preparation', async (mode) => {

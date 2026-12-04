@@ -157,7 +157,15 @@ export async function upsertTeamCredentialDirectMaterial(params: Readonly<{
 }>) {
   const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(params.body);
   if (!body.success) throw new TeamCredentialDirectMaterialHttpContractError();
-  const response = await axios.put(route(params), body.data, config(params.token, params.signal));
+  const response = await axios.put(route(params), body.data, {
+    ...config(params.token, params.signal),
+    validateStatus: () => true,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    const refusal = TeamCredentialResourceErrorV1Schema.safeParse(response.data);
+    if (refusal.success) throw refusal.data;
+    throw new TeamCredentialDirectMaterialHttpTransportError();
+  }
   const result = TeamCredentialDirectMaterialUpsertResponseV1Schema.safeParse(response.data);
   if (!result.success) throw new TeamCredentialDirectMaterialHttpContractError();
   return result.data;

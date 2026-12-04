@@ -2258,6 +2258,13 @@ through the same Team audience owner. Recipient currentness and demanded credent
 list/detail/catalog views consume this fact, including the custodian's other clients.
 It does not change source authority and therefore starts no source census. Its
 separate coalescing identity preserves any pending `account/teams` authority fact.
+On the 0.3 development branch, a custom external Provider connection can publish
+Direct material from a single static API-key slot under its current Account or
+Machine grant. The custodian uses the same Provider resolution and Saved Secret
+admission as contribution-backed sources and seals for the recipient's current
+Account mode. A custom connection has no plugin definition to match to a Team
+Agent application. The custodian's Direct reconciliation reports typed source
+and Home refusals in its pass log.
 These checks add no idle timer or release retry loop.
 
 In 0.3 development, Home's new-Turn credential-binding refusal retains its code

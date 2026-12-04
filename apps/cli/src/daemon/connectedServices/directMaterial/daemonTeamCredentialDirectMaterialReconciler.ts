@@ -179,6 +179,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
       const observerCurrent = params.isAccountChangesObserverCurrent?.() === true;
       const readsIssued = { teamPages: 0, resourcePages: 0, qualifiedAccountLists: 0,
         qualifiedGroupReads: 0, preparationPages: 0, censusPages: 0 };
+      const failures: TeamCredentialDirectMaterialReconcileOutputV1['failures'][number][] = [];
       const accountsByService = new Map<string, Promise<Readonly<{
         accounts: readonly QualifiedConnectedAccountProfileV4[];
       }>>>();
@@ -202,7 +203,6 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
           ...(signal ? { signal } : {}),
         });
         let prepared = 0;
-        const failures: TeamCredentialDirectMaterialReconcileOutputV1['failures'][number][] = [];
         // The service inventory is one read for this pass, even when resources,
         // pool members or preparation pages share it. Material and its currentness
         // remain fresh per preparation; no inventory survives into the next pass.
@@ -342,6 +342,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         // Counts cover this owner's read boundaries, not nested material reads.
         logger.debug('[DAEMON RUN] Team credential direct-material pass', {
           wakeReason, observerCurrent, selectedServiceCount: accountsByService.size, readsIssued,
+          ...(failures.length ? { failureReasons: [...new Set(failures.map(failure => failure.reason))] } : {}),
           ...(sourceWake ?? {}),
           ...(wakeReason.startsWith('account-') ? { accountInvalidationReason: wakeReason.slice('account-'.length) } : {}),
         });

@@ -267,7 +267,7 @@ describe('reconcileTeamCredentialDirectMaterial', () => {
       resolveSourceSnapshot: vi.fn(async () => sourceSnapshot),
       upsert,
       withdrawPublication,
-    })).resolves.toEqual({ ok: false, reason: 'upload_failed', prepared: 1 });
+    })).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed', prepared: 1 });
     expect(upsert.mock.calls.map(([body]) => body.items.map(item => item.expectedPublishedSourceVersion))).toEqual([[null, null]]);
     expect(withdrawPublication).not.toHaveBeenCalled();
   });

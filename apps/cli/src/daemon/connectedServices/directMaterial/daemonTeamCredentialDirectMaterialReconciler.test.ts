@@ -369,6 +369,7 @@ describe('daemon Team credential direct-material reconciler', () => {
       expect(listAccounts).toHaveBeenCalledTimes(5);
       expect(passRecords()).toEqual([['[DAEMON RUN] Team credential direct-material pass', {
         wakeReason: 'startup', observerCurrent: true, selectedServiceCount: 5,
+        failureReasons: ['source_unavailable'],
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
           qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },
       }]]);
@@ -444,6 +445,7 @@ describe('daemon Team credential direct-material reconciler', () => {
       });
       expect(passRecords().at(-1)?.[1]).toEqual({
         wakeReason: 'source-snapshot', observerCurrent: true, selectedServiceCount: 5,
+        failureReasons: ['source_unavailable'],
         ...sourceChanges.mock.calls.at(-1)?.[2],
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
           qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },
@@ -467,6 +469,7 @@ describe('daemon Team credential direct-material reconciler', () => {
       expect(listAccounts).toHaveBeenCalledTimes(20);
       expect(passRecords().at(-1)?.[1]).toEqual({
         wakeReason: 'account-changes', observerCurrent: false, selectedServiceCount: 5,
+        failureReasons: ['source_unavailable'],
         accountInvalidationReason: 'changes',
         readsIssued: { teamPages: 0, resourcePages: 1, qualifiedAccountLists: 5,
           qualifiedGroupReads: 0, preparationPages: 20, censusPages: 0 },

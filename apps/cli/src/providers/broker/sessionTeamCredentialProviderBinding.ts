@@ -604,7 +604,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     }
     const runtimeBinding = privatePayload.data.material.runtimeBinding;
     if (
-      runtimeBinding.provider.identity.pluginId !== row.application.implementationIdentity.pluginId
+      !runtimeBinding.provider
+      || runtimeBinding.provider.identity.pluginId !== row.application.implementationIdentity.pluginId
       || runtimeBinding.provider.identity.localId !== row.application.implementationIdentity.localId
       || runtimeBinding.endpoint.endpointTemplateId !== row.application.endpointTemplateId
       || runtimeBinding.endpoint.protocol !== row.application.protocol

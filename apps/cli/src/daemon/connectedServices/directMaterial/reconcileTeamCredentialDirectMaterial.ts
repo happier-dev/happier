@@ -2,7 +2,11 @@ import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/te
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { TeamCredentialDirectMaterialPreparationResponseV1, TeamCredentialDirectMaterialUpsertRequestV1, TeamCredentialSourceBindingV1, TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialDirectMaterialUpsertResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev/protocol/teams';
 
+import { logger } from '@/utils/logger';
 import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
 import { prepareTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialProducer';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
@@ -16,8 +20,7 @@ type PreparationInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
-type ReconcileFailure = 'source_changed' | 'source_unavailable' | 'recipient_unavailable'
-  | 'upload_failed' | 'cancelled' | 'access_only_expiry_unavailable';
+type ReconcileFailure = TeamCredentialDirectMaterialReconcileOutputV1['failures'][number]['reason'];
 
 export type TeamCredentialDirectMaterialReconcileResult =
   | Readonly<{ ok: true; prepared: number }>
@@ -73,13 +76,18 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       }
       let publishedSourceVersion = page.publishedSourceVersion;
       const withdrawPublication = async () => {
-        input.signal?.throwIfAborted();
-        if (publishedSourceVersion === null) return;
-        await input.withdrawPublication({
-          sourceMemberKey: input.sourceMemberKey,
-          expectedResourceRevision: page.resourceRevision,
-          expectedPublishedSourceVersion: publishedSourceVersion,
-        });
+        if (publishedSourceVersion === null || input.signal?.aborted) return;
+        try {
+          const withdrawn = await input.withdrawPublication({
+            sourceMemberKey: input.sourceMemberKey,
+            expectedResourceRevision: page.resourceRevision,
+            expectedPublishedSourceVersion: publishedSourceVersion,
+          });
+          if (withdrawn.ok) return;
+        } catch {
+          // A withdrawal failure cannot replace the original refusal.
+        }
+        logger.debug('[DAEMON RUN] Team credential direct-material withdrawal failed');
       };
       let sourceSnapshot: TeamCredentialSourceSnapshot | null;
       try {
@@ -90,9 +98,13 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
           ...(input.signal ? { signal: input.signal } : {}),
         });
       } catch (error) {
+        if (input.signal?.aborted) return { ok: false, reason: 'cancelled', prepared };
         await withdrawPublication();
-        return { ok: false, reason: error instanceof QualifiedConnectedAccountMaterialError
-          && error.code === 'access_only_expiry_unavailable' ? error.code : 'source_unavailable', prepared };
+        const providerError = ProviderErrorV1Schema.safeParse(error);
+        const reason = error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
+          ? error.code
+          : providerError.success ? providerError.data.code : 'source_unavailable';
+        return { ok: false, reason, prepared };
       }
       if (!sourceSnapshot) {
         await withdrawPublication();
@@ -141,7 +153,9 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
           response = await input.upsert({ items });
         } catch (error) {
           if (!input.signal?.aborted && error instanceof TeamCredentialDirectMaterialHttpContractError) throw error;
-          return input.signal?.aborted ? 'cancelled' : 'source_unavailable';
+          if (input.signal?.aborted) return 'cancelled';
+          const refusal = TeamCredentialResourceErrorV1Schema.safeParse(error);
+          return refusal.success ? refusal.data.error : 'source_unavailable';
         }
         if (response.results.length !== items.length) throw new TeamCredentialDirectMaterialHttpContractError();
         let reason: ReconcileFailure | null = null;
@@ -155,7 +169,7 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             publishedSourceVersion = result.sourceVersion;
             prepared++;
           } else {
-            reason ??= result.reason === 'source_changed' ? 'source_changed' : 'upload_failed';
+            reason ??= result.reason;
           }
         }
         items = [];
