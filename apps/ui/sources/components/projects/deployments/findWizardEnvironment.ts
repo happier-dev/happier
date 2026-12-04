@@ -47,6 +47,7 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
           const { code, retryable, ...failure } = detail.failure;
           throw new HappyError(code, retryable, { code, ...failure });
         }
+        if (detail.value.content === null) { partial = true; continue; }
         const intended = detail.value.content.intendedPlatform;
         if (intended?.pluginId === choice.platform.pluginId && intended.localId === choice.platform.targetId) {
           return { kind: 'name-taken', environment };
@@ -67,7 +68,7 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
 export async function readWizardEnvironmentDeploy(lifetime: ServerAccountScopeLifetime, environment: Readonly<{
   projectSourceId: string;
   environmentId: string;
-}>): Promise<Readonly<{ controllerMachineId: string; ref: string | null; name: string; revision: number }>> {
+}>): Promise<Readonly<{ controllerMachineId: string | null; ref: string | null; name: string; revision: number }>> {
   const transport = createDeploymentReadTransport(lifetime);
   const detail = await transport.readEnvironment({ ...lifetime.scope, projectSourceId: environment.projectSourceId },
     environment.environmentId, { signal: new AbortController().signal });
@@ -75,7 +76,9 @@ export async function readWizardEnvironmentDeploy(lifetime: ServerAccountScopeLi
     const { code, retryable, ...failure } = detail.failure;
     throw new HappyError(code, retryable, { code, ...failure });
   }
-  const { definition, name } = detail.value.content;
+  const { content } = detail.value;
+  if (content === null) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
+  const { definition, name } = content;
   return { controllerMachineId: detail.value.environment.controllerMachineId,
     ref: definition.kind === 'repository' ? definition.ref : null, name, revision: detail.value.environment.revision };
 }

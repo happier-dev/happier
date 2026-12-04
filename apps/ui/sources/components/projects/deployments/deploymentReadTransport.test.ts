@@ -1148,6 +1148,20 @@ describe('deployment scoped read transport', () => {
         } finally { account.dispose(); }
     });
 
+    it('skips local checkout for a controllerless repository environment even when upload was requested', async () => {
+        const { prepareDeploymentSourceCheckout } = await import('./prepareDeploymentSourceCheckout');
+        const serverId = await homes.addHome({ name: 'Hosted deployment', serverUrl: 'https://hosted-deployment.test', accountId: 'alice' });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            await expect(prepareDeploymentSourceCheckout(account.accountLifetime, {
+                content: { definition: { kind: 'repository', ref: 'main' } },
+                environment: { controllerMachineId: null, runtimeTargetLinkId: 'hosted-target' },
+                targetLinks: [{ targetLink: { id: 'hosted-target', source: { kind: 'plugin' } } }],
+            }, async () => { throw new Error('Hosted deploy must not acquire a local checkout source'); }, 'upload')).resolves.toBeUndefined();
+        } finally { account.dispose(); }
+    });
+
     it('keeps a later preview page in an all-pages receipt observation and does no hidden or unrelated receipt reads', async () => {
         const serverId = await homes.addHome({ name: 'Preview pages', serverUrl: 'https://preview-pages.test', accountId: 'alice', active: false });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -1155,9 +1169,10 @@ describe('deployment scoped read transport', () => {
         const controllerMachine = createMachineFixture({ id: 'preview-controller', active: true, presenceProtocolVersion: 1 });
         const machineScope = { sourceServerId: serverId, sourceAccountId: 'alice' };
         getStorage().getState().applyMachines([controllerMachine], true, machineScope);
-        const rows = ['first', 'later'].map(id => {
+        const rows = ['first', 'later', 'hosted'].map(id => {
             const environment = createDeploymentEnvironmentHeaderV1({ id, serverId, contentArtifactId: `${id}-content`,
-                controllerMachineId: controllerMachine.id,
+                controllerMachineId: id === 'hosted' ? null : controllerMachine.id,
+                ...(id === 'hosted' ? { buildMachineId: undefined } : {}),
                 owner: { kind: 'account', accountId: 'alice' } });
             const deployment = createDeploymentReceiptHeaderV1({ id: `${id}-receipt`, environmentId: id,
                 contentArtifactId: `${id}-receipt-content`, state: 'running' });
@@ -1171,8 +1186,8 @@ describe('deployment scoped read transport', () => {
         }
         homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
             const later = new URL(request.url).searchParams.has('cursor');
-            const row = rows[later ? 1 : 0]!;
-            return { body: { ok: true, items: [row.environment], currentDeployments: [row.deployment],
+            const page = later ? rows.slice(1) : rows.slice(0, 1);
+            return { body: { ok: true, items: page.map(row => row.environment), currentDeployments: page.map(row => row.deployment),
                 nextCursor: later ? null : 'later' } };
         } });
         const store = createPluginDeploymentCollectionHostReadStore({ lifetime: account.accountLifetime });
@@ -1187,7 +1202,7 @@ describe('deployment scoped read transport', () => {
         const reads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments').length;
         try {
             await entry.refresh();
-            expect(value().items.map(row => row.environment.id)).toEqual(['first', 'later']);
+            expect(value().items.map(row => row.environment.id)).toEqual(['first', 'later', 'hosted']);
             const before = reads();
             push('unrelated', 'unrelated-receipt');
             expect(reads()).toBe(before);

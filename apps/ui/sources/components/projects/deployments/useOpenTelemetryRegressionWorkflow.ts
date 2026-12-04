@@ -37,7 +37,7 @@ export function useOpenTelemetryRegressionWorkflow(
       const { serverId } = lifetime.scope;
       const deploymentEnvironment = { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id };
       const eventSeed = subjectStarterEventSeed('deploymentSucceeded', {
-        deploymentEnvironment, controllerMachineId: environment.controllerMachineId,
+        deploymentEnvironment, controllerMachineId: environment.controllerMachineId ?? undefined,
       });
       const route = await preparePluginWorkflowTemplateDraft({
         accountLifetime: lifetime,

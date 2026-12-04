@@ -117,7 +117,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         readEnvironmentCreateController(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
-            Promise<Readonly<{ ok: true; machineId: string }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
+            Promise<Readonly<{ ok: true; machineId: string | null }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
     }> {
     const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
     async function machine(actionId: DeploymentTransportActionIdV1 | typeof DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 | typeof DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 | 'deployments.prepare',

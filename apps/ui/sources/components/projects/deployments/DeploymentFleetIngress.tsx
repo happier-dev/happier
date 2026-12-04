@@ -73,6 +73,7 @@ function FleetIngressChoice(props: Readonly<{
   };
   // The field holds what is saved; an unsaved suggestion is its placeholder, so choosing it saves it.
   const edgeMachineId = ingress?.kind === 'edgeCaddy' ? ingress.edgeMachineId : null;
+  const { controllerMachineId } = props.detail.environment;
   return <>
     <SessionMachineField testID={id} serverId={serverId} machines={edgeMachines} machineId={edgeMachineId}
       {...(edgeMachineId ? { machineName: props.machineName(edgeMachineId) } : {})}
@@ -94,7 +95,7 @@ function FleetIngressChoice(props: Readonly<{
     {ingress?.kind === 'cloudflareTunnel'
       ? <TunnelConnectorsChoice ingress={ingress} disabled={change.running} onChoose={choose} /> : null}
     {change.outcome ? <DeployOutcomeBanner controller={change.banner}
-      machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}
+      machine={controllerMachineId === null ? null : props.machineName(controllerMachineId)} copy="setting" /> : null}
   </>;
 }
 
@@ -126,11 +127,12 @@ function TunnelConnectorsSetting(props: Readonly<{
   const change = useDeploymentChangePress(props.editing.review, props.editing.onChanged);
   const ingress = props.detail.content?.ingress;
   if (ingress?.kind !== 'cloudflareTunnel') return null;
+  const { controllerMachineId } = props.detail.environment;
   return <>
     <TunnelConnectorsChoice ingress={ingress} disabled={change.running} onChoose={value => {
       if (!change.running) void change.press(() => props.editing.actions.updateEnvironment(props.detail.environment, { ingress: value }));
     }} />
     {change.outcome ? <DeployOutcomeBanner controller={change.banner}
-      machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}
+      machine={controllerMachineId === null ? null : props.machineName(controllerMachineId)} copy="setting" /> : null}
   </>;
 }

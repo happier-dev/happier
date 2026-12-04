@@ -16,11 +16,13 @@ export function planVisibleBackupReadiness(visible: readonly Environment[], acti
   if (!active) return [];
   const groups = new Map<string, ProjectReadinessReadInputV1>();
   for (const environment of visible) {
-    const key = JSON.stringify([environment.serverId, environment.projectSourceId, environment.controllerMachineId]);
+    const machineId = environment.controllerMachineId;
+    if (machineId === null) continue;
+    const key = JSON.stringify([environment.serverId, environment.projectSourceId, machineId]);
     let group = groups.get(key);
     if (!group) {
       group = { serverId: environment.serverId, projectId: environment.projectSourceId,
-        machineId: environment.controllerMachineId, environments: [] };
+        machineId, environments: [] };
       groups.set(key, group);
     }
     group.environments.push({ environmentId: environment.id, expectedRevision: environment.revision });
@@ -57,7 +59,9 @@ export function projectBackupCoverage(visible: readonly Environment[], observati
     }
   }
   const rows: readonly EnvironmentBackupCoverage[] = visible.map(environment => ({ environment,
-    ...(outcomes.get(selectionKey(environment)) ?? { status: 'loading', reason: null, refreshing: false, lastBackupAt: null }) }));
+    ...(outcomes.get(selectionKey(environment)) ?? (environment.controllerMachineId === null
+      ? { status: 'unavailable', reason: 'machine_unavailable', refreshing: false, lastBackupAt: null }
+      : { status: 'loading', reason: null, refreshing: false, lastBackupAt: null })) }));
   const count = (status: EnvironmentBackupCoverage['status']) => rows.filter(row => row.status === status).length;
   const covered = count('covered'); const uncovered = count('uncovered'); const unverified = count('unverified');
   const notNeeded = count('notNeeded');

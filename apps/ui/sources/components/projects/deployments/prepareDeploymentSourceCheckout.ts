@@ -53,6 +53,8 @@ export async function prepareDeploymentSourceCheckout(
   interaction?: CheckoutInteraction,
 ): Promise<void> {
   if (detail.content?.definition.kind !== 'repository') return;
+  const machineId = detail.environment.controllerMachineId;
+  if (machineId === null) return;
   const target = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId);
   if (target?.targetLink.source.kind === 'plugin' && resolveDeploymentSourceMethodV1({
     explicit: sourceMethod, recorded: target.content?.sourceMethod,
@@ -61,7 +63,6 @@ export async function prepareDeploymentSourceCheckout(
   if (!lifetime.isCurrent()) throw new HappyError('action_account_scope_changed', false, { code: 'action_account_scope_changed' });
   const account = await captureLazyActionAccountContext(lifetime.scope.serverId);
   try {
-    const machineId = detail.environment.controllerMachineId;
     const hasMatchingCheckout = (checkouts: readonly WorkspaceRefV1[]) => source !== null
       && selectSourceCheckoutWorkspaceRefs(checkouts, source.id, lifetime.scope.serverId)
         .some(ref => ref.machineId === machineId && ref.source?.revision === source.revision);

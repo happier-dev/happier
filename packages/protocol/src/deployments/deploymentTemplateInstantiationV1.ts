@@ -25,6 +25,7 @@ import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateBa
 import { DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 import { DeploymentPreviewProvenanceV1Schema } from './deploymentPreviewProvenanceV1.js';
 import { DeploymentEnvironmentCopyFromV1Schema } from './deploymentEnvironmentCopyV1.js';
+import type { DeploymentEnvironmentHeaderV1 } from './deploymentHeadersV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailureV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
@@ -147,7 +148,7 @@ export function readDeploymentTemplateCreationOperationRequestIdV1(input: Deploy
 export async function resolveDeploymentTemplateExecutionMachineIdV1(
   input: DeploymentTemplateInstantiateInputV1,
   readEnvironment: (request: Readonly<{ serverId: string; environmentId: string }>) => Promise<
-    Readonly<{ ok: true; environment: Pick<z.infer<typeof DeploymentEnvironmentCreateInputV1Schema>, 'controllerMachineId'> }>
+    Readonly<{ ok: true; environment: Pick<DeploymentEnvironmentHeaderV1, 'controllerMachineId'> }>
     | Readonly<{ ok: false; error: string }> | ActionExecuteFailure>,
   readRepositoryWorkspace?: (request: Readonly<{ serverId: string; workspace: z.infer<typeof ProjectAccountWorkspaceRefKeyV1Schema> }>) => Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure>,
 ): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> {
@@ -157,7 +158,9 @@ export async function resolveDeploymentTemplateExecutionMachineIdV1(
   if (input.environment.kind === 'create') return { ok: true, machineId: input.environment.controllerMachineId };
   const loaded = await readEnvironment({ serverId: input.serverId, environmentId: input.environment.environmentId });
   if (!loaded.ok) return 'errorCode' in loaded ? loaded : { ok: false, errorCode: loaded.error, error: loaded.error };
-  return { ok: true, machineId: loaded.environment.controllerMachineId };
+  const { controllerMachineId } = loaded.environment;
+  if (controllerMachineId === null) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  return { ok: true, machineId: controllerMachineId };
 }
 
 export const DeploymentTemplateCapacityReviewV1Schema = lazyZodSchema(() => z.array(z.strictObject({

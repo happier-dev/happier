@@ -419,8 +419,10 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const offline = collectorOnline === false;
   const readLogBody = React.useCallback((id: string) => active && reads ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
 
-  // Checks are set up by the Environment's managers, in the same editor Settings → Checks and alerts opens.
-  const canAddCheck = environment.capabilities.role === 'manager' && lifetime !== null;
+  // An Environment-linked check requires a controller, even when the collector observes it.
+  const checkSetup = environment.capabilities.role === 'manager' && lifetime && environment.controllerMachineId !== null
+    ? { lifetime, controllerMachineId: environment.controllerMachineId } : null;
+  const canAddCheck = checkSetup !== null;
   const endpointDemand = active && tab === 'endpoints' ? reads : null;
   const { openBrief } = useDeploymentTelemetryBrief(lifetime, endpointDemand);
   const setupDemand = active && environment.capabilities.manageBindings ? environment : null;
@@ -604,16 +606,16 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>
-      {addingCheck && lifetime ? (
+      {addingCheck && checkSetup ? (
         <AddCheckSetup
           testID="project-deployments.telemetry.add-check"
           collectorPlacement
           onClose={() => setAddingCheck(null)}
-          lifetime={lifetime}
+          lifetime={checkSetup.lifetime}
           deploymentEnvironment={{ serverId: environment.serverId,
             projectSourceId: environment.projectSourceId, environmentId: environment.id }}
           seed={subjectStarterEventSeed('addCheck', {
-            subject: { kind: 'environment', environmentId: environment.id, machineId: environment.controllerMachineId },
+            subject: { kind: 'environment', environmentId: environment.id, machineId: checkSetup.controllerMachineId },
             // A Key flow is checked on the collector that keeps its requests (J5 "Check from").
             controllerMachineId: collectorId,
             newContributedCheck: {

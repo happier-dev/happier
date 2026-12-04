@@ -35,7 +35,7 @@ export function createPluginDeploymentCollectionHostReadStore(input: Readonly<{
     };
     const presenceSource = (value: ReadValue) => {
         const machineIds = 'items' in value
-            ? [...new Set(value.items.map(item => item.environment.controllerMachineId))].sort() : [];
+            ? [...new Set(value.items.map(item => item.environment.controllerMachineId).filter(id => id !== null))].sort() : [];
         const readMachines = () => machineIds.map(id => resolveServerScopedMachine(getStorage().getState(), input.lifetime.scope.serverId, id));
         const source = createMachinePresenceSnapshotSource(readMachines, () => readMachines().map((machine, index): DeploymentControllerAvailabilityV1 => {
             const presence = machine ? resolveMachinePresence(machine) : 'unknown';

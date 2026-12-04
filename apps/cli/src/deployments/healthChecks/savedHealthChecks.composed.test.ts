@@ -243,8 +243,8 @@ describe('saved source finite native producer binding', () => {
             heartbeatContributionId: 'health-heartbeat' })).resolves.toEqual(sourceConfig);
         expect(execute).not.toHaveBeenCalled();
     });
-    it('dispatches a contributed check on its saved observer even when the Environment app has another controller', async () => {
-        const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'app-machine' });
+    it.each(['app-machine', null])('dispatches a contributed check on its saved observer with controller %s', async controllerMachineId => {
+        const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId });
         const kind = { pluginId: 'com.example.health', localId: 'external-health' };
         const sourceConfig: HealthCheckSourceConfigV1 = { v: 1,
             subject: { kind: 'environment', environmentId: environment.id },
@@ -474,6 +474,28 @@ describe('saved source finite native producer binding', () => {
             });
             expect(refusal).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
         } finally { await home.close(); }
+    });
+
+    it('refuses a built-in endpoint probe when the hosted Environment has no controller', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({
+            id: 'environment', serverId: 'server', controllerMachineId: null, buildMachineId: undefined,
+        });
+        const sourceConfig: HealthCheckSourceConfigV1 = { v: 1,
+            subject: { kind: 'environment', environmentId: environment.id },
+            checks: [definition('http', { endpoint: 'https://app.example.test/ready', expectStatus: 204 })] };
+        const f = await adopted(sourceConfig, 'observer');
+        const host = createSavedHealthChecksHost({
+            serverId: 'server', homeServerIdentityId: 'server',
+            resolveAdoptedDefinitionSet: () => f.owner, readObserver: () => f.observer,
+            openDomainArtifact: async () => null,
+        });
+        const actions = { execute: async () => ({ ok: true, environment, targetLinks: [] }) } as unknown as ActionsService;
+        const request = vi.fn<HttpService['request']>();
+        const service = host.bind(f.seed, { actions, http: { request } as HttpService })!;
+
+        await expect(service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] }))
+            .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
+        expect(request).not.toHaveBeenCalled();
     });
 
     it('executes generic Environment endpoint checks from its controller without a Domain or watched service', async () => {

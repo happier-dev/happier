@@ -34,7 +34,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
-import type { createDeploymentActions } from './deploymentActions';
+import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { buildPlatformTargetDraft, buildPlatformTargetLinkInput, applyPlatformFieldPatch, disclosePlatformFields } from './platformTargetLink';
 import { buildPreviewBranchReadInput } from './previewDatabaseBranches';
@@ -150,7 +150,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     try {
       const response = await props.actions.inspectPlatformTarget(runOperation.actionId,
         { ...input, ...(page.at(-1) ? { cursor: page.at(-1) } : {}) },
-        { externalActionTarget: { kind: 'machine', machineId: props.detail.environment.controllerMachineId } });
+        { externalActionTarget: deploymentControllerActionTarget(props.detail.environment.controllerMachineId) });
       if (!shouldContinue()) return;
       if (!response.ok) {
         if (response.approvalArtifactId) approval(response.approvalArtifactId);

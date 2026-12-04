@@ -20,7 +20,7 @@ const noop = () => {};
 
 /** The Environment's saved candidate command; the native migration owner still decides execution and recovery. */
 export function DeploymentMigrationSettings(props: Readonly<{
-  detail: DeploymentEnvironmentReadDetailV1; editing: DeploymentEnvironmentEditing | null; machineName: (id: string) => string;
+  detail: DeploymentEnvironmentReadDetailV1; editing: DeploymentEnvironmentEditing | null; controllerMachineName: string | null;
 }>) {
   const policy = props.detail.content?.ownServer;
   const editing = props.editing;
@@ -86,7 +86,7 @@ export function DeploymentMigrationSettings(props: Readonly<{
         onPress={() => { void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: { migration: null } })); }} /> : null}
     </>}
     {change.outcome && editing ? <DeployOutcomeBanner controller={change.banner}
-      machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}
+      machine={props.controllerMachineName} copy="setting" /> : null}
   </ItemGroup>
   {/* A form of sheet rows ends after its sheet: its one primary, then a quiet Cancel (R2-D15 ruling). */}
   {editing && editingCommand ? <ItemGroup surface="none"><InlineFormActions saveLabel={t('common.save')} cancelLabel={t('common.cancel')}

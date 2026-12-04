@@ -49,6 +49,7 @@ import {
   readDeploymentActionResult,
   type DeploymentActionOutcome,
 } from './deploymentActionOutcome';
+import { deploymentControllerActionTarget } from './deploymentActions';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import type { useEnvironmentSecretBindingsDraft } from './useEnvironmentSecretBindingsDraft';
 import { useEnvironmentSavedSecretBindings, type EnvironmentSavedSecretBindingResult } from './useEnvironmentSavedSecretBindings';
@@ -1043,7 +1044,7 @@ function AddValueVariable(
 }
 
 function AddProviderDatabaseVariable(props: Readonly<{
-  machineId: string;
+  machineId: string | null;
   inspect: DeploymentPlatformLinkActions['inspectPlatformTarget'];
   lifetime: ServerAccountScopeLifetime;
   choices: ReturnType<typeof useProviderDatabaseReferenceChoices>;
@@ -1076,7 +1077,7 @@ function AddProviderDatabaseVariable(props: Readonly<{
       setCode(null);
       try {
         const result = await props.inspect(selected.actionId, selected.input,
-          { externalActionTarget: { kind: 'machine', machineId: props.machineId } });
+          { externalActionTarget: deploymentControllerActionTarget(props.machineId) });
         if (!shouldContinue() || !props.lifetime.isCurrent()) return;
         if (!result.ok) {
           if (result.approvalArtifactId) props.requestReview(result.approvalArtifactId);

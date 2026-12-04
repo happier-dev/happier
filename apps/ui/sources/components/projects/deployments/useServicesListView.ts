@@ -140,7 +140,7 @@ export function useServicesSpaceHeader(
   const { items } = view;
   const machineIds = React.useMemo(
     () => [
-      ...new Set(items.map((item) => item.environment.controllerMachineId)),
+      ...new Set(items.map((item) => item.environment.controllerMachineId).filter((id) => id !== null)),
     ],
     [items],
   );

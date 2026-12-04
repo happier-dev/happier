@@ -484,18 +484,19 @@ export function DeploymentBackupSetup(props: Readonly<{
 }>) {
   const router = useRouter();
   const route = useLocalSearchParams<{ deploymentEnvironment?: string; deploymentSetup?: string }>();
+  const { controllerMachineId } = props.detail.environment;
   const mounted = React.useRef(true);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const currentEnvironment = React.useRef(props.detail.environment.id);
   currentEnvironment.current = props.detail.environment.id;
   const projection = usePluginUiProjectionCurrentness({ serverId: props.serverId,
-    machineId: props.detail.environment.controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
+    machineId: controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
   const destinations = React.useMemo(() => Object.values(projection.pluginUiProjection?.backupDestinationsById ?? {}),
     [projection.pluginUiProjection?.backupDestinationsById]);
   const change = useDeploymentChangePress(props.review, noop);
   const id = `${props.testID}.setup`;
   const open = React.useCallback(() => {
-    if (!projection.interactionEnabled || !destinations.length) return;
+    if (!controllerMachineId || !projection.interactionEnabled || !destinations.length) return;
     void change.press(async () => {
       const defaults = await props.actions.prepareConfigurationDefaults(props.detail.environment, 'backups');
       if (!mounted.current || currentEnvironment.current !== props.detail.environment.id || !props.lifetime.isCurrent()) return { ok: false, error: 'action_account_scope_changed' };
@@ -507,13 +508,13 @@ export function DeploymentBackupSetup(props: Readonly<{
           configure: (draft: BackupConfigureDraft) => props.actions.configureBackup(props.detail.environment, draft),
           onConfigured: (configuration: DeploymentBackupConfigurationV1, schedule: NonNullable<BackupDefaults['values']['backupSchedule']>) =>
             props.actions.addBackupSchedule({ environmentId: props.detail.environment.id,
-              controllerMachineId: props.detail.environment.controllerMachineId, configuration, schedule }).then(() => {}),
-          onChanged: props.onChanged, machine: props.machineName(props.detail.environment.controllerMachineId) },
+              controllerMachineId, configuration, schedule }).then(() => {}),
+          onChanged: props.onChanged, machine: props.machineName(controllerMachineId) },
         // The sheet keeps its height while fields fill and rows below it change (R14-D6).
         title: t('projects.deployments.settingsSections.setupSheetTitle'), testID: `${id}.modal`, scrollHost: 'body' });
       return { ok: true };
     });
-  }, [change.press, destinations, id, projection.interactionEnabled, projection.pluginUiProjection, props]);
+  }, [change.press, controllerMachineId, destinations, id, projection.interactionEnabled, projection.pluginUiProjection, props]);
   const openedFromReadiness = React.useRef<string | null>(null);
   React.useEffect(() => {
     const environmentId = props.detail.environment.id;
@@ -521,16 +522,16 @@ export function DeploymentBackupSetup(props: Readonly<{
       openedFromReadiness.current = null;
       return;
     }
-    if (!projection.interactionEnabled || !destinations.length || openedFromReadiness.current === environmentId) return;
+    if (!controllerMachineId || !projection.interactionEnabled || !destinations.length || openedFromReadiness.current === environmentId) return;
     openedFromReadiness.current = environmentId;
     open();
   }, [route.deploymentEnvironment, route.deploymentSetup, props.detail.environment.id,
-    projection.interactionEnabled, destinations.length, open]);
+    controllerMachineId, projection.interactionEnabled, destinations.length, open]);
   // Skipping is offered only where the definition declares no database (PAGE-ACCEPT-176 D14). It is the person's choice,
   // not a claim: a Compose file's volumes are data the sheet can still back up (R14-D6).
   const declaresData = (props.detail.content?.template?.data?.length ?? 0) > 0;
   const finish = (content: React.ReactNode) => <>{content}
-    {declaresData ? null : <Item title={t('projects.deployments.backupSkipOffer')} mode="info" rightElement={
+    {declaresData || !controllerMachineId ? null : <Item title={t('projects.deployments.backupSkipOffer')} mode="info" rightElement={
       <SectionActionButton testID={`${id}.notNeeded`} title={t('projects.deployments.backupNotNeededAction')}
         disabled={change.running} onPress={() => change.press(async () => {
           const result = await props.actions.configureBackup(props.detail.environment, { intent: 'markNotNeeded' });
@@ -538,7 +539,7 @@ export function DeploymentBackupSetup(props: Readonly<{
           return { ok: true };
         })} />} />}
     {change.outcome ? <DeployOutcomeBanner controller={change.banner}
-      machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}</>;
+      machine={controllerMachineId ? props.machineName(controllerMachineId) : null} copy="setting" /> : null}</>;
   if (projection.phase === 'establishing') return finish(<Item testID={id} title={t('projects.deployments.loading')} mode="info" />);
   if (!destinations.length && projection.phase !== 'current') return finish(<Item testID={id}
     title={t('projects.deployments.settingsSections.setupTitle')}
@@ -871,7 +872,7 @@ export function DeploymentBackupCredentialRows(props: Readonly<{
   actions: ActionsFactory | null;
   review: DeploymentReviewHandle | null;
   onChanged: () => void;
-  machineName: (machineId: string) => string;
+  controllerMachineName: string | null;
   testID: string;
 }>) {
   const change = useDeploymentChangePress(props.review, props.onChanged);
@@ -901,7 +902,7 @@ export function DeploymentBackupCredentialRows(props: Readonly<{
         );
       })}
       {change.outcome && props.review ? <DeployOutcomeBanner controller={change.banner}
-        machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}
+        machine={props.controllerMachineName} copy="setting" /> : null}
     </>
   );
 }
@@ -952,7 +953,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     setFailure({ reason: phase === 'read' ? t('automations.session.failedToLoad') : presented?.reason ?? t('common.error'), code: presented?.code ?? code,
       detail: presented?.technicalDetails.filter(line => line.key !== 'failure-code').map(line => `${line.label}: ${line.value}`).join('\n') || null });
   };
-  const environmentId = props.detail.environment.id;
+  const { id: environmentId, controllerMachineId } = props.detail.environment;
   React.useEffect(() => {
     if (!actions || !presented) return;
     let live = true;
@@ -963,19 +964,19 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     });
     return () => { live = false; };
   }, [actions, environmentId, presented, reads]);
-  const turnOn = async () => {
-    if (!actions || adding) return;
+  const turnOn = actions && controllerMachineId ? async () => {
+    if (adding) return;
     setAdding(true);
     try {
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
       if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
       const result = await actions.addBackupSchedule({ environmentId, configuration: props.configuration, schedule: starter.triggerSeed.schedule,
-        controllerMachineId: props.detail.environment.controllerMachineId });
+        controllerMachineId });
       setSets(current => [...(current ?? []), result.set]);
       setFailure(null);
     } catch (error) { showFailure(error, 'change'); }
     finally { setAdding(false); }
-  };
+  } : null;
   const schedules = sets?.flatMap(set => set.triggers.flatMap(trigger => trigger.kind === 'schedule' && trigger.enabled
     ? [formatAutomationScheduleLabel(trigger)] : []));
   const status = schedules === undefined ? t('common.unavailable') : schedules.length > 0
@@ -987,7 +988,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       title={t('projects.deployments.settingsSections.scheduleTitle')}
       subtitle={status}
       mode="info"
-      rightElement={actions && schedules?.length === 0 ? (
+      rightElement={turnOn && schedules?.length === 0 ? (
         <SectionActionButton testID={`${props.testID}.schedule.on`}
           title={t('projects.deployments.settingsSections.scheduleTurnOn')} disabled={adding} onPress={turnOn} />
       ) : undefined}

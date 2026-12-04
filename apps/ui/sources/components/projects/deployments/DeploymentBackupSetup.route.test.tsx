@@ -8,6 +8,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -294,6 +295,41 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   try {
     await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'backups.schedule')?.props.subtitle)
       .toContain(formatAutomationScheduleLabel({ schedule })));
+    expect(automations.creates).toEqual([]);
+  } finally { await screen.unmount(); account.dispose(); }
+});
+
+it('keeps schedule setup off the screen when the Environment has no controller Machine', async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Hosted backup schedules', serverUrl: 'https://hosted-backup-schedules.test',
+    serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'alice', currentAccount: true });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { createDeploymentActions } = await import('./deploymentActions');
+  const account = await captureLazyActionAccountContext(serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId, runtimeTargetLinkId: undefined });
+  const initial = createDeploymentEnvironmentDetailV1({ environment, targetLinks: [] });
+  const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const hosted = { ...detail, environment: createDeploymentEnvironmentHeaderV1({ ...environment, controllerMachineId: null,
+    buildMachineId: undefined }) };
+  const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+    destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
+    sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
+    ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keepEverything' } });
+  const automations = createWorkflowAutomationHttpBoundary();
+  homes.answer(serverId, 'POST /v3/automations/query', { select: async (input, request) => {
+    const response = await automations.handle(new URL(request.url), { ...request.init, body: JSON.stringify(input) });
+    if (!response) throw new Error('Expected canonical Automation read boundary');
+    return { status: response.status, body: await response.json() };
+  } });
+  const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} configuration={configuration}
+    actions={actions} drill={false} testID="backups" />);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.on')).not.toBeNull());
+    await act(async () => screen.update(<DeploymentBackupScheduleRow detail={hosted} configuration={configuration}
+      actions={actions} drill={false} testID="backups" />));
+    expect(screen.findByTestId('backups.schedule')).not.toBeNull();
+    expect(screen.findByTestId('backups.schedule.on')).toBeNull();
     expect(automations.creates).toEqual([]);
   } finally { await screen.unmount(); account.dispose(); }
 });

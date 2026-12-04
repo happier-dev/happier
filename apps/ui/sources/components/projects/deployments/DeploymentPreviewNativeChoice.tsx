@@ -38,6 +38,9 @@ type Props = Readonly<{
   lifetime: ServerAccountScopeLifetime; machineName: (machineId: string) => string;
   initialSelection?: Selection; onSelect: (selection: Selection) => void; testID: string;
 }>;
+type NativeCopyProps = Props & CustomModalInjectedProps & Readonly<{
+  controllerMachineId: string; templateRef: Selection['templateRef']; service: string; dataExportNames: string[];
+}>;
 const BACKUP_DESTINATION_SECTIONS = Object.freeze(['familiesById.backupDestinations']);
 
 /** Mounted only by the Own press: catalog reads and capture inspection have no template-side effects. */
@@ -45,7 +48,10 @@ export function DeploymentPreviewNativeChoice(props: Props & CustomModalInjected
   const initial = props.initialSelection?.templateRef;
   const [selection, setSelection] = React.useState<StoreAppListingSelection | null>(() => initial
     ? { sourceId: initial.sourceId, itemId: initial.itemId, version: initial.version } : null);
-  const machine = { serverId: props.lifetime.scope.serverId, machineId: props.detail.environment.controllerMachineId };
+  const { controllerMachineId } = props.detail.environment;
+  const { serverId } = props.lifetime.scope;
+  const machine = React.useMemo(() => controllerMachineId ? { serverId, machineId: controllerMachineId } : null,
+    [serverId, controllerMachineId]);
   return <StoreMachineScopeContext.Provider value={machine}>
     {selection ? <NativeListing key={JSON.stringify(selection)} {...props} selection={selection}
       onChooseTemplate={() => setSelection(null)} />
@@ -68,6 +74,7 @@ function NativeListing(props: Props & CustomModalInjectedProps & Readonly<{
     ? <DeploymentTemplateMappingCorrection source={listing.reviewSource} onReview={listing.correctMappings} testID={`${id}.mapping`} />
     : <SurfaceStateCard testID={`${id}.mapping`} size="line" kind="error" title={t('projects.deployments.addRefused')} />;
   const data = listing.app.data;
+  const { controllerMachineId } = props.detail.environment;
   return <ListPresentationProvider value="page" pageInsets="contained"><View style={deploymentSheetStyles.body}>
     <Item title={t('projects.deployments.settingsSections.previewEditor.nativeTemplate')} detail={resolvePluginLocalizedStringV2Text(listing.app.title)} mode="info"
       rightElement={<SectionActionButton testID={`${id}.template.change`} title={t('common.change')} onPress={props.onChooseTemplate} />} />
@@ -80,17 +87,15 @@ function NativeListing(props: Props & CustomModalInjectedProps & Readonly<{
               props.onSelect({ kind: 'template', templateRef: listing.templateRef, dataExportNames: Object.keys(listing.app.exports ?? {}) });
               props.onClose();
             }} />} />
-        <NativeSource {...props} templateRef={listing.templateRef} service={data.service}
-          dataExportNames={Object.keys(listing.app.exports ?? {})} />
+        {controllerMachineId ? <NativeSource {...props} controllerMachineId={controllerMachineId}
+          templateRef={listing.templateRef} service={data.service} dataExportNames={Object.keys(listing.app.exports ?? {})} /> : null}
       </>
       : <SurfaceStateCard testID={`${id}.unsupported`} size="line" kind="empty"
         title={t('projects.deployments.settingsSections.previewEditor.nativeUnsupported')} />}
   </View></ListPresentationProvider>;
 }
 
-function NativeSource(props: Props & CustomModalInjectedProps & Readonly<{
-  templateRef: Selection['templateRef']; service: string; dataExportNames: string[];
-}>) {
+function NativeSource(props: NativeCopyProps) {
   const [environmentId, setEnvironmentId] = React.useState<string | null>(() => props.initialSelection?.copyFrom?.environmentId
     ?? (props.detail.content?.template?.data?.some(data => data.engine === 'postgres') ? props.detail.environment.id : null));
   const controller = useDeploymentAccountController(props.lifetime, true, { mounted: true, visible: true, focused: true });
@@ -125,8 +130,7 @@ function NativeSource(props: Props & CustomModalInjectedProps & Readonly<{
   </>;
 }
 
-function NativeCaptures(props: Props & CustomModalInjectedProps & Readonly<{
-  templateRef: Selection['templateRef']; service: string; dataExportNames: string[];
+function NativeCaptures(props: NativeCopyProps & Readonly<{
   sourceDetail: DeploymentEnvironmentReadDetailV1; sourceService: string;
 }>) {
   const target = deploymentDataTargetOperands(props.sourceDetail);
@@ -176,12 +180,12 @@ function NativeCaptures(props: Props & CustomModalInjectedProps & Readonly<{
   </>;
 }
 
-function NativeDestination(props: Props & CustomModalInjectedProps & Readonly<{
-  templateRef: Selection['templateRef']; service: string; dataExportNames: string[]; copyFrom: NonNullable<Selection['copyFrom']>;
+function NativeDestination(props: NativeCopyProps & Readonly<{
+  copyFrom: NonNullable<Selection['copyFrom']>;
 }>) {
   const router = useRouter();
   const projection = usePluginUiProjectionCurrentness({ serverId: props.lifetime.scope.serverId,
-    machineId: props.detail.environment.controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
+    machineId: props.controllerMachineId, sections: BACKUP_DESTINATION_SECTIONS });
   const destinations = Object.values(projection.pluginUiProjection?.backupDestinationsById ?? {});
   const destination = destinations[0];
   const sameTemplate = props.initialSelection?.templateRef.sourceId === props.templateRef.sourceId
@@ -192,14 +196,14 @@ function NativeDestination(props: Props & CustomModalInjectedProps & Readonly<{
   if (projection.phase !== 'current' || !projection.interactionEnabled) return <SurfaceStateCard testID={`${props.testID}.destination.failed`} size="line" kind="error"
     title={t('projects.deployments.backupStatusUnavailable')} diagnosticCode={projection.unavailableReasonCode}
     action={{ label: t('common.retry'), onPress: () => publishMachineContributionRegistryProjectionInvalidation({
-      serverId: props.lifetime.scope.serverId, machineId: props.detail.environment.controllerMachineId }, 'refresh') }} />;
+      serverId: props.lifetime.scope.serverId, machineId: props.controllerMachineId }, 'refresh') }} />;
   if (!destination) return <SurfaceStateCard testID={`${props.testID}.destination.unavailable`} size="line" kind="empty"
     title={t('projects.deployments.settingsSections.setupNoDestination')}
     action={{ label: t('projects.deployments.settingsSections.setupOpenStore'),
       onPress: () => router.push(buildPluginsHomeRoute('app', { view: 'search', query: 'backup' })) }} />;
   return <DeploymentBackupSetupSheet mode="intent" detail={props.detail} destination={destination} destinations={destinations}
     sourceChoices={sources} initialIntent={sameTemplate ? props.initialSelection?.destinationBackup : undefined} projection={projection.pluginUiProjection} lifetime={props.lifetime}
-    machine={props.machineName(props.detail.environment.controllerMachineId)} testID={`${props.testID}.backup`} setChrome={props.setChrome}
+    machine={props.machineName(props.controllerMachineId)} testID={`${props.testID}.backup`} setChrome={props.setChrome}
     onClose={props.onClose} onIntent={destinationBackup => props.onSelect({ kind: 'template', templateRef: props.templateRef,
       dataExportNames: props.dataExportNames, copyFrom: props.copyFrom, destinationBackup })} />;
 }

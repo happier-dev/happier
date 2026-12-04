@@ -384,7 +384,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         return { checkId: check.checkId, result: HealthCheckResultV1Schema.parse(result) };
                     };
                     const readHeartbeat = async (checkId: string,
-                        value: Omit<Parameters<typeof readHeartbeatHealthCheckV1>[0], 'lastAcceptedAt'>
+                        value: Omit<Exclude<Parameters<typeof readHeartbeatHealthCheckV1>[0], { observer: 'home' }>, 'lastAcceptedAt'>
                             & Readonly<{ webhookEndpointId: string }>) => {
                         if (!input.readHeartbeatReceipt) return unavailable('endpoint_unavailable');
                         const receipt = await input.readHeartbeatReceipt({ caller, sourceInstanceId: request.sourceInstanceId,

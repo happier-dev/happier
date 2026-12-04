@@ -226,7 +226,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const platformTitle = useDeploymentPlatformTargetTitles(props.lifetime ?? null, platformSource !== null);
     const platformName = platformSource ? platformTitle(platformSource) ?? detail.runtimeTargetLink?.targetKind : undefined;
     const { onUnlink, onLink, onChangeMachine, onAddPlatform } = props;
-    const buildMachineId = detail.environment.buildMachineId;
+    const { buildMachineId, controllerMachineId } = detail.environment;
+    const controllerMachineName = controllerMachineId === null ? null : machineName(controllerMachineId);
     const ownServer = detail.content?.ownServer;
     const machineIcon = (
       <Icon name="hard-drives" size={18} color={theme.colors.text.secondary} />
@@ -242,11 +243,12 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const changeOutcome = (at: DeploymentEnvironmentSettingsSectionV1 | null) => change.outcome && editing && change.outcomeAt === at ? (
       <DeployOutcomeBanner
         controller={change.banner}
-        machine={machineName(detail.environment.controllerMachineId)}
+        machine={controllerMachineName}
         copy="setting"
       />
     ) : null;
-    const checkLifetime = editing ? props.lifetime ?? null : null;
+    const checkSetup = editing && props.lifetime && controllerMachineId !== null
+      ? { lifetime: props.lifetime, machineId: controllerMachineId } : null;
     // An open Add check survives the page recomposing at another width (R11-D2): the sheet opens again on remount.
     const [openingCheckSetup, setOpeningCheckSetup] = useInlineAddDraftField(
       inlineAddDraftKey(props.controller.scope, detail.environment.id, 'add-check'), INLINE_ADD_OPEN, false);
@@ -404,8 +406,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               serverId={editing.serverId}
               icon={machineIcon}
               title={t('projects.deployments.controllerRow')}
-              machineId={detail.environment.controllerMachineId}
-              machineName={machineName(detail.environment.controllerMachineId)}
+              machineId={controllerMachineId}
+              machineName={controllerMachineName}
               awayMachinesChoosable
               disabled={change.running}
               onSelectMachine={(machine) => {
@@ -416,7 +418,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
             <Item
               icon={machineIcon}
               title={t('projects.deployments.controllerRow')}
-              subtitle={machineName(detail.environment.controllerMachineId)}
+              subtitle={controllerMachineName ?? t('common.none')}
               mode="info"
             />
           )}
@@ -521,9 +523,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           )}
         </ItemGroup>
 
-        <DeploymentMigrationSettings detail={detail} editing={editing} machineName={machineName} />
+        <DeploymentMigrationSettings detail={detail} editing={editing} controllerMachineName={controllerMachineName} />
         <View ref={revealHost('registry')} collapsable={false}>
-          <DeploymentRegistryCredentials detail={detail} editing={editing} lifetime={props.lifetime ?? null} machineName={machineName} />
+          <DeploymentRegistryCredentials detail={detail} editing={editing} lifetime={props.lifetime ?? null}
+            controllerMachineName={controllerMachineName} />
         </View>
         </> : null}
 
@@ -537,7 +540,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           testID={section('checks-alerts')}
           title={t('projects.deployments.sectionChecks')}
           description={t('projects.deployments.sectionChecksDescription')}
-          action={checkLifetime ? (
+          action={checkSetup ? (
             <SectionActionButton
               testID={`${section('checks-alerts')}.add`}
               title={t('projects.deployments.settingsSections.addCheck')}
@@ -562,22 +565,22 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           <Item
             testID={`${section('checks-alerts')}.alerts`}
             title={t('projects.deployments.alertsRow')}
-            {...(checkLifetime
+            {...(checkSetup
               ? { showChevron: true, onPress: () => setOpeningCheckSetup(true) }
               : { mode: 'info' as const })}
           />
-          {openingCheckSetup && checkLifetime ? (
+          {openingCheckSetup && checkSetup ? (
             // One surface: the check's own form opens on the controller; its waits and refusals stand in this section (R10-D1).
             <AddCheckSetup
               testID={`${section('checks-alerts')}.setup`}
               onClose={() => setOpeningCheckSetup(false)}
-              lifetime={checkLifetime}
+              lifetime={checkSetup.lifetime}
               deploymentEnvironment={{ serverId: detail.environment.serverId,
                 projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id }}
               seed={subjectStarterEventSeed('addCheck', {
                 subject: { kind: 'environment', environmentId: detail.environment.id,
-                  machineId: detail.environment.controllerMachineId },
-                controllerMachineId: detail.environment.controllerMachineId,
+                  machineId: checkSetup.machineId },
+                controllerMachineId: checkSetup.machineId,
               })}
             />
           ) : null}
@@ -843,6 +846,8 @@ function BackupRows(props: SectionProps) {
     {setup}
   </>);
 
+  const { controllerMachineId } = props.detail.environment;
+  const controllerMachineName = controllerMachineId === null ? null : props.machineName(controllerMachineId);
   return configSection(<>
       {/* What is copied, then where it goes, when, and how long copies stay. */}
       <Item
@@ -859,7 +864,7 @@ function BackupRows(props: SectionProps) {
       <DeploymentBackupCredentialRows
         detail={props.detail} configuration={backup} lifetime={actions ? props.lifetime ?? null : null}
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}
-        machineName={props.machineName} testID={props.testID}
+        controllerMachineName={controllerMachineName} testID={props.testID}
       />
       <DeploymentBackupScheduleRow detail={props.detail} configuration={backup} actions={actions} testID={props.testID}
         drill={operationsHere} presented={presented} />
@@ -870,11 +875,11 @@ function BackupRows(props: SectionProps) {
         machineName={props.machineName} prune={operationsHere} testID={props.testID}
       />
       <DeploymentBackupConfigurationResult result={retentionResult}
-        machine={props.machineName(props.detail.environment.controllerMachineId)} testID={`${props.testID}.retention`} />
+        machine={controllerMachineName ?? t('projects.deployments.aMachine')} testID={`${props.testID}.retention`} />
       {retentionChange.outcome && editing ? (
         <DeployOutcomeBanner
           controller={retentionChange.banner}
-          machine={props.machineName(props.detail.environment.controllerMachineId)}
+          machine={controllerMachineName}
           copy="setting"
         />
       ) : null}

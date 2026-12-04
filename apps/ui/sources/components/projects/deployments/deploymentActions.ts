@@ -74,6 +74,10 @@ export type DeploymentUiDomainDnsPreviewInput = Omit<DeploymentDomainPreviewInpu
 
 type DeploymentStepConfirmation = NonNullable<NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation']>;
 
+export function deploymentControllerActionTarget(machineId: string | null): UiActionOperation['externalActionTarget'] {
+    return machineId === null ? undefined : { kind: 'machine', machineId };
+}
+
 /** Prepared content is admitted by the Action owner under the captured Home/Account. */
 export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string) {
     const execute = createFrontDoorUiActionExecutor(undefined, {

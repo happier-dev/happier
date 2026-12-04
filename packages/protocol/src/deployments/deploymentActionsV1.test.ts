@@ -1038,6 +1038,13 @@ describe('deployment semantic preparation', () => {
       async request => request.workspace.id === 'checkout' ? { ok: true, machineId: 'checkout-machine' }
         : { ok: false, errorCode: 'workspace_unavailable', error: 'workspace_unavailable' });
     expect(selected).toEqual({ ok: true, machineId: 'checkout-machine' });
+    const stored = { ...input, destination: { kind: 'stored' as const } };
+    expect(await resolveDeploymentTemplateExecutionMachineIdV1(stored,
+      async () => ({ ok: true, environment: { controllerMachineId: 'saved-controller' } })))
+      .toEqual({ ok: true, machineId: 'saved-controller' });
+    expect(await resolveDeploymentTemplateExecutionMachineIdV1(stored,
+      async () => ({ ok: true, environment: { controllerMachineId: null } })))
+      .toEqual({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
     expect(projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', input))
       .toMatchObject({ workspace: { kind: 'workspace-ref', id: 'checkout' } });
     expect(projectDeploymentPreparationAdmissionV1('deployments.templates.instantiate', {

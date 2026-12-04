@@ -190,7 +190,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   targetLinkId: string;
   /** The repository ref it deploys; null for a definition that carries its own (Compose, image, folder, catalog app). */
   ref: string | null;
-  controllerMachineId: string;
+  controllerMachineId: string | null;
   platform: boolean;
   sourceMethod: DeploymentSourceMethodV1 | undefined;
   checkoutInteraction: Parameters<typeof openDeploymentSourceCheckoutAfterRefusal>[3];
@@ -214,7 +214,7 @@ async function deployCreatedEnvironment(input: Readonly<{
       ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }, undefined, input.confirm);
   };
   const first = await runDeploymentAction(deploy);
-  if (first.kind !== 'refused' || !first.failure) return first;
+  if (first.kind !== 'refused' || !first.failure || input.controllerMachineId === null) return first;
   try {
     const opened = await openDeploymentSourceCheckoutAfterRefusal(input.lifetime, first.failure, input.controllerMachineId,
       input.checkoutInteraction);
@@ -2483,7 +2483,7 @@ const hostSetupExecute = createFrontDoorActionExecute();
 const NO_PLATFORM_TARGETS: ReturnType<typeof readDeploymentPlatformTargets> = [];
 
 /** The source's runtime Machine, else its controller: where the copy is most likely meant to run. */
-function copySourceMachineId(source: DeploymentEnvironmentDetailV1): string {
+function copySourceMachineId(source: DeploymentEnvironmentDetailV1): string | null {
   return source.targetLinks.find((row) => row.targetLink.role === 'runtime')?.targetLink.machines[0] ?? source.environment.controllerMachineId;
 }
 

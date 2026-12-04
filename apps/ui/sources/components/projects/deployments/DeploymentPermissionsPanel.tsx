@@ -74,6 +74,10 @@ export const DeploymentPermissionsPanel = React.memo(
     }>,
   ) {
     const { environment } = props.detail;
+    const { controllerMachineId } = environment;
+    const controller = controllerMachineId === null ? null : {
+      id: controllerMachineId, name: props.machineName(controllerMachineId),
+    };
     const editing = environment.capabilities.role === 'manager' ? props.editing ?? null : null;
     const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
     const settingsScope = useAccountSettingsScope();
@@ -95,12 +99,13 @@ export const DeploymentPermissionsPanel = React.memo(
         {change.outcome && editing ? (
           <DeployOutcomeBanner
             controller={change.banner}
-            machine={props.machineName(environment.controllerMachineId)}
+            machine={controller?.name ?? null}
             copy="setting"
           />
         ) : null}
-        <EnvironmentAgentPowerNotice machineId={environment.controllerMachineId} serverId={environment.serverId}
-          machine={props.machineName(environment.controllerMachineId)} />
+        {controller ? (
+          <EnvironmentAgentPowerNotice machineId={controller.id} serverId={environment.serverId} machine={controller.name} />
+        ) : null}
         <ItemGroup
           testID="project-deployments.environment.permissions"
           title={t('projects.deployments.whoMayDeploy')}

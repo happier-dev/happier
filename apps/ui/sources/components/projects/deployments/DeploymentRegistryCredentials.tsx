@@ -23,7 +23,7 @@ const noop = () => {};
 /** The registry arm of the one Environment binding writer; no credential bytes enter this editor. */
 export function DeploymentRegistryCredentials(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1; editing: DeploymentEnvironmentEditing | null;
-  lifetime: ServerAccountScopeLifetime | null; machineName: (id: string) => string;
+  lifetime: ServerAccountScopeLifetime | null; controllerMachineName: string | null;
 }>) {
   const bindings = (props.detail.content?.bindings ?? []).filter((binding): binding is RegistryBinding => binding.purpose === 'registry');
   const editing = props.editing;
@@ -97,7 +97,7 @@ export function DeploymentRegistryCredentials(props: Readonly<{
       {editable ? <Item testID={`${id}.remove`} title={t('common.remove')} onPress={remove} disabled={change.running} /> : null}
     </> : <Item title={t('projects.deployments.settingsSections.registryNone')} mode="info" />}
     {change.outcome && editing ? <DeployOutcomeBanner controller={change.banner}
-      machine={props.machineName(props.detail.environment.controllerMachineId)} copy="setting" /> : null}
+      machine={props.controllerMachineName} copy="setting" /> : null}
   </ItemGroup>
   {/* A form of sheet rows ends after its sheet: its one primary, then a quiet Cancel (R2-D15 ruling). */}
   {draft ? <ItemGroup surface="none"><InlineFormActions saveLabel={t('common.save')} cancelLabel={t('common.cancel')}

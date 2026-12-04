@@ -14,6 +14,7 @@ import {
   createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
   createDeploymentSecretVariableBindingV1,
+  type MachineBackedDeploymentEnvironmentHeaderFixtureV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
 
 function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0]) {
@@ -166,10 +167,23 @@ const scope = {
   projectSourceId: 'source-app',
 };
 // The HTTP fixtures belong to the same Home as the real captured Action credential.
+type EnvironmentHeaderFixture = ReturnType<typeof createDeploymentEnvironmentHeaderV1>;
+type EnvironmentDetailFixture = ReturnType<typeof createDeploymentEnvironmentDetailV1>;
+type OpenedEnvironmentDetailFixture = Omit<EnvironmentDetailFixture, 'content'> & {
+  content: NonNullable<EnvironmentDetailFixture['content']>;
+};
+type MachineBackedEnvironmentDetailFixture = OpenedEnvironmentDetailFixture & {
+  environment: MachineBackedDeploymentEnvironmentHeaderFixtureV1;
+};
+
+function environmentHeaderForHome(overrides?: Partial<MachineBackedDeploymentEnvironmentHeaderFixtureV1>): MachineBackedDeploymentEnvironmentHeaderFixtureV1;
+function environmentHeaderForHome(overrides: Partial<EnvironmentHeaderFixture>): EnvironmentHeaderFixture;
 function environmentHeaderForHome(overrides: Parameters<typeof createDeploymentEnvironmentHeaderV1>[0] = {}) {
   return createDeploymentEnvironmentHeaderV1({ ...overrides, serverId: scope.serverId });
 }
-function environmentDetailForHome(overrides: Parameters<typeof createDeploymentEnvironmentDetailV1>[0] = {}) {
+function environmentDetailForHome(overrides?: Partial<MachineBackedEnvironmentDetailFixture>): MachineBackedEnvironmentDetailFixture;
+function environmentDetailForHome(overrides: Partial<OpenedEnvironmentDetailFixture>): OpenedEnvironmentDetailFixture;
+function environmentDetailForHome(overrides: Partial<OpenedEnvironmentDetailFixture> = {}) {
   const detail = createDeploymentEnvironmentDetailV1(overrides);
   return { ...detail, environment: environmentHeaderForHome(detail.environment) };
 }
@@ -1077,9 +1091,9 @@ it.each(['current', 'predecessor-only', 'unlinked', 'edited-primary'] as const)(
 });
 
 /** The network boundary only; the shared controller, projections and page composition run for real. */
-function controllerFor(
+function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineBackedEnvironmentDetailFixture>(
   input: Readonly<{
-    detail?: ReturnType<typeof createDeploymentEnvironmentDetailV1>;
+    detail?: TDetail;
     homeId?: string;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
@@ -3379,6 +3393,33 @@ describe('Project deployments page', () => {
       expect(screen.findByTestId('project-deployments.environment.settings.checks-alerts.error')).toBeNull();
     } finally { await act(async () => { controller.retire(); }); }
   });
+
+  it.each([['machine-backed', true], ['hosted', false]] as const)(
+    'offers controller-based check setup only with a controller (%s)', async (placement, expected) => {
+      const base = environmentDetailForHome();
+      const detail = placement === 'machine-backed' ? base : {
+        ...base,
+        environment: environmentHeaderForHome({ ...base.environment, controllerMachineId: null,
+          buildMachineId: undefined, runtimeTargetLinkId: undefined }),
+        targetLinks: [],
+      };
+      const { controller } = controllerFor({ detail });
+      const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+      const { createDeploymentActions } = await import('./deploymentActions');
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+        destination={{ tab: 'settings', section: null }} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+        environmentActions={createDeploymentActions(lifetime, detail.environment.projectSourceId)} />);
+      try {
+        const checksId = 'project-deployments.environment.settings.checks-alerts';
+        await waitForContent(screen, checksId);
+        expect(screen.findByTestId(`${checksId}.add`) !== null).toBe(expected);
+      } finally {
+        await screen.unmount();
+        controller.retire();
+      }
+    },
+  );
 
   it('shares through the Happier network without joining another network and preserves an explicit joined-network choice', async () => {
     scope.serverId = await homes.addHome({ name: 'Private sharing', serverUrl: 'https://private-sharing.test',

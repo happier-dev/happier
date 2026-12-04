@@ -212,7 +212,7 @@ export function DeploymentDatabasePage(
     props.onBack,
   );
   const environment = detail?.environment;
-  const workbenchTargetScope = React.useMemo(() => environment && environment.deletedAtMs === undefined ? {
+  const workbenchTargetScope = React.useMemo(() => environment?.controllerMachineId && environment.deletedAtMs === undefined ? {
     kind: 'deploymentEnvironment' as const, serverId: environment.serverId, projectSourceId: environment.projectSourceId,
     environmentId: environment.id, controllerMachineId: environment.controllerMachineId,
   } : null, [environment?.serverId, environment?.projectSourceId, environment?.id, environment?.controllerMachineId, environment?.deletedAtMs]);
@@ -837,29 +837,30 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     ? { kind: 'app', sourceId: props.update.sourceId, itemId: props.update.itemId, title: props.detail.content.name } : null);
   const select = React.useCallback((item: RegistryCatalogItemSummary) => setChosen(item), []);
   const { detail } = props;
-  const machineScope = React.useMemo(() => ({ serverId: props.lifetime.scope.serverId,
-    machineId: detail.environment.controllerMachineId }), [props.lifetime.scope.serverId, detail.environment.controllerMachineId]);
+  const { controllerMachineId } = detail.environment;
+  const machineScope = React.useMemo(() => controllerMachineId
+    ? { serverId: props.lifetime.scope.serverId, machineId: controllerMachineId } : null,
+  [props.lifetime.scope.serverId, controllerMachineId]);
   const link = detail.runtimeTargetLink;
   const member = link?.targetKind === 'ownServer' ? link.members[0] : undefined;
   const definition = detail.content?.definition;
-  const blocked = !link || !member || !definition ? t('projects.deployments.addNeedsMachine') : null;
   const { setChrome, onClose } = props;
   const router = useRouter();
   const back = chosen ? () => setChosen(null) : null;
-  if (blocked || !link || !member || !definition) {
+  if (!machineScope || !link || !member || !definition) {
     // An inline addition needs an own-server runtime. Store remains available for
     // creating a separate app when this Environment has no selected runtime.
     const openStore = () => {
       onClose();
       // The Store app catalog picker: the same list Add embeds, not a text search.
       router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'app', filters: props.catalogFilters,
-        machine: { serverId: props.lifetime.scope.serverId, machineId: detail.environment.controllerMachineId } }) as never);
+        machine: machineScope }) as never);
     };
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.add" style={deploymentSheetStyles.body}>
           {props.managedEntry}
-          <SurfaceStateCard testID="project-deployments.add.blocked" size="line" kind="unavailable" title={blocked ?? ''}
+          <SurfaceStateCard testID="project-deployments.add.blocked" size="line" kind="unavailable" title={t('projects.deployments.addNeedsMachine')}
             action={{ label: t('projects.deployments.addOpenStore'), onPress: openStore, testID: 'project-deployments.add.openStore' }} />
         </View>
       </ListPresentationProvider>

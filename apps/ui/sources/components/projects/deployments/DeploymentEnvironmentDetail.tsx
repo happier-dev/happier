@@ -717,7 +717,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     // Declared edges only (#23): the page's one Domains read and the stored template, never a per-resource read.
     const connections = projectDeploymentConnections(detail, domains.result).items;
     // Where a name is only a fact or a clause, an unknown Machine drops out instead of reading "a machine".
-    const knownMachine = (machineId: string | undefined) => (machineId ? machineNames[machineId] ?? null : null);
+    const knownMachine = (machineId: string | null | undefined) => (machineId ? machineNames[machineId] ?? null : null);
     const definition = deploymentDefinitionLabel(detail.content);
     const railpack = detail.content.definition.kind === 'repository' ? detail.content.definition.railpack : undefined;
     const ciHome = getServerProfileById(props.serverId);
@@ -775,7 +775,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const offline = ready && machineOnline === false;
     const environmentAgentActions = (
       <DeploymentEnvironmentAgentActions serverId={props.serverId} environmentId={detail.environment.id}
-        controllerMachineId={detail.environment.controllerMachineId}
+        controllerMachineId={controllerMachineId ?? undefined}
         preparation={!props.preparationInList && props.lifetime && detail.content.definition.kind === 'repository'
           ? { lifetime: props.lifetime, projectSourceId: detail.environment.projectSourceId } : undefined}
         compact={props.phone} emphasis={ready ? 'secondary' : 'primary'} placement={ready ? 'section' : 'facts'} />
@@ -1045,7 +1045,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         initialTargetKey: initialTargetKey ?? null,
         name: detail.content.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
-          projectSourceId: detail.environment.projectSourceId, controllerMachineId: detail.environment.controllerMachineId,
+          projectSourceId: detail.environment.projectSourceId, controllerMachineId: controllerMachineId ?? undefined,
           definition: detail.content.definition.kind === 'repository' ? detail.content.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
         lifetime,
@@ -1348,7 +1348,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               tone="neutral"
               title={t('projects.deployments.overviewStatus.controllerPausedTitle')}
               description={t('projects.deployments.overviewStatus.controllerPausedBody', {
-                machine: machineName(detail.controller?.machineId ?? detail.environment.controllerMachineId),
+                machine: knownMachine(detail.controller?.machineId ?? controllerMachineId) ?? t('projects.deployments.aMachine'),
               })}
             />
           );
@@ -1777,15 +1777,15 @@ export const DeploymentEnvironmentDetail = React.memo(
                   deploymentEnvironment={triggerDeploymentEnvironment}
                   deploymentSourceName={projectSource.source?.source.name}
                   sourceAudience={projectSource.audience}
-                  controllerMachineId={detail.environment.controllerMachineId}
+                  controllerMachineId={controllerMachineId ?? undefined}
                   offlineStatedAbove={attention?.kind === 'machineOffline'
                     || (attention?.kind === 'controllerPaused' && triggerMachineId === detail.controller?.machineId)}
-                  pushSetup={detail.environment.capabilities.manage && detail.content.definition.kind === 'repository'
+                  pushSetup={controllerMachineId !== null && detail.environment.capabilities.manage && detail.content.definition.kind === 'repository'
                     && detail.environment.runtimeTargetLinkId ? {
                     environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
                       environmentId: detail.environment.id },
                     targetLinkId: detail.environment.runtimeTargetLinkId,
-                    project: { machineId: detail.environment.controllerMachineId, directory: '~' },
+                    project: { machineId: controllerMachineId, directory: '~' },
                     protection: detail.environment.protection,
                     ...(projectSource.source?.source.repository?.provider.kind === 'github'
                       ? { repository: projectSource.source.source.repository.repository.nameWithOwner } : {}),
@@ -1882,7 +1882,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 targetLink: runtime ? { id: runtime.id, revision: runtime.revision,
                   ...(runtime.source.kind === 'plugin' ? { provider: detail.targetLinks.find(row => row.targetLink.id === runtime.id)?.content ?? null } : {}) } : null,
                 review,
-                machine: knownMachine(controllerMachineId ?? undefined) ?? t('projects.deployments.aMachine'),
+                machine: knownMachine(controllerMachineId) ?? t('projects.deployments.aMachine'),
                 onChanged: () => { void environment.refresh(); },
               } : null}
             />

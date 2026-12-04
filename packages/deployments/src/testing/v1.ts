@@ -1,4 +1,4 @@
-import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, type MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentEnvironmentV1Schema, type DeploymentEnvironmentV1 } from '../artifacts/deploymentEnvironmentContent.js';
 import { DeploymentOwnServerTargetLinkContentV1Schema, DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkV1Schema, DeploymentTargetLinksListResultV1Schema, DeploymentTargetV1Schema, type DeploymentTargetLinkHeaderV1, type DeploymentTargetLinkV1, type DeploymentTargetLinksListResultV1, type DeploymentTargetV1 } from '../targets/deploymentTargetContracts.js';
 import { DeploymentV1Schema, type DeploymentOwnServerContentV1, type DeploymentV1 } from '../artifacts/deploymentReceiptRecord.js';
@@ -83,6 +83,11 @@ type OpenedEnvironmentDetailFixtureV1 = Omit<DeploymentEnvironmentDetailV1, 'con
     content: NonNullable<DeploymentEnvironmentDetailV1['content']>;
 };
 
+type MachineBackedEnvironmentDetailFixtureV1 = OpenedEnvironmentDetailFixtureV1 & {
+    environment: MachineBackedDeploymentEnvironmentHeaderFixtureV1;
+};
+
+export function createDeploymentEnvironmentDetailV1(overrides?: Partial<MachineBackedEnvironmentDetailFixtureV1>): MachineBackedEnvironmentDetailFixtureV1;
 export function createDeploymentEnvironmentDetailV1(overrides?: Partial<OpenedEnvironmentDetailFixtureV1>): OpenedEnvironmentDetailFixtureV1;
 export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1>): DeploymentEnvironmentDetailV1;
 export function createDeploymentEnvironmentDetailV1(overrides: Partial<DeploymentEnvironmentDetailV1> = {}): DeploymentEnvironmentDetailV1 {

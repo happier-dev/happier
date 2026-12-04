@@ -7,7 +7,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
-import type { createDeploymentActions } from './deploymentActions';
+import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { buildPreviewBranchReadInput, previewBranchTargets, readPreviewBranchParents,
@@ -64,7 +64,7 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
       try {
         result = await props.inspect(target.actionId, { ...input, ...(cursor ? { cursor } : {}) }, {
           signal: controller.signal,
-          externalActionTarget: { kind: 'machine', machineId: props.detail.environment.controllerMachineId },
+          externalActionTarget: deploymentControllerActionTarget(props.detail.environment.controllerMachineId),
         });
       } catch (error: unknown) {
         if (controller.signal.aborted) return;

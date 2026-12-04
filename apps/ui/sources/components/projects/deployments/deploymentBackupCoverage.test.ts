@@ -13,6 +13,16 @@ describe('visible Environment backup coverage', () => {
   expect(requests.flatMap(request => request.environments.map(item => item.environmentId))).toEqual(['env-0', 'env-1', 'env-80']);
   expect(requests.every(request => request.environments.every(item => item.expectedRevision === 1))).toBe(true);
  });
+ it('skips machine readiness for hosted Environments and leaves their coverage unknown', () => {
+  const hosted = createDeploymentEnvironmentHeaderV1({ id: 'hosted', controllerMachineId: null, buildMachineId: undefined });
+  const machineBacked = headers[0]!;
+  expect(planVisibleBackupReadiness([hosted], true)).toEqual([]);
+  expect(planVisibleBackupReadiness([hosted, machineBacked], true)).toEqual(planVisibleBackupReadiness([machineBacked], true));
+  expect(projectBackupCoverage([hosted], [])).toMatchObject({
+    status: 'unavailable', unresolved: 1, notNeeded: 0,
+    rows: [{ status: 'unavailable', refreshing: false, lastBackupAt: null }],
+  });
+ });
  it('uses backup facts alone, preserves unknowns and excludes explicit no-backup-needed', () => {
   const visible = headers.slice(0, 5); const input = planVisibleBackupReadiness(visible, true)[0]!;
   const result: ProjectReadinessReadResultV1 = { serverId: input.serverId, projectId: input.projectId, status: 'unavailable', facts: [
