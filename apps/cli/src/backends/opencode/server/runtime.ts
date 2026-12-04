@@ -1046,9 +1046,12 @@ export function createOpenCodeServerRuntime(params: {
       ?? Object.values(models).find((candidate) => normalizeString(asRecord(candidate)?.id) === normalizedModelId);
     if (!modelRecord) return null;
     const resolvedModelId = normalizeString(asRecord(modelRecord)?.id) || normalizedModelId;
-    return isOpenCodeModelSelectable({ providerID: normalizedProviderId, modelID: resolvedModelId, modelRecord })
-      ? { providerID: normalizedProviderId, modelID: resolvedModelId }
-      : null;
+    if (!isOpenCodeModelSelectable({ providerID: normalizedProviderId, modelID: resolvedModelId, modelRecord })) return null;
+    const contextWindowTokens = readContextWindowTokensFromModelRecord(asRecord(modelRecord) ?? {});
+    if (contextWindowTokens !== undefined) {
+      contextWindowTokensByModelId.set(`${normalizedProviderId}/${resolvedModelId}`, contextWindowTokens);
+    }
+    return { providerID: normalizedProviderId, modelID: resolvedModelId };
   };
 
   const validateQualifiedModelAgainstProviderInventory = async (

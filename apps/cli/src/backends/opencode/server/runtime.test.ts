@@ -3404,17 +3404,17 @@ describe('createOpenCodeServerRuntime', () => {
     await expect(promptPromise).resolves.toBeUndefined();
   });
 
-  it('uses per-message model overrides from prompt metadata without replacing the selected model', async () => {
+  it.each(['gpt-5.4-mini', 'openai/gpt-5.4-mini'])('uses newly discovered per-message model %s without replacing the selected model', async (override) => {
     const client = createFakeClient();
     client.globalConfigGet = vi.fn(async () => ({ model: 'openai/gpt-5.5-pro' }));
+    const models: Record<string, unknown> = {
+      'gpt-5.2': { id: 'gpt-5.2', name: 'GPT-5.2', status: 'active', capabilities: { input: { text: true } }, limit: { context: 400000 } },
+    };
     client.providersList = vi.fn(async () => ([
       {
         id: 'openai',
         env: ['OPENAI_API_KEY'],
-        models: ({
-          'gpt-5.2': { id: 'gpt-5.2', name: 'GPT-5.2', status: 'active', capabilities: { input: { text: true } } },
-          'gpt-5.4-mini': { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', status: 'active', capabilities: { input: { text: true } } },
-        }) as Record<string, unknown>,
+        models,
       },
     ]));
     const session = createFakeSession();
@@ -3431,12 +3431,18 @@ describe('createOpenCodeServerRuntime', () => {
 
     await runtime.startOrLoad({});
     await runtime.setSessionModel('openai/gpt-5.2');
+    await expect.poll(() => session.__getMetadata().sessionModelsV1?.currentModelId).toBe('openai/gpt-5.2');
+    models['gpt-5.4-mini'] = { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', status: 'active', capabilities: { input: { text: true } }, limit: { context: 123456 } };
+    let finishCatalogRefresh!: () => void;
+    client.appCommands = vi.fn(() => new Promise<never[]>((resolve) => {
+      finishCatalogRefresh = () => resolve([]);
+    }));
     runtime.beginTurn();
 
     const firstPrompt = (runtime as unknown as OpenCodeRuntimePromptHarness).sendPromptWithMeta({
       text: 'hello',
       localId: 'local-message-model',
-      meta: { model: 'gpt-5.4-mini' },
+      meta: { model: override },
     });
 
     await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
@@ -3445,6 +3451,15 @@ describe('createOpenCodeServerRuntime', () => {
       model: { providerID: 'openai', modelID: 'gpt-5.4-mini' },
       parts: [{ type: 'text', text: 'hello' }],
     });
+
+    await client.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
+      id: 'usage-new-model', role: 'assistant', sessionID: 'ses_1',
+      providerID: 'openai', modelID: 'gpt-5.4-mini', tokens: { input: 160 },
+    } } } });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
+      expect.objectContaining({ model: 'openai/gpt-5.4-mini', used: 160, size: 123456 }),
+    ]);
+    finishCatalogRefresh();
 
     client.__emit({
       directory: '/tmp',
