@@ -210,12 +210,9 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
 
     const catalog = React.useMemo(() => {
         if (!needsMachineProjection) {
-            // Generic discovery is useful without a Machine, but its Home rows
-            // cannot independently select a delivery route for an Agent.
-            const resources = input.agentTargetKey
-                ? discovered.resources.map(resource => resource.providerModels.length === 0 ? resource : { ...resource, providerModels: [] })
-                : discovered.resources;
-            return { ...discovered, resources, reload };
+            // Account/application discovery already owns brokered model eligibility
+            // before a one-off guest exists. Only native delivery needs a Machine.
+            return { ...discovered, reload };
         }
         const resources = modelProjection.data?.teamCredentialResources ?? discovered.resources;
         const resolved = modelProjection.data?.teamCredentialResources !== undefined;
@@ -243,7 +240,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
                 : current ? null : discovered.condition ?? { reason: 'loading' as const, retryable: false },
             reload,
         };
-    }, [discovered, input.agentTargetKey, modelProjection.data, modelProjection.error, modelProjection.loading, needsMachineProjection, reload]);
+    }, [discovered, modelProjection.data, modelProjection.error, modelProjection.loading, needsMachineProjection, reload]);
     const displayNames = useOpenedTeamCredentialDisplayNames({ scope, resources: catalog.resources, enabled });
     const probe = React.useMemo<OptionPickerProbeState | undefined>(() => {
         if (!enabled) return undefined;

@@ -58,6 +58,97 @@ beforeEach(async () => {
 });
 
 describe('useProviderModelProjection', () => {
+    it('keeps an authored brokered Team model and Start eligibility across machine and one-off targets', async () => {
+        await account.reset();
+        serverId = (await account.restore({ features: createRootLayoutFeaturesResponse({ features: {
+            providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
+        } }) })).serverId;
+        const { resolveAccountAgentTeamCredentialDemand, readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        const { getBundledAgentDeclaration } = await import('@/agents/registry/registryCore');
+        const { useHomeTeamCredentialModelCatalog } = await import('@/hooks/teams/useHomeTeamCredentialModelCatalog');
+        const { useNewSessionAgentAuthoringOptionsState } = await import('@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState');
+        const { resolveNewSessionCreateAdmission } = await import('@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const agent = getBundledAgentDeclaration('codex')!;
+        const declarationProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            agentsById: { codex: { id: 'codex', identity: agent.identity, providerRequirements: agent.providerRequirements } },
+            familiesById: { providers: { family: 'providers', entriesById: Object.fromEntries(
+                readAccountProviderDeclarations({ kind: 'account' }).map(row => [row.contributionKey, {
+                    id: row.contributionKey, pluginId: parseProviderContributionIdentityV1(row.contributionKey)!.identity.pluginId,
+                    provenance: row.provenance, sourceKind: 'bundled', definition: row.definition,
+                }]),
+            ) } },
+        });
+        const application = resolveAccountAgentTeamCredentialDemand(agentTargetKey, { kind: 'account' }).applications[0]!;
+        const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'muse-share',
+            expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey, modelId: 'muse-spark-1.3-contributor' };
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: selection.resourceId, teamId: selection.teamId,
+            displayName: { content: { t: 'plain', v: 'Muse Contributor' }, recipientEnvelope: null },
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
+                service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
+            providerModels: [{ selection, descriptor: { id: selection.modelId, name: 'Muse Contributor' }, application,
+                sourceRevision: 'source-1', availability: 'available' }],
+        });
+        account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture()], nextCursor: null } });
+        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
+            select: input => {
+                const applications = typeof input === 'object' && input !== null && 'applications' in input
+                    && Array.isArray(input.applications) ? input.applications : [];
+                const page = { resources: [resource], nextCursor: null };
+                return { body: { ...page, failures: [],
+                    ...(applications.length ? { applicationPages: applications.map(() => page) } : {}),
+                } };
+            },
+        });
+        describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resource] });
+        const hook = await renderHook(({ machineId }: { machineId: string | null }) => {
+            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey, machineId,
+                declarationProjection: machineId ? declarationProjection : null });
+            const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: 'codex', backendTargetKey: agentTargetKey,
+                hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null, teamCredentialCatalog: catalog });
+            return { catalog, authoring, admission: resolveNewSessionCreateAdmission([authoring.teamCredentialModelRequirement]) };
+        }, { initialProps: { machineId: 'machine-a' as string | null } });
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().catalog.current).toBe(true));
+            await act(async () => { hook.getCurrent().authoring.setModelSelection({ v: 2, updatedAt: 1,
+                ref: { source: 'team_resource', teamId: selection.teamId, resourceId: selection.resourceId,
+                    expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode,
+                    agentTargetKey, modelId: selection.modelId } }); });
+            expect(hook.getCurrent().authoring.teamCredentialModel).toEqual(selection);
+            for (const machineId of ['machine-b', null, 'machine-a', null]) {
+                const readsBeforeSwitch = projectionRequests.length;
+                await hook.rerender({ machineId });
+                await waitForHomeGovernance(() => expect(hook.getCurrent().catalog.current).toBe(true));
+                expect(hook.getCurrent().authoring.modelMode).toBe(selection.modelId);
+                expect(hook.getCurrent().authoring.teamCredentialModel).toEqual(selection);
+                expect(hook.getCurrent().admission).toEqual({ canCreate: true, disabledReason: null });
+                if (!machineId) expect(projectionRequests).toHaveLength(readsBeforeSwitch);
+            }
+            // A real catalog refusal still blocks Start and keeps its cause and authored intent.
+            const unavailableResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                ...resource, readiness: { kind: 'broker_unavailable' }, recoveryAction: 'retry',
+                providerModels: resource.providerModels.map(row => ({ ...row, availability: 'source_owner_required' })),
+            });
+            account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
+                select: input => {
+                    const applications = typeof input === 'object' && input !== null && 'applications' in input
+                        && Array.isArray(input.applications) ? input.applications : [];
+                    const page = { resources: [unavailableResource], nextCursor: null };
+                    return { body: { ...page, failures: [],
+                        ...(applications.length ? { applicationPages: applications.map(() => page) } : {}),
+                    } };
+                },
+            });
+            await act(async () => { await hook.getCurrent().catalog.reload(); });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().catalog.current).toBe(true));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().admission).toMatchObject({ canCreate: false, disabledReason: expect.any(String) }));
+            expect(hook.getCurrent().catalog.resources[0]?.readiness).toMatchObject({ kind: 'broker_unavailable' });
+            expect(hook.getCurrent().authoring.modelSelectionForPersistence?.ref).toMatchObject({ source: 'team_resource', modelId: selection.modelId });
+        } finally { await hook.unmount(); }
+    });
+
     it('recovers a cold Machine transport refusal on the addressed Machine reconnect', async () => {
         const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
