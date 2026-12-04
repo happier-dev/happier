@@ -30,7 +30,9 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierInlineStateRow, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
@@ -351,6 +353,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const projectSelection = props.projectChoice?.selection;
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null) : props.sourceId;
     const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const projectSourceRead = useProjectSource(props.lifetime, sourceId);
     const source = projectSourceRead.source?.source ?? null;
     const resolveSource = projectSourceRead.resolveSource;
@@ -885,8 +888,12 @@ export const DeploymentEnvironmentDraft = React.memo(
           const refusedBeforeReceipt = deployed.kind === 'refused' && (!handoffTarget || refusedBeforeDeployReceipt(deployed, sentDeploy));
           if (deployed.kind === 'approval' || refusedBeforeReceipt) {
             setHandoff(null);
-            if (deployed.kind === 'approval') onApprovalRequested(deployed.artifactId);
-            else setRefusal(refusedDeploy(deployed, createdEnvironment));
+            if (deployed.kind === 'approval') {
+              if (stepped) setRefusal(deployed);
+              else onApprovalRequested(deployed.artifactId);
+            } else {
+              setRefusal(refusedDeploy(deployed, createdEnvironment));
+            }
             return;
           }
         }
@@ -908,7 +915,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           setPrepared(null);
           setFormStep('configure');
         }
-        if (outcome.kind === 'approval') {
+        if (outcome.kind === 'approval' && !stepped) {
           if (createdEnvironment) openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'settings');
           onApprovalRequested(outcome.artifactId);
         }
@@ -948,8 +955,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         const refusedBeforeReceipt = deployed.kind === 'refused' && refusedBeforeDeployReceipt(deployed, sentDeploy);
         if (deployed.kind === 'approval' || refusedBeforeReceipt) {
           setHandoff(null);
-          if (deployed.kind === 'approval') onApprovalRequested(deployed.artifactId);
-          else setRefusal(refusedDeploy(deployed, { ...handoffTarget, revision: environment.revision }));
+          if (deployed.kind === 'approval') {
+            if (stepped) setRefusal(deployed);
+            else onApprovalRequested(deployed.artifactId);
+          } else setRefusal(refusedDeploy(deployed, { ...handoffTarget, revision: environment.revision }));
           return;
         }
         setHandoff(current => current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING });
@@ -1299,12 +1308,23 @@ export const DeploymentEnvironmentDraft = React.memo(
         details={[t('projects.deployments.createOutcomeUnknownDetails'), ...(refusal?.kind === 'refused' && refusal.code ? [refusal.code] : [])]} />
     ) : machineCausedRefusal ? null
       : refusal && refusal.kind === 'approval' ? (
-            <AttentionBanner
-              testID="project-deployments.draft.approval"
-              tone="neutral"
-              title={t('projects.deployments.createApprovalTitle')}
-              description={t('projects.deployments.createApprovalBody')}
-            />
+            stepped ? (
+              <View testID="project-deployments.draft.approval">
+                <HappierInlineStateRow
+                  theme={pluginTheme}
+                  leading={<ActivitySpinner size="small" />}
+                  title={t('newApp.deploy.approvalSavedTitle')}
+                  subtitle={t('newApp.deploy.approvalSavedSubtitle')}
+                />
+              </View>
+            ) : (
+              <AttentionBanner
+                testID="project-deployments.draft.approval"
+                tone="neutral"
+                title={t('projects.deployments.createApprovalTitle')}
+                description={t('projects.deployments.createApprovalBody')}
+              />
+            )
           ) : platformRefusal?.code === 'needsGitAccess' ? (
             <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }}
               saved={savedEnvironment} />

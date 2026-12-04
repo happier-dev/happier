@@ -1424,6 +1424,80 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       storage.setState(previous);
     }
   });
+
+  it('stays inside the Deploy an app sheet when stepped creation returns an approval request (deploy-flow-final-1203 f-d13)', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy approval in sheet',
+      serverUrl: 'https://deploy-stepped-approval-in-sheet.example',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'f'.repeat(32)}`,
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const onApprovalRequested = vi.fn();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const real = createDeploymentActions(account.accountLifetime);
+      const { HappyError } = await import('@/utils/errors/errors');
+      const actions = {
+        ...real,
+        prepareCreate: async () => {
+          throw new HappyError('approval_request_created', false, {
+            code: 'approval_request_created',
+            details: { kind: 'approval_request_created', artifactId: 'apr_fd13_sheet', actionId: 'deployments.environments.create' },
+          });
+        },
+      };
+      function SteppedApprovalDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return (
+          <DeploymentEnvironmentDraft
+            lifetime={account.accountLifetime}
+            sourceId={null}
+            projectChoice={projectChoice}
+            definitionKind="compose"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+            phone={false}
+            actions={actions}
+            steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+            onApprovalRequested={onApprovalRequested}
+            onSaved={() => {}}
+            onDiscard={() => {}}
+          />
+        );
+      }
+      const screen = await renderScreen(<SteppedApprovalDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx:1\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+
+      await act(async () => frame().press());
+      await settle(() => {
+        expect(screen.findByTestId('project-deployments.draft.approval')).not.toBeNull();
+      });
+      expect(screen.getTextContent()).toContain(translate('newApp.deploy.approvalSavedTitle'));
+      expect(screen.getTextContent()).toContain(translate('newApp.deploy.approvalSavedSubtitle'));
+      expect(frame().step).toBe('configure');
+      expect(onApprovalRequested).not.toHaveBeenCalled();
+      await screen.unmount();
+    } finally {
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
 });
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {

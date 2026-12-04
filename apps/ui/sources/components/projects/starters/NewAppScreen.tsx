@@ -29,6 +29,11 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
+import {
+  readNewAppSessionDraft,
+  resetNewAppSessionDraft,
+  writeNewAppSessionDraft,
+} from './newAppDraftSession';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -186,10 +191,25 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     [knownMachines, presenceNowMs, reachabilityRevision, scope],
   );
   const thisComputerMachineId = useThisComputerMachineId();
+  const draftScopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
+  const hasExplicitEntry = Boolean(
+    props.starterId || props.projectSourceId || props.startOn || props.suggestion || props.prepareRailpack,
+  );
+  const initialSessionDraft = React.useMemo(
+    () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
+    // Read once on mount for the active scope when no explicit deep-link overrides it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [restoredFromClosed, setRestoredFromClosed] = React.useState(initialSessionDraft !== null);
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
   // registry read with the same query (the Store's search owner).
-  const [query, setQuery] = React.useState('');
-  const [search, setSearch] = React.useState('');
+  const [query, setQuery] = React.useState(initialSessionDraft?.query ?? '');
+  const [search, setSearch] = React.useState(
+    initialSessionDraft?.query && !isRepositoryAddressCandidate(initialSessionDraft.query)
+      ? initialSessionDraft.query.trim()
+      : '',
+  );
   const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
@@ -226,11 +246,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
   // Deploy an app → Your code: a repository Project, chosen instead of a starter (lab f1src). One choice at a time.
   const [codeSource, setCodeSource] = React.useState<Readonly<{ id: string; name: string | null }> | null>(
-    props.projectSourceId ? { id: props.projectSourceId, name: null } : null,
+    props.projectSourceId ? { id: props.projectSourceId, name: null } : (initialSessionDraft?.codeSource ?? null),
   );
   const codeSourceId = codeSource?.id ?? null;
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
-  const [door, setDoor] = React.useState<Door | null>(null);
+  const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);
   // Your code → a pasted link to a repository that is not a Project here yet (owner ruling 20:50Z).
   const [pastedRepository, setPastedRepository] = React.useState<Readonly<{ selector: ProjectSourceRepositorySelectorV1;
     save: () => Promise<ProjectSourceV1 | undefined> }> | null>(null);
@@ -1185,6 +1205,51 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');
   const headingDescription = settledHeading?.description || null;
+  const latestSessionDraftRef = React.useRef<{
+    scopeKey: string | null;
+    skipSave: boolean;
+    query: string;
+    codeSource: Readonly<{ id: string; name: string | null }> | null;
+    door: Door | null;
+  }>({ scopeKey: draftScopeKey, skipSave: false, query, codeSource, door });
+  latestSessionDraftRef.current = {
+    scopeKey: draftScopeKey,
+    skipSave: deployHandedOff || create?.kind === 'projectReady',
+    query,
+    codeSource,
+    door,
+  };
+  React.useEffect(() => () => {
+    const latest = latestSessionDraftRef.current;
+    if (!latest.scopeKey) return;
+    if (latest.skipSave) {
+      resetNewAppSessionDraft(latest.scopeKey);
+      return;
+    }
+    writeNewAppSessionDraft(latest.scopeKey, {
+      query: latest.query,
+      codeSource: latest.codeSource,
+      door: latest.door,
+    });
+  }, []);
+  const startOver = React.useCallback(() => {
+    if (draftScopeKey) resetNewAppSessionDraft(draftScopeKey);
+    registrySearch.cancel();
+    setRestoredFromClosed(false);
+    setQuery('');
+    setSearch('');
+    setCodeSource(null);
+    setDoor(null);
+    setPastedRepository(null);
+    setStarterId(null);
+    setStep('start');
+  }, [draftScopeKey, registrySearch]);
+  const footerNoteForDialog = restoredFromClosed && step === 'start' && !addingMachine
+    ? t('newApp.deploy.keptFromBeforeClosed')
+    : footerNote;
+  const footerNoteActionForDialog = restoredFromClosed && step === 'start' && !addingMachine
+    ? { label: t('newApp.deploy.startOver'), testID: 'newApp.startOver', onPress: startOver }
+    : null;
   const dialogChrome = React.useMemo(
     () =>
       dialog
@@ -1204,7 +1269,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               />
             ),
             footer: (
-              <ModalCardFooterActions note={footerNote} status={footerStatus} statusTestID="newApp.footerStatus">
+              <ModalCardFooterActions
+                note={footerNoteForDialog}
+                noteAction={footerNoteActionForDialog}
+                status={footerStatus}
+                statusTestID="newApp.footerStatus"
+              >
                 {autoSecondary?.map((action) => (
                   <RoundButton key={action.testID} testID={action.testID} size="small" display="inverted"
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
@@ -1261,6 +1331,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       stepCount,
       headingTitle,
       headingDescription,
+      footerNoteForDialog,
+      footerNoteActionForDialog,
     ],
   );
   useModalCardChrome(props.setChrome, dialogChrome);

@@ -442,3 +442,46 @@ it('uses the question head, md flow width, flow step dots in headerTop, and no C
     await screen.unmount();
   }
 });
+
+it('keeps the draft across a real close for the app session with Kept from before you closed · Start over (deploy-flow-final-1203 ac-reopen)', async () => {
+  const { resetNewAppSessionDraft } = await import('./newAppDraftSession');
+  resetNewAppSessionDraft();
+  const fixture = await starterHome('https://new-app-reopen-draft.test');
+  try {
+    const first = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(first.findByTestId('newApp.code.address')).not.toBeNull());
+    await act(async () => {
+      first.changeTextByTestId('newApp.code.address', 'storefront');
+    });
+    await first.unmount();
+
+    const chromes: Array<Record<string, unknown>> = [];
+    const second = await renderScreen(
+      <NewAppScreen
+        onClose={() => {}}
+        setChrome={(chrome) => {
+          if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+        }}
+      />,
+    );
+    try {
+      await waitForHomeGovernance(() => expect(second.findByTestId('newApp.code.address')?.props.value).toBe('storefront'));
+      const latest = chromes[chromes.length - 1]!;
+      const footer = latest.footer as React.ReactElement<{
+        note?: string | null;
+        noteAction?: { label: string; testID?: string; onPress: () => void } | null;
+      }>;
+      expect(footer.props.note).toBe('Kept from before you closed');
+      expect(footer.props.noteAction?.label).toBe('Start over');
+      await act(async () => {
+        footer.props.noteAction!.onPress();
+      });
+      expect(second.findByTestId('newApp.code.address')?.props.value).toBe('');
+    } finally {
+      await second.unmount();
+    }
+  } finally {
+    resetNewAppSessionDraft();
+    await fixture.dispose();
+  }
+});

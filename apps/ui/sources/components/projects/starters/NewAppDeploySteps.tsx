@@ -116,6 +116,11 @@ type BoundProps = Readonly<{
   projectSourceId?: string | null;
 }>;
 
+/** The draft's Deployment Actions for this Home. */
+function useDeployActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string) {
+  return React.useMemo(() => createDeploymentActions(lifetime, projectSourceId), [lifetime, projectSourceId]);
+}
+
 function useDeployExits(props: BoundProps) {
   const router = useRouter();
   const { lifetime, onLeave } = props;
@@ -126,12 +131,8 @@ function useDeployExits(props: BoundProps) {
     },
     [onLeave, router],
   );
-  const onApprovalRequested = React.useCallback(
-    (artifactId: string) => {
-      leaveTo(buildApprovalHref(artifactId, lifetime.scope.serverId));
-    },
-    [leaveTo, lifetime.scope.serverId],
-  );
+  // deploy-flow-final-1203 f-d13: approval wait stays inside the Deploy an app sheet rather than leaving it.
+  const onApprovalRequested = React.useCallback((_artifactId: string) => {}, []);
   const onSaved: React.ComponentProps<typeof DeploymentEnvironmentDraft>['onSaved'] = (environmentId, { projectSourceId, tab }) => {
     leaveTo(buildDeploymentEnvironmentHref({ serverId: lifetime.scope.serverId, projectSourceId, environmentId, ...(tab ? { tab } : {}) }));
   };
@@ -142,10 +143,7 @@ function RepositoryDeploy(
   props: BoundProps & Readonly<{ projectSourceId: string; prepareRailpack?: React.ComponentProps<typeof DeploymentEnvironmentDraft>['prepareRailpack'] }>,
 ) {
   const { lifetime, projectSourceId } = props;
-  const actions = React.useMemo(
-    () => createDeploymentActions(lifetime, projectSourceId),
-    [lifetime, projectSourceId],
-  );
+  const actions = useDeployActions(lifetime, projectSourceId);
   const { onSaved, onApprovalRequested } = useDeployExits(props);
   return (
     <DeploymentEnvironmentDraft
@@ -174,10 +172,7 @@ function DefinitionDeploy(
     selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}),
   });
-  const actions = React.useMemo(
-    () => createDeploymentActions(lifetime),
-    [lifetime],
-  );
+  const actions = useDeployActions(lifetime);
   const { onSaved, onApprovalRequested } = useDeployExits(props);
   return (
     <DeploymentEnvironmentDraft
@@ -249,7 +244,7 @@ function CatalogAppDraft(props: BoundProps & Readonly<{ platforms: ReturnType<ty
   const projectChoice = useDeploymentProjectChoice({ lifetime, initiallyNew: true, initialNewProjectName: props.title,
     selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}) });
-  const actions = React.useMemo(() => createDeploymentActions(lifetime), [lifetime]);
+  const actions = useDeployActions(lifetime);
   const catalogApp = React.useMemo(() => ({ templateRef: props.templateRef, title: props.title, template: props.template }),
     [props.templateRef, props.title, props.template]);
   const { onSaved, onApprovalRequested } = useDeployExits(props);
