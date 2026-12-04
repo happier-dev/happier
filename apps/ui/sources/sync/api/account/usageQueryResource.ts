@@ -17,7 +17,7 @@ import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/pl
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, resolveUsageQueryPeriod, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { collectUsageWorkSources, readUsageWorkSessionTurns, resolveUsageWorkSessionTarget } from '@happier-dev/protocol/usage/usageWorkSources';
-import { hasSameUsageQueryWorkEvidenceMembership } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { hasSameUsageQueryWorkEvidenceMembership, usageQueryNeedsSessionCandidates } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageSessionEvidenceCoverage } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaFields, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -783,6 +783,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     projectSelection: SessionInputSelectionProjector,
     readAccountCurrentnessSource: () => Promise<SessionAccountCurrentnessSource>,
     nowMs: number,
+    includeCoachInDiscovery: boolean,
     signal?: AbortSignal,
     onProgress?: (snapshots: readonly OpenedHowYouWorkSnapshot[], sources: readonly UsageQuerySourceState[], settled: boolean) => void,
     history?: Readonly<{ readUnconverted?: boolean; coverage(selected: ReadonlySet<string>, notRead: number): void;
@@ -968,9 +969,10 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const key = getUsageQueryKey(query);
         try {
             const selection = await discoverUsageHistorySelection({ query, accounting, discover: summaryQuery => {
-                const demand = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
+                const discoveryQuery = includeCoachInDiscovery ? { ...summaryQuery, includeCoach: true } : summaryQuery;
+                const demand = getUsageQuerySessionInputDemand(discoveryQuery, nowMs);
                 return readSelection(demand.key, async (isInputCurrent, ownerSignal, candidates) => {
-                    const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
+                    const summary = await readSummary(discoveryQuery, undefined, ownerSignal, candidates);
                     return { ids: summary.body.requests[0]!.sessionIds, rows: { inputs: summary.inputs, demand, isInputCurrent } satisfies SelectionInputs };
                 }, signal);
             } });
@@ -1711,6 +1713,13 @@ export async function readUiUsageQueryBatch(
             ...(retained?.asOfMs === undefined ? {} : { asOfMs: retained.asOfMs }) } satisfies UsageAccountingSourceSnapshot] as const;
     }));
     const evidenceQueries = queries.filter(query => query.includeAccounting && query.includeSessionEvidence);
+    const discoveryKey = (query: UsageQuery, nowMs: number) =>
+        getUsageQuerySessionInputDemand({ ...query, includeTranscriptEvidence: false }, nowMs).key;
+    // Equal discovery windows share one compact read with the fact kinds
+    // requested by the mounted batch, independent of which sibling starts it.
+    const coachDiscoveries = new Set(evidenceQueries
+        .filter(query => query.includeCoach !== false && usageQueryNeedsSessionCandidates(query))
+        .map(query => discoveryKey(query, accountingInstants.get(getUsageQueryKey(query))!)));
     let work: readonly UsageWorkSourceSnapshot[] = queries.map(query => ({ query, status: query.includeAccounting && query.includeWorkEvidence ? 'pending' : 'not_loaded' }));
     const sessionWorkReads = new Map<string, Promise<SessionWorkSourceResult>>();
     const readWorkTargets = readOptions
@@ -2007,8 +2016,9 @@ export async function readUiUsageQueryBatch(
             });
             let snapshots: Awaited<ReturnType<typeof readHowYouWorkEvidence>>;
             try {
+                const nowMs = accountingInstants.get(key)!;
                 snapshots = await readHowYouWorkEvidence(context, query, admission, sessionInputReader, accountOwner.readSessionSelection, accountOwner.projectSessionSelection, readSessionCurrentness,
-                    accountingInstants.get(getUsageQueryKey(query))!, signal,
+                    nowMs, coachDiscoveries.has(discoveryKey(query, nowMs)), signal,
                     (snapshots, sources, settled) => {
                         requireCurrent(context, signal);
                         const key = getUsageQueryKey(query);

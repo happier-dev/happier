@@ -1005,6 +1005,7 @@ describe('usage query captured Resource adapter', () => {
       normalizeUsageQuery({ ...coach, period: { relative: '90days' } }),
     ] });
     expect(coachRecords, 'Coach joining work-only membership still acquires its private payload').toBe(count * 2);
+    expect(reads, 'simultaneously mounted Activity and Coach share one physical read for their new window').toBe(3);
   });
 
   it('reuses one complete transcript conversion across work-only and Coach fact scopes', async () => {
