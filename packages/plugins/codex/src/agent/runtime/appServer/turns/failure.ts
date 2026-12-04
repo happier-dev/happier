@@ -1,4 +1,4 @@
-import { isPluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
@@ -27,7 +27,6 @@ import {
   type ProviderErrorV1,
 } from '@happier-dev/plugin-sdk/providers';
 import {
-  CodexSharedAppServerStartupError,
   readCodexNativeTransportStartupFailure,
   readCodexSharedAppServerStartupFailure,
   type CodexSharedAppServerStartupFailure,
@@ -246,32 +245,46 @@ function readRetainedFailureCause(error: unknown, phase?: CodexFailureCause['pha
     ?? null;
 }
 
-function readRedactedProviderErrorMessage(error: unknown, nativeStartup = false, nativeProviderMessage?: string | null): string | undefined {
-  const startupDetails = readAgentStartupFailureDetails(error);
-  if (startupDetails) return STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview;
-  const applicationRejection = readJsonRpcApplicationRejection(error);
-  if (applicationRejection?.method === 'turn/start') {
-    const { providerErrorCode } = applicationRejection;
-    return providerErrorCode === undefined
-      ? 'Codex rejected turn/start.'
-      : `Codex rejected turn/start (JSON-RPC ${providerErrorCode}).`;
+function isCodexAppServerStartupPhase(phase: CodexFailureCause['phase']): boolean {
+  return phase === 'client_start' || phase === 'thread_open' || phase === 'authentication';
+}
+
+function projectCodexAppServerFailureCause(
+  cause: CodexFailureCause,
+  applicationRejection: JsonRpcApplicationRejectionDetails | null,
+  startupDetails: AgentStartupFailureDetails | null,
+  completedTurnMessage?: string | null,
+): CodexFailureCause {
+  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails) {
+    const preview = completedTurnMessage
+      ? redactBugReportSensitiveText(completedTurnMessage).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
+      : undefined;
+    return preview ? { ...cause, providerErrorMessage: preview } : cause;
   }
-  // Native host PluginErrors already carry their owner's failure message.
-  // Retain it under the same redaction and preview budget as native output.
-  let message = nativeProviderMessage;
-  if (!message && error instanceof Error) {
-    const preview = readRecord(error)?.stderrPreview;
-    const nativeError = error instanceof CodexSharedAppServerStartupError && error.cause instanceof Error
-      ? error.cause : error;
-    message = applicationRejection ? error.message
-      : typeof preview === 'string' ? preview
-        : nativeStartup && (!readSessionRuntimeIssueCode(readRecord(nativeError)?.code)
-          || (isPluginError(nativeError)
-            && !readAgentStartupFailureCode(nativeError.code)
-            && !readSessionPreparationFailureCode(nativeError.code))
-          || readCodexNativeTransportStartupFailure(nativeError)) ? nativeError.message : undefined;
-  }
-  return message ? redactBugReportSensitiveText(message).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH) || undefined : undefined;
+  // Startup and correlated refusals can carry private operands even in a
+  // retained cause. Render previews from typed evidence alone.
+  const { providerErrorMessage: _message, requestId: _requestId, providerErrorCode, ...facts } = cause;
+  const reportedCode = applicationRejection?.providerErrorCode ?? providerErrorCode;
+  const safeCode =
+    typeof reportedCode === 'number' ||
+    (typeof reportedCode === 'string' && (
+      CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES.has(reportedCode) ||
+      reportedCode === 'model_not_found' ||
+      readAgentStartupFailureCode(reportedCode) ||
+      readSessionPreparationFailureCode(reportedCode) ||
+      ProviderErrorCodeV1Schema.safeParse(reportedCode).success
+    )) ? reportedCode : undefined;
+  const rpcRefusal = applicationRejection || facts.code === 'agent_startup_rpc_rejected';
+  const rpcCode = typeof safeCode === 'number' ? safeCode : undefined;
+  const request = applicationRejection?.method === 'turn/start' ? 'turn/start' : 'the request';
+  const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
+    : rpcRefusal ? `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
+      : undefined;
+  return {
+    ...facts,
+    ...(safeCode === undefined ? {} : { providerErrorCode: safeCode }),
+    ...(preview ? { providerErrorMessage: preview } : {}),
+  };
 }
 
 export function readCodexAppServerFailureCause(
@@ -279,35 +292,28 @@ export function readCodexAppServerFailureCause(
 ): CodexFailureCause {
   if (error instanceof CodexAppServerTurnFailure && error.details?.failureCause)
     return error.details.failureCause;
+  const rejection = readJsonRpcApplicationRejection(error);
+  const startupDetails = readAgentStartupFailureDetails(error);
   const retained = readRetainedFailureCause(error);
-  if (retained) {
-    const startupDetails = readAgentStartupFailureDetails(error);
-    return startupDetails
-      ? { ...retained, providerErrorMessage: STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview }
-      : retained;
-  }
+  if (retained) return projectCodexAppServerFailureCause(retained, rejection, startupDetails);
   const diagnostic = readCodexAppServerTurnFailureDiagnostic(error);
-  const rejection =
-    readCodexAppServerStartRejection(error) ??
-    readJsonRpcApplicationRejection(error);
+  const submissionRejection = readCodexAppServerStartRejection(error) ?? rejection;
   const nativeStartup = readCodexAppServerStartupFailure(error);
-  const providerErrorMessage = readRedactedProviderErrorMessage(error);
   const code =
     // This reader already admits only closed OS identities. Keep the cause
     // beneath the public startup category, never native prose or paths.
     (nativeStartup?.phase === 'native_system_error' ? nativeStartup.errnoCode : null) ??
     readCodexAppServerFailureCode(error) ??
     readCodexAppServerSafeErrorCode(error);
-  return SessionRuntimeFailureCauseV1Schema.parse({
+  return projectCodexAppServerFailureCause(SessionRuntimeFailureCauseV1Schema.parse({
     ...(code ? { code } : {}),
     phase:
       error instanceof CodexAppServerTurnFailure ? error.failurePhase : 'turn',
     ...diagnostic,
     ...(error instanceof CodexAppServerTurnFailure ? { retryable: error.retryable } : {}),
-    ...readAgentStartupFailureDetails(error),
-    ...(rejection ? { providerErrorCode: rejection.providerErrorCode } : {}),
-    ...(providerErrorMessage ? { providerErrorMessage } : {}),
-  });
+    ...startupDetails,
+    ...(submissionRejection ? { providerErrorCode: submissionRejection.providerErrorCode } : {}),
+  }), rejection, startupDetails);
 }
 
 export function readCodexAppServerFailureCode(error: unknown): string | null {
@@ -775,10 +781,10 @@ export function createCodexAppServerTurnFailure(
       : null);
   const retainedCause = readRetainedFailureCause(params.value, params.phase ?? 'turn');
   const phase = retainedCause?.phase ?? params.phase ?? 'turn';
-  const nativeStartup = phase === 'client_start' || phase === 'thread_open' || phase === 'authentication';
-  const providerErrorMessage = readRedactedProviderErrorMessage(params.value, nativeStartup,
+  const nativeStartup = isCodexAppServerStartupPhase(phase);
+  const completedTurnMessage =
     phase === 'turn' && payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)
-      ? payload.diagnosticMessage : undefined);
+      ? payload.diagnosticMessage : undefined;
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
@@ -853,14 +859,12 @@ export function createCodexAppServerTurnFailure(
       agentId: 'codex',
       source: readCodexAppServerRuntimeIssueSource(failure),
       ...startupDetails,
-      failureCause: {
+      failureCause: projectCodexAppServerFailureCause({
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
-        ...(payload?.requestId && applicationRejection?.method !== 'turn/start'
-          ? { requestId: payload.requestId } : {}),
-        ...(providerErrorMessage ? { providerErrorMessage } : {}),
+        ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
-      },
+      }, applicationRejection, startupDetails, completedTurnMessage),
       ...(providerError ? { providerError } : {}),
     },
   });

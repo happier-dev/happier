@@ -225,7 +225,7 @@ describe('createCodexAppServerClient', () => {
             expect(failure).toMatchObject({ code: stage === 'spawn' ? 'agent_startup_transport_failed' : 'agent_startup_rpc_rejected' });
             expect(readCodexAppServerFailureCause(failure)).toMatchObject(stage === 'spawn'
                 ? { code: 'EACCES', phase: 'client_start' }
-                : { providerErrorCode: -32603, phase: 'client_start', providerErrorMessage: expect.stringContaining('[REDACTED]') });
+                : { providerErrorCode: -32603, phase: 'client_start', providerErrorMessage: expect.stringContaining('JSON-RPC -32603') });
             expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
             expect(JSON.stringify(failure)).not.toContain('private-provider-token');
         });

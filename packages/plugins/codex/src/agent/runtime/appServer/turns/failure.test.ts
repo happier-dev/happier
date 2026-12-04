@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { createJsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { sanitizeSessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import {
   createCodexAppServerTurnFailure,
@@ -15,10 +16,20 @@ import {
 } from './failure.js';
 
 describe('createCodexAppServerTurnFailure', () => {
-  it('retains a typed cause supplied directly by the native launch boundary', () => {
+  it('retains typed native launch evidence while dropping private text from a retained cause', () => {
     const failureCause = { code: 'provider_endpoint_unavailable', phase: 'client_start', failureReason: 'permission_denied', httpStatus: 503 } as const;
-    const failure = createCodexAppServerTurnFailure({ value: Object.assign(new Error('Launch refused'), { failureCause }), phase: 'thread_open' });
-    expect(readCodexAppServerFailureCause(failure)).toMatchObject(failureCause);
+    const error = Object.assign(new Error('Launch refused'), { failureCause: {
+      ...failureCause, providerErrorMessage: 'PRIVATE_NATIVE_STDERR', requestId: '/PRIVATE_SOCKET',
+      providerErrorCode: '/PRIVATE_CODE_PATH',
+    } });
+    const failure = createCodexAppServerTurnFailure({ value: error, phase: 'thread_open' });
+    for (const value of [error, failure]) {
+      const projected = readCodexAppServerFailureCause(value);
+      expect(projected).toMatchObject(failureCause);
+      expect(projected).not.toHaveProperty('providerErrorMessage');
+      expect(projected).not.toHaveProperty('providerErrorCode');
+      expect(projected).not.toHaveProperty('requestId');
+    }
   });
 
   it('retains the Provider Action cause at its native launch phase', () => {
@@ -99,7 +110,7 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(failure)).not.toContain('private-turn-token');
   });
 
-  it('retains a redacted native process preview with a closed startup category', () => {
+  it('keeps native process stderr private while retaining the closed startup category', () => {
     const nativeError = Object.assign(new Error('PRIVATE_UNBOUNDED_MESSAGE'), {
       code: 'PLUGIN_EXEC_CLIENT_EXITED',
       stderrPreview: `CODEX_HOME does not exist; Bearer private-native-token; ${'x'.repeat(2_001)}`,
@@ -107,9 +118,9 @@ describe('createCodexAppServerTurnFailure', () => {
     const failure = createCodexAppServerTurnFailure({ phase: 'client_start', value: nativeError });
     expect(failure).toMatchObject({ code: 'agent_startup_transport_failed', details: { failureCause: {
       phase: 'client_start', code: 'agent_startup_transport_failed',
-      providerErrorMessage: 'CODEX_HOME does not exist; Bearer [REDACTED]; '.padEnd(2_000, 'x'),
     } } });
-    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token/);
+    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
+    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token|CODEX_HOME does not exist/);
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');
   });
 
@@ -133,27 +144,12 @@ describe('createCodexAppServerTurnFailure', () => {
     }
   });
 
-  it('bounds retained provider text to the existing sanitized preview budget after redaction', () => {
+  it('publishes the correlated RPC code without private text in runtime and launch failures', () => {
     const rejection = createJsonRpcApplicationError({
       method: 'thread/start',
       code: -32603,
-      message: `Bearer private-provider-token; ${'x'.repeat(2_001)}`,
-    });
-    const failure = createCodexAppServerTurnFailure({
-      phase: 'thread_open', value: rejection,
-    });
-    for (const value of [rejection, failure]) {
-      expect(readCodexAppServerFailureCause(value).providerErrorMessage)
-        .toBe('Bearer [REDACTED]; '.padEnd(2_000, 'x'));
-    }
-  });
-
-  it('retains redacted correlated provider messages through public runtime and launch failures', () => {
-    const rejection = createJsonRpcApplicationError({
-      method: 'thread/start',
-      code: -32603,
-      message: 'Thread creation failed: Bearer private-provider-token; api_key=private-api-key',
-      data: { message: 'PRIVATE_RESPONSE_DATA', path: '/PRIVATE_NATIVE_PATH' },
+      message: 'Thread creation failed on /PRIVATE_SOCKET: Bearer private-provider-token; api_key=private-api-key',
+      data: { message: 'PRIVATE_RESPONSE_DATA', path: '/PRIVATE_NATIVE_PATH', requestId: '/PRIVATE_REQUEST_PATH' },
     });
     const failure = createCodexAppServerTurnFailure({
       phase: 'thread_open',
@@ -164,9 +160,8 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(failureCause).toMatchObject({
       phase: 'thread_open',
       providerErrorCode: -32603,
-      providerErrorMessage: expect.stringContaining('Thread creation failed:'),
+      providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
     });
-    expect(failureCause).toHaveProperty('providerErrorMessage', expect.stringContaining('[REDACTED]'));
     expect(readCodexAppServerFailureCause(rejection)).toHaveProperty('providerErrorMessage', failureCause.providerErrorMessage);
     const issue = sanitizeSessionRuntimeIssueV1({
       v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
@@ -177,8 +172,14 @@ describe('createCodexAppServerTurnFailure', () => {
     });
     expect(issue).toMatchObject({ failureCause });
     expect(launch).toMatchObject({ failureCause });
-    const serialized = JSON.stringify({ failure, issue, launch });
-    for (const privateValue of ['private-provider-token', 'private-api-key', 'PRIVATE_RESPONSE_DATA', 'PRIVATE_NATIVE_PATH']) {
+    const action = projectSessionSpawnNewRefusalFailureV1({ type: 'error', code: 'spawn_failed', retryable: false, launchError: launch });
+    expect(action).toMatchObject({
+      ok: false, errorCode: 'spawn_failed',
+      failureCause: { phase: 'session.launch.thread_open', errorCode: 'agent_startup_rpc_rejected' },
+    });
+    const serialized = JSON.stringify({ failure, issue, action });
+    for (const privateValue of ['private-provider-token', 'private-api-key', 'PRIVATE_RESPONSE_DATA', 'PRIVATE_NATIVE_PATH',
+      'PRIVATE_SOCKET', 'PRIVATE_REQUEST_PATH', 'Thread creation failed']) {
       expect(serialized).not.toContain(privateValue);
     }
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');
@@ -198,10 +199,10 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
-  it('retains closed native transport facts and redacted startup prose without arbitrary system fields', () => {
+  it('retains closed native transport facts without native paths or startup prose', () => {
     const failure = createCodexAppServerTurnFailure({
       phase: 'client_start',
-      value: Object.assign(new Error('Native connect failed: api_key=PRIVATE_NATIVE_OUTPUT'), {
+      value: Object.assign(new Error('Native connect failed on /PRIVATE_SOCKET: api_key=PRIVATE_NATIVE_OUTPUT'), {
         code: 'ENOENT',
         syscall: 'connect',
         path: '/PRIVATE_SOCKET',
@@ -217,19 +218,16 @@ describe('createCodexAppServerTurnFailure', () => {
       },
     });
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
-    expect(readCodexAppServerFailureCause(failure).providerErrorMessage)
-      .toContain('Native connect failed:');
-    expect(readCodexAppServerFailureCause(failure).providerErrorMessage).toContain('[REDACTED]');
-    expect(
-      createCodexAppServerTurnFailure({
-        phase: 'client_start',
-        value: new Error('Native launch failed: api_key=PRIVATE_UNCLASSIFIED'),
-      }),
-    ).toMatchObject({
+    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
+    const unclassified = createCodexAppServerTurnFailure({
+      phase: 'client_start',
+      value: new Error('Native launch failed: api_key=PRIVATE_UNCLASSIFIED'),
+    });
+    expect(unclassified).toMatchObject({
       code: 'agent_startup_transport_failed',
       failureReason: 'unclassified_provider_error',
-      details: { failureCause: { providerErrorMessage: expect.stringContaining('Native launch failed:') } },
     });
+    expect(readCodexAppServerFailureCause(unclassified)).not.toHaveProperty('providerErrorMessage');
   });
 
   it('retains the primary typed cause when native cleanup aggregates failures', () => {

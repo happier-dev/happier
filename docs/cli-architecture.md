@@ -1445,8 +1445,11 @@ by a file or directory creation is denied.
 The initialize RPC budget does not bound this phase: a new connected home can
 backfill its linked history before publishing the socket. Stopping that work at
 the RPC deadline can leave Codex's native backfill lease running and make a
-subsequent native start fail. Native exit diagnostics remain sanitized; this
-wait does not repair native databases or change Codex's own backfill policy.
+subsequent native start fail. Startup diagnostics carry typed refusal codes,
+closed native termination facts, and fixed previews for known refusals. Native
+paths, stderr, and JSON-RPC response prose stay out of Session, Run, and Action
+diagnostics. This wait does not repair native databases or change Codex's own
+backfill policy.
 
 The Unix JSON-RPC client has one npm `ws` transport and lifecycle on Node and
 the pinned Bun 1.4.4 runtime. Its custom `createConnection` connects to the owned

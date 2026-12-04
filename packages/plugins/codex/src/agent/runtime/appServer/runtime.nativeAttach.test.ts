@@ -36,7 +36,7 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
-import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 // The fixture owns TMPDIR. Isolate the OS-user startup lock from live Agents,
 // while retaining the real file-lock and native socket/client behavior.
@@ -52,7 +52,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 describe('native Codex attachment preparation', () => {
-  it('retains the native host refusal code and redacted message through the startup terminal', async () => {
+  it('retains the native host refusal code through the startup terminal', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
@@ -63,9 +63,8 @@ describe('native Codex attachment preparation', () => {
       }));
       expect(diagnostic).toMatchObject({ failureCause: {
         code: 'plugin_exec_native_launch_qualifier_invalid', phase: 'client_start',
-        providerErrorMessage: expect.stringContaining('Native Agent launch qualifier is invalid'),
       } });
-      expect(diagnostic.failureCause?.providerErrorMessage).toContain('[REDACTED]');
+      expect(diagnostic.failureCause).not.toHaveProperty('providerErrorMessage');
       expect(issue.failureCause).toEqual(diagnostic.failureCause);
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
         failureCause: diagnostic.failureCause,
@@ -78,10 +77,10 @@ describe('native Codex attachment preparation', () => {
   });
 
   it.each([
-    { stage: 'spawn', options: { nativeSpawnFailure: new Error('Native launch refused: api_key=private-native-token') } },
-    { stage: 'process observation', options: { nativeProcessFailure: new Error('Native wait failed: Bearer private-native-token') } },
-    { stage: 'initialize', options: { initializeFailure: { code: -32000, message: 'Native initialize refused: api_key=private-native-token' } } },
-  ])('retains a closed category and sanitized native preview from $stage in runner and Session failures', async ({ stage, options }) => {
+    { stage: 'spawn', options: { nativeSpawnFailure: new Error('Native launch refused on /PRIVATE_SOCKET') } },
+    { stage: 'process observation', options: { nativeProcessFailure: new Error('Native wait failed: PRIVATE_STDERR') } },
+    { stage: 'initialize', options: { initializeFailure: { code: -32000, message: 'Native initialize refused on /PRIVATE_SOCKET' } } },
+  ])('retains a closed category from $stage in runner and Session failures', async ({ stage, options }) => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
@@ -92,16 +91,16 @@ describe('native Codex attachment preparation', () => {
       }));
       const code = stage === 'initialize' ? 'agent_startup_rpc_rejected' : 'agent_startup_transport_failed';
       expect(diagnostic).toMatchObject({ originalCode: code, reason: code,
-        failureCause: { phase: 'client_start', providerErrorMessage: expect.stringContaining('[REDACTED]') } });
+        failureCause: { phase: 'client_start' } });
       expect(issue).toMatchObject({ code, failureCause: diagnostic.failureCause });
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
         failureCause: diagnostic.failureCause,
       }));
-      expect(JSON.stringify([diagnostic, issue, logger.warn.mock.calls])).not.toContain('private-native-token');
+      expect(JSON.stringify([diagnostic, issue, logger.warn.mock.calls])).not.toContain('PRIVATE_');
     }, { logger, ...options });
   });
 
-  it('retains a redacted bounded stderr preview when the native proxy exits before its handshake is ready', async () => {
+  it('keeps native proxy stderr private when it exits before the handshake is ready', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
@@ -111,34 +110,34 @@ describe('native Codex attachment preparation', () => {
         cause: 'session_error', error: retained, provider: 'codex', occurredAt: 100,
       }));
       expect(diagnostic).toMatchObject({ originalCode: 'agent_startup_transport_failed', reason: 'agent_startup_transport_failed', failureCause: {
-        phase: 'client_start', providerErrorMessage: expect.stringContaining('Native proxy refused:'),
+        phase: 'client_start',
       } });
       expect(issue.failureCause).toEqual(diagnostic.failureCause);
-      expect(diagnostic.failureCause?.providerErrorMessage).toContain('[REDACTED]');
-      expect(diagnostic.failureCause?.providerErrorMessage).toHaveLength(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+      expect(diagnostic.failureCause).not.toHaveProperty('providerErrorMessage');
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
         failureCause: diagnostic.failureCause,
       }));
-      expect(JSON.stringify([diagnostic, issue, logger.warn.mock.calls])).not.toContain('private-proxy-token');
-    }, { logger, nativeProxyStderr: `Native proxy refused: api_key=private-proxy-token; ${'x'.repeat(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)}` });
+      expect(JSON.stringify([diagnostic, issue, logger.warn.mock.calls])).not.toContain('PRIVATE_');
+    }, { logger, nativeProxyStderr: 'PRIVATE_PROXY_STDERR /PRIVATE_SOCKET' });
   });
 
-  it('retains native process stderr in the warning and runner diagnostic through the Session boundary', async () => {
+  it('keeps native process stderr private in the warning and runner diagnostic', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
       const diagnostic = readSessionPreparationFailureDiagnostic(failure);
       expect(diagnostic).toMatchObject({ originalCode: 'agent_startup_transport_failed',
         reason: 'agent_startup_transport_failed', failureCause: {
-          phase: 'client_start', providerErrorMessage: 'CODEX_HOME does not exist; Bearer [REDACTED]',
+          phase: 'client_start',
         } });
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
-        failureCause: expect.objectContaining({ providerErrorMessage: diagnostic.failureCause?.providerErrorMessage }),
+        failureCause: diagnostic.failureCause,
       }));
-      expect(JSON.stringify([diagnostic, logger.warn.mock.calls])).not.toMatch(/private-native-token|PRIVATE_MESSAGE/);
+      expect(diagnostic.failureCause).not.toHaveProperty('providerErrorMessage');
+      expect(JSON.stringify([diagnostic, logger.warn.mock.calls])).not.toContain('PRIVATE_');
     }, { logger, nativeProcessResult: {
       termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
-      stdout: new Uint8Array(), stderr: new TextEncoder().encode('CODEX_HOME does not exist; Bearer private-native-token'),
+      stdout: new Uint8Array(), stderr: new TextEncoder().encode('PRIVATE_STDERR /PRIVATE_SOCKET'),
       stdoutTruncated: false, stderrTruncated: false,
     } });
   });
@@ -163,7 +162,7 @@ describe('native Codex attachment preparation', () => {
       nativeCleanupFailure: Object.assign(new Error('PRIVATE_CLEANUP_PATH'), { code: 'EACCES' }) });
   });
 
-  it('retains redacted provider rejection details through public native startup and issue publication', async () => {
+  it('retains only typed provider rejection evidence through native startup and issue publication', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
       const failure = await openConfiguredSession().then(
         () => { throw new Error('Expected native startup refusal'); },
@@ -175,13 +174,14 @@ describe('native Codex attachment preparation', () => {
       }));
       expect(retained).toMatchObject({ code: 'agent_startup_rpc_rejected', details: { failureCause: {
         phase: 'thread_open', providerErrorCode: -32603,
-        providerErrorMessage: expect.stringContaining('Thread creation failed:'),
+        providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
       } } });
       expect(issue).toMatchObject({ failureCause: {
         phase: 'thread_open', providerErrorCode: -32603,
-        providerErrorMessage: expect.stringContaining('[REDACTED]'),
+        providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
       } });
       for (const value of [failure, retained, issue]) {
+        expect(JSON.stringify(value)).not.toContain('PRIVATE_SOCKET');
         expect(JSON.stringify(value)).not.toContain('private-provider-token');
         expect(JSON.stringify(value)).not.toContain('private-api-key');
       }
@@ -189,7 +189,7 @@ describe('native Codex attachment preparation', () => {
       expect(requests.some(request => request.method === 'turn/start')).toBe(false);
     }, { threadStartFailure: {
       code: -32603,
-      message: 'Thread creation failed: Bearer private-provider-token; api_key=private-api-key',
+      message: 'Thread creation failed on /PRIVATE_SOCKET: Bearer private-provider-token; api_key=private-api-key',
     } });
   });
 
@@ -646,7 +646,7 @@ describe('native Codex attachment preparation', () => {
                   details: {
                     failureCause: {
                       providerErrorCode: options.initializeFailure.code,
-                      providerErrorMessage: expect.stringContaining('[REDACTED]'),
+                      providerErrorMessage: expect.stringContaining(`JSON-RPC ${options.initializeFailure.code}`),
                     },
                   },
                 },
@@ -3283,7 +3283,7 @@ describe('native Codex attachment preparation', () => {
     },
   );
   it.skipIf(process.platform === 'win32')(
-    'keeps the startup preview static while redacting retained provider detail',
+    'keeps the startup preview static and omits the retained provider text',
     async () => {
       await withFixture(async ({ openConfiguredSession, failResume }) => {
         failResume(
@@ -3296,12 +3296,13 @@ describe('native Codex attachment preparation', () => {
           code: 'agent_startup_rpc_rejected',
           details: { failureCause: {
             phase: 'thread_open',
-            providerErrorMessage: expect.stringContaining('Bearer [REDACTED]'),
+            providerErrorMessage: expect.stringContaining('JSON-RPC'),
           } },
         });
         expect(String(error)).not.toContain('private-startup-token');
         expect(String(error)).not.toContain('/private/config');
         expect(JSON.stringify(error)).not.toContain('private-startup-token');
+        expect(JSON.stringify(error)).not.toContain('/private/config');
       });
     },
   );

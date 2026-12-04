@@ -41,17 +41,18 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describe('createCodexSharedAppServer', () => {
-  it('retains a sanitized native exit preview through the shared-server startup failure', () => {
+  it('retains typed native exit evidence through the shared-server startup failure', () => {
     const error = new CodexSharedAppServerStartupError('process_exited', {
       termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
-      stdout: new Uint8Array(), stderr: new TextEncoder().encode('CODEX_HOME does not exist; Bearer private-native-token'),
+      stdout: new Uint8Array(), stderr: new TextEncoder().encode('PRIVATE_STDERR /PRIVATE_SOCKET'),
       stdoutTruncated: false, stderrTruncated: false,
     });
     const failure = createCodexAppServerTurnFailure({ phase: 'client_start', value: error });
-    expect(failure).toMatchObject({ code: 'agent_startup_transport_failed', details: { failureCause: {
-      providerErrorMessage: 'CODEX_HOME does not exist; Bearer [REDACTED]',
-    } } });
-    expect(JSON.stringify(failure)).not.toContain('private-native-token');
+    expect(failure).toMatchObject({
+      code: 'agent_startup_transport_failed',
+      startupFailure: { reason: 'process_exited', nativeExitCode: 1, stderrPresent: true },
+    });
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
   beforeEach(async () => { osBoundary.home = await mkdtemp(join(tmpdir(), 'codex-startup-home-')); });
