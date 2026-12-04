@@ -26,6 +26,18 @@ describe('ConnectedAccountUiProjectionEntryV1', () => {
       provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }).nativeLoginRequiredBy)
       .toBeUndefined();
   });
+  it('projects a declared account-status consent notice and rejects a credential-bearing learn-more link', () => {
+    const accountStatusConsent = { notice: { key: 'acme.consent', fallback: 'Reads usage from the provider account service.' },
+      learnMoreUrl: 'https://provider.test/faq' };
+    const raw = { id: 'acme', title: 'Acme account', accountStatusConsent,
+      authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] } };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(raw);
+    const projection = projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.account', serviceId: 'acme',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] });
+    expect(ConnectedAccountUiProjectionEntryV1Schema.parse(projection).accountStatusConsent).toEqual(accountStatusConsent);
+    expect(PluginConnectedAccountDescriptorContributionV2Schema.safeParse({ ...raw,
+      accountStatusConsent: { ...accountStatusConsent, learnMoreUrl: 'https://user:secret@provider.test/faq' } }).success).toBe(false);
+  });
   it('projects a dynamic service brand and setup presentation without borrowing built-in identity', () => {
     const ui = { iconResourceId: 'service-mark', shortName: 'Acme', setup: {
       order: 9, firstRun: true, catalogDescription: { key: 'acme.catalog', fallback: 'Use your Acme subscription' },
