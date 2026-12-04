@@ -3356,6 +3356,9 @@ const addFlowsTranslations = { pl: {
         signInNewAccountNote: 'Nic jeszcze nie zostanie utworzone',
         signInHomeUnchangedNote: 'Twój obecny Home się nie zmieni',
         resultSignedInWith: 'Zalogowano przez',
+        homeSignInTitleUnnamed: 'Jak zalogujesz się do tego Home?',
+        homeReadyUnnamed: 'Twój Home jest gotowy',
+        homeConnectedUnnamed: 'Jest połączony z tym urządzeniem.',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "pl">;
 
 return { addFlowsTranslations };
@@ -9148,6 +9151,7 @@ const pl: HomesJourneysTranslation = {
     serviceAddressLabel: 'Adres usługi logowania',
     serviceFound: 'Znaleziono',
     useThisService: ({ service }) => `Zaloguj się przez ${service}`,
+    useThisHome: 'Zaloguj się przez ten Home',
     addressIsNotAService: 'Ten adres nie oferuje logowania na konto. Jeśli to Home, połącz się z nim bezpośrednio.',
     connectAsHome: 'Połącz jako Home',
     backToService: ({ service }) => `Wróć do ${service}`,

@@ -135,7 +135,8 @@ describe('Add a Home as a flow sheet', () => {
       screenKey: 'sign_in',
       subtitle: 'Use an account you already have there, or make a new one.',
     });
-    expect(signIn.title).toMatch(/^How will you sign in to .+\?$/);
+    // The Home answered with no name: the question names it as "this Home", never by its raw address.
+    expect(signIn.title).toBe('How will you sign in to this Home?');
     expect(screen.findByTestId('add-home-sheet.choice:direct')).toBeNull();
     expect(screen.findByTestId('already-use-happier.another-way')).toBeNull();
     expect(screen.findAllByTestId('welcome-way-rows').length).toBeGreaterThan(0);
@@ -159,19 +160,16 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
-  it('shows the result\'s address as a copyable field in the body, with Show all Homes bordered', async () => {
+  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }>) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
     const { useAddHomeFlow } = await import('./useAddHomeFlow');
-    const profile = {
-      id: 'result-home', name: 'vps-ams', serverUrl: 'https://vps-ams.example.test:53443',
-      createdAt: 0, updatedAt: 0, lastUsedAt: 0,
-    };
+    const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
     const chromes: Card[] = [];
     function Result(props: Readonly<{ setChrome: (chrome: CustomModalChromeConfig | null) => void }>) {
       const flow = useAddHomeFlow({ serviceStatus: 'not_offered', serviceHostsHome: false, canSetUpServerHome: false });
       const slots = useAddHomeSheetSlots();
       return (
-        <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, completion: { kind: 'connected', profile } }}
+        <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, completion: { kind: 'connected', profile: saved } }}
           slots={slots} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
           pane={null} notice={null} setChrome={props.setChrome} onClose={vi.fn()} />
       );
@@ -181,12 +179,27 @@ describe('Add a Home as a flow sheet', () => {
         {(setChrome) => <Result setChrome={setChrome} />}
       </ModalChromeHost>,
     );
-    expect(chromes.at(-1)).toMatchObject({ screenKey: 'result', title: 'vps-ams is ready' });
+    return { screen, chrome: chromes.at(-1)! };
+  }
+
+  it('shows the result\'s address as a copyable field in the body, with Show all Homes bordered', async () => {
+    const { screen, chrome } = await renderResult({ id: 'result-home', name: 'vps-ams', serverUrl: 'https://vps-ams.example.test:53443' });
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'vps-ams is ready' });
     const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
     expect(address?.props.value).toContain('vps-ams.example.test');
     expect(screen.findAllByTestId('add-home.address:copy').length).toBeGreaterThan(0);
     const showAll = screen.findAllByTestId('add-home.show-all-homes').find((node) => typeof node.props.title === 'string');
     expect(showAll?.props).toMatchObject({ title: 'Show all Homes', display: 'secondary' });
+    await screen.unmount();
+  });
+
+  it('names an unnamed Home\'s result without its address, which stays only in the field', async () => {
+    const { screen, chrome } = await renderResult({ id: 'unnamed-home', name: '', serverUrl: 'https://unnamed.example.test:53443' });
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'Your Home is ready', subtitle: 'It’s connected to this device.' });
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.value).toContain('unnamed.example.test');
+    const open = screen.findAllByTestId('add-home.open-home').find((node) => typeof node.props.title === 'string');
+    expect(open?.props.title).not.toContain('unnamed.example.test');
     await screen.unmount();
   });
 

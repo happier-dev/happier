@@ -11,7 +11,7 @@ import {
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { resolveHomeDisplayLabel, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
@@ -27,6 +27,7 @@ import { t } from '@/text';
 
 import {
   JourneyPanePresentationContext,
+  PaneConfirmed,
   type JourneyPanePrimary,
 } from '../journeys/alreadyUse/journeyPaneKit';
 import {
@@ -272,17 +273,19 @@ export function HomeAddFlowSheet(
     [back, setupBackPress, step, testID],
   );
 
-  const signInHome =
-    flow.pane.pane === 'home_sign_in'
-      ? resolveHomeDisplayLabel(flow.pane.profile, flow.pane.profile.id)
-      : null;
+  // The Home by its name (the naming owner's nullable answer); an unnamed Home is "this Home", never its raw address.
+  const signInHome = useHomeDisplayName(
+    flow.pane.pane === 'home_sign_in' ? flow.pane.profile : null,
+  );
   const title =
     step === 'where'
       ? t('addFlows.whereHomeTitle')
       : step === 'set_up'
         ? (slots.setupHeading?.title ?? '')
-        : step === 'sign_in' && signInHome
-          ? t('addFlows.homeSignInTitle', { home: signInHome })
+        : step === 'sign_in'
+          ? signInHome
+            ? t('addFlows.homeSignInTitle', { home: signInHome })
+            : t('addFlows.homeSignInTitleUnnamed')
           : '';
   const subtitle =
     step === 'where'
@@ -408,9 +411,10 @@ function AddHomeSheetResult(
   const address = toServerUrlDisplay(
     profile.canonicalServerUrl ?? profile.serverUrl,
   );
-  const { home, opening } = actions;
-  // The footer names the Home by its name; an unnamed Home's address stays in the title and field, not in a button.
-  const buttonHome = useHomeDisplayName(profile) ?? t('common.homeProductName');
+  const { opening } = actions;
+  // The Home by its name; an unnamed Home is "your Home", and its address appears once, in the field.
+  const name = useHomeDisplayName(profile);
+  const buttonHome = name ?? t('common.homeProductName');
   React.useLayoutEffect(() => {
     if (props.hadBack.current) setChrome(null);
     props.hadBack.current = false;
@@ -418,8 +422,8 @@ function AddHomeSheetResult(
       kind: 'card',
       header: 'question',
       screenKey: 'result',
-      title: t('addFlows.homeReady', { home }),
-      subtitle: t('homeAdd.connectedToHome', { home }),
+      title: name ? t('addFlows.homeReady', { home: name }) : t('addFlows.homeReadyUnnamed'),
+      subtitle: name ? t('homeAdd.connectedToHome', { home: name }) : t('addFlows.homeConnectedUnnamed'),
       headerTop: (
         <HappierFlowResultLine
           stepCount={ADD_HOME_FLOW_STEPS.length}
@@ -451,7 +455,7 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [buttonHome, home, opening, props.hadBack, setChrome, theme]);
+  }, [buttonHome, name, opening, props.hadBack, setChrome, theme]);
   const facts = props.signedInWith
     ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
     : [];
@@ -459,6 +463,8 @@ function AddHomeSheetResult(
     <View style={[styles.result, { paddingHorizontal: props.gutter }]}>
       <CopyValueField
         testID="add-home.address"
+        // Lab s7: the Home's connected dot before its address.
+        leading={<PaneConfirmed label={t('status.connected')} dotOnly />}
         value={address}
         accessibilityLabel={t('setupOnboarding.homeAddressStep.title')}
       />

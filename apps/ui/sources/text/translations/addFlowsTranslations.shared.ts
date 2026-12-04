@@ -129,6 +129,9 @@ export type AddFlowsTranslation = Readonly<{
     signInNewAccountNote: string;
     signInHomeUnchangedNote: string;
     resultSignedInWith: string;
+    homeSignInTitleUnnamed: string;
+    homeReadyUnnamed: string;
+    homeConnectedUnnamed: string;
 }>;
 
 
@@ -261,4 +264,7 @@ export const addFlowsTranslationsEnglish = { en: {
         signInNewAccountNote: 'Nothing is created yet',
         signInHomeUnchangedNote: 'Your current Home won’t change',
         resultSignedInWith: 'Signed in with',
+        homeSignInTitleUnnamed: 'How will you sign in to this Home?',
+        homeReadyUnnamed: 'Your Home is ready',
+        homeConnectedUnnamed: 'It’s connected to this device.',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "en">;

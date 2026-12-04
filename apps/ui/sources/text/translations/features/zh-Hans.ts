@@ -3247,6 +3247,9 @@ const addFlowsTranslations = { 'zh-Hans': {
         signInNewAccountNote: '目前不会创建任何内容',
         signInHomeUnchangedNote: '你当前的 Home 不会改变',
         resultSignedInWith: '登录方式',
+        homeSignInTitleUnnamed: '你将如何登录此 Home？',
+        homeReadyUnnamed: '你的 Home 已就绪',
+        homeConnectedUnnamed: '它已连接到此设备。',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "zh-Hans">;
 
 return { addFlowsTranslations };
@@ -9015,6 +9018,7 @@ const zhHans: HomesJourneysTranslation = {
     serviceAddressLabel: '登录服务地址',
     serviceFound: '已找到',
     useThisService: ({ service }) => `使用 ${service} 登录`,
+    useThisHome: '使用此 Home 登录',
     addressIsNotAService: '此地址不提供账户登录。如果它是一个 Home，请直接连接。',
     connectAsHome: '作为 Home 连接',
     backToService: ({ service }) => `返回 ${service}`,

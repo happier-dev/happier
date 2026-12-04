@@ -61,6 +61,7 @@ export type HomesJourneysTranslation = Readonly<{
     serviceAddressLabel: string;
     serviceFound: string;
     useThisService: (params: Service) => string;
+    useThisHome: string;
     addressIsNotAService: string;
     connectAsHome: string;
     backToService: (params: Service) => string;
@@ -207,6 +208,7 @@ export const en: HomesJourneysTranslation = {
     serviceAddressLabel: 'Sign-in service address',
     serviceFound: 'Found',
     useThisService: ({ service }) => `Sign in with ${service}`,
+    useThisHome: 'Sign in with this Home',
     addressIsNotAService: 'This address doesn’t offer account sign-in. If it’s a Home, connect to it directly instead.',
     connectAsHome: 'Connect to it as a Home',
     backToService: ({ service }) => `Back to ${service}`,

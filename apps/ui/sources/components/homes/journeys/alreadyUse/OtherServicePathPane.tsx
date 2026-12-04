@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import { useAccountServiceSelection } from '@/components/account/auth/useAccountServiceSelection';
-import { readAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
+import { readAccountServiceName } from '@/components/account/auth/accountServiceDisplayName';
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
@@ -63,14 +63,20 @@ export function OtherServicePathPane(props: Readonly<{
         else if (outcome.kind === 'home_endpoint') setHomeAddress(outcome.homeUrl);
     }, [address, selection.submit]);
 
-    const verifiedName = verified
-        ? readAccountServiceDisplayName({
-            url: verified.endpoint.url,
-            serverIdentityId: verified.endpoint.serverIdentityId,
-            savedName: verified.endpoint.displayName,
-            advertisedName: verified.discovery.accountServiceDisplayName,
-        }) ?? formatAccountServiceHost(verified.endpoint.url)
-        : null;
+    // The service's name from its one owner; the unnamed Home in focus reads "This Home" as a title and "this Home"
+    // in the sentence on the primary.
+    const verifiedService = verified ? readAccountServiceName({
+        url: verified.endpoint.url,
+        serverIdentityId: verified.endpoint.serverIdentityId,
+        savedName: verified.endpoint.displayName,
+        advertisedName: verified.discovery.accountServiceDisplayName,
+    }) : null;
+    const verifiedName = !verified ? null
+        : verifiedService?.kind === 'named' ? verifiedService.name
+            : verifiedService?.kind === 'this_home' ? t('settingsAccount.thisHomeTitle')
+                : formatAccountServiceHost(verified.endpoint.url);
+    const useLabel = verifiedService?.kind === 'this_home' ? t('homesJourneys.useThisHome')
+        : t('homesJourneys.useThisService', { service: verifiedName ?? '' });
 
     const use = React.useCallback(async () => {
         if (!verified || using) return;
@@ -86,7 +92,7 @@ export function OtherServicePathPane(props: Readonly<{
     // The one next step, whichever control draws it: the footer in the sheet, the buttons below otherwise.
     const { onConnectAsHome, onPrimaryChange } = props;
     const primary: JourneyPanePrimary = verified && verifiedName
-        ? { label: t('homesJourneys.useThisService', { service: verifiedName }), disabled: policy.disabled, loading: using, onPress: use }
+        ? { label: useLabel, disabled: policy.disabled, loading: using, onPress: use }
         : homeAddress
             ? { label: t('homesJourneys.connectAsHome'), onPress: () => onConnectAsHome(homeAddress) }
             : { label: t('settingsAccount.accountServiceCheck'), disabled: policy.disabled, loading: checking, onPress: check };
@@ -192,7 +198,7 @@ export function OtherServicePathPane(props: Readonly<{
                             testID="already-use-happier.service-use"
                             disabled={policy.disabled}
                             size="small"
-                            title={t('homesJourneys.useThisService', { service: verifiedName })}
+                            title={useLabel}
                             loading={using}
                             onPress={() => { void use(); }}
                         />

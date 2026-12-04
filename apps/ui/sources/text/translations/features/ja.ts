@@ -3302,6 +3302,9 @@ const addFlowsTranslations = { ja: {
         signInNewAccountNote: 'まだ何も作成されません',
         signInHomeUnchangedNote: '現在の Home は変わりません',
         resultSignedInWith: 'サインイン方法',
+        homeSignInTitleUnnamed: 'この Home にどの方法でサインインしますか？',
+        homeReadyUnnamed: 'Home の準備ができました',
+        homeConnectedUnnamed: 'このデバイスに接続されています。',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "ja">;
 
 return { addFlowsTranslations };
@@ -9075,6 +9078,7 @@ const ja: HomesJourneysTranslation = {
     serviceAddressLabel: 'サインインサービスのアドレス',
     serviceFound: '見つかりました',
     useThisService: ({ service }) => `${service} でサインイン`,
+    useThisHome: 'この Home でサインイン',
     addressIsNotAService: 'このアドレスはアカウントのサインインを提供していません。Home であれば、直接接続してください。',
     connectAsHome: 'Home として接続',
     backToService: ({ service }) => `${service} に戻る`,

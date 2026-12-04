@@ -63,8 +63,11 @@ export function PaneIdentityRow(props: Readonly<{
     trailing?: React.ReactNode;
     testID?: string;
 }>) {
+    // In a flow sheet the row is already the chosen choice row's detail: the identity stands as plain facts on the
+    // field's edge, never a bordered box inside the bordered list.
+    const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
     return (
-        <View testID={props.testID} style={styles.identity}>
+        <View testID={props.testID} style={[styles.identity, inSheet ? styles.identityInSheet : null]}>
             {props.mark}
             <View style={styles.identityCopy}>
                 <Text style={styles.identityTitle} numberOfLines={1}>{props.title}</Text>
@@ -112,6 +115,12 @@ const styles = StyleSheet.create((theme) => ({
         borderRadius: 12,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.default,
+    },
+    identityInSheet: {
+        paddingHorizontal: 0,
+        paddingVertical: 0,
+        borderWidth: 0,
+        borderRadius: 0,
     },
     identityCopy: {
         flex: 1,

@@ -3348,6 +3348,9 @@ const addFlowsTranslations = { ru: {
         signInNewAccountNote: 'Пока ничего не создаётся',
         signInHomeUnchangedNote: 'Ваш текущий Home не изменится',
         resultSignedInWith: 'Вход через',
+        homeSignInTitleUnnamed: 'Как вы войдёте в этот Home?',
+        homeReadyUnnamed: 'Ваш Home готов',
+        homeConnectedUnnamed: 'Он подключён к этому устройству.',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "ru">;
 
 return { addFlowsTranslations };
@@ -9150,6 +9153,7 @@ const ru: HomesJourneysTranslation = {
     serviceAddressLabel: 'Адрес сервиса входа',
     serviceFound: 'Найдено',
     useThisService: ({ service }) => `Войти через ${service}`,
+    useThisHome: 'Войти через этот Home',
     addressIsNotAService: 'Этот адрес не предлагает вход в аккаунт. Если это Home, подключитесь к нему напрямую.',
     connectAsHome: 'Подключиться как к Home',
     backToService: ({ service }) => `Назад к ${service}`,
