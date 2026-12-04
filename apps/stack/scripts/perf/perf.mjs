@@ -195,7 +195,9 @@ async function journey(id, options, runtime = {}) {
     phase = 'host-after'; requireIdentity(hostAfter);
     if (JSON.stringify(hostBefore.identity) !== JSON.stringify(hostAfter.identity)) throw new Error('Runtime identity changed during capture');
     for (const role of ['server', 'daemon']) if (hostBefore[role]?.pid !== hostAfter[role]?.pid) throw new Error(`${role} process changed during capture`);
-    const server = summarizeLogs(hostAfter.logs.records, browserResult);
+    const server = summarizeLogs([
+      ...hostAfter.logs.records, ...(browserResult.react.journeyPhases ?? []),
+    ], browserResult);
     const storeTelemetry = summarizeSyncPerformanceSummaries(browserResult.telemetry);
     const telemetryMeasured = storeTelemetry.events.some(event => event.name === 'sync.performance.scenario.perf-capture-end');
     const receivedSockets = browserResult.sockets.filter(event => event.direction === 'received');

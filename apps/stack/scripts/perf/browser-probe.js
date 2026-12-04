@@ -205,6 +205,19 @@
     original = JSON.parse(sessionStorage.getItem(savedKey));
     localStorage.setItem(storageKey, JSON.stringify({ ...JSON.parse(original || '{}'), syncPerformanceTelemetryEnabled: counts }));
   } catch { /* Availability is reported by the collector, never inferred. */ }
+  const collectJourneyPhases = () => {
+    const events = globalThis.__HAPPIER_SYNC_RELIABILITY__?.recentEvents?.() ?? [];
+    const identity = /^[a-zA-Z0-9:_-]+$/;
+    const spans = [];
+    for (const { name, atMs, fields } of events) {
+      if (name !== 'ui.sessionMessage.delivery.decision' || !Number.isFinite(atMs)) continue;
+      const { sessionId, requestedLocalId } = fields;
+      if (typeof sessionId !== 'string' || !identity.test(sessionId)
+        || typeof requestedLocalId !== 'string' || !identity.test(requestedLocalId)) continue;
+      spans.push({ module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs, sessionId, localId: requestedLocalId });
+    }
+    return spans;
+  };
   globalThis.__happierPerfProbe = {
     reset() {
       for (const { observer, type } of observers) { observer.takeRecords?.(); if (!recording) observer.observe({ type, buffered: false }); }
@@ -213,7 +226,7 @@
     collect() { finishObservations(); globalThis.__HAPPIER_SYNC_PERFORMANCE__?.markScenario?.('perf-capture-end'); return { ...data, timeOrigin: performance.timeOrigin,
       renderers: counts ? [...hook.renderers.values()].map(renderer => ({ version: renderer.version, package: renderer.rendererPackageName })) : [],
       instrumentation: { fiberHook: counts || Boolean(previous), storeTelemetry: globalThis.__HAPPIER_SYNC_PERFORMANCE__?.isEnabled?.() ?? null },
-      telemetryAvailable: Boolean(globalThis.__HAPPIER_SYNC_PERFORMANCE__),
+      telemetryAvailable: Boolean(globalThis.__HAPPIER_SYNC_PERFORMANCE__), journeyPhases: collectJourneyPhases(),
       telemetry: globalThis.__HAPPIER_SYNC_PERFORMANCE__?.flush() }; },
     stop() {
       finishObservations();

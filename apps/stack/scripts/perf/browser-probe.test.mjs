@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { safeUrl, requestFingerprint, summarizeNetwork, compareRuns } from './analysis.mjs';
+import { safeUrl, requestFingerprint, summarizeNetwork, compareRuns, summarizeLogs } from './analysis.mjs';
 import { createSyncPerformanceTelemetry, emitSyncPerformanceSummaryToConsole, installSyncPerformanceTelemetryGlobal } from '../../../ui/sources/sync/runtime/syncPerformanceTelemetry.ts';
 import { summarizeSyncPerformanceSummaries } from '../../../ui/scripts/syncPerformanceTelemetryReport.mjs';
 
@@ -78,6 +78,32 @@ test('diagnostics observe React tracks and LoAFs without a fiber hook, bind late
   assert.deepEqual(observers.slice(priorObservers).map(observer => observer.type), ['longtask']);
   assert.equal(listeners.size, 0);
   assert.equal(context.__happierPerfProbe.collect().diagnostics, undefined);
+  context.__happierPerfProbe.stop();
+});
+
+test('timing captures project only exact Session send identity from in-memory UI diagnostics', async () => {
+  const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const events = [
+    { name: 'ui.sessionMessage.delivery.decision', atMs: 1050, fields: { sessionId: 'session-1', requestedLocalId: 'send-2', body: 'private' } },
+    { name: 'ui.sessionMessage.delivery.decision', atMs: 1060, fields: { sessionId: 'session-1', requestedLocalId: null } },
+    { name: 'ui.sessionMessage.delivery.decision', atMs: 1070, fields: { sessionId: 'private body', requestedLocalId: 'invalid' } },
+    { name: 'other', atMs: 1080, fields: { sessionId: 'session-1', requestedLocalId: 'send-3' } },
+  ];
+  const context = vm.createContext({ __HAPPIER_PERF_CAPTURE_MODE__: 'timing',
+    __HAPPIER_SYNC_RELIABILITY__: { recentEvents: () => events },
+    performance: { now: () => 100, timeOrigin: 1000 }, localStorage: storage, sessionStorage: storage });
+  vm.runInContext(await readFile(new URL('./browser-probe.js', import.meta.url), 'utf8'), context);
+  const collected = context.__happierPerfProbe.collect();
+  assert.deepEqual(JSON.parse(JSON.stringify(collected.journeyPhases)), [{
+    module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs: 1050,
+    sessionId: 'session-1', localId: 'send-2',
+  }]);
+  const nativeReplies = ['send-2', 'send-3'].map(localId => ({ module: 'session-turn', atMs: 1110,
+    phase: 'first_assistant_text', sessionId: 'session-1', localId }));
+  const { journeyPhases } = summarizeLogs([...collected.journeyPhases, ...nativeReplies], { startMs: 1000, endMs: 1150 });
+  assert.deepEqual(journeyPhases.map(journey => journey.spans.map(span => span.phase)), [
+    ['ui_delivery_decision', 'first_assistant_text'], ['first_assistant_text'],
+  ]);
   context.__happierPerfProbe.stop();
 });
 
