@@ -51,6 +51,17 @@ export async function resolveGitIdentity(input: Readonly<{
   };
 }
 
+/** Launch-only projection: default custodian inherits Git's native precedence without spawning `git var`. */
+export async function resolveGitIdentityProcessEnvironment(input: Readonly<{
+  person: ScmGitIdentity | null;
+  isCustodian: boolean;
+  cwd: string;
+  run: ScmCommandRunner;
+}>): Promise<Readonly<Record<string, string>>> {
+  if (input.isCustodian && !input.person) return {};
+  return (await resolveGitIdentity(input)).processEnvironment;
+}
+
 type IdentityScope = { person: ScmGitIdentity | null; isCustodian: boolean; resolutions: Map<string, Promise<GitIdentityResolution>> };
 const scope = new AsyncLocalStorage<IdentityScope>();
 /** Requester data, or the custodian's own Account preference; never the host's setting for a guest. */

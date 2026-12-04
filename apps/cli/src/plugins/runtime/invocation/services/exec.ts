@@ -66,7 +66,7 @@ import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
-import { resolveGitIdentity } from '@/scm/gitIdentity';
+import { resolveGitIdentityProcessEnvironment, type resolveGitIdentity } from '@/scm/gitIdentity';
 import { createHostScmCommandRunner } from '@/scm/runtime';
 import { awaitExecLaunchPreparation } from './execLaunchPreparation';
 
@@ -1160,14 +1160,19 @@ async function finalizeHostExecLaunch(input: Readonly<{
         }
         let gitEnvironment: Readonly<Record<string, string>> = {};
         if (input.gitIdentity && workspaceCwd) {
-            const run = createHostScmCommandRunner({
-                // The probe uses the workspace placement already selected for this launch.
-                agentIsolation: isolated ? { requesterIdentity, read: () => isolated.snapshot } : undefined,
-                isCurrent: () => !input.signal.aborted,
+            let run: ReturnType<typeof createHostScmCommandRunner> | undefined;
+            gitEnvironment = await resolveGitIdentityProcessEnvironment({
+                ...input.gitIdentity,
+                cwd: workspaceCwd,
+                run: command => {
+                    run ??= createHostScmCommandRunner({
+                        // The probe uses the workspace placement already selected for this launch.
+                        agentIsolation: isolated ? { requesterIdentity, read: () => isolated.snapshot } : undefined,
+                        isCurrent: () => !input.signal.aborted,
+                    });
+                    return run({ ...command, signal: input.signal });
+                },
             });
-            const identity = await resolveGitIdentity({ ...input.gitIdentity, cwd: workspaceCwd,
-                run: command => run({ ...command, signal: input.signal }) });
-            gitEnvironment = identity.processEnvironment;
             assertCurrent();
         }
         const gitEnvironmentKeys = Object.keys(gitEnvironment);
