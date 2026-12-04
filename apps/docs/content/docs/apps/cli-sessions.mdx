@@ -410,6 +410,11 @@ In 0.3 development builds, an Action refusal in history output preserves
 `error.effectAttempted` when supplied. This applies to snapshot JSON and follow
 JSONL. Text output adds a line with the phase and request ID when available.
 
+In 0.3 development builds, a History row for a recorded runtime failure includes
+`runtimeIssueV1` in both compact and raw JSON. Read its `code` to handle the same
+typed cause returned by Send or live status. The field is available without
+`--include-meta`.
+
 Use `compact` when you want a simpler text-focused view.
 Human compact output limits each long row to 24 lines or 2,000 characters and
 marks it as truncated; use `--json` when you need the full text.

@@ -84,6 +84,33 @@ describe('extractCompactRow', () => {
 });
 
 describe('normalizeTranscriptHistoryResult', () => {
+  it.each(['compact', 'raw'] as const)('preserves a stored runtime failure in %s History without requesting other metadata', (format) => {
+    const runtimeIssueV1 = {
+      v: 1,
+      scope: 'primary_session',
+      status: 'failed',
+      source: 'stream_error',
+      code: 'provider_endpoint_unreachable',
+      occurredAt: 20,
+    };
+    const result = normalizeTranscriptHistoryResult({
+      sessionId: 'session-1',
+      items: [{
+        id: 'terminal-row',
+        seq: 42,
+        createdAt: 20,
+        raw: {
+          role: 'agent',
+          content: { type: 'acp', data: { type: 'message', message: 'Provider unavailable' } },
+          meta: { source: 'runtime', runtimeIssueV1, runtimeEventKind: 'turn-failed' },
+        },
+      }],
+    }, format, { includeMeta: false, includeStructuredPayload: false });
+
+    expect(result.messages).toEqual([expect.objectContaining({ id: 'terminal-row', seq: 42, runtimeIssueV1 })]);
+    expect(result.messages[0]).not.toHaveProperty('raw.meta');
+  });
+
   it('keeps a re-remembered empty diff call among the most recent 256 ids', () => {
     const state = createTranscriptHistoryNormalizationSequenceState();
     const call = (callId: string) => ({ role: 'agent', content: { type: 'acp', data: {
