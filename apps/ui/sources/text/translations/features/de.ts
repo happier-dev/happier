@@ -12112,10 +12112,9 @@ const machineDetailPageTranslations = { de: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron und Timer auf diesem Rechner",
+            sheetDescription: ({ machine }) => `Was auf ${machine} nach Zeitplan läuft. Befehle werden nie angezeigt.`,
+            readAgain: "Neu lesen",
             title: "Geplant",
-            description: "Was das System selbst ausführt, wird beim Öffnen dieses Tabs gelesen. Cron-Änderungen erscheinen sofort. Timer werden beim Aktualisieren neu gelesen. Befehle werden nie angezeigt.",
-            none: "Keine",
             more: "Mehr anzeigen",
             nextRun: ({ time }: { time: string }) => `Nächste ${time}`,
             lastRun: ({ time }: { time: string }) => `Zuletzt ${time}`,

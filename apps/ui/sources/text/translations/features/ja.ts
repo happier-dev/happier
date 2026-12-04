@@ -12055,10 +12055,9 @@ const machineDetailPageTranslations = { ja: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "このマシンの cron とタイマー",
+            sheetDescription: ({ machine }) => `${machine} で定期実行されるもの。コマンドは表示されません。`,
+            readAgain: "再読み込み",
             title: "スケジュール",
-            description: "このタブを開くとシステムが実行する処理を読み込みます。cron の変更は随時表示され、タイマーは更新時に読み直されます。コマンドは表示されません。",
-            none: "なし",
             more: "さらに表示",
             nextRun: ({ time }: { time: string }) => `次回 ${time}`,
             lastRun: ({ time }: { time: string }) => `前回 ${time}`,

@@ -1,9 +1,7 @@
 import * as React from 'react';
-import type { MachineScheduledSourceV1 } from '@happier-dev/protocol/machines/scheduled/scheduledV1';
 
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -11,12 +9,13 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
-import { Typography } from '@/constants/Typography';
 import type { MachineScheduledState } from '@/sync/domains/machines/scheduled/machineScheduledStore';
+import { formatCronSentence } from '@/components/workflows/triggers/formatTriggerSummary';
 import { t } from '@/text';
 
 const CRON_D = 'cron:/etc/cron.d/';
+/** Rows the sheet shows before Show more opens the rest in place (lab b3 draws a short sheet). */
+const PREVIEW_ROWS = 5;
 
 /** A source id in words: the daemon names sources by where it read them (MACH-SCHEDULED-READ-1112). */
 function sourceTitle(source: string): string {
@@ -35,10 +34,10 @@ function sourceTitle(source: string): string {
 }
 
 /**
- * Machine → Scheduled (lab mSched, "Cron and timers on the Machine"): one flat titled section per source the daemon
- * read, its job count beside the title, each job's schedule (code, mono) with what it runs as or its unit; an empty
- * source says none once and an unreadable one says so on its own row while the others still show. Never command text;
- * the read is on open, with Refresh (no polling). Renders the store owner's reported state only.
+ * Scheduled (machine-surfaces-1204 b3): one sheet of what the system runs on a schedule, read when shown, with Read
+ * again in its head. Each job is one row: what it runs (its name or unit) over its schedule and where it was read,
+ * its next run trailing. A source that could not be read says so once, on its own row (never also "None"); empty
+ * sources add nothing. Never command text; no polling. Renders the store owner's reported state only.
  */
 export function MachineScheduledList(
   props: Readonly<{
@@ -51,138 +50,91 @@ export function MachineScheduledList(
   const { state } = props;
   const { theme } = useUnistyles();
   const snapshot = state.snapshot;
-  // The tab's section head (lab mSched): what the system runs, how it is read, and Refresh once there is a read.
-  const header = (
+  const [expanded, setExpanded] = React.useState(false);
+  const clock = <Icon name="clock" size={ICON_SIZE.md} color={theme.colors.text.secondary} />;
+  const rows: React.ReactNode[] = [];
+  for (const source of snapshot?.sources ?? []) {
+    const unreadable = source.kind === 'unavailable'
+      || (source.observation?.kind === 'unavailable' && source.jobs.length === 0);
+    if (unreadable) {
+      rows.push(
+        <Item
+          key={`source:${source.source}`}
+          testID={`machine-scheduled.source.${source.source}.unavailable`}
+          icon={<Icon name="warning" size={ICON_SIZE.md} color={theme.colors.state.warning.textForeground} />}
+          title={sourceTitle(source.source)}
+          subtitle={t('machineScheduled.sourceUnavailable')}
+          mode="info"
+        />,
+      );
+      continue;
+    }
+    if (source.kind !== 'available') continue;
+    // Its jobs are what it last read; the row before them says the source could not be read again.
+    if (source.observation?.kind === 'unavailable') {
+      rows.push(
+        <Item
+          key={`observation:${source.source}`}
+          testID={`machine-scheduled.source.${source.source}.observation`}
+          icon={<Icon name="warning" size={ICON_SIZE.md} color={theme.colors.state.warning.textForeground} />}
+          title={sourceTitle(source.source)}
+          subtitle={t('machineScheduled.sourceUnavailable')}
+          mode="info"
+        />,
+      );
+    }
+    for (const job of source.jobs) {
+      rows.push(
+        <Item
+          key={job.id}
+          testID={`machine-scheduled.job.${job.id}`}
+          icon={clock}
+          title={job.enabled === false ? `${job.name} · ${t('machineScheduled.off')}` : job.name}
+          // A cron line reads as its sentence where it can be said ("Every day at 03:30"); anything else as written.
+          subtitle={`${(source.source.startsWith('cron') ? formatCronSentence(job.schedule) : null) ?? job.schedule} · ${sourceTitle(source.source)}`}
+          detail={job.nextRun ? t('machineScheduled.nextRun', { time: job.nextRun })
+            : job.lastRun ? t('machineScheduled.lastRun', { time: job.lastRun }) : undefined}
+          mode="info"
+        />,
+      );
+    }
+  }
+  return (
     <ItemGroup
-      surface="none"
-      testID="machine-scheduled-lede"
-      actionLayout="adaptive"
-      title={t('machineScheduled.sectionTitle')}
-      description={t('machineScheduled.description')}
+      testID="machine-scheduled"
+      title={t('machineScheduled.title')}
+      description={t('machineScheduled.sheetDescription', { machine: props.machineName })}
       action={snapshot ? (
-        <RoundButton testID="machine-scheduled.refresh" size="small" display="secondary" title={t('common.refresh')}
-          leading={<Icon name="arrow-clockwise" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
-          onPress={props.onRefresh} />
+        <SectionActionButton testID="machine-scheduled.refresh" icon="arrow-clockwise"
+          title={t('machineScheduled.readAgain')} onPress={props.onRefresh} />
       ) : undefined}
     >
-      {null}
+      {!snapshot && state.status === 'error' ? (
+        <SurfaceStateCard
+          testID="machine-scheduled.error"
+          kind="error"
+          size="line"
+          title={t('machineScheduled.errorTitle')}
+          diagnosticCode={state.errorCode ?? null}
+          action={{ label: t('common.retry'), onPress: props.onRefresh, testID: 'machine-scheduled.error.retry' }}
+        />
+      ) : !snapshot ? (
+        <SkeletonRows rows={3} testID="machine-scheduled.loading" />
+      ) : (
+        <>
+          {state.status === 'error' ? (
+            <SurfaceFreshnessLine testID="machine-scheduled.stale" reason={t('machineScheduled.errorTitle')} tone="warning" />
+          ) : null}
+          {rows.length === 0 ? (
+            <SurfaceStateCard testID="machine-scheduled.empty" kind="empty" size="line" title={t('machineScheduled.empty')} />
+          ) : expanded ? rows : rows.slice(0, PREVIEW_ROWS)}
+          {!expanded && rows.length > PREVIEW_ROWS ? (
+            <Item testID="machine-scheduled.all" title={t('machineScheduled.more')} onPress={() => setExpanded(true)} />
+          ) : snapshot.nextOffset !== null ? (
+            <Item testID="machine-scheduled.more" title={t('machineScheduled.more')} onPress={props.onMore} />
+          ) : null}
+        </>
+      )}
     </ItemGroup>
   );
-  if (!snapshot) {
-    return (
-      <>
-        {header}
-        {state.status === 'error' ? (
-          <ItemGroup surface="none">
-            <SurfaceStateCard
-              testID="machine-scheduled.error"
-              kind="error"
-              size="line"
-              title={t('machineScheduled.errorTitle')}
-              diagnosticCode={state.errorCode ?? null}
-              action={{
-                label: t('common.retry'),
-                onPress: props.onRefresh,
-                testID: 'machine-scheduled.error.retry',
-              }}
-            />
-          </ItemGroup>
-        ) : (
-          <ItemGroup surface="none" testID="machine-scheduled.loading">
-            <SkeletonRows rows={3} />
-          </ItemGroup>
-        )}
-      </>
-    );
-  }
-  const nothing = snapshot.sources.every(
-    (source) => source.kind === 'available' && source.totalJobs === 0 && source.observation === undefined,
-  );
-  return (
-    <>
-      {header}
-      {state.status === 'error' ? <ItemGroup surface="none"><SurfaceFreshnessLine
-        testID="machine-scheduled.stale" reason={t('machineScheduled.errorTitle')} tone="warning"
-      /></ItemGroup> : null}
-      {nothing ? (
-        <ItemGroup surface="none">
-          <SurfaceStateCard
-            testID="machine-scheduled.empty"
-            kind="empty"
-            size="line"
-            title={t('machineScheduled.empty')}
-          />
-        </ItemGroup>
-      ) : (
-        snapshot.sources.map((source) => (
-          // Jobs are records to browse: a flat titled section with its count, never a card (DESIGN "browse flat").
-          <ItemGroup
-            key={source.source}
-            surface="none"
-            testID={`machine-scheduled.source.${source.source}`}
-            title={sourceTitle(source.source)}
-            titleAccessory={source.kind === 'available' && source.totalJobs > 0
-              ? <ManagedSectionCount count={source.totalJobs} testID={`machine-scheduled.source.${source.source}.count`} /> : undefined}
-          >
-            {source.kind === 'available' && source.observation?.kind === 'unavailable' ? <SurfaceFreshnessLine
-              testID={`machine-scheduled.source.${source.source}.observation`}
-              reason={t('machineScheduled.sourceUnavailable')} tone="warning"
-            /> : null}
-            {source.kind === 'unavailable' ? (
-              <SurfaceStateCard
-                testID={`machine-scheduled.source.${source.source}.unavailable`}
-                kind="unavailable"
-                size="line"
-                title={t('machineScheduled.sourceUnavailable')}
-                diagnosticCode={source.reason}
-              />
-            ) : source.jobs.length === 0 ? (
-              <Item
-                testID={`machine-scheduled.source.${source.source}.none`}
-                title={t('machineScheduled.none')}
-                mode="info"
-              />
-            ) : (
-              source.jobs.map((job) => (
-                <Item
-                  key={job.id}
-                  testID={`machine-scheduled.job.${job.id}`}
-                  title={job.schedule}
-                  titleStyle={styles.schedule}
-                  subtitle={[
-                    job.nextRun
-                      ? t('machineScheduled.nextRun', { time: job.nextRun })
-                      : null,
-                    job.lastRun
-                      ? t('machineScheduled.lastRun', { time: job.lastRun })
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || undefined}
-                  // What it runs as (cron) or its unit (systemd): the lab's trailing column, beneath on a phone.
-                  detail={job.enabled === false ? `${job.name} · ${t('machineScheduled.off')}` : job.name}
-                  mode="info"
-                />
-              ))
-            )}
-          </ItemGroup>
-        ))
-      )}
-      {snapshot.nextOffset !== null ? (
-        <ItemGroup surface="none">
-          <SectionActionButton
-            testID="machine-scheduled.more"
-            title={t('machineScheduled.more')}
-            icon="caret-down"
-            onPress={props.onMore}
-          />
-        </ItemGroup>
-      ) : null}
-    </>
-  );
 }
-
-const styles = StyleSheet.create(() => ({
-  // A schedule is code (a cron line, an OnCalendar spec): mono, at the row's own type role.
-  schedule: { fontFamily: Typography.mono().fontFamily },
-}));

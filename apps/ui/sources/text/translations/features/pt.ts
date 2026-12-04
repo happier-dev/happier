@@ -12095,10 +12095,9 @@ const machineDetailPageTranslations = { pt: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron e temporizadores nesta máquina",
+            sheetDescription: ({ machine }) => `O que corre com horário em ${machine}. Os comandos nunca são mostrados.`,
+            readAgain: "Ler novamente",
             title: "Agendado",
-            description: "As tarefas do próprio sistema são lidas ao abrir esta aba. Alterações no cron aparecem na hora. Os temporizadores são relidos ao atualizar. Os comandos nunca são exibidos.",
-            none: "Nenhum",
             more: "Mostrar mais",
             nextRun: ({ time }: { time: string }) => `Próxima ${time}`,
             lastRun: ({ time }: { time: string }) => `Última ${time}`,

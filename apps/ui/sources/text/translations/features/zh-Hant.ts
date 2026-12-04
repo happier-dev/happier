@@ -11995,10 +11995,9 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "此機器上的 Cron 和計時器",
+            sheetDescription: ({ machine }) => `${machine} 上按排程執行的內容。從不顯示指令。`,
+            readAgain: "重新讀取",
             title: "排程",
-            description: "開啟此分頁時讀取系統本身執行的工作。Cron 變更會即時顯示，計時器在重新整理時更新。命令不會顯示。",
-            none: "無",
             more: "顯示更多",
             nextRun: ({ time }: { time: string }) => `下次 ${time}`,
             lastRun: ({ time }: { time: string }) => `上次 ${time}`,

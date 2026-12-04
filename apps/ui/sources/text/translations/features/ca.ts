@@ -12101,10 +12101,9 @@ const machineDetailPageTranslations = { ca: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron i temporitzadors d’aquesta màquina",
+            sheetDescription: ({ machine }) => `El que s’executa amb horari a ${machine}. Les ordres no es mostren mai.`,
+            readAgain: "Torna a llegir",
             title: "Programat",
-            description: "El que executa el sistema, llegit en obrir aquesta pestanya. Els canvis de cron apareixen al moment. Els temporitzadors s’actualitzen en refrescar. Les ordres no es mostren.",
-            none: "Cap",
             more: "Mostra’n més",
             nextRun: ({ time }: { time: string }) => `Propera ${time}`,
             lastRun: ({ time }: { time: string }) => `Última ${time}`,

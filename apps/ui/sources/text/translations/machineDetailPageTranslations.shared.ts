@@ -2642,9 +2642,6 @@ export const english = {
     },
     machineScheduled: {
         title: "Scheduled",
-        sectionTitle: "Cron and timers on this machine",
-        description: "What the system itself runs, read when you open this tab. Cron changes appear as they happen; timers update on Refresh. Commands are never shown.",
-        none: "None",
         more: "Show more",
         nextRun: ({ time }: { time: string }) => `Next ${time}`,
         lastRun: ({ time }: { time: string }) => `Last ${time}`,
@@ -2657,6 +2654,8 @@ export const english = {
         cronD: ({ file }: { file: string }) => `cron.d · ${file}`,
         systemdTimers: "systemd timers",
         launchd: "launchd",
+        sheetDescription: ({ machine }: { machine: string }) => `What runs on a schedule on ${machine}. Commands are never shown.`,
+        readAgain: "Read again",
         taskScheduler: "Task Scheduler",
     },
     machineServices: {

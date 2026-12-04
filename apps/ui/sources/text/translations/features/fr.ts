@@ -12117,10 +12117,9 @@ const machineDetailPageTranslations = { fr: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron et minuteurs de cette machine",
+            sheetDescription: ({ machine }) => `Ce qui tourne selon un horaire sur ${machine}. Les commandes ne sont jamais affichées.`,
+            readAgain: "Relire",
             title: "Planifié",
-            description: "Les tâches du système sont lues à l’ouverture de cet onglet. Les changements de cron apparaissent aussitôt. Les minuteurs sont relus à l’actualisation. Les commandes ne sont jamais affichées.",
-            none: "Aucun",
             more: "Afficher plus",
             nextRun: ({ time }: { time: string }) => `Prochaine ${time}`,
             lastRun: ({ time }: { time: string }) => `Dernière ${time}`,

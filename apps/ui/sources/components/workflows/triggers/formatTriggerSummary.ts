@@ -137,7 +137,7 @@ export function weekdayName(day: number): string {
 }
 
 /** The sentence a calendar cron reads as, or null when it can't be said and only its expression is true. */
-function formatCronSentence(expression: string): string | null {
+export function formatCronSentence(expression: string): string | null {
     const calendar = parseCalendarSchedule(expression);
     if (calendar === null) return null;
     if (calendar.repeat === 'hourly') return t('workflows.triggers.summary.hourlyAt', { minute: String(calendar.minute).padStart(2, '0') });

@@ -11995,10 +11995,9 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "此机器上的 Cron 和定时器",
+            sheetDescription: ({ machine }) => `${machine} 上按计划运行的内容。从不显示命令。`,
+            readAgain: "重新读取",
             title: "计划任务",
-            description: "打开此选项卡时读取系统自身运行的任务。Cron 变更会即时显示，定时器在刷新时更新。命令不会显示。",
-            none: "无",
             more: "显示更多",
             nextRun: ({ time }: { time: string }) => `下次 ${time}`,
             lastRun: ({ time }: { time: string }) => `上次 ${time}`,

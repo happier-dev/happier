@@ -26,9 +26,10 @@ describe('Machine → Scheduled (lab mSched; MACH-SCHEDULED-READ-1112)', () => {
     expect(screen.findByTestId('machine-scheduled.job.daily')).not.toBeNull();
     expect(screen.findByTestId(failure === 'read' ? 'machine-scheduled.stale' : 'machine-scheduled.source.cron:user.observation')).not.toBeNull();
     expect(screen.findByTestId('machine-scheduled.empty')).toBeNull();
+    expect(screen.findByTestId('machine-scheduled.source.cron:user.none')).toBeNull();
   });
 
-  it('draws one section per source with its jobs, an empty source as none, an unreadable source with its reason, and paging', async () => {
+  it('draws one sheet of jobs with their source, leaves empty sources out, says an unreadable source once, and pages', async () => {
     const onMore = vi.fn();
     const screen = await renderScreen(
       <MachineScheduledList
@@ -83,23 +84,32 @@ describe('Machine → Scheduled (lab mSched; MACH-SCHEDULED-READ-1112)', () => {
       />,
     );
     expect(
-      screen.findByTestId('machine-scheduled.source.cron:/etc/crontab'),
-    ).not.toBeNull();
-    expect(
       screen.findByTestId('machine-scheduled.job.cron:/etc/crontab:12'),
     ).not.toBeNull();
-    expect(screen.getTextContent()).toContain('17 * * * *');
-    // An empty source is a fact, not an error; an unreadable one says so on its own row and the others still show.
-    expect(
-      screen.findByTestId('machine-scheduled.source.cron:user.none'),
-    ).not.toBeNull();
+    // A cron line reads as its sentence; a systemd spec stays as written.
+    expect(screen.getTextContent()).not.toContain('17 * * * *');
+    expect(screen.getTextContent()).toContain('daily');
+    // An empty source adds nothing; an unreadable one says so on its own row and the others still show.
+    expect(screen.getTextContent()).not.toContain(t('machineScheduled.userCrontab'));
     expect(
       screen.findByTestId('machine-scheduled.source.launchd.unavailable'),
     ).not.toBeNull();
     // A source with more jobs than shown offers the next page.
     await screen.pressByTestIdAsync('machine-scheduled.more');
     expect(onMore).toHaveBeenCalledOnce();
-    expect(screen.getTextContent()).toContain(t('machineScheduled.description'));
+    expect(screen.getTextContent()).toContain(t('machineScheduled.sheetDescription', { machine: 'hetzner-fsn1' }));
+  });
+
+  it('says an unreadable source with no jobs once, never also as none', async () => {
+    const screen = await renderScreen(
+      <MachineScheduledList machineName="m" onRefresh={() => {}} onMore={() => {}} state={{ status: 'ready', snapshot: {
+        kind: 'snapshot', revision: 1, nextOffset: null, sources: [{ source: 'cron:user', kind: 'available', totalJobs: 0, jobs: [],
+          observation: { kind: 'unavailable' as const, reason: 'watch_native_EACCES' } }] } }} />,
+    );
+    const text = screen.getTextContent();
+    expect(text.split(t('machineScheduled.sourceUnavailable')).length - 1).toBe(1);
+    expect(screen.findByTestId('machine-scheduled.empty')).toBeNull();
+    expect(screen.findByTestId('machine-scheduled.source.cron:user.none')).toBeNull();
   });
 
   it('says why nothing could be read and offers to read again', async () => {

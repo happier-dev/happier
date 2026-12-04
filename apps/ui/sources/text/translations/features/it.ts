@@ -12108,10 +12108,9 @@ const machineDetailPageTranslations = { it: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron e timer su questa macchina",
+            sheetDescription: ({ machine }) => `Ciò che gira a orario su ${machine}. I comandi non vengono mai mostrati.`,
+            readAgain: "Rileggi",
             title: "Pianificato",
-            description: "Le attività di sistema vengono lette all’apertura di questa scheda. Le modifiche a cron appaiono subito. I timer vengono riletti all’aggiornamento. I comandi non vengono mai mostrati.",
-            none: "Nessuno",
             more: "Mostra altri",
             nextRun: ({ time }: { time: string }) => `Prossima ${time}`,
             lastRun: ({ time }: { time: string }) => `Ultima ${time}`,

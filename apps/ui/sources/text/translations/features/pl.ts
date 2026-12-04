@@ -12135,10 +12135,9 @@ const machineDetailPageTranslations = { pl: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron i czasomierze na tej maszynie",
+            sheetDescription: ({ machine }) => `Co działa według harmonogramu na ${machine}. Polecenia nigdy nie są pokazywane.`,
+            readAgain: "Odczytaj ponownie",
             title: "Zaplanowane",
-            description: "Zadania uruchamiane przez system są odczytywane przy otwarciu tej karty. Zmiany w cronie pojawiają się od razu. Czasomierze są odczytywane ponownie po odświeżeniu. Polecenia nigdy nie są wyświetlane.",
-            none: "Brak",
             more: "Pokaż więcej",
             nextRun: ({ time }: { time: string }) => `Następne ${time}`,
             lastRun: ({ time }: { time: string }) => `Ostatnie ${time}`,

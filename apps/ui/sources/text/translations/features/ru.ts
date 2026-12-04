@@ -12137,10 +12137,9 @@ const machineDetailPageTranslations = { ru: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sectionTitle: "Cron и таймеры на этой машине",
+            sheetDescription: ({ machine }) => `Что запускается по расписанию на ${machine}. Команды никогда не показываются.`,
+            readAgain: "Прочитать снова",
             title: "По расписанию",
-            description: "Задачи системы считываются при открытии этой вкладки. Изменения cron видны сразу. Таймеры считываются заново при обновлении. Команды не отображаются.",
-            none: "Нет",
             more: "Показать ещё",
             nextRun: ({ time }: { time: string }) => `Следующий ${time}`,
             lastRun: ({ time }: { time: string }) => `Последний ${time}`,
