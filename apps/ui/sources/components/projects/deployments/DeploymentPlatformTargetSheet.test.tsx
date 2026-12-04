@@ -1254,6 +1254,172 @@ it.each(['empty', 'denied', 'missing project', 'new project'] as const)('settles
   }
 });
 
+it('offers New Project in the non-card Railway editor New mode for a broker-only Account with 0 projects', async () => {
+  const plugin = await import('../../../../../../packages/plugins/deploy-railway/src/index');
+  const { createPluginHttpFixture } = await import('@happier-dev/plugin-sdk/testing');
+  const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
+  const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+  const { resolveInputTypeOptions } = await import('@happier-dev/protocol/inputs/inputTypeRuntime');
+  const { readActionFailureEnvelope } = await import('@happier-dev/protocol/actions/executor/actionFailureEnvelope');
+  const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+  const { createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { readDeploymentPlatformTargets } = await import('./platformTargetLink');
+  const accountId = 'railway-regular-owner';
+  const projectSourceId = 'railway-regular-source';
+  const workspaceId = 'railway-team';
+  const account = { service: { pluginId: 'happier.machine.railway', localId: 'railway-account' }, accountId: 'railway-broker-token' };
+  const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+    secret: encodeBase64(new Uint8Array(32).fill(19), 'base64url') };
+  const serverId = await homes.addHome({ name: 'Railway Regular', serverUrl: 'https://railway-regular-new.test',
+    serverIdentityId: `srv_${'c'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+  homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+  homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+    id: projectSourceId, revision: 1, name: 'Cedar Invoicing', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId,
+    repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'example/cedar-invoicing' }, protocol: 'https' },
+  } } });
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
+    activate: plugin.activateAccount, accountLifetime: context.accountLifetime, publishProjection: true });
+  const { manifest } = plugin;
+  const qualified = (localId: string) => buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId });
+  const definitions = plugin.manifest.contributes.inputTypes ?? [];
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    familiesById: { inputTypes: { family: 'inputTypes', entriesById: Object.fromEntries(definitions.map(definition =>
+      [qualified(definition.id), { id: qualified(definition.id), pluginId: manifest.id, pluginVersion: manifest.version, definition }])) } },
+    resourcesById: Object.fromEntries((plugin.manifest.contributes.resources ?? []).filter(resource => resource.source === 'dynamic')
+      .map(resource => [qualified(resource.id), { pluginId: manifest.id, id: resource.id, resourceKind: resource.kind,
+        scope: resource.scope, execution: resource.execution, accountRuntimeDeclared: true }])) });
+  receiverRpc.call.mockResolvedValue({ protocolVersion: 1, projection });
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+    connectedAccounts: {
+      async getBinding(purpose: string) { return { purpose, account, service: account.service,
+        target: { kind: 'account', displayName: 'Cedar Team Broker' } }; },
+      async materialize() { return { kind: 'environment', env: {} }; },
+    } as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>['connectedAccounts'],
+    http: createPluginHttpFixture({ async request(raw) {
+      const { query } = JSON.parse(new TextDecoder().decode(raw.body));
+      if (query.includes('me { workspaces')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          data: { me: { workspaces: [{ id: workspaceId, name: 'Cedar Team' }] }, externalWorkspaces: [] },
+        })) };
+      }
+      if (query.includes('projects(')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          data: { projects: { edges: [], pageInfo } },
+        })) };
+      }
+      throw new Error(`Unexpected Railway GraphQL query: ${query}`);
+    } }),
+  } });
+  try {
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const target = readDeploymentPlatformTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(plugin.manifest) }])[0]!;
+    const optionsActionId = getActionSpec('action.options.resolve').id;
+    const machineId = 'railway-regular-controller';
+    const installationId = 'railway-regular-installation';
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, { actionId: optionsActionId, machineId, installationId,
+      tokenEpoch: 0, requesterInvocation: 'required',
+      failure: result => readActionFailureEnvelope(result),
+      execute: async raw => {
+        const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+        const fields = input.actionId === target.inspectActionId ? target.fields
+          : input.actionId === target.create?.actionId ? target.create?.fields : undefined;
+        const identity = fields?.find(field => field.path === input.fieldPath)?.inputType;
+        if (!identity || 'hostType' in identity || !input.fieldPath) throw new Error('Expected the declared Railway field');
+        const result = await resolveInputTypeOptions({ identity, ctx: {},
+          query: { fieldPath: input.fieldPath, draftInput: input.draftInput }, readFailure: readActionFailureEnvelope,
+          deps: {
+            async resolveInputType(ref) {
+              const definition = definitions.find(entry => entry.id === ref.localId);
+              return definition ? { identity: ref, occurrenceId: installationId, definition } : null;
+            },
+            async readInputTypeResource({ resource, query }) {
+              const runtime = kit.registration('resources', resource.localId);
+              if (!runtime) throw new Error('Expected the Railway options Resource');
+              try {
+                const value = await runtime.read(createTestResourceInvocationContext({ query,
+                  async readAction(ref, payload) {
+                    try { return { ok: true, result: await kit.invokeAction(ref.localId, payload, { surface: 'plugin' }) }; }
+                    catch (error) {
+                      if (!isPluginError(error)) throw error;
+                      return { ok: false, errorCode: error.code, error: error.message };
+                    }
+                  },
+                }));
+                return JSON.parse(typeof value === 'string' ? value : new TextDecoder().decode(value));
+              } catch (error) {
+                if (!isPluginError(error)) throw error;
+                return { ok: false, errorCode: error.code, error: error.message };
+              }
+            },
+          },
+        });
+        return result.ok ? { actionId: input.actionId, fieldPath: input.fieldPath, optionsSourceId: null, options: result.result } : result;
+      },
+    });
+    const { encryption } = await context.resolveAccountEncryption();
+    const installationPublicKey = boundary.machine.installationPublicKey;
+    if (!encryption || !installationPublicKey) throw new Error('Expected the encrypted Account and Machine');
+    const encryptor = await encryption.openEncryption(null);
+    const metadata = createMachineMetadataFixture({ installationPublicKey });
+    boundary.machine.metadata = encodeBase64((await encryptor.encrypt([metadata]))[0]!, 'base64');
+    await publishMachineInventoryForTest(context.accountLifetime.scope, [createMachineFixture({ id: machineId, installationId,
+      installationPublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
+      dataEncryptionKey: boundary.machine.dataEncryptionKey, access: boundary.machine.access })]);
+
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    try {
+      await act(async () => showDeploymentPlatformTargetSheet({
+        name: 'Cedar Invoicing',
+        environment: { id: 'env-railway-1', revision: 1, definition: { kind: 'repository' as const },
+          projectSourceId, repositoryBranch: 'main' },
+        ownerAccountId: accountId,
+        lifetime: context.accountLifetime,
+        actions: createDeploymentActions(context.accountLifetime, projectSourceId),
+        onApproval: () => {},
+        initialTargetKey: target.key,
+      }));
+      await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
+      await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
+      const modeChoice = () => screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
+      await waitForHomeGovernance(() => expect(modeChoice()).toBeDefined());
+      await act(async () => modeChoice()!.props.onChange('create'));
+      const fieldByPath = (path: string) => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+      await waitForHomeGovernance(() => {
+        const project = fieldByPath('providerAccountId');
+        expect(project?.props.resolveFieldOptions.state?.(project.props.fields[0])).toMatchObject({ status: 'ready', options: [] });
+      });
+      const project = fieldByPath('providerAccountId')!;
+      const action = project.props.resolveChoiceAction?.(project.props.fields[0]);
+      expect(action).toMatchObject({ presentation: 'dropdown' });
+      await act(async () => action!.run());
+      await waitForHomeGovernance(() => {
+        const workspace = fieldByPath('providerAccountId');
+        expect(workspace?.props.fields[0].title).toBe('Workspace');
+        expect(workspace?.props.input).toMatchObject({ providerAccountId: workspaceId });
+        expect(fieldByPath('providerEnvironment.selection.projectName')).toBeDefined();
+        expect(fieldByPath('resourceName')).toBeDefined();
+      });
+      const projectName = fieldByPath('providerEnvironment.selection.projectName')!;
+      await act(async () => projectName.props.onPatch({
+        providerEnvironment: { kind: 'native', selection: { kind: 'newProject', projectName: 'Cedar Projects' } },
+      }));
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
+      });
+    } finally {
+      await screen.unmount();
+    }
+  } finally {
+    await kit.dispose();
+    await installed.dispose();
+    context.dispose();
+  }
+});
+
 it('explains why a stored Compose Environment under a repository Project cannot use a platform', async () => {
   const { manifest, activateAccount } = await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { manifest: vercel, activateAccount: activateVercel } = await import('../../../../../../packages/plugins/deploy-vercel/src/index');

@@ -391,7 +391,7 @@ export function DeploymentPlatformTargetEditor(
   const createAvailable = Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
   const create = mode !== 'existing' && createAvailable ? target?.create : undefined;
   const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
-  const parentField = resourceField?.parent;
+  const parentField = createAvailable ? target?.create?.resourceField?.parent : undefined;
   const newParent = mode === 'createParent' ? parentField : undefined;
   const form = React.useMemo(() => create && target
     ? { ...target, ...create, inspectLocalId: create.localId, inspectActionId: create.actionId } : target, [target, create]);
@@ -589,7 +589,7 @@ export function DeploymentPlatformTargetEditor(
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
   function resolveChoiceAction(field: EffectiveActionInputField, includeChoices = true) {
-    if (parentField?.existingPath === field.path) {
+    if ((create || props.presentation === 'card') && parentField?.existingPath === field.path) {
       if (newParent || busy !== null || reviewingCreate) return undefined;
       return { label: t('projects.deployments.platformLink.newResource', { resource: parentField.label }),
         run: () => chooseMode('createParent'), presentation: 'dropdown' as const };
