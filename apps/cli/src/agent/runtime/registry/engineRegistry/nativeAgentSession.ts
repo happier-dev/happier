@@ -1261,6 +1261,7 @@ function buildNativeAgentSessionOpenInputs(
             Object.freeze({
                 purpose: selection.purpose,
                 ...(selection.usageAccountScope === undefined ? {} : { usageAccountScope: selection.usageAccountScope }),
+                ...(selection.accountStatusConsented === true ? { accountStatusConsented: true as const } : {}),
                 account: Object.freeze({
                     service: Object.freeze({ ...selection.account.service }),
                     accountId: selection.account.accountId,

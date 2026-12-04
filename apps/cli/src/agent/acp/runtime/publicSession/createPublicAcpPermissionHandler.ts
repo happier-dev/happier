@@ -44,7 +44,10 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     controller: AbortController;
     settled: Promise<void>;
     resolveSettled(): void;
+    toolCallId?: string;
   }>>();
+  /** Tool calls whose pending request the provider keeps waiting on after the turn that asked it ended. */
+  const retainedPastTurn = new Set<string>();
 
   const resolveTurnCustody = (
     toolCallId: string,
@@ -134,6 +137,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
         controller,
         settled: new Promise<void>((resolve) => { resolveSettled = resolve; }),
         resolveSettled: () => resolveSettled(),
+        toolCallId,
       });
       pending.add(entry);
       try {
@@ -148,7 +152,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           allowSessionPersistence: context?.requireExplicitApproval !== true,
           ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
         }, {
-          signal: AbortSignal.any([params.signal, controller.signal]),
+          signal: AbortSignal.any([params.signal, controller.signal, ...(context?.signal ? [context.signal] : [])]),
           ...(context?.buildNativeChoices ? { buildNativeChoices: context.buildNativeChoices } : {}),
           ...(custody.permissionContext ? { permissionContext: custody.permissionContext } : {}),
         });
@@ -168,8 +172,15 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
         return abortDecision(error instanceof Error ? error.message : undefined);
       } finally {
         pending.delete(entry);
+        if (![...pending].some((other) => other.toolCallId === toolCallId)) retainedPastTurn.delete(toolCallId);
         entry.resolveSettled();
       }
+    },
+
+    retainPendingRequestPastTurn(toolCallId: string) {
+      if (![...pending].some((entry) => entry.toolCallId === toolCallId)) return false;
+      retainedPastTurn.add(toolCallId);
+      return true;
     },
 
     async handleElicitation(
@@ -260,8 +271,10 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
       }
     },
 
-    async abortPendingRequestsAndFlush() {
-      const snapshot = [...pending];
+    async abortPendingRequestsAndFlush(_reason?: string, options?: Readonly<{ keepRetainedPastTurn?: boolean }>) {
+      const snapshot = [...pending].filter((entry) => !(options?.keepRetainedPastTurn === true
+        && entry.toolCallId !== undefined && retainedPastTurn.has(entry.toolCallId)));
+      if (options?.keepRetainedPastTurn !== true) retainedPastTurn.clear();
       for (const entry of snapshot) entry.controller.abort();
       await Promise.all(snapshot.map((entry) => entry.settled));
     },

@@ -1393,6 +1393,7 @@ describe('normal SDK declaration closure identities', () => {
         expectTypeOf<AgentSessionConnectedAccountSelection>().toEqualTypeOf<Readonly<{
             purpose: string;
             usageAccountScope?: 'personal' | 'workspace' | 'unknown';
+            accountStatusConsented?: true;
             account: Readonly<{
                 service: Readonly<{
                     pluginId: string;

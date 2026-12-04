@@ -71,6 +71,7 @@ export function createForegroundPurposeOwnerFixture(input: Readonly<{
 export function createExternalConnectedAccountForegroundFixture(input: Readonly<{
   service: QualifiedConnectedAccountServiceRef;
   materializationKinds: readonly ('files' | 'httpHeaders' | 'environment')[];
+  accountStatusConsent?: Readonly<{ notice: string; learnMoreUrl: string }>;
   launch?: AgentConnectedAccountLaunchContributionV1;
   materializeAccount: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'];
   resolveTarget?: ConnectedAccountPurposeBindingOwnerDependencies['resolveTarget'];
@@ -90,8 +91,13 @@ export function createExternalConnectedAccountForegroundFixture(input: Readonly<
   const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
     id: input.service.localId,
     title: 'Foreground fixture Account',
+    ...(input.accountStatusConsent ? { accountStatusConsent: input.accountStatusConsent } : {}),
     authentication: { defaultModeId: 'fixture', modes: [{
       id: 'fixture', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
+      ...(input.accountStatusConsent ? { configuration: {
+        scope: 'account', changeBehavior: 'reconnect',
+        fields: [{ id: 'instance', title: 'Instance', schema: { type: 'string' }, secret: false }],
+      } } : {}),
     }] },
   });
   // Claim runs the same real executable admission as daemon spawn. Use this

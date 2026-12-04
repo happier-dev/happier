@@ -3,7 +3,7 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
 import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
-import type { AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpProviderTurnSourceFactory, AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions, type TestInteractionRequester } from '@/agent/acp/testkit/interactionsFixture';
 import { writeProviderTurnAgent } from '../../testkit/providerTurnAgent';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -156,6 +156,7 @@ sourceOptions?: Readonly<{
   claimLiveUpdate?(update: Readonly<Record<string, unknown>>): boolean;
   hasUnattributedWork?(): boolean;
   onForegroundTurnFinished?(): readonly string[];
+  source?: AgentAcpProviderTurnSourceFactory;
 }>) {
   await withTempDir('public-continuation-lifetime-', async directory => {
     let host: AgentAcpProviderTurnSourceHost | undefined;
@@ -170,7 +171,11 @@ sourceOptions?: Readonly<{
       });
     const runtime = await createPublicAcpSessionFromAwaitableAdapter({ kind: 'create', sessionId: 'public', cwd: directory }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
-      providerTurnSource: async value => { host = value; return { ...sourceOptions, catchUp: () => catchUp(), dispose() {} }; },
+      providerTurnSource: async value => {
+        host = value;
+        if (sourceOptions?.source) return await sourceOptions.source(value);
+        return { ...sourceOptions, catchUp: () => catchUp(), dispose() {} };
+      },
     }, {
       pluginId: 'fixture', agentId: 'fixture', signal: new AbortController().signal, isCurrent: () => true,
       systemTools: { resolve: async () => ({ toolId: 'fixture', launch: {
@@ -184,7 +189,7 @@ sourceOptions?: Readonly<{
       await runtime.send({ inputIds: ['input-parent'], input: { text: 'first' }, delivery: { kind: 'newTurn', turnId: 'parent' },
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'parent')).toBe(true);
-      expect(host!.registerContinuation({ id: 'task', parentToolCallId: '0:background' })).toBe(true);
+      if (!sourceOptions?.source) expect(host!.registerContinuation({ id: 'task', parentToolCallId: '0:background' })).toBe(true);
       await run({ runtime, host: host!, events, requestInteraction, setCatchUp: handler => { catchUp = handler; }, listen: handler => { listener = handler; } });
     } finally { subscription.dispose(); await runtime.dispose(); }
   });
@@ -235,6 +240,62 @@ it('routes autonomous live updates through the admitted provider turn and presen
       return true;
     },
   });
+});
+
+it('withdraws a permission request the provider stops waiting for, without cancelling its turn', async () => {
+  await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
+    requestInteraction.mockImplementation((request, options) => new Promise(resolve => {
+      options?.signal?.addEventListener('abort', () => resolve({
+        requestId: 'fixture-interaction', kind: request.kind, status: 'requesterAborted',
+      } as Awaited<ReturnType<TestInteractionRequester>>), { once: true });
+    }));
+    const sink = host.beginContinuation({ id: 'task', turnId: '1' });
+    if (!sink) throw new Error('Missing provider continuation');
+    const permission = runtime.requestExtension('test/permission', { toolCallId: '1:subagent-read' });
+    await expect.poll(() => requestInteraction.mock.calls.length).toBe(1);
+
+    // Log 2026-11-28-13-33-10: agy fails a subagent's tool about 60 s after its permission request goes unanswered.
+    await sink.update({ sessionUpdate: 'tool_call_update', toolCallId: '1:subagent-read', status: 'in_progress' });
+    await sink.update({ sessionUpdate: 'tool_call_update', toolCallId: '1:subagent-read', status: 'failed', rawOutput: 'timed out' });
+
+    await expect(permission).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(events.some(event => event.kind === 'turn-complete' && event.turnId !== 'parent')).toBe(false);
+    await sink.finish({ kind: 'completed' });
+  });
+});
+
+it('keeps an Antigravity permission request open after its foreground turn ends', async () => {
+  let approve: (() => void) | undefined;
+  let withdrawn = false;
+  await withPublicContinuation(async ({ runtime, events, requestInteraction }) => {
+    requestInteraction.mockImplementation((request, options) => new Promise(resolve => {
+      options?.signal?.addEventListener('abort', () => {
+        withdrawn = true;
+        resolve({ requestId: 'fixture-interaction', kind: request.kind, status: 'requesterAborted' } as Awaited<ReturnType<TestInteractionRequester>>);
+      }, { once: true });
+      approve = () => resolve({ requestId: 'fixture-interaction', kind: request.kind, status: 'approved',
+        ...(request.kind === 'approval' && request.nativeChoices
+          ? { nativeChoice: { requirementId: request.nativeChoices.requirementId, choiceId: 'allow' } } : {}),
+      } as Awaited<ReturnType<TestInteractionRequester>>);
+    }));
+    await runtime.send({ inputIds: ['input-held'], input: { text: 'HOLD_TURN' }, delivery: { kind: 'newTurn', turnId: 'held' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+    await expect.poll(() => events.some(event => event.kind === 'tool-call' && event.toolCallId === '1:subagent-read')).toBe(true);
+    const permission = runtime.requestExtension('test/permission', { toolCallId: '1:subagent-read' });
+    await expect.poll(() => requestInteraction.mock.calls.length).toBe(1);
+
+    await runtime.requestExtension('test/end-turn', {});
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'held')).toBe(true);
+    expect(withdrawn).toBe(false);
+
+    await runtime.send({ inputIds: ['input-later'], input: { text: 'next' }, delivery: { kind: 'newTurn', turnId: 'later' },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'later')).toBe(true);
+    expect(withdrawn).toBe(false);
+
+    approve!();
+    await expect(permission).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+  }, {}, { pendingPermissionOnHeldPrompt: true }, { source: createAntigravityBackgroundContinuation() });
 });
 
 it('projects an Antigravity background failure and resumed output through the same ACP lifecycle', async () => {

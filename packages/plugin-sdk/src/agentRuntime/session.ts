@@ -32,6 +32,11 @@ export type AgentSessionConnectedAccountSelection = Readonly<{
   purpose: string;
   /** Credential-free service classification from successful admitted materialization. */
   usageAccountScope?: 'personal' | 'workspace' | 'unknown';
+  /**
+   * Host admission's consent to read the selected account's provider status for
+   * a service that declares `accountStatusConsent`. Absent means no consent.
+   */
+  accountStatusConsented?: true;
   account: Readonly<{
     service: Readonly<{
       pluginId: string;

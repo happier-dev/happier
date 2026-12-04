@@ -79,7 +79,8 @@ export function createAntigravityBackgroundContinuation(
     function stageWitnesses(tools: ToolCalls, finished: boolean): readonly string[] {
       const retain: string[] = [];
       for (const [id, { status }] of tools) {
-        const keep = finished && status === 'in_progress';
+        // A call still waiting for its permission answer outlives the turn too; the host keeps its request with it.
+        const keep = finished && (status === 'in_progress' || status === 'pending');
         pendingWitnesses.set(id, keep);
         if (keep) {
           background.add(id);

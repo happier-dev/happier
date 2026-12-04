@@ -2,16 +2,17 @@ import type {
   AgentAcpRuntimeOptions, AgentLaunchEnvironment, AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { compareVersions } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { GEMINI_API_KEY_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { createAntigravityBackgroundContinuation } from './backgroundContinuation.js';
 import { adoptAntigravityLegacyConversation } from './legacyConversation.js';
 import { antigravityModelControls } from './modelControls.js';
+import { announceAntigravityVerificationLink, projectAntigravityVerificationRequired } from './verificationLink.js';
 import {
   ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_CONNECTED_MIN_VERSION, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV,
 } from '../install/cliRuntime.js';
+import { supportsAntigravityConnectedAccountIsolation } from '../install/connectedAccountIsolation.js';
 import { createAntigravityNativeTerminalSurface } from '../terminal/nativeSurface.js';
 
 export { antigravityExternalSessionsContribution } from '../cliPrint/externalSessions.js';
@@ -32,13 +33,6 @@ export type AntigravityLaunch = Readonly<{
 
 function nonBlank(value: string | undefined): string | null {
   return value?.trim() ? value : null;
-}
-
-function supportsConnectedLaunch(version: string | null): boolean {
-  const base = version?.trim().split(/[-+]/u, 1)[0];
-  if (!base) return false;
-  try { return compareVersions(base, ANTIGRAVITY_CONNECTED_MIN_VERSION) >= 0; }
-  catch { return false; }
 }
 
 // Native refusal rendered as assistant text with end_turn (agy 1.5.18, invalid Gemini API key).
@@ -81,7 +75,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
       definition: {
         auth: {
           selectMethod({ agentVersion }) {
-            if (connected && !supportsConnectedLaunch(agentVersion ?? null)) {
+            if (connected && !supportsAntigravityConnectedAccountIsolation(agentVersion ?? null)) {
               throw new PluginError({ code: 'antigravity_cli_update_required',
                 message: `Update the Antigravity CLI to ${ANTIGRAVITY_CONNECTED_MIN_VERSION} or newer to use a connected account (found ${agentVersion?.trim() || 'an unknown version'}). Run \`agy update\` and try again.` });
             }
@@ -122,8 +116,23 @@ export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
       if (request.kind === 'resume') {
         await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });
       }
+      const definition = launch.options.definition;
+      // A connected Google account's bare "Verification required" gets its link from the entitlement
+      // only with the host's consent to read the account's status.
+      const accountStatusConsented = request.connectedAccounts?.some(selection => selection.purpose === 'model_upstream'
+        && selection.accountStatusConsented === true) === true;
+      const sessionUpdates = launch.connected && !launch.apiKey && definition?.sessionUpdates ? {
+        ...definition.sessionUpdates,
+        projectOutputDiagnostic(text: string) {
+          const diagnostic = projectAntigravityVerificationRequired(text);
+          if (!diagnostic) return definition.sessionUpdates?.projectOutputDiagnostic?.(text) ?? null;
+          announceAntigravityVerificationLink(context, accountStatusConsented);
+          return diagnostic;
+        },
+      } : definition?.sessionUpdates;
       return await context.protocols.acp.open({ ...request, launchEnvironment: launch.launchEnvironment }, {
         ...launch.options,
+        ...(definition ? { definition: { ...definition, sessionUpdates } } : {}),
         providerTurnSource: createAntigravityBackgroundContinuation(),
       });
     },

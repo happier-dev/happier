@@ -526,6 +526,13 @@ is established by this integration.
 
 ### Connection usage and credits (0.3 development)
 
+Foreground Connected Account materialization carries a status-read opt-in for
+the selected account into the native Session open. It uses the requesting
+Account's Settings and the existing status consent resolver. Antigravity uses
+that decision when its native Session reports that the selected Google account
+requires verification without supplying a link. The lookup uses the Session's
+materialized token and publishes the verification link as a Session notice.
+
 Optional `usageSources` on the canonical Provider contribution declare an endpoint
 template, origin-relative GET path and plugin-local parser. Plugins register
 `usageParsers` through the same activation/registration owner as catalog parsers;

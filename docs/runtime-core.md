@@ -3355,6 +3355,11 @@ For an isolated member observer, the ACP host supplies a journal reader for
 the admitted native home. Bootstrap reads and the live follower use the native
 member filesystem effect. The observer retains its existing continuation
 admission and lifecycle.
+
+A pending ACP approval survives a completed turn when the provider retains its
+tool call. Later successful turns preserve that approval until the provider
+closes the call or the user answers. Session retirement cancels pending requests.
+
 See the [compatibility ruling](compatibility.md#provider-continuation-authority-03-development-source)
 for the coordinated host/SDK update.
 

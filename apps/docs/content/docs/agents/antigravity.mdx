@@ -121,6 +121,14 @@ For machine sign-in, run `agy acp --login` on that machine. For a Connected Acco
 session, check that you selected the intended account and reconnect it if its
 sign-in expired. For a Gemini API key, check the key itself.
 
+### "Verification required"
+
+In 0.3 development, a Session using a connected Google account can show the
+Google verification URL when Antigravity asks for verification. Happier looks
+up a missing link when you have turned on **Show quota and account status** or
+chosen the account through a pool. If you have no link, sign in with the same
+account in the Antigravity app or `agy` to verify it. Then resend your message.
+
 ## Related
 
 - [Agent capabilities](/agents/capabilities)

@@ -482,6 +482,10 @@ export class AcpBackend implements CatalogAcpBackend {
   private replayCapture: AcpReplayCapture | null = null;
   /** Sole legacy ACP tool lifecycle owner. */
   private readonly toolCalls: LegacyAcpToolRuntime;
+  /** Unanswered provider permission requests by tool call; the provider may stop waiting and close the call. */
+  private readonly unansweredPermissionWithdrawals = new Map<string, AbortController>();
+  /** Unanswered requests for calls the provider source kept past their turn; owned by that native session. */
+  private readonly permissionsRetainedPastTurn = new Set<string>();
   /** Pending permission requests that need response */
   private pendingPermissions = new Map<string, (response: RequestPermissionResponse) => void>();
 
@@ -696,6 +700,8 @@ export class AcpBackend implements CatalogAcpBackend {
         this.emit({ type: 'status', status: 'running' });
       },
       onBecameIdle: () => this.scheduleIdleStatusAfterToolCompletion(),
+      // Agents give up on an unanswered subagent request and fail its call; its request is withdrawn with it.
+      onPermissionAbandoned: (toolCallId) => this.unansweredPermissionWithdrawals.get(toolCallId)?.abort(),
       ...(options.onPublishedTerminalToolResult
         ? { onPublishedTerminalResult: options.onPublishedTerminalToolResult }
         : {}),
@@ -1225,22 +1231,25 @@ export class AcpBackend implements CatalogAcpBackend {
       beforePermissionRequest: async (sessionId, toolCallId) => {
         if (sessionId === this.acpSessionId) await this.providerTurns?.catchUp(toolCallId);
       },
-      capturePermissionRequest: (sessionId) => {
+      capturePermissionRequest: (sessionId, toolCallId) => {
         const turnGeneration = this.turnGeneration;
+        const acpSessionId = this.acpSessionId;
         const scope = this.transport.getPermissionRequestScope?.() ?? 'turn';
         const admitted = sessionId === this.acpSessionId && !this.disposed
           && (scope === 'turn'
             ? this.waitingForResponse && !this.isCurrentTurnGenerationClosed()
             : this.options.permissionHandler !== undefined);
+        const ownsTurn = () => turnGeneration === this.turnGeneration
+          && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
+        const outlivedItsTurn = () => acpSessionId === this.acpSessionId && this.permissionsRetainedPastTurn.has(toolCallId);
         const isCurrent = () => admitted && sessionId === this.acpSessionId && !this.disposed
-          && (scope === 'session' || (turnGeneration === this.turnGeneration
-            && this.waitingForResponse && !this.isCurrentTurnGenerationClosed()));
+          && (scope === 'session' || ownsTurn() || outlivedItsTurn());
         return {
           scope,
           isCurrent,
           ...(admitted && this.providerTurns?.hasUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
           cancel: async (failure) => {
-            if (scope !== 'turn' || !isCurrent()) return;
+            if (scope !== 'turn' || !isCurrent() || !ownsTurn()) return;
             // Check ownership before atomically failing and cancelling this exact prompt.
             if (failure) this.failPendingResponseWait(failure);
             await this.cancel(sessionId);
@@ -1257,6 +1266,18 @@ export class AcpBackend implements CatalogAcpBackend {
       },
       toolCalls: this.toolCalls,
       lastSelectedPermissionOptionIdByToolCallId: this.lastSelectedPermissionOptionIdByToolCallId,
+      trackUnansweredPermission: (toolCallId) => {
+        const controller = new AbortController();
+        this.unansweredPermissionWithdrawals.set(toolCallId, controller);
+        return {
+          signal: controller.signal,
+          release: () => {
+            if (this.unansweredPermissionWithdrawals.get(toolCallId) !== controller) return;
+            this.unansweredPermissionWithdrawals.delete(toolCallId);
+            this.permissionsRetainedPastTurn.delete(toolCallId);
+          },
+        };
+      },
     });
 
     const fsEnabled = this.options.fsEnabled ?? isAcpFsEnabled();
@@ -2406,15 +2427,16 @@ export class AcpBackend implements CatalogAcpBackend {
     }
   }
 
-  private abortPendingPermissionsForCurrentTurn(reason: string): void {
+  private abortPendingPermissionsForCurrentTurn(reason: string, options?: Readonly<{ keepRetainedPastTurn?: boolean }>): void {
     if (this.permissionFlushTurnGeneration === this.turnGeneration) return;
     this.permissionFlushTurnGeneration = this.turnGeneration;
+    if (options?.keepRetainedPastTurn !== true) this.permissionsRetainedPastTurn.clear();
     void abortPendingAcpPermissionRequests(this.options.permissionHandler, reason, (error) => {
       logger.infoFile('[AcpBackend] Pending permission cancellation persistence failed', {
         event: 'permission_request_cancellation_persistence_failed',
         errorName: error instanceof Error ? error.name : typeof error,
       });
-    });
+    }, options);
   }
 
   /** Close the current generation and its pending permissions before resolving the public composer's completion waiter. */
@@ -2447,7 +2469,17 @@ export class AcpBackend implements CatalogAcpBackend {
     this.dropPromptTurnUpdatesUntilPromptResponse = false;
     this.pendingPromptResponseTurnGeneration = null;
     this.idleStatusDeferredUntilPromptResponse = false;
-    this.abortPendingPermissionsForCurrentTurn(reason);
+    // Requests for calls the provider source keeps past this turn stay open with those calls.
+    const completed = outcome.kind === 'completed';
+    for (const toolCallId of completed ? retainToolCallIds ?? [] : []) {
+      if (this.unansweredPermissionWithdrawals.has(toolCallId)
+        && this.options.permissionHandler?.retainPendingRequestPastTurn?.(toolCallId) === true) {
+        this.permissionsRetainedPastTurn.add(toolCallId);
+      }
+    }
+    this.abortPendingPermissionsForCurrentTurn(reason, {
+      keepRetainedPastTurn: completed && this.permissionsRetainedPastTurn.size > 0,
+    });
     this.clearActiveToolCallStateForTerminalTurn(
       reason,
       outcome.kind === 'completed' || outcome.kind === 'refused'

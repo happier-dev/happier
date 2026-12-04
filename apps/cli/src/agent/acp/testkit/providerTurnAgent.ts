@@ -1,11 +1,16 @@
 import { writeAcpTestAgentScript } from './subprocessHarness';
 
-export function writeProviderTurnAgent(directory: string, options: Readonly<{ settleToolDuringPrompt?: boolean; nativeBackground?: boolean }> = {}): string {
+export function writeProviderTurnAgent(directory: string, options: Readonly<{
+    settleToolDuringPrompt?: boolean;
+    nativeBackground?: boolean;
+    pendingPermissionOnHeldPrompt?: boolean;
+}> = {}): string {
     return writeAcpTestAgentScript({
         dir: directory, fileName: 'provider-turns.mjs',
         source: `
             let buffer = '';
             let turn = 0;
+            let heldPrompt = null;
             let closes = 0;
             let loads = 0;
             let holdClose = false;
@@ -73,7 +78,17 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{ se
                         }, 40);
 
                         notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FOREGROUND' } });
-                        ok(message.id, { stopReason: 'end_turn' });
+                        if (JSON.stringify(message.params.prompt).includes('HOLD_TURN')) {
+                            heldPrompt = message.id;
+                            if (${options.pendingPermissionOnHeldPrompt === true}) notify({
+                                sessionUpdate: 'tool_call', toolCallId: '1:subagent-read',
+                                title: 'Bash', kind: 'execute', status: 'pending', rawInput: { command: 'fixture' },
+                            });
+                        } else ok(message.id, { stopReason: 'end_turn' });
+                    } else if (message.method === 'test/end-turn') {
+                        if (heldPrompt !== null) ok(heldPrompt, { stopReason: 'end_turn' });
+                        heldPrompt = null;
+                        ok(message.id, {});
                     } else if (message.method === 'test/finish-nested') {
                         notify({ sessionUpdate: 'tool_call_update', toolCallId: 'nested', status: 'completed', rawOutput: 'nested finished' });
                         ok(message.id, {});

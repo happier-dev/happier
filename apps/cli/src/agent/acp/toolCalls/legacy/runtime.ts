@@ -56,6 +56,8 @@ export type LegacyAcpToolRuntimeOptions = Readonly<{
     onBecameActive: () => void;
     onBecameIdle: () => void;
     onPublishedTerminalResult?: (result: MergedAcpToolResult) => void;
+    /** The provider finished a call while its permission request was still unanswered (it stopped waiting). */
+    onPermissionAbandoned?: (toolCallId: string) => void;
 }>;
 
 export class LegacyAcpToolRuntime {
@@ -134,6 +136,7 @@ export class LegacyAcpToolRuntime {
         if (emission.kind !== 'ignored'
             && (emission.call.status === 'completed' || emission.call.status === 'failed' || emission.call.status === 'cancelled')) {
             this.permissionWaiting.delete(emission.call.localId);
+            if (waiting) this.options.onPermissionAbandoned?.(update.toolCallId);
         }
         const isActive = this.activeCalls().length > 0;
         if (!wasActive && isActive) this.options.onBecameActive();

@@ -1933,6 +1933,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   && account && sameQualifiedConnectedAccountRef(account, selection.account));
                 return account ? [{ purpose: purpose.purpose, account,
                   ...(materialized?.usageAccountScope === undefined ? {} : { usageAccountScope: materialized.usageAccountScope }),
+                  ...(materialized?.accountStatusConsented === true ? { accountStatusConsented: true as const } : {}),
                 }] : [];
               });
             return {

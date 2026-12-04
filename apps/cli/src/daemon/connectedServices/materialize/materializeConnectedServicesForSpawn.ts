@@ -1,4 +1,5 @@
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
+import { isConnectedAccountStatusConsented, resolveConnectedAccountStatusConsentContext } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
 import { resolveAgentAccountSettingsApplicationContext } from '@/plugins/runtime/agentPluginSettings';
 import { notifyProviderAccountSettingsMaterialization } from '@/daemon/lifecycle/providerAccountSettingsMaterializations';
 import { randomUUID } from 'node:crypto';
@@ -294,9 +295,20 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       // The purpose owner verifies this exact Account before and after producing
       // credentials. A declared target or a native home alone is not such proof.
       if (!params.legacyV021 && input.expectedAccount) {
-        materializedAccountsByPurposeKey.set(qualifiedPurposeKey(input.purpose), Object.freeze({
+        const purposeKey = qualifiedPurposeKey(input.purpose);
+        const consentContext = resolveConnectedAccountStatusConsentContext(lease.registry.contributes, input.expectedAccount.service);
+        // Stamped for consent-declaring services only: their runtime gates verification lookups on it.
+        const accountStatusConsented = consentContext?.consent != null && isConnectedAccountStatusConsented({
+          context: consentContext,
+          accountId: input.expectedAccount.accountId,
+          poolMember: (snapshot?.bindings ?? []).some(binding => binding.target.kind === 'group'
+            && qualifiedPurposeKey(binding.purpose) === purposeKey),
+          accountSettings: params.accountSettings ?? null,
+        });
+        materializedAccountsByPurposeKey.set(purposeKey, Object.freeze({
           purpose: input.purpose.purpose,
           ...(materialization.usageAccountScope === undefined ? {} : { usageAccountScope: materialization.usageAccountScope }),
+          ...(accountStatusConsented ? { accountStatusConsented: true as const } : {}),
           account: Object.freeze({ service: Object.freeze({ ...input.expectedAccount.service }),
             accountId: input.expectedAccount.accountId }),
         }));

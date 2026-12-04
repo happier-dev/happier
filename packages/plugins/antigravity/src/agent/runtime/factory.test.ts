@@ -4,6 +4,7 @@ import type {
   AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 
@@ -124,4 +125,93 @@ it('classifies the native invalid API-key refusal and selects models from the na
   expect(project?.('API key not valid. Please pass a valid API key.')).toBeNull();
   expect(options.definition).not.toHaveProperty('usageLimitDiagnostic');
   expect(options.definition?.auth).not.toHaveProperty('setupFailure');
+});
+
+/**
+ * agy acp printed only "Verification required" (observed). The link comes from the account's Code Assist
+ * entitlement, read with the token agy itself used. The host native-home, transcript and Google HTTP
+ * services are the boundaries; the projection, token codec and entitlement reader stay real.
+ */
+async function openConnectedSession(loadCodeAssist: Record<string, unknown>, consent: Readonly<{ accountStatusConsented?: true }> = { accountStatusConsented: true }) {
+  const { encodeAgyNativeCliCredential } = await import('../../connectedAccounts/nativeTokenFile.js');
+  const { ANTIGRAVITY_NATIVE_TOKEN_FILE } = await import('../install/cliRuntime.js');
+  const requests: Array<{ url: string; headers?: Readonly<Record<string, string>> }> = [];
+  const messages: string[] = [];
+  const warnings: string[] = [];
+  let published!: () => void;
+  const publication = new Promise<void>(resolve => { published = resolve; });
+  let options: AgentAcpRuntimeOptions | undefined;
+  const token = encodeAgyNativeCliCredential({ accessToken: 'fake-materialized-access', refreshToken: 'fake-refresh',
+    expiresAt: Date.now() + 3_600_000, email: null, nowMs: Date.now() });
+  const context = {
+    signal: new AbortController().signal,
+    services: {
+      exec: { readEnvironment: () => ({}) },
+      logger: { warn(message: string, fields?: Record<string, unknown>) { warnings.push(`${message} ${JSON.stringify(fields ?? {})}`); published(); } },
+      http: { async request(request: { url: string; headers?: Readonly<Record<string, string>> }) {
+        requests.push(request);
+        return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(loadCodeAssist)) };
+      } },
+    },
+    session: { id: 'fake-session', services: {
+      nativeHome: { async readFiles(ids: readonly string[]) { return ids.includes(ANTIGRAVITY_NATIVE_TOKEN_FILE) ? { [ANTIGRAVITY_NATIVE_TOKEN_FILE]: token } : {}; } },
+      transcripts: { async publishSessionEvent(raw: unknown) {
+        const event = TranscriptRawAgentEventV1Schema.parse(raw);
+        if (event.type !== 'message') throw new Error('Expected a Session notice');
+        messages.push(event.message);
+        published();
+        return { status: 'accepted' };
+      } },
+    } },
+    protocols: { acp: { async open(_request: unknown, opened: AgentAcpRuntimeOptions) {
+      options = opened;
+      return { async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; }, async dispose() {} };
+    } } },
+  } as unknown as AgentSessionRuntimeContext;
+  await runtime.sessions!.open({ kind: 'create', sessionId: 'fake-session', cwd: '/fake-workspace',
+    launchEnvironment: { values: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }, unset: [] },
+    // The host computes consent (account-status setting or pool) once per selected account.
+    connectedAccounts: [{ purpose: 'model_upstream', ...consent,
+      account: { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'fake-account' } }] }, context);
+  return { project: options!.definition!.sessionUpdates!.projectOutputDiagnostic!, requests, messages, warnings, publication };
+}
+
+it('shows the entitlement verification link when agy prints none', async () => {
+  const link = 'https://accounts.google.com/signin/continue?sarp=1&scc=1&continue=https://developers.google.com/gemini-code-assist/auth&plt=fake';
+  const session = await openConnectedSession({ ineligibleTiers: [
+    { reasonCode: 'VALIDATION_REQUIRED', reasonMessage: 'Verify your account to continue.', validationUrl: link },
+  ] });
+  expect(session.project('\n⚠ Verification required\n')).toMatchObject({ message: 'Verification required' });
+  await session.publication;
+  expect(session.requests).toEqual([expect.objectContaining({ url: 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+    headers: expect.objectContaining({ Authorization: 'Bearer fake-materialized-access' }) })]);
+  expect(session.messages).toEqual([expect.stringMatching(/verify this Antigravity account/u)]);
+  expect(session.messages[0]!.endsWith(link)).toBe(true);
+});
+
+it('never shows a verification link outside https Google pages, and skips the lookup when agy printed one', async () => {
+  const foreign = await openConnectedSession({ ineligibleTiers: [
+    { reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com.example.net/verify?x=1' },
+  ] });
+  foreign.project('\n⚠ Verification required\n');
+  await foreign.publication;
+  expect(foreign.messages).toEqual([]);
+  expect(foreign.warnings).toEqual([expect.stringContaining('validation_url_not_usable')]);
+
+  const printed = await openConnectedSession({ ineligibleTiers: [] });
+  printed.project('\n⚠ Verification required. Please complete verification in your browser to continue. https://accounts.google.com/signin/continue?plt=x\n');
+  printed.project('\n⚠ Individual quota reached. Resets in 1h.\n');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(printed.requests).toEqual([]);
+});
+
+it('without consent makes no Google lookup and tells the person where to verify', async () => {
+  const session = await openConnectedSession({ ineligibleTiers: [
+    { reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com/signin/continue?plt=fake' },
+  ] }, {});
+  session.project('\n⚠ Verification required\n');
+  await session.publication;
+  expect(session.requests).toEqual([]);
+  expect(session.messages).toEqual(['Google needs to verify this Antigravity account before it can be used. '
+    + 'Sign in with this account in the Antigravity app or `agy` to complete verification, then resend your message.']);
 });

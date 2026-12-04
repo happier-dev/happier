@@ -31,11 +31,14 @@ import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@h
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 describe('foreground requester Account admission through protected custody', () => {
   it('claims Bob Profile material without publishing Bob as Alice, and refuses disposed custody or a revoked new admission', async () => {
     const service = { pluginId: 'acme.credentials', localId: 'native' } as const;
     const alicePurpose = createExternalConnectedAccountForegroundFixture({ service, materializationKinds: ['files'],
+      accountStatusConsent: { notice: 'Read provider account status.', learnMoreUrl: 'https://provider.test/help' },
       launch: { stateSharingDescriptor: { providerSupportStatus: 'supported',
         config: { supported: true, modes: ['copied'], entries: [{ path: 'config.toml', mode: 'force_copied' }] },
         state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'degrade_to_isolated' },
@@ -75,7 +78,11 @@ describe('foreground requester Account admission through protected custody', () 
       let granted = true;
       const keyPair = tweetnacl.sign.keyPair();
       const reads: Array<{ path: string; bearer?: string }> = [];
-      const settings = AccountSettingsSchema.parse({});
+      const settings = AccountSettingsSchema.parse({
+        connectedServicesAccountUsageReadsByServiceIdV1: {
+          [buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: 'bob-connected-account' })]: true,
+        },
+      });
       const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'bob-profile', enabled: true, promptStack: [],
         secretBindings: { BOB_PROFILE_SECRET: reference }, definition: { kind: 'legacy', profile: {
           id: 'bob-profile', name: 'Bob Profile',
@@ -180,6 +187,9 @@ describe('foreground requester Account admission through protected custody', () 
         expect(claim, claim.ok ? undefined : JSON.stringify(claim)).toMatchObject({
           ok: true, environment: { BOB_PROFILE_SECRET: 'bob-profile-value' } });
         if (!claim.ok) throw new Error('Bob native Account claim refused');
+        expect(AgentSessionConnectedAccountsV1Schema.parse(claim.sessionConnectedAccounts)).toEqual([
+          { purpose: bobPurpose.binding.purpose.purpose, account: { service, accountId: 'bob-connected-account' }, accountStatusConsented: true },
+        ]);
         const nativeHome = claim.environment.ACME_NATIVE_HOME;
         if (!nativeHome) throw new Error('Bob isolated native Account home unavailable');
         const requesterDirectories = resolveRequesterSessionRuntimeDirectories({ activeServerDir,

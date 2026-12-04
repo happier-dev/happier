@@ -896,6 +896,52 @@ describe('materializeConnectedServicesForSpawn', () => {
     }
   });
 
+  it.each([false, true])('tells the Antigravity runtime whether the person consented to account status (setting on: %s)', async enabled => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-antigravity-account-status-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId: 'antigravity', contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.fileMaterializationPurposes[0]!;
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+        accountId: 'status-profile',
+        materializeAccount: async ({ request }) => {
+          if (request.kind === 'environment') return { kind: 'environment', env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } };
+          if (request.kind === 'files') return { kind: 'files', files: {
+            'antigravity-cli/antigravity-oauth-token': Buffer.from('{"auth_method":"consumer","token":{"access_token":"fixture-access"}}'),
+          } };
+          throw new Error('Unexpected Antigravity materialization request');
+        },
+      });
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId: 'account-status', purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'antigravity', materializationKey: 'account-status', purposeBindingSessionId: 'account-status',
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+        processEnv: { GEMINI_HOME: join(root, 'native') },
+        accountSettings: {
+          connectedServicesProviderStateSharingSettingsV1: {
+            v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {} },
+          ...(enabled ? { connectedAccountStatusEnabledByTargetKey: { 'agent:happier.agent.antigravity/antigravity': true } } : {}),
+        },
+      });
+      const selection = result?.sessionConnectedAccounts?.find(candidate => candidate.purpose === 'model_upstream');
+      expect(selection).toBeDefined();
+      expect(selection?.accountStatusConsented).toBe(enabled ? true : undefined);
+    } finally {
+      bindingLease?.dispose();
+      await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves the live OpenCode request-auth capability through credential rematerialization', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-rematerialization-'));
     const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({

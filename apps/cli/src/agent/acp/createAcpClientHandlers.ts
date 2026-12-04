@@ -70,7 +70,7 @@ export function createAcpClientHandlers(params: Readonly<{
   getToolNameContext: () => ToolNameContext;
   getActiveSessionId: () => string | null;
   beforePermissionRequest?: (sessionId: string, toolCallId: string) => Promise<void>;
-  capturePermissionRequest: (sessionId: string) => Readonly<{
+  capturePermissionRequest: (sessionId: string, toolCallId: string) => Readonly<{
     scope: 'session' | 'turn';
     requireExplicitApproval?: true;
     isCurrent: () => boolean;
@@ -81,6 +81,8 @@ export function createAcpClientHandlers(params: Readonly<{
   incrementToolCallCountSincePrompt: () => void;
   toolCalls: LegacyAcpToolRuntime;
   lastSelectedPermissionOptionIdByToolCallId: Map<string, string>;
+  /** Withdrawal of one unanswered request when the provider stops waiting for it; release when it settles. */
+  trackUnansweredPermission?: (toolCallId: string) => Readonly<{ signal: AbortSignal; release(): void }>;
 }>): Pick<
   AcpClientConnectionHandlers,
   'sessionUpdate' | 'requestPermission' | 'createElicitation'
@@ -108,7 +110,7 @@ export function createAcpClientHandlers(params: Readonly<{
             } catch {
               return { action: 'cancel' };
             }
-            const permissionRequest = params.capturePermissionRequest(requestSessionId);
+            const permissionRequest = params.capturePermissionRequest(requestSessionId, toolCallId);
             if (context?.signal.aborted || !permissionRequest.isCurrent()) {
               return { action: 'cancel' };
             }
@@ -154,7 +156,7 @@ export function createAcpClientHandlers(params: Readonly<{
         logger.warnLocalFile('[AcpBackend] Provider permission has no proven turn owner');
         return { outcome: { outcome: 'cancelled' } };
       }
-      const permissionRequest = params.capturePermissionRequest(requestSessionId);
+      const permissionRequest = params.capturePermissionRequest(requestSessionId, toolCallId);
       const tracksForeground = permissionRequest.scope === 'turn';
       const requireExplicitApproval = permissionRequest.requireExplicitApproval === true;
       const withdraw = (): RequestPermissionResponse => {
@@ -294,9 +296,11 @@ export function createAcpClientHandlers(params: Readonly<{
       });
 
       if (params.permissionHandler) {
+        const abandonment = tracksForeground ? params.trackUnansweredPermission?.(toolCallId) : undefined;
         try {
           const result = await params.permissionHandler.handleToolCall(
             toolCallId, toolName, input, {
+              ...(abandonment ? { signal: abandonment.signal } : {}),
               nativeChoices,
               ...(requireExplicitApproval ? { requireExplicitApproval: true as const } : { buildNativeChoices: ({ mcpTool }) => {
                 const onceOption = request.options.find(option => option.kind === 'allow_once');
@@ -308,6 +312,11 @@ export function createAcpClientHandlers(params: Readonly<{
               } }),
             },
           );
+          // The provider closed the call without waiting: answer it without cancelling the turn that keeps running.
+          if (abandonment?.signal.aborted) {
+            await params.emitPermissionResponse(permissionId, false);
+            return { outcome: { outcome: 'cancelled' } };
+          }
           if (!permissionRequest.isCurrent()) return withdraw();
           const isApproved =
             result.decision === 'approved'
@@ -339,12 +348,15 @@ export function createAcpClientHandlers(params: Readonly<{
           }
           return { outcome };
         } catch (error) {
+          if (abandonment?.signal.aborted) return { outcome: { outcome: 'cancelled' } };
           logger.warn('[AcpBackend] Permission policy failed; request withdrawn', {
             phase: 'decision', errorType: error instanceof Error ? 'Error' : typeof error,
           });
           if (!permissionRequest.isCurrent()) return withdraw();
           await cancelOwnedPrompt(isWorkflowInteractionCapacityError(error) ? error : undefined);
           return { outcome: { outcome: 'cancelled' } };
+        } finally {
+          abandonment?.release();
         }
       }
 
