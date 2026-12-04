@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import { observeEventLoopOperation } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
-type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; operationId?: string }>;
+type LaunchCorrelation = Readonly<{ sessionId?: string; managedId?: string; operationId?: string; localId?: string }>;
 
 export function startSessionLaunchPhase(phase: string, correlation: LaunchCorrelation, started = performance.now()) {
     return (status: 'completed' | 'failed', metadata?: Readonly<Record<string, string | boolean>>) => {

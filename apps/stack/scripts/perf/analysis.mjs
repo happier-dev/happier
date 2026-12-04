@@ -244,13 +244,20 @@ function summarizeJourneyPhases(records) {
     if (!operationBySession.has(sessionId)) operationBySession.set(sessionId, operationId);
     else if (operationBySession.get(sessionId) !== operationId) operationBySession.set(sessionId, null);
   }
+  const operationByInitialInput = new Map();
+  for (const { module, phase, sessionId, localId } of records) {
+    if (module !== 'session-launch' || phase !== 'spawn_initial_input_admission' || !sessionId || !localId) continue;
+    const operationId = operationBySession.get(sessionId);
+    if (operationId) operationByInitialInput.set(JSON.stringify([sessionId, localId]), operationId);
+  }
   const journeys = new Map();
   for (const span of records) {
     const { module, sessionId, operationId, localId, runId } = span;
     let kind, identity;
     if (module === 'session-turn' && sessionId && localId) {
-      kind = 'session-turn';
-      identity = [sessionId, localId];
+      const operation = operationByInitialInput.get(JSON.stringify([sessionId, localId]));
+      kind = operation ? 'session-creation' : 'session-turn';
+      identity = operation ? [operation] : [sessionId, localId];
     } else if (module === 'workflow-run' && runId) {
       kind = 'workflow-run';
       identity = [runId];

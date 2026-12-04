@@ -98,7 +98,7 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
         return { status: 'alreadyAccepted', localId: params.localId };
       }
     }
-    const sent = await measureSessionLaunchPhase('spawn_initial_input_admission', { sessionId: params.sessionId }, () => sendSessionMessage({
+    const sent = await measureSessionLaunchPhase('spawn_initial_input_admission', { sessionId: params.sessionId, localId: params.localId }, () => sendSessionMessage({
       credentials: params.credentials,
       serverIdentityId: params.serverIdentityId,
       ...(params.serverId ? { serverId: params.serverId } : {}),
