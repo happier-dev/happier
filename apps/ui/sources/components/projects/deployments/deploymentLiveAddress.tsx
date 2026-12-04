@@ -59,7 +59,7 @@ export const DeploymentLiveAddressActions = React.memo(
             <Icon
               name="arrow-up-right"
               size={14}
-              color={props.openEmphasis === 'secondary' ? theme.colors.text.secondary : theme.colors.text.inverse}
+              color={props.openEmphasis === 'secondary' ? theme.colors.text.secondary : theme.colors.button.primary.tint}
             />
           }
           onPress={() => {

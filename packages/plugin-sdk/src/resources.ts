@@ -20,18 +20,22 @@ export type {
     ResourcesService,
 } from './services/resources.js';
 
+function isJsonObject(value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function projectOptionsCredentialPrincipal(
     principal: JsonValue,
     action: PluginContributionRef,
 ): JsonValue {
-    if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return principal;
+    if (!isJsonObject(principal)) return principal;
     if (principal.kind !== 'team') return principal;
     const purpose = principal.purpose;
-    if (!purpose || typeof purpose !== 'object' || Array.isArray(purpose)) {
+    if (!isJsonObject(purpose)) {
         throw new PluginError({ code: 'invalid_parameters' });
     }
     const consumer = purpose.consumer;
-    if (!consumer || typeof consumer !== 'object' || Array.isArray(consumer)
+    if (!isJsonObject(consumer)
         || typeof consumer.pluginId !== 'string' || typeof consumer.localId !== 'string'
         || consumer.pluginId !== action.pluginId) {
         throw new PluginError({ code: 'invalid_parameters' });
