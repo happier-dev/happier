@@ -22,8 +22,6 @@ import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
 const usageTx = { isolationLevel: 'Serializable', transactionClass: 'hostedAnalyticsUsage' } as const;
-const DEDUP_TTL_MS = 15 * 60_000;
-const DEDUP_MAX_ENTRIES = 100_000;
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
@@ -78,30 +76,6 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const normalizeEvents = createAnalyticsEventNormalizer();
-    const committedEventIds = new Map<string, number>();
-
-    function isRecentlyCommitted(key: string, nowMs: number): boolean {
-        const expiresAt = committedEventIds.get(key);
-        if (expiresAt === undefined) return false;
-        if (expiresAt <= nowMs) {
-            committedEventIds.delete(key);
-            return false;
-        }
-        return true;
-    }
-
-    function markCommitted(partition: string, events: readonly { id: string }[], nowMs: number): void {
-        const expiresAt = nowMs + DEDUP_TTL_MS;
-        for (const event of events) {
-            const key = `${partition}\0${event.id}`;
-            if (!committedEventIds.has(key) && committedEventIds.size >= DEDUP_MAX_ENTRIES) {
-                const oldest = committedEventIds.keys().next().value;
-                if (oldest !== undefined) committedEventIds.delete(oldest);
-            }
-            committedEventIds.delete(key);
-            committedEventIds.set(key, expiresAt);
-        }
-    }
 
     async function admitPublic(input: PublicRequest) {
         const supplied = input.authorization === undefined ? input.key : /^Bearer (\S+)$/iu.exec(input.authorization)?.[1];
@@ -167,11 +141,18 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             now: nowMs, partition, ip: input.ip, browser: input.origin !== undefined, ua: input.userAgent, batchId: input.batchId,
         });
         const seenInBatch = new Set<string>();
-        const events = normalized.filter(event => {
+        const uniqueEvents = normalized.filter(event => {
             if (seenInBatch.has(event.id)) return false;
             seenInBatch.add(event.id);
-            return !isRecentlyCommitted(`${partition}\0${event.id}`, nowMs);
+            return true;
         });
+        let existing: ReadonlySet<string>;
+        try {
+            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
+        } catch {
+            return storeUnavailable;
+        }
+        const events = uniqueEvents.filter(event => !existing.has(event.id));
         if (!events.length) return { status: 200, body: { ok: true, accepted: 0 } };
         const delta = events.length;
         const key: HostedUsageBucketKey = {
@@ -197,7 +178,6 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         let accepted: number;
         try {
             ({ accepted } = await clickhouse.ingest(partition, events));
-            markCommitted(partition, events, nowMs);
         } catch {
             try {
                 await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
@@ -209,6 +189,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         try {
             await inTx(tx => settleHostedUsageBucketInTx(tx, { ...settlement, settledDelta: accepted }), usageTx);
         } catch {
+            try {
+                await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
+            } catch {
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+            }
             log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_settlement_failed' });
             return refuse(503, 'hosted_analytics_usage_settlement_failed');
         }

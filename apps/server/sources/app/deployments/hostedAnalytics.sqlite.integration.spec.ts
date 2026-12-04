@@ -105,6 +105,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
+            if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+                const ids = new Set(JSON.parse(input.searchParams.get('param_ids') ?? '[]') as string[]);
+                const existing = selected.filter(([, row]) => ids.has(row.id)).map(([, row]) => JSON.stringify({ id: row.id }));
+                return new Response(existing.join('\n'));
+            }
             if (sql.includes('DELETE WHERE')) {
                 const actor = input.searchParams.get('param_actorId');
                 for (const [key, row] of selected) if (row.actor_id === actor) rows.delete(key);
@@ -254,7 +259,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
     });
 
-    it('deduplicates retried batches without double-charging HostedUsageBucket', async () => {
+    it('deduplicates retried batches durably across fresh service instances without double-charging HostedUsageBucket', async () => {
         await start();
         const f = await fixture();
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -263,14 +268,42 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
-        // A second distinct event still fits inside the cap because the retry did not double-charge.
+        // Simulate server restart / second API instance: fresh Fastify + service has no process-local state.
+        await app.close();
+        await start();
+        expect((await ingest(f, { origin, 'idempotency-key': 'retry-batch' })).statusCode).toBe(200);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        // A second distinct event still fits inside the cap because retries did not double-charge.
         const second = [{ id: 'evt-second', name: 'purchase', actorId }];
         expect((await ingest(f, { origin }, second)).statusCode).toBe(200);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
-        // Retrying the same client-generated event id without Idempotency-Key also does not burn quota.
+        // Retrying the same client-generated event id on a fresh instance also does not burn quota.
+        await app.close();
+        await start();
         expect((await ingest(f, { origin }, second)).statusCode).toBe(200);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 2 } });
+    });
+
+    it('releases reserved HostedUsageBucket capacity if settlement fails so retries do not strand quota', async () => {
+        await start();
+        const f = await fixture();
+        const spy = vi.spyOn(await import('@/app/plans/hostedUsageBucket'), 'settleHostedUsageBucketInTx')
+            .mockRejectedValueOnce(new Error('transient_settlement_db_error'));
+        try {
+            const failed = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
+            expect(failed.statusCode).toBe(503);
+            expect(failed.json()).toMatchObject({ code: 'hosted_analytics_usage_settlement_failed' });
+            // Reserved capacity was released (not stranded).
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
+            // Subsequent retry sees the event already persisted in ClickHouse and returns 200 without stranding quota.
+            const retry = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
+            expect(retry.statusCode).toBe(200);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {

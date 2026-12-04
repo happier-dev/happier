@@ -111,7 +111,7 @@ export function createClickHouseAnalyticsStore(options: {
     retentionDays?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): AnalyticsStore {
+}): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -254,6 +254,14 @@ export function createClickHouseAnalyticsStore(options: {
     }
 
     return {
+        async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+            if (!ids.length) return new Set();
+            const rows = await query<{ id: string }>(
+                'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
+                { partition, ids: JSON.stringify(ids) },
+            );
+            return new Set(rows.map(row => row.id));
+        },
         async ingest(partition, events) {
             if (!events.length) return { accepted: 0 };
             const seen = new Set<string>();
