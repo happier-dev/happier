@@ -1750,10 +1750,6 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                     "value": "byo"
                   },
                   {
-                    "title": "Happier hosted",
-                    "value": "happier"
-                  },
-                  {
                     "title": "Custom endpoint",
                     "value": "custom"
                   }
@@ -1762,7 +1758,6 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
               "schema": {
                 "enum": [
                   "byo",
-                  "happier",
                   "custom"
                 ],
                 "type": "string"
@@ -2042,12 +2037,12 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             "titleKey": "settingsVoice.realtimeProviders.setup.title"
           },
           "privacyDisclosure": {
-            "fallback": "Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.",
+            "fallback": "With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.",
             "key": "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure"
           },
           "privacyFacts": {
-            "audioDestination": "OpenAI, the Happier voice bridge, or the selected custom Provider connection",
-            "processor": "OpenAI or the hosted speech and model providers",
+            "audioDestination": "OpenAI or the selected custom Provider connection",
+            "processor": "OpenAI or the selected custom Provider",
             "retention": {
               "fallback": "Follows your service account settings and terms.",
               "key": "settingsVoice.pages.privacy.servicePolicy"

@@ -3251,6 +3251,11 @@ for such an Account, while `voiceSettingsV1` survives as a preserved unknown roo
 A CLI Settings mutation is sparse and cannot remove the root; the next whole-document
 UI write does.
 
+In unreleased 0.3 builds, a saved OpenAI Realtime V1 envelope with explicit
+Happier billing moves to the app-owned hosted bridge identity. Its realtime
+preferences carry forward. BYOK, custom connections, and unknown schema versions
+keep their existing identity.
+
 For imported 0.2 Voice Agents, an absent policy plus the `default`, `read_only`,
 and `no_tools` aliases resolve to `read-only`. A fresh 0.3 Voice Agent uses
 `safe-yolo`. An active 0.2 `local_direct` adapter becomes

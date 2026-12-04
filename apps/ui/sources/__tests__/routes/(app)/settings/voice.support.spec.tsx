@@ -117,20 +117,13 @@ let voiceAgentEnabled = true;
 let account: Awaited<ReturnType<typeof createVoiceSettingsAccountTestHarness>> | null = null;
 let restorePopoverWebGlobals: (() => void) | null = null;
 
-async function renderVoiceSettings(intent: VoiceSettingsIntent) {
+async function renderVoiceSettings(intent: VoiceSettingsIntent, happierVoiceEnabled = false) {
     if (!account) {
         const settings = settingsParse({ experiments: true,
             featureToggles: { 'voice.agent': voiceAgentEnabled, 'execution.runs': true }, voice: voiceState });
         account = await createVoiceSettingsAccountTestHarness(settingsParse({
             ...settings, ...normalizeVoiceSettingsLocalDelta({ voice: settings.voice }, settings),
-        }));
-        const request = account.request.getMockImplementation()!;
-        account.request.mockImplementation((input, init) => {
-            if (new URL(String(input)).pathname.startsWith('/v1/features')) {
-                return Promise.resolve(Response.json(buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled: false })));
-            }
-            return request(input, init);
-        });
+        }), { features: buildServerFeaturesResponse({ voiceEnabled: true, happierVoiceEnabled }) });
     } else account.replaceVoice(voiceSettingsParse(voiceState));
     return renderSettingsView(<VoiceSettingsIntentDetailsScreen intent={intent} />);
 }
@@ -221,6 +214,46 @@ describe('VoiceSettingsScreen (server voice unsupported)', () => {
 });
 
 describe('VoiceSettingsScreen (voice settings UX)', () => {
+    it('selects paid Happier Voice and shows it in the hub with OpenAI disabled', async () => {
+        const { HAPPIER_HOSTED_VOICE_PROVIDER_ID } = await import('@happier-dev/protocol/voice/settings/providerSettings');
+        const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+            await import('@/voice/registry/externalVoiceProviderRegistrations');
+        const { VoiceSettingsIntentIndexScreen } = await import('@/voice/settings/VoiceSettingsIntentIndexScreen');
+        const projection = {};
+        replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
+        voiceState.providerId = null;
+        voiceState.dictation.sttBinding = 'same_as_local';
+        try {
+            const screen = await renderVoiceSettings('conversations', true);
+            const hosted = screen.findAll((node) => typeof node.type === 'string' && node.props.role === 'radio'
+                && node.props.testID === 'settings.voice.mode.hosted')[0];
+            expect(hosted).toBeTruthy();
+            expect(hosted!.props.accessibilityState?.disabled, hosted!.props.accessibilityHint).not.toBe(true);
+            expect(screen.findAll((node) => node.props.title === t('settingsVoice.mode.openaiRealtime'))).toEqual([]);
+            await screen.pressByTestIdAsync('settings.voice.mode.hosted');
+            await expect.poll(() => account!.persistedSettings.voice.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+            await screen.unmount();
+
+            const hub = await renderSettingsView(<InjectedAuthProvider credentials={account!.credentials}>
+                <VoiceSettingsIntentIndexScreen />
+            </InjectedAuthProvider>);
+            for (const [testID, title] of [
+                ['settings.voice.intent.conversations', t('settingsVoice.mode.happier')],
+                ['settings.voice.intent.dictation', t('settingsVoice.pages.dictation.hostedTitle')],
+            ]) {
+                const card = hub.findByTestId(testID);
+                expect(card).toBeTruthy();
+                const labels = card!.findAll((node) => typeof node.type === 'string')
+                    .flatMap((node) => [node.props.children, node.props.accessibilityLabel])
+                    .filter((value): value is string => typeof value === 'string');
+                expect(labels.join(' ')).toContain(title);
+            }
+            await hub.unmount();
+        } finally {
+            removeExternalVoiceProviderRegistration(projection);
+        }
+    });
+
     it.each(['silenceMs', 'assistantLanguage', 'greeting'] as const)('reveals a searched %s preference while conversations are off without selecting a service', async (id) => {
         voiceState.providerId = 'off';
         const setting = VOICE_CONVERSATIONS_SETTINGS.settings[id];

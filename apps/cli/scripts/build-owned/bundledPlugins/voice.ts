@@ -165,19 +165,10 @@ export function renderBundledVoiceRuntimeEntriesTs(
   }
   lines.push(']) satisfies readonly BundledConversationRuntimeEntry[];');
   lines.push('');
-  lines.push('/**');
-  lines.push(' * Exact generated first-party entry identities admitted to the hosted');
-  lines.push(' * conversation service. This is intentionally separate from provider ids and');
-  lines.push(' * manifest metadata so copied or colliding external entries fail closed.');
-  lines.push(' */');
-  lines.push('export const BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES = Object.freeze([');
-  const hostedSource = applicableSources.find(
-    (candidate) => candidate.pluginPackageId === 'openai',
-  );
-  if (hostedSource) {
-    lines.push(`  ...${toBundledVoiceImportPrefix(hostedSource.pluginPackageId)}_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,`);
-  }
-  lines.push(']) satisfies readonly BundledConversationRuntimeEntry[];');
+  const hostedSource = applicableSources.find(candidate => candidate.pluginPackageId === 'openai');
+  lines.push(hostedSource
+    ? `export const loadHappierHostedVoiceActivate = async () => (await import('${hostedSource.packageName}/happier-plugin-ui/${hostedSource.conversationClient.artifactId}')).activateHappierHostedVoice;`
+    : 'export const loadHappierHostedVoiceActivate = null;');
   lines.push('');
   return lines.join('\n');
 }

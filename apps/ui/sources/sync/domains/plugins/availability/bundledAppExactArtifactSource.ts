@@ -12,20 +12,6 @@ export type BundledPluginUiAppExactArtifactSource = PluginArtifactSourceCandidat
     kind: 'appExact';
 }>;
 
-/** First-party identity comes from the app build's inventory of compiled executables. */
-export function isAppBundledReactNativeExecutable(identity: Readonly<{
-    pluginId: string;
-    artifactId: string;
-    artifactDigest: BundledPluginUiAppArtifact['digest'];
-}>): boolean {
-    return BUNDLED_PLUGIN_UI_APP_ARTIFACTS.some((artifact) => (
-        artifact.tier === 'reactNative'
-        && artifact.pluginId === identity.pluginId
-        && artifact.artifactId === identity.artifactId
-        && artifact.digest === identity.artifactDigest
-    ));
-}
-
 type ReadBundledAssetBytes = (
     asset: BundledPluginUiAppArtifact['files'][number]['asset'],
 ) => Promise<Uint8Array | null>;

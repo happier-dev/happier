@@ -25,10 +25,7 @@ import {
 import {
   createExternalVoiceProviderActivationScope,
   type VoiceConversationProviderContribution,
-  type VoiceProviderActivationHostBinding,
 } from './externalVoiceProviderActivation';
-import { createBundledHostedConversationService } from './bundledConversationRuntimeHost';
-import { BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
 import {
   getExternalVoiceProviderRegistration,
   removeExternalVoiceProviderRegistration,
@@ -298,15 +295,7 @@ function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDeriv
   const authority = input.target.authority;
   const declarations: readonly VoiceConversationProviderContribution[] = input.target.voiceProviders
     .map((provider) => provider.declaration);
-  const { artifactId, exportName, platform } = input.target.target;
-  const hostedEntry = input.appBundledExecutable
-    ? BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES.find((entry) => (
-        entry.pluginId === input.target.pluginId
-        && entry.declaration.client.artifactId === artifactId
-        && entry.declaration.client.exportName === exportName
-        && entry.declaration.platforms.includes(platform)
-    ))
-    : undefined;
+  const { platform } = input.target.target;
   const scope = createExternalVoiceProviderActivationScope({
     pluginId: input.target.pluginId,
     occurrenceId: input.target.occurrenceId,
@@ -321,14 +310,6 @@ function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDeriv
         : []
     )))),
     hostPlatform: platform,
-    ...(hostedEntry ? {
-      hostBindingsByLocalId: {
-        [hostedEntry.declaration.id]: {
-          descriptor: 'external',
-          createInvocationHostedConversation: (signal, isCurrent) => createBundledHostedConversationService({ signal, isCurrent }),
-        },
-      } satisfies Record<string, VoiceProviderActivationHostBinding>,
-    } : {}),
     createInvocationUi: (operation) => (input.createInvocationUi ?? createAppShellPluginUiInvocationHost)({
       ...operation,
       machineId: authority.machineId,

@@ -22,6 +22,46 @@ import {
   type ReleasedVoiceLegacyRootMigration,
 } from './migrations/releasedVoiceSettingsCompatibility.js';
 
+import { HAPPIER_HOSTED_VOICE_CONTRIBUTION, HAPPIER_HOSTED_VOICE_PROVIDER_ID } from './hostedConversation.js';
+export {
+  HAPPIER_HOSTED_VOICE_CONTRIBUTION,
+  HAPPIER_HOSTED_VOICE_IDENTITY,
+  HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  OPENAI_REALTIME_VOICE_ENGINE_FIELDS,
+} from './hostedConversation.js';
+
+export const PREVIOUS_HOSTED_VOICE_PROVIDER_ID = 'happier.voice.openai/realtime-openai';
+
+/** Read the explicit paid mode written by earlier 0.3 builds. BYOK and unknown schemas stay with their owner. */
+export function migrateHostedVoiceProviderEnvelope(
+  providers: Record<string, VoiceProviderSettingsEnvelopeV1>,
+  catalog: VoiceProviderSettingsCatalog,
+  hasExplicitHostedEnvelope: boolean,
+): boolean {
+  const previous = providers[PREVIOUS_HOSTED_VOICE_PROVIDER_ID];
+  const owner = catalog.get(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  if (!owner || previous?.schemaVersion !== 1 || typeof previous.config !== 'object'
+    || previous.config === null || !('billingMode' in previous.config) || previous.config.billingMode !== 'happier') return false;
+  const { billingMode: _legacyMode, providerConnectionId, ...config } = previous.config;
+  const admitted = owner.parseStoredConfig(config);
+  if (admitted === null) return false;
+  if (!hasExplicitHostedEnvelope) {
+    providers[HAPPIER_HOSTED_VOICE_PROVIDER_ID] = {
+      schemaVersion: owner.currentSchemaVersion,
+      config: cloneJson(admitted),
+    };
+  }
+  const external = catalog.get(PREVIOUS_HOSTED_VOICE_PROVIDER_ID);
+  if (external) {
+    providers[PREVIOUS_HOSTED_VOICE_PROVIDER_ID] = {
+      schemaVersion: external.currentSchemaVersion,
+      config: cloneJson({ ...config, billingMode: 'byo', ...(typeof providerConnectionId === 'string'
+        ? { providerConnectionId } : {}) }),
+    };
+  }
+  return true;
+}
+
 export type VoiceProviderLegacyRootMigration = ReleasedVoiceLegacyRootMigration;
 
 export type VoiceProviderLegacyProjectionContext = Omit<ReleasedVoiceLegacyProjectionContext, 'resolveCredential'> & Readonly<{
@@ -154,7 +194,7 @@ function extractBundledOwner(raw: Pick<BundledVoiceSettingsContribution, 'plugin
     const parseStoredConfig = (config: unknown) => {
       // Older OpenAI V1 envelopes predate either hosted billing or the custom Provider reference.
       // Project only those later defaults so invalid values and other missing fields still fail.
-      if (providerId === 'happier.voice.openai/realtime-openai' && settings.schemaVersion === 1
+      if (providerId === PREVIOUS_HOSTED_VOICE_PROVIDER_ID && settings.schemaVersion === 1
         && config && typeof config === 'object' && !Array.isArray(config)) {
         const { billingMode, providerConnectionId } = settings.defaultConfig;
         const missingBillingMode = billingMode !== undefined && !Object.hasOwn(config, 'billingMode');
@@ -222,7 +262,7 @@ export function createVoiceProviderSettingsCatalog(input: Readonly<{
   bundledContributions: readonly BundledVoiceSettingsContribution[];
 }>): VoiceProviderSettingsCatalog {
   const owners = [...createBuiltInOwners()];
-  for (const contribution of input.bundledContributions) {
+  for (const contribution of [...input.bundledContributions, HAPPIER_HOSTED_VOICE_CONTRIBUTION]) {
     const owner = extractBundledOwner(contribution);
     if (owner) owners.push(owner);
   }

@@ -7,6 +7,7 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
+import { HAPPIER_HOSTED_VOICE_IDENTITY } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/protocol/providers/capabilities/v1';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
@@ -32,8 +33,7 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function createOpenAiRealtimeProviderRuntime(
-): RealtimeVoiceProviderRuntime {
+function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): RealtimeVoiceProviderRuntime {
   type PcmAdmission = Readonly<{
     endpoint: string;
     platform: VoiceRuntimePlatform;
@@ -85,10 +85,16 @@ function createOpenAiRealtimeProviderRuntime(
     }),
   });
 
+  function parseSettings(config: unknown) {
+    const parsed = OpenAiRealtimeSettingsV1Schema.safeParse(config);
+    if (!parsed.success || parsed.data.billingMode === 'happier' && mode === 'external') return null;
+    return parsed.data;
+  }
+
   const protocol = createOpenAiRealtimeProtocolAdapter({
     usesPcm: () => activePcmAttemptId !== null,
     async preflight({ providerConfig, signal }) {
-      if (!OpenAiRealtimeSettingsV1Schema.safeParse(providerConfig).success) {
+      if (!parseSettings(providerConfig)) {
         return { kind: 'declined', code: 'voice_provider_settings_invalid' };
       }
       if (signal.aborted) return { kind: 'aborted' };
@@ -126,11 +132,10 @@ function createOpenAiRealtimeProviderRuntime(
       }
 
       preparedAuthByAttemptId.delete(attemptId);
-      const parsed = OpenAiRealtimeSettingsV1Schema.safeParse(providerConfig);
-      if (!parsed.success) {
+      const settings = parseSettings(providerConfig);
+      if (!settings) {
         return { kind: 'declined', code: 'voice_provider_settings_invalid' };
       }
-      const settings = parsed.data;
       if (settings.endpointUrl) {
         return { kind: 'declined', code: 'credential_unavailable' };
       }
@@ -142,7 +147,7 @@ function createOpenAiRealtimeProviderRuntime(
         inputTranscriptionModel: settings.inputTranscriptionModel,
       };
       let preparedAdmission: Admission;
-      if (settings.billingMode === 'happier') {
+      if (mode === 'hosted') {
         if (!hostedConversation) return { kind: 'declined', code: 'hosted_conversation_unavailable' };
         const target = record(record(request)?.requestedTargetSessionAddress);
         const admission = await hostedConversation.start({
@@ -355,6 +360,11 @@ function toOpenAiToolDefinitions(
 export function activate(api: Pick<PluginApi, 'voiceProviders'>): void {
   api.voiceProviders.register(
     OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID,
-    createOpenAiRealtimeProviderRuntime(),
+    createOpenAiRealtimeProviderRuntime('external'),
   );
+}
+
+/** Static entry for Happier's own hosted bridge, outside plugin enablement. */
+export function activateHappierHostedVoice(api: Pick<PluginApi, 'voiceProviders'>): void {
+  api.voiceProviders.register(HAPPIER_HOSTED_VOICE_IDENTITY.localId, createOpenAiRealtimeProviderRuntime('hosted'));
 }

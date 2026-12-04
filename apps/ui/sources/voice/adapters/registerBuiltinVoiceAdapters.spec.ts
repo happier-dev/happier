@@ -156,6 +156,30 @@ describe('createBuiltinVoiceAdapterAssembly', () => {
     }
   });
 
+  it('activates only paid Happier Voice when the plugin projection is empty', async () => {
+    const { createBuiltinVoiceAdapterAssembly } = await import('./registerBuiltinVoiceAdapters');
+    const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+    const { applyVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+    const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+    const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+      await import('@/voice/registry/externalVoiceProviderRegistrations');
+    const projection = {};
+    replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
+    const assembly = createBuiltinVoiceAdapterAssembly();
+    try {
+      const hosted = applyVoiceConversationsMode(voiceSettingsParse({}), createDefaultVoiceProviderRegistry(), 'hosted');
+      expect(hosted?.providerId).toBeTruthy();
+      await assembly.activateProvider(hosted!.providerId!);
+      await assembly.activateProvider('happier.voice.openai/realtime-openai');
+      expect(assembly.adapters.map(adapter => adapter.id)).toEqual([
+        hosted!.providerId, 'local_direct', 'local_conversation',
+      ]);
+    } finally {
+      await assembly.dispose();
+      removeExternalVoiceProviderRegistration(projection);
+    }
+  });
+
   it('keeps provider modules cold until demanded and shares one selected activation', async () => {
     const { createBuiltinVoiceAdapterAssembly: createColdAssembly } = await import('./registerBuiltinVoiceAdapters');
     const evaluations: string[] = [];

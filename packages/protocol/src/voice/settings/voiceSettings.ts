@@ -15,6 +15,9 @@ import {
 import { VoiceWelcomeSchema } from './welcome.js';
 import {
   createVoiceProviderSettingsCatalog,
+  HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  PREVIOUS_HOSTED_VOICE_PROVIDER_ID,
+  migrateHostedVoiceProviderEnvelope,
   type VoiceProviderSettingsOwner,
   type BundledVoiceSettingsContribution,
   type VoiceProviderLegacyRootMigration,
@@ -726,6 +729,14 @@ function voiceSettingsParse(
   }
 
   if (isCompleteUntouchedHostedDefault(raw)) base.providerId = null;
+
+  if (migrateHostedVoiceProviderEnvelope(
+    base.providers,
+    providerSettingsCatalog,
+    !!raw.providers && Object.hasOwn(raw.providers, HAPPIER_HOSTED_VOICE_PROVIDER_ID),
+  ) && base.providerId === PREVIOUS_HOSTED_VOICE_PROVIDER_ID) {
+    base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  }
 
   if (base.providerId === 'local_direct' && base.providers.local_direct?.schemaVersion === 1
       && (base.providers.local_conversation?.schemaVersion ?? 1) === 1) {

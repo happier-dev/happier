@@ -10,7 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
-import { activate } from './runtime.js';
+import { activate, activateHappierHostedVoice } from './runtime.js';
 import * as publicVoiceModule from './index.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 
@@ -108,7 +108,14 @@ describe('OpenAI Realtime runtime contribution', () => {
       complete: vi.fn().mockRejectedValueOnce(new Error('attestation unavailable')).mockResolvedValue(undefined),
       abort: vi.fn(),
     };
-    const { leaf } = registerPublicLeaf();
+    const register = vi.fn();
+    activateHappierHostedVoice({ voiceProviders: { register } });
+    const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
+    const external = registerPublicLeaf().leaf;
+    await expect(external.protocol.preflight({
+      providerConfig: { ...VALID_CONFIG, billingMode: 'happier' },
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ kind: 'declined', code: 'voice_provider_settings_invalid' });
     const pcm = {
       enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: {},
       captureOutputPlayback: () => ({ waitForDrain: async () => 'cancelled' as const }),
@@ -124,7 +131,7 @@ describe('OpenAI Realtime runtime contribution', () => {
         const prepared = await leaf.protocol.prepare({
           controlSessionId: 'voice', attemptId: 1, reason, request: null, platform: 'web',
           providerConfig: reason === 'initial'
-            ? { ...VALID_CONFIG, billingMode: 'happier' }
+            ? VALID_CONFIG
             : { ...VALID_CONFIG, endpointUrl: 'wss://changed-origin.example/realtime' },
           credentials: createCredentialAccess('prepare', account),
           hostedConversation, signal,

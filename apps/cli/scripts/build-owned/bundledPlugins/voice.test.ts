@@ -76,7 +76,7 @@ it.each([
     // count evaluation independently from activation and generated source shape.
     const providers = Object.fromEntries(sources.map(source => {
       const path = join(root, `${source.pluginPackageId}.ts`);
-      writeFileSync(path, `globalThis.evaluated.push(${JSON.stringify(source.pluginPackageId)}); export function activate() {}`);
+      writeFileSync(path, `globalThis.evaluated.push(${JSON.stringify(source.pluginPackageId)}); export function activate() {} export function activateHappierHostedVoice() {}`);
       return [`${source.packageName}/happier-plugin-ui/voice-runtime`, path];
     }));
     const entry = join(root, 'entry.ts');
@@ -103,8 +103,11 @@ it.each([
       const activate = await selected.loadActivate();
       assert.equal(typeof activate, 'function', 'compiled module preserves the named activation export');
       assert.deepEqual(globalThis.evaluated, ['openai'], 'exactly the selected provider evaluates');
-      await selected.loadActivate();
-      assert.deepEqual(globalThis.evaluated, ['openai'], 'module evaluation is shared by the runtime');
+      const { loadHappierHostedVoiceActivate } = ${format === 'cjs' ? 'graph.default' : 'graph'};
+      const hostedActivate = await loadHappierHostedVoiceActivate();
+      assert.equal(typeof hostedActivate, 'function', 'compiled module preserves the hosted activation export');
+      assert.notEqual(hostedActivate, activate, 'hosted and plugin activation register different providers');
+      assert.deepEqual(globalThis.evaluated, ['openai'], 'both activations share one realtime module');
     `], { encoding: 'utf8' });
     expect(loaded.status, loaded.stderr).toBe(0);
   } finally {

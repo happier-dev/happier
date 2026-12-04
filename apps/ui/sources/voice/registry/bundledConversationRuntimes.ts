@@ -28,6 +28,8 @@ import {
 } from './externalVoiceProviderRegistrations';
 import type { BundledConversationRuntimeEntry } from './bundledConversationRuntimeEntries';
 
+import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from './hostedVoiceRuntimeEntry';
+
 export type { BundledConversationRuntimeEntry } from './bundledConversationRuntimeEntries';
 
 function excluded(code: string): Error {
@@ -36,9 +38,8 @@ function excluded(code: string): Error {
 
 export function isBundledHostedConversationEntryAuthorized(
   entry: BundledConversationRuntimeEntry,
-  authorizedEntries: readonly BundledConversationRuntimeEntry[],
 ): boolean {
-  return authorizedEntries.includes(entry);
+  return entry === HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY;
 }
 
 function isAdapter(value: VoiceAdapterController | null, providerId: string): value is VoiceAdapterController {
@@ -143,7 +144,6 @@ function createBundledVoiceActivationScope(input: Readonly<{
  */
 export async function createBundledConversationRuntimes(input: Readonly<{
   bundledEntries: readonly BundledConversationRuntimeEntry[];
-  hostedConversationEntries?: readonly BundledConversationRuntimeEntry[];
   host: BundledConversationRuntimeHost;
 }>): Promise<readonly BundledVoiceRuntimeContribution[]> {
   const runtimes: BundledVoiceRuntimeContribution[] = [];
@@ -182,11 +182,7 @@ export async function createBundledConversationRuntimes(input: Readonly<{
           [entry.declaration.id]: Object.freeze({
             recipientContract,
             descriptor: 'bundled' as const,
-            ...(input.hostedConversationEntries
-              && isBundledHostedConversationEntryAuthorized(
-                entry,
-                input.hostedConversationEntries,
-              )
+            ...(isBundledHostedConversationEntryAuthorized(entry)
               ? {
                   createInvocationHostedConversation(
                     signal: AbortSignal,

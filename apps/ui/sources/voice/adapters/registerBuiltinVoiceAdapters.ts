@@ -2,7 +2,6 @@ import type { BundledVoiceRuntimeContribution, VoiceAdapterController } from '@/
 import { createLocalConversationVoiceAdapter } from './localConversation/localConversationAdapter';
 import { createLocalDirectVoiceAdapter } from './localDirect/localDirectAdapter';
 import {
-  BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES,
   BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES,
 } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
 import {
@@ -12,6 +11,7 @@ import {
 import {
   createBundledConversationRuntimeHostLease,
 } from '@/voice/registry/bundledConversationRuntimeHost';
+import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from '@/voice/registry/hostedVoiceRuntimeEntry';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { getExternalVoiceProviderProjectionAuthority } from '@/voice/registry/externalVoiceProviderRegistrations';
 
@@ -45,18 +45,19 @@ export function createBuiltinVoiceAdapterAssembly(input: Readonly<{
     get adapters() { return adapters; },
     activateProvider(providerId) {
       if (disposed) return Promise.resolve();
-      // A daemon projection owns its complete Voice set, including disabled
-      // providers. Its existing executable host activates the selected target;
-      // the source-only bridge must not load a second copy or bypass absence.
-      if (getExternalVoiceProviderProjectionAuthority() !== null) return Promise.resolve();
       const pending = activations.get(providerId);
       if (pending) return pending;
-      const entry = bundledEntries.find(candidate => candidate.providerId === providerId);
+      // The daemon projection owns the plugin set. The hosted entry belongs
+      // to the app and is available without a daemon or plugin installation.
+      const entry = HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY?.providerId === providerId
+        ? HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY
+        : getExternalVoiceProviderProjectionAuthority() === null
+          ? bundledEntries.find(candidate => candidate.providerId === providerId)
+          : undefined;
       if (!entry) return Promise.resolve();
       const activation = (async () => {
         const runtimes = await createBundledConversationRuntimes({
           bundledEntries: [entry],
-          hostedConversationEntries: BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES,
           host: hostLease.host,
         });
         if (disposed) {

@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } from './hostedVoiceRuntimeEntry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -188,7 +189,7 @@ describe('createBundledConversationRuntimes', () => {
     const settings = voiceSettingsParse({ providerId: 'local_direct' });
     const rows = () => projectVoiceProviderSelectionRows(settings, registry).map(({ entry, ...row }) => row);
     const initialRows = rows();
-    expect(initialRows).toHaveLength(6);
+    expect(initialRows).toHaveLength(7);
     const builtInRows = initialRows.filter(row => registry.get(row.providerId)?.source.kind === 'built_in');
     const project = (withdrawn: boolean) => normalizePluginUiProjection(
       PluginProjectionV2Schema.parse({
@@ -431,15 +432,16 @@ describe('createBundledConversationRuntimes', () => {
     }
   });
 
-  it('authorizes hosted conversation only by exact generated entry identity', () => {
-    const trusted = createPublicEntry({ providerId: 'happier.voice.elevenlabs/realtime-elevenlabs' });
+  it('authorizes hosted conversation only for the app-owned bridge entry', () => {
+    const trusted = HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY;
+    if (!trusted) throw new Error('Expected the app-owned bridge entry');
     const collidingCopy = Object.freeze({
       ...trusted,
       declaration: Object.freeze({ ...trusted.declaration }),
     });
 
-    expect(isBundledHostedConversationEntryAuthorized(trusted, [trusted])).toBe(true);
-    expect(isBundledHostedConversationEntryAuthorized(collidingCopy, [trusted])).toBe(false);
+    expect(isBundledHostedConversationEntryAuthorized(trusted)).toBe(true);
+    expect(isBundledHostedConversationEntryAuthorized(collidingCopy)).toBe(false);
   });
 
 });

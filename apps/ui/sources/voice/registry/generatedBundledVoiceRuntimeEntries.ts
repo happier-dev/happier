@@ -38,11 +38,4 @@ export const BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES = Object.fre
   ...XAI_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,
 ]) satisfies readonly BundledConversationRuntimeEntry[];
 
-/**
- * Exact generated first-party entry identities admitted to the hosted
- * conversation service. This is intentionally separate from provider ids and
- * manifest metadata so copied or colliding external entries fail closed.
- */
-export const BUNDLED_FIRST_PARTY_HOSTED_CONVERSATION_RUNTIME_ENTRIES = Object.freeze([
-  ...OPENAI_BUNDLED_PUBLIC_VOICE_ACTIVATIONS,
-]) satisfies readonly BundledConversationRuntimeEntry[];
+export const loadHappierHostedVoiceActivate = async () => (await import('@happier-dev/plugins-openai/happier-plugin-ui/voice-runtime-web')).activateHappierHostedVoice;

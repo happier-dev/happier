@@ -359,13 +359,17 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
           }
         : {}),
     });
-    const entry = openAiEntry();
+    const { HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY } = await import('@/voice/registry/hostedVoiceRuntimeEntry');
+    const selected = voiceSettingsParse(storage.getState().settings.voiceSettingsV1);
+    const hosted = HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY?.providerId === selected.providerId
+      ? HAPPIER_HOSTED_VOICE_RUNTIME_ENTRY : null;
+    const entry = hosted ?? openAiEntry();
     const providerId = entry.providerId;
     const recipientContract = createBundledVoiceRecipientContract({
       pluginId: entry.pluginId,
       declaration: entry.declaration,
     });
-    if (!recipientContract) throw new Error('realtime_openai recipient contract missing');
+    if (!hosted && !recipientContract) throw new Error('realtime_openai recipient contract missing');
     const initialConversationSessionId = options?.initialConversationSessionId
       ?? OPENAI_HISTORY_SESSION_ID;
     voiceSessionBindingStore.getState().bind({
@@ -393,9 +397,11 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       hostBindingsByLocalId: Object.freeze({
         [entry.declaration.id]: Object.freeze({
           recipientContract,
-          createInvocationHostedConversation: (signal: AbortSignal, isCurrent: () => boolean) =>
-            createBundledHostedConversationService({ signal, isCurrent }),
-          createInvocationAccountOperations: (
+          ...(hosted ? {
+            createInvocationHostedConversation: (signal: AbortSignal, isCurrent: () => boolean) =>
+              createBundledHostedConversationService({ signal, isCurrent }),
+          } : {}),
+          ...(recipientContract ? { createInvocationAccountOperations: (
             signal: AbortSignal,
             _conversationSessionId: string | null,
             isCurrent: () => boolean,
@@ -425,7 +431,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
                 return accountOperations.request(input);
               },
             });
-          },
+          } } : {}),
           descriptor: 'bundled' as const,
         }),
       }),

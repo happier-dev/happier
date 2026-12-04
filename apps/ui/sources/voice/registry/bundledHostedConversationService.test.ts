@@ -9,8 +9,8 @@ import {
 vi.mock('socket.io-client', async (importOriginal) => (
   await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
-vi.mock('@/voice/runtime/mic/createLiveMicSession', () => import('@/voice/runtime/mic/createLiveMicSession.web'));
-vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture.web'));
+vi.mock('@/voice/runtime/mic/createLiveMicSession', () => vi.importActual('@/voice/runtime/mic/createLiveMicSession.web'));
+vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => vi.importActual('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture.web'));
 installDisconnectedServerSocketBoundary();
 
 import { createBundledHostedConversationService } from './bundledConversationRuntimeHost';
@@ -173,11 +173,26 @@ describe('createBundledHostedConversationService', () => {
     }
     vi.stubGlobal('WebSocket', DictationSocket);
     const { createHostedDictationCapture } = await import('../dictation/hostedDictationCapture');
+    const { resolveVoiceDictationSttCapturePlan } = await import('../dictation/voiceDictationRuntimeSettings');
+    const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+    const { createDefaultVoiceProviderRegistry } = await import('./defaultRegistry');
+    const { applyVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+    const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+      await import('./externalVoiceProviderRegistrations');
+    const projection = {};
+    replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
     const failure = vi.fn();
     const partial = vi.fn();
     const capture = createHostedDictationCapture({ onError: failure, onPartialTranscript: partial });
     try {
-      await capture.startCapture({ sessionId: 'composer', provider: 'hosted', handsFree: false });
+      const defaults = voiceSettingsParse({});
+      const voice = applyVoiceConversationsMode({
+        ...defaults, dictation: { ...defaults.dictation, sttBinding: 'same_as_local' },
+      }, createDefaultVoiceProviderRegistry(), 'hosted');
+      expect(voice?.providerId).toBeTruthy();
+      const { plan } = resolveVoiceDictationSttCapturePlan({ voice });
+      if (plan.provider !== 'hosted') throw new Error('Expected linked hosted dictation');
+      await capture.startCapture({ sessionId: 'composer', provider: plan.provider, handsFree: false });
       audio.emitInput(new Float32Array(480).fill(0.25));
       expect(await capture.stopCapture('composer')).toBe(transcript);
       expect(partial).toHaveBeenCalledWith({ controlSessionId: 'composer', transcript: 'Fin' });
@@ -188,6 +203,7 @@ describe('createBundledHostedConversationService', () => {
       expect(Buffer.from(sent[1]!.audio!, 'base64')).toHaveLength(960);
     } finally {
       await capture.stopSession();
+      removeExternalVoiceProviderRegistration(projection);
       browser.restore();
       vi.unstubAllGlobals();
     }

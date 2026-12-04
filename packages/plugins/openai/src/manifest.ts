@@ -1,3 +1,4 @@
+import { OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { VoiceCredentialSlotIdSchema } from '@happier-dev/plugin-sdk/voice';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -181,13 +182,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         fields: [{
           id: 'billingMode',
           title: 'Billing mode',
-          schema: { type: 'string', enum: ['byo', 'happier', 'custom'] },
+          schema: { type: 'string', enum: ['byo', 'custom'] },
           default: 'byo',
           presentation: {
             control: 'select',
             options: [
               { value: 'byo', title: 'My OpenAI account' },
-              { value: 'happier', title: 'Happier hosted' },
               { value: 'custom', title: 'Custom endpoint' },
             ],
           },
@@ -197,70 +197,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           schema: { type: 'string', maxLength: 256 },
           default: '',
           presentation: { control: 'text' },
-        }, {
-          id: 'model',
-          title: 'Model',
-          schema: {
-            type: 'object',
-            oneOf: [{
-              type: 'object',
-              properties: {
-                kind: { const: 'pinned' },
-                id: { type: 'string', minLength: 1, maxLength: 128 },
-              },
-              required: ['kind', 'id'],
-              additionalProperties: false,
-            }, {
-              type: 'object',
-              properties: {
-                kind: { const: 'moving_alias' },
-                id: { const: 'gpt-realtime' },
-              },
-              required: ['kind', 'id'],
-              additionalProperties: false,
-            }],
-          },
-          default: { kind: 'pinned', id: 'gpt-realtime-2.1' },
-          presentation: { control: 'json' },
-        }, {
-          id: 'voice',
-          title: 'Voice',
-          schema: { type: 'string', minLength: 1, maxLength: 128 },
-          default: 'marin',
-          presentation: { control: 'text' },
-        }, {
-          id: 'instructions',
-          title: 'Instructions',
-          schema: { type: 'string', maxLength: 10_000 },
-          default: '',
-          presentation: { control: 'textarea' },
-        }, {
-          id: 'turnDetection',
-          title: 'Turn detection',
-          schema: { type: 'string', enum: ['server_vad', 'semantic_vad', 'manual'] },
-          default: 'server_vad',
-          presentation: {
-            control: 'select',
-            options: [
-              { value: 'server_vad', title: 'Server voice activity detection' },
-              { value: 'semantic_vad', title: 'Semantic voice activity detection' },
-              { value: 'manual', title: 'Manual' },
-            ],
-          },
-        }, {
-          id: 'inputTranscriptionModel',
-          title: 'Input transcription model',
-          schema: { type: 'string', maxLength: 128 },
-          default: '',
-          presentation: { control: 'text' },
-        }],
+        }, ...OPENAI_REALTIME_VOICE_ENGINE_FIELDS],
         privacyDisclosure: {
           key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
-          fallback: 'Happier hosted voice sends audio and conversation content to the configured Happier voice bridge and its third-party speech and model providers. Those providers can process the content outside Happier’s end-to-end encryption. With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.',
+          fallback: 'With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.',
         },
         privacyFacts: {
-          audioDestination: 'OpenAI, the Happier voice bridge, or the selected custom Provider connection',
-          processor: 'OpenAI or the hosted speech and model providers',
+          audioDestination: 'OpenAI or the selected custom Provider connection',
+          processor: 'OpenAI or the selected custom Provider',
           retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
         },
       },

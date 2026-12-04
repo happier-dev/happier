@@ -903,10 +903,10 @@ describe('projected external Voice provider activation', () => {
   });
 
   it.each([
-    { pluginId: 'happier.voice.openai', exactBytes: true, hosted: true },
-    { pluginId: 'happier.voice.openai', exactBytes: false, hosted: false },
-    { pluginId: 'acme.desktop-web-voice', exactBytes: true, hosted: false },
-  ])('prepares projected web Voice for $pluginId (packaged bytes: $exactBytes, hosted: $hosted)', async ({ pluginId, exactBytes, hosted }) => {
+    { pluginId: 'happier.voice.openai', exactBytes: true },
+    { pluginId: 'happier.voice.openai', exactBytes: false },
+    { pluginId: 'acme.desktop-web-voice', exactBytes: true },
+  ])('prepares projected web Voice for $pluginId (packaged bytes: $exactBytes)', async ({ pluginId, exactBytes }) => {
     const declaration = requireConversationDeclaration(PluginContributesV2Schema.parse({ voiceProviders: [{
       id: 'realtime-openai', title: 'Desktop-web Voice', kind: 'conversation',
       roles: ['realtime_conversation'], platforms: ['web'],
@@ -1057,8 +1057,7 @@ describe('projected external Voice provider activation', () => {
     });
     expect(prepare).toHaveBeenCalledOnce();
     const service = prepare.mock.calls[0]?.[0].hostedConversation;
-    if (hosted) expect(service).toEqual({ start: expect.any(Function), complete: expect.any(Function), abort: expect.any(Function) });
-    else expect(service).toBeNull();
+    expect(service).toBeNull();
   });
 
   it.each(['ios', 'android'] as const)('loads the generated universal artifact on %s through public activate(api) and unloads it', async (platform) => {

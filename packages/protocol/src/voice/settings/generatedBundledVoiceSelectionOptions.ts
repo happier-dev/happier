@@ -28,16 +28,6 @@ export const BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: Readonly<Record<string
   "happier.voice.openai/realtime-openai": [
     {
       "configPatch": {
-        "billingMode": "happier"
-      },
-      "id": "happier",
-      "modeId": "happier",
-      "order": 10,
-      "subtitleKey": "settingsVoice.mode.happierSubtitle",
-      "titleKey": "settingsVoice.mode.happier"
-    },
-    {
-      "configPatch": {
         "billingMode": "byo"
       },
       "id": "byo",

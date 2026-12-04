@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { waitForTestEvent } from '@/dev/testkit';
 import * as React from 'react';
 import { createOpenAiVoiceRuntimeEnvironment, type OpenAiMintTransport } from '@/dev/testkit/harness/openAiVoiceRuntime';
@@ -561,11 +562,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('publishes the admitted hosted warning to the mounted Voice dock and retires it at End', async () => {
+  it('starts paid Voice with OpenAI disabled and clears the dock warning at End', async () => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
     const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
-    const { refreshHostedVoiceBalance } = await import('@/sync/domains/voice/hostedVoiceBalanceResource');
     const browser = installVoiceWebRtcBrowserBoundary({
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
@@ -585,9 +585,19 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
       ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
     } } });
-    const composed = await environment.createRuntime(browser);
-    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
-    lifecycle.setConfiguredProviderId(providerId);
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+    const { createDefaultVoiceProviderRegistry } = await import('./defaultRegistry');
+    const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+      await import('./externalVoiceProviderRegistrations');
+    const projection = {};
+    replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const assembly = createBuiltinVoiceAdapterAssembly();
+    const lifecycle = createVoiceSessionLifecycleController({
+      getRegistry: getVoiceAdapterRegistry,
+      activateProvider: id => assembly.activateProvider(id),
+    });
+    lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
     setVoiceSessionLifecycleController(lifecycle);
     // VoiceSessionRuntime normally connects the mounted lifecycle to the public store.
     const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
@@ -597,15 +607,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
     const dock = await renderScreen(React.createElement(Dock));
     try {
+      expect(createDefaultVoiceProviderRegistry().get(providerId)).toBeNull();
       await act(async () => { await lifecycle.toggle(null); });
       expect(mintRequests).toHaveBeenCalledOnce();
       const active = getVoiceSessionSnapshot();
-      expect(active).toMatchObject({ adapterId: providerId, status: 'connected', hostedLeaseWarningMinutes: 1 });
+      expect(active).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected', hostedLeaseWarningMinutes: 1 });
       expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ hostedLeaseWarningMinutes: 1 });
       expect(dock.findByTestId('voice-glance-quota-low'), dock.getTextContent()).not.toBeNull();
       expect(dock.findByTestId('voice-glance-switch-own-stack')).not.toBeNull();
-      await act(async () => { await refreshHostedVoiceBalance(); });
-      expect(voiceRequest).toHaveBeenCalledWith('/v1/voice/balance');
       expect(dock.findByTestId('voice-glance-add-minutes')).toBeNull();
       expect(dock.findByTestId('voice-glance-transport-end')).not.toBeNull();
       const controlSessionId = active.sessionId;
@@ -619,8 +628,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       unsubscribe();
       await lifecycle.dispose();
       setVoiceSessionLifecycleController(null);
-      await composed.runtime.dispose();
-      composed.hostLease.revoke();
+      await assembly.dispose();
+      removeExternalVoiceProviderRegistration(projection);
+      capture.mockRestore();
       browser.restore();
       vi.unstubAllGlobals();
     }
@@ -649,7 +659,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     } } });
     const composed = await environment.createRuntime(browser);
     const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
-    lifecycle.setConfiguredProviderId(providerId);
+    lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
     setVoiceSessionLifecycleController(lifecycle);
     const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
     function Dock() {

@@ -9,6 +9,10 @@ export const BUILT_IN_VOICE_UI_ENTRIES: readonly VoiceUiRuntimeContribution[] = 
     presentation: { providerId: 'local_conversation', settingsSectionId: 'voice.provider.local_conversation' },
     mark: { kind: 'icon', name: 'desktop' },
   } satisfies VoiceUiRuntimeContribution),
+  Object.freeze({
+    ...readBuiltInVoiceSettingsRegistryEntry('hosted_realtime_bridge'),
+    settingsSectionId: 'voice.provider.happier_hosted',
+  } satisfies VoiceUiRuntimeContribution),
   /**
    * `local_direct` is deliberately selection-less: it declares no
    * `selectionOptions`, so `projectVoiceProviderSelectionRows` emits no picker

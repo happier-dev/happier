@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { describe, expect, it, vi } from 'vitest';
 import * as voiceSettings from '@/sync/domains/settings/voiceSettings';
 
@@ -26,14 +27,15 @@ describe('resolveVoiceDictationReadiness', () => {
   const registry = createDefaultVoiceProviderRegistry();
 
   it('resolves followed hosted Dictation independently of the local speech engine', () => {
-    const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted');
-    expect(hosted?.providerId).toBe('happier.voice.openai/realtime-openai');
+    const disabled = createDefaultVoiceProviderRegistry({ enabledPluginIds: new Set() });
+    const hosted = applyVoiceConversationsMode(voiceSettingsDefaults, disabled, 'hosted');
+    expect(hosted?.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
     if (!hosted) throw new Error('Expected the published Happier Voice option');
     const voice = { ...hosted,
       dictation: { ...voiceSettingsDefaults.dictation, sttBinding: 'same_as_local' as const },
     };
     const result = resolveVoiceDictationReadiness({
-      registry, settings: { voice }, platform: 'web', connectedPurposes: null,
+      registry: disabled, settings: { voice }, platform: 'web', connectedPurposes: null,
       executionMachineId: null, localAvailability: resolveVoiceProviderLocalAvailability({
         platformOs: 'web', daemonFeatureEnabled: false, serverFeatures: null,
       }),
