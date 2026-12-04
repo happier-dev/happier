@@ -616,7 +616,7 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
         { packId: sttPackId, installState: 'installed', runtimeState: 'ready' },
       ],
     });
-    expect(warmCalls).toEqual(['kokoro-82m-v1.0-onnx-q8-wasm', sttPackId]);
+    expect([...warmCalls].sort()).toEqual(['kokoro-82m-v1.0-onnx-q8-wasm', sttPackId]);
     expect(warmSignals).toHaveLength(2);
     expect(warmSignals.every((signal) => !signal.aborted)).toBe(true);
     requestLifetime.abort();

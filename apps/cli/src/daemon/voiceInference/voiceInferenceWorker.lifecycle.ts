@@ -298,15 +298,6 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     return new Map(entries.map((entry) => [entry.key, entry]));
   }
 
-  async function resolveManifestForStatus(
-    packId: string,
-    publicSnapshot: PublicModelPackSnapshot,
-  ): Promise<ModelPackManifest | null> {
-    const publicEntry = publicSnapshot.get(packId);
-    if (publicEntry) return publicEntry.installedManifest;
-    return await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId });
-  }
-
   type ModelStatusSnapshot = Readonly<{
     installEntriesByPackId: ReadonlyMap<string, InstalledInferenceModel>;
     statByPackId: ReadonlyMap<string, Awaited<ReturnType<typeof statInstalledVoiceModelPack>>>;
@@ -357,15 +348,16 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     snapshot?: ModelStatusSnapshot,
   ): Promise<DaemonVoiceInferenceModelStatus> {
     const publicEntry = publicSnapshot.get(packId) ?? null;
-    const manifest = await resolveManifestForStatus(packId, publicSnapshot);
     const installed = snapshot ? snapshot.installEntriesByPackId.get(packId) ?? null : await installBookkeeping.status(packId);
-    const identity = await resolveModelIdentity(packId, manifest, publicSnapshot, installed);
     const statResult = publicEntry
       ? {
           exists: Boolean(publicEntry.installedMetadata && publicEntry.installedManifest),
-          updatedAtMs: publicEntry.installedMetadata?.verifiedAtMs ?? now(),
+          updatedAtMs: publicEntry.installedMetadata?.verifiedAtMs ?? null,
         }
       : snapshot?.statByPackId.get(packId) ?? await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId });
+    const manifest = publicEntry ? publicEntry.installedManifest
+      : statResult.exists ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId }) : null;
+    const identity = await resolveModelIdentity(packId, manifest, publicSnapshot, installed);
     // Interrupted-install reconciliation is the canonical integrity decision.
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
@@ -427,7 +419,9 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
           }
         : null,
       lastError: installed?.lastError ?? null,
-      updatedAtMs: Math.trunc(reconciledArtifactRejected ? installed!.updatedAtMs : statResult.updatedAtMs),
+      updatedAtMs: Math.trunc(reconciledArtifactRejected
+        ? installed!.updatedAtMs
+        : statResult.updatedAtMs ?? installed?.updatedAtMs ?? 0),
       // Additive readiness snapshot fields (T6). The declared artifact byte count is only
       // meaningful while that pack's runtime is loaded; it is not process-memory telemetry.
       runtimeState: resolveRuntimeStateForPack(packId),

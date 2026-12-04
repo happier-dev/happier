@@ -209,7 +209,7 @@ export async function removeInstalledVoiceModelPack(params: Readonly<{
 export async function statInstalledVoiceModelPack(params: Readonly<{
   packsRootDir: string;
   packId: string;
-}>): Promise<Readonly<{ exists: boolean; updatedAtMs: number }>> {
+}>): Promise<Readonly<{ exists: boolean; updatedAtMs: number | null }>> {
   try {
     const safePackId = assertVoiceInferencePackIdFilesystemSafe(params.packId);
     const fileStats = await stat(join(params.packsRootDir, safePackId, 'pack.json'));
@@ -220,7 +220,7 @@ export async function statInstalledVoiceModelPack(params: Readonly<{
   } catch {
     return {
       exists: false,
-      updatedAtMs: Date.now(),
+      updatedAtMs: null,
     };
   }
 }

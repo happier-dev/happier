@@ -72,7 +72,7 @@ export type InferenceInstallBookkeeping = Readonly<{
 /** Matches the existing model-status observation cadence; progress-only writes need not outrun it. */
 export const INFERENCE_INSTALL_PROGRESS_PERSISTENCE_INTERVAL_MS = 750;
 
-function createDefaultInstalledModel(modelId: string, now: number): InstalledInferenceModel {
+function createDefaultInstalledModel(modelId: string): InstalledInferenceModel {
   return {
     modelId,
     state: 'not_installed',
@@ -80,7 +80,7 @@ function createDefaultInstalledModel(modelId: string, now: number): InstalledInf
     manifestHash: null,
     kind: null,
     model: null,
-    updatedAtMs: now,
+    updatedAtMs: 0,
     progress: null,
     lastError: null,
   };
@@ -195,7 +195,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   }
 
   function readModel(modelId: string): InstalledInferenceModel {
-    return state.modelsById[modelId] ?? createDefaultInstalledModel(modelId, now());
+    return state.modelsById[modelId] ?? createDefaultInstalledModel(modelId);
   }
 
   async function writeModel(model: InstalledInferenceModel): Promise<void> {

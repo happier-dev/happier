@@ -794,6 +794,60 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     } finally { await lifecycle.stop(); }
   });
 
+  it('reads the selected pack manifest only when its file exists', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    const manifestPath = join(packDir, 'pack.json');
+    const fileReads = () => vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === manifestPath).length;
+    const fileStats = () => vi.mocked(stat).mock.calls.filter(([path]) => String(path) === manifestPath).length;
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+
+    try {
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([
+        { packId: manifest.packId, installState: 'not_installed' },
+      ]);
+      expect(fileStats()).toBe(1);
+      expect.soft(fileReads()).toBe(0);
+
+      await mkdir(packDir, { recursive: true });
+      await writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([
+        { packId: manifest.packId, installState: 'installed' },
+      ]);
+      expect(fileStats()).toBe(1);
+      expect(fileReads()).toBe(1);
+    } finally { await lifecycle.stop(); }
+  });
+
+  it('keeps absent pack status stable across repeated reads without a model change', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const readStatus = () => lifecycle.getModelsStatus([ZIPFORMER_PACK_ID]);
+      const first = await readStatus();
+      expect(first).toMatchObject([{ packId: ZIPFORMER_PACK_ID, installState: 'not_installed' }]);
+
+      const statuses = [];
+      for (const step of [1, 2, 3]) {
+        clock.mockReturnValue(start + step * 1_000);
+        statuses.push(await readStatus());
+      }
+      expect(statuses.filter(snapshot => snapshot[0]?.updatedAtMs !== first[0]?.updatedAtMs)).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      await lifecycle.stop();
+    }
+  });
+
   it('clears failed warm readiness and exposes degraded service diagnostics before a retry', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
