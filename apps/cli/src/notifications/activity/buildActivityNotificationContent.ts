@@ -96,6 +96,17 @@ function formatGuardIdle(ms: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
+function stripPluginNotificationActionOperands(
+  data: Record<string, unknown>,
+  allowActionOperands: boolean,
+): Record<string, unknown> {
+  if (allowActionOperands) return { ...data };
+  const raw = data.pluginNotification;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...data };
+  const { buttonInputs: _omitted, ...safePluginNotification } = raw as Record<string, unknown>;
+  return { ...data, pluginNotification: safePluginNotification };
+}
+
 export function buildActivityNotificationContent(
   event: ActivityNotificationEvent,
   options: Readonly<{
@@ -115,16 +126,17 @@ export function buildActivityNotificationContent(
     ? null
     : event.sessionTitle;
   const includePreview = options.previewBehavior === undefined || options.previewBehavior === 'include_preview';
+  const allowRequestDetails = includePreview && options.requestIncludeMessageText !== false;
   if (event.topic === 'service_health') {
     const notice = ServiceHealthNoticeNotificationV1Schema.parse(event);
     return { title: includePreview ? redactNotificationText(notice.title) : 'Happier',
-      body: includePreview && options.requestIncludeMessageText !== false ? redactNotificationText(notice.body ?? '') : '',
-      data: { ...notice.data } };
+      body: allowRequestDetails ? redactNotificationText(notice.body ?? '') : '',
+      data: stripPluginNotificationActionOperands(notice.data, allowRequestDetails) };
   }
   if (event.topic === 'plugin_notification') return {
     title: includePreview ? redactNotificationText(event.title) : 'Happier',
-    body: includePreview && options.requestIncludeMessageText !== false ? redactNotificationText(event.body ?? '') : '',
-    data: { ...event.data },
+    body: allowRequestDetails ? redactNotificationText(event.body ?? '') : '',
+    data: stripPluginNotificationActionOperands(event.data, allowRequestDetails),
   };
   if (event.topic === 'follow_update') {
     if ('original' in event.follow) {

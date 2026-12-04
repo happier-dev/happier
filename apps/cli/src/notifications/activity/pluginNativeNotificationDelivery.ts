@@ -44,7 +44,9 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     if (request.notice) {
       data = AccountNoticePushDataV1Schema.parse({ v: 1, topic: 'account_notice', accountId,
         artifactId: request.notice.artifactId, source: { kind: 'plugin', pluginId: seed.plugin.id, itemId: request.notice.itemId },
-        ...(request.notice.page ? { page: request.notice.page } : {}), serverUrl: params.serverUrl,
+        ...(request.notice.page ? { page: request.notice.page } : {}),
+        ...(params.serverId ? { serverId: params.serverId } : {}),
+        serverUrl: params.serverUrl,
         ...(request.pluginNotification ? { pluginNotification: request.pluginNotification } : {}) });
     } else {
       // Push-only sends keep their live source. No notice id or stored copy is

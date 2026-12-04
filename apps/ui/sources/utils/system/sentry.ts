@@ -271,6 +271,17 @@ export function applyCrashReportsOptOut(optOut: boolean): void {
     initializeSentryOnce();
 }
 
+export function resetCrashReportsOnLogout(): void {
+    // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+    delete globalThis.__HAPPIER_CRASH_REPORTS_OPTOUT__;
+    if (globalThis.__HAPPIER_SENTRY_INIT__) {
+        void closeSentry().catch(() => {});
+        cachedReplayIntegration = null;
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+        delete globalThis.__HAPPIER_SENTRY_INIT__;
+    }
+}
+
 export function wrapWithSentryIfEnabled<T extends ComponentType<any>>(Component: T): T {
     if (getFeatureBuildPolicyDecision(CRASH_REPORTS_FEATURE_ID) === 'deny') return Component;
     if (resolveCrashReportsOptOut() !== false) return Component;

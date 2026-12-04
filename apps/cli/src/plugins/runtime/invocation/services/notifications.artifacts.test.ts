@@ -230,7 +230,8 @@ describe('plugin notification Account Artifact custody', () => {
         expect(nativeRequests).toHaveLength(1);
         expect(nativePush.messages).toEqual([expect.objectContaining({ categoryId: 'happier.pluginNotification.v1/acme.tasks/updates',
           data: expect.objectContaining({ topic: 'account_notice', accountId: 'owner', page: review.page,
-            serverUrl: 'https://home.example.test', source: { kind: 'plugin', pluginId: 'acme.tasks', itemId: review.itemId } }) })]);
+            serverId: 'srv_bound_home', source: { kind: 'plugin', pluginId: 'acme.tasks', itemId: review.itemId } }) })]);
+        expect((nativePush.messages[0]!.data as Record<string, unknown>).serverUrl).toBeUndefined();
         expect(AccountNoticePushDataV1Schema.safeParse(nativePush.messages[0]!.data).success).toBe(true);
         expect(nativePush.messages[0]!.data).toMatchObject({ pluginNotification: {
           pluginId: 'acme.tasks', categoryId: 'updates', occurrenceId: 'one', clientRequestId: 'native-review' } });
@@ -333,9 +334,10 @@ describe('plugin notification Account Artifact custody', () => {
         await expect(native.send(pushOnly)).resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
         expect(rows.size).toBe(0);
         expect(nativePush.messages).toEqual([expect.objectContaining({ categoryId: 'happier.pluginNotification.v1/acme.tasks/updates',
-          data: expect.objectContaining({ v: 1, topic: 'plugin_session', sessionId: 'session-bound', serverId: 'srv_bound_home', serverUrl: 'https://home.example.test', accountId: 'owner',
-            pluginNotification: { pluginId: 'acme.tasks', categoryId: 'updates', occurrenceId: 'one', clientRequestId: 'push-only',
-              buttonInputs: { 'Ship 🚀': { repository: 'selected' } } } }) })]);
+          data: expect.objectContaining({ v: 1, topic: 'plugin_session', sessionId: 'session-bound', serverId: 'srv_bound_home', accountId: 'owner',
+            pluginNotification: { pluginId: 'acme.tasks', categoryId: 'updates', occurrenceId: 'one', clientRequestId: 'push-only' } }) })]);
+        expect((nativePush.messages[0]!.data as Record<string, unknown>).serverUrl).toBeUndefined();
+        expect(JSON.stringify(nativePush.messages[0]!.data)).not.toContain('selected');
         expect(PluginSessionPushDataV1Schema.safeParse(nativePush.messages[0]!.data).success).toBe(true);
         await native.send(pushOnly);
         expect(nativePush.messages).toHaveLength(1);

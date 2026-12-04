@@ -22,8 +22,12 @@ const STRUCTURE_PRESERVING_KEYS = new Set(['stacktrace', 'debug_meta']);
 
 const ID_FIELD_PATTERN = /^(?:machine|session|account|server|device|user|project|workspace)[_-]?ids?$/i;
 const PATH_FIELD_PATTERN = /(?:^|[a-z_-])(?:path|paths|cwd|dir|directory)$/i;
+const SECRET_FIELD_PATTERN = /(?:authorization|cookie|password|passwd|passphrase|token|secret|api[_-]?key|credential|private[_-]?key|email)s?$/i;
 
 const URL_PATTERN = /\b([a-z][a-z0-9+.-]{0,30}):\/\/([^\s/?#"'`<>]*)([^\s?#"'`<>]*)(?:\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?/gi;
+const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi;
+const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
 // A path starts at the beginning of the text or after a separator, never inside a URL or a word.
 const PATH_PREFIX = '(^|[\\s"\'`(=,\\[{])';
@@ -54,9 +58,16 @@ function redactPaths(text: string): string {
         .replace(UNQUOTED_PATH_PATTERN, (_match, prefix: string) => `${prefix}${REDACTED_PATH}`);
 }
 
+function redactSecretsInText(text: string): string {
+    return text
+        .replace(BEARER_TOKEN_PATTERN, `Bearer ${REDACTED}`)
+        .replace(JWT_PATTERN, REDACTED)
+        .replace(EMAIL_PATTERN, REDACTED);
+}
+
 function redactText(text: string, preserveStructure: boolean): string {
     const templated = redactPublicShareCapabilityUrl(text);
-    return preserveStructure ? templated : redactPaths(redactUrls(templated));
+    return preserveStructure ? templated : redactSecretsInText(redactPaths(redactUrls(templated)));
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -67,7 +78,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isSensitiveField(key: string, value: unknown): boolean {
     if (typeof value !== 'string' && typeof value !== 'number') return false;
-    return ID_FIELD_PATTERN.test(key) || PATH_FIELD_PATTERN.test(key);
+    return ID_FIELD_PATTERN.test(key) || PATH_FIELD_PATTERN.test(key) || SECRET_FIELD_PATTERN.test(key);
 }
 
 function redactTelemetryValue(value: unknown, seen: WeakMap<object, unknown>, preserveStructure: boolean): unknown {

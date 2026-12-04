@@ -105,6 +105,47 @@ describe('sentry telemetry redaction', () => {
         expect(redacted.contexts.trace).toEqual({ trace_id: 'trace-1', span_id: 'span-1' });
     });
 
+    it('redacts auth headers, cookies, secret/token/email fields, and inline bearer/JWT/email strings', () => {
+        const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMyJ9.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+        const redacted = redactSentryTelemetry({
+            request: {
+                headers: {
+                    authorization: 'Bearer header-secret-token-1234',
+                    cookie: 'session=cookie-secret-val',
+                    'x-api-key': 'sk-header-key-9999',
+                    'content-type': 'application/json',
+                },
+            },
+            extra: {
+                accessToken: 'at-secret-1',
+                refreshToken: 'rt-secret-2',
+                clientSecret: 'cs-secret-3',
+                password: 'pw-secret-4',
+                api_key: 'ak-secret-5',
+                userEmail: 'alice@example.com',
+                note: `Auth failed for alice@example.com with Bearer inline-secret-token-999 and jwt ${jwt}`,
+            },
+        });
+
+        const serialized = JSON.stringify(redacted);
+        for (const leaked of [
+            'header-secret-token-1234',
+            'cookie-secret-val',
+            'sk-header-key-9999',
+            'at-secret-1',
+            'rt-secret-2',
+            'cs-secret-3',
+            'pw-secret-4',
+            'ak-secret-5',
+            'alice@example.com',
+            'inline-secret-token-999',
+            jwt,
+        ]) {
+            expect(serialized).not.toContain(leaked);
+        }
+        expect(redacted.request.headers['content-type']).toBe('application/json');
+    });
+
     it('keeps stack traces and error types intact', () => {
         const stacktrace = {
             frames: [

@@ -52,4 +52,44 @@ describe('agent request notification presentation', () => {
     }, { readyIncludeMessageText: false, requestIncludeMessageText: false });
     expect(content.body).not.toContain('mcp__');
   });
+
+  it('strips plugin-authored Action buttonInputs under status_only while keeping routing metadata', () => {
+    const pluginData = {
+      v: 1,
+      topic: 'plugin_session',
+      sessionId: 'session-1',
+      accountId: 'owner',
+      pluginNotification: {
+        pluginId: 'acme.tasks',
+        categoryId: 'updates',
+        occurrenceId: 'occ-1',
+        clientRequestId: 'req-1',
+        buttonInputs: { 'Ship': { token: 'super-secret-operand', repository: 'private/repo' } },
+      },
+    };
+    const statusOnly = buildActivityNotificationContent({
+      topic: 'plugin_notification',
+      title: 'PR needs attention',
+      body: 'Ready to ship',
+      data: pluginData,
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: false, previewBehavior: 'status_only' });
+    expect(statusOnly.data.pluginNotification).toEqual({
+      pluginId: 'acme.tasks',
+      categoryId: 'updates',
+      occurrenceId: 'occ-1',
+      clientRequestId: 'req-1',
+    });
+    expect(JSON.stringify(statusOnly)).not.toContain('super-secret-operand');
+    expect(JSON.stringify(statusOnly)).not.toContain('private/repo');
+
+    const optedIn = buildActivityNotificationContent({
+      topic: 'plugin_notification',
+      title: 'PR needs attention',
+      body: 'Ready to ship',
+      data: pluginData,
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: true, previewBehavior: 'include_preview' });
+    expect((optedIn.data.pluginNotification as Record<string, unknown>).buttonInputs).toEqual({
+      'Ship': { token: 'super-secret-operand', repository: 'private/repo' },
+    });
+  });
 });

@@ -10,6 +10,11 @@ export const HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS = 20 * BATCH_SIZE;
 const FLUSH_DELAY_MS = 1000;
 const REQUEST_TIMEOUT_MS = 3000;
 
+export function isBrowserPrivacySignalBlocked(): boolean {
+    const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+    return browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true;
+}
+
 export function createHappierAnalyticsClient(options: Readonly<{
     url: string;
     key: string;
@@ -24,9 +29,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
     let distinctId: string | undefined;
 
     function trackingDisabled() {
-        const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
-        return optedOut || (options.respectDoNotTrack !== false
-            && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+        return optedOut || (options.respectDoNotTrack !== false && isBrowserPrivacySignalBlocked());
     }
 
     function clearTimer(): void {

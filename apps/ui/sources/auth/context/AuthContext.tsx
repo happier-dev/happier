@@ -10,6 +10,7 @@ import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScop
 import { parseToken } from '@/utils/auth/parseToken';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { trackLogout } from '@/track';
+import { resetCrashReportsOnLogout } from '@/utils/system/sentry';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import { exchangeLegacyHomeCredentialOnce } from '@/auth/flows/legacyHomeCredentialExchange';
 import {
@@ -368,6 +369,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             getStorage().getState().clearSessionArchiveOperations();
 
             trackLogout();
+            resetCrashReportsOnLogout();
             if (forgottenScope) {
                 forgetPluginAccountAvailabilityArtifacts(forgottenScope);
             }
@@ -407,6 +409,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             })
             : true;
         trackLogout();
+        resetCrashReportsOnLogout();
         // Signing out forgets this Account on this device, so its Artifact
         // bytes are deleted as well as retired. An Account switch or
         // deactivation deliberately does not: it retires reachability and

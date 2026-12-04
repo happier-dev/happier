@@ -9,7 +9,7 @@ import { getActiveServerUrl, getServerProfileById } from '@/sync/domains/server/
 import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { desktopHostPlatform, isDesktopHost } from '@/utils/platform/desktopHost';
-import { createHappierAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS } from './happierAnalyticsClient';
+import { createHappierAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS, isBrowserPrivacySignalBlocked } from './happierAnalyticsClient';
 
 const ANALYTICS_FEATURE_ID = 'app.analytics' as const satisfies FeatureId;
 
@@ -87,6 +87,7 @@ function withServerKind(properties: TrackingProperties | undefined, serverId?: s
 }
 
 function createTrackingClient(): TrackingClient | null {
+    if (isBrowserPrivacySignalBlocked()) return null;
     const url = config.happierAnalyticsUrl?.trim();
     const key = config.happierAnalyticsKey?.trim();
     const happierConfig = url && key?.startsWith('pub_') ? { url, key } : null;

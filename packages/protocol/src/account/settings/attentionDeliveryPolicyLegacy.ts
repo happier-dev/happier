@@ -73,19 +73,19 @@ export function deriveAttentionDeliveryPolicyFromLegacySettings(params: {
   channels.expo_push = {
     ...channels.expo_push,
     enabled: notificationsSettings.pushEnabled !== false,
-    previewBehavior: notificationsSettings.readyIncludeMessageText === false ? 'status_only' : 'include_preview',
+    previewBehavior: notificationsSettings.readyIncludeMessageText === true ? 'include_preview' : 'status_only',
     events: {
       ...channels.expo_push.events,
       ready: { ...channels.expo_push.events.ready, enabled: notificationsSettings.ready !== false },
       permission_request: {
         ...channels.expo_push.events.permission_request,
         enabled: notificationsSettings.permissionRequest !== false,
-        previewBehavior: notificationsSettings.requestIncludeMessageText !== false ? 'include_preview' : 'status_only',
+        previewBehavior: notificationsSettings.requestIncludeMessageText === true ? 'include_preview' : 'status_only',
       },
       user_action_request: {
         ...channels.expo_push.events.user_action_request,
         enabled: notificationsSettings.userActionRequest !== false,
-        previewBehavior: notificationsSettings.requestIncludeMessageText !== false ? 'include_preview' : 'status_only',
+        previewBehavior: notificationsSettings.requestIncludeMessageText === true ? 'include_preview' : 'status_only',
       },
       connected_service_account_switch: {
         ...channels.expo_push.events.connected_service_account_switch,

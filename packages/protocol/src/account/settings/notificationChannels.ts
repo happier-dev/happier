@@ -58,8 +58,8 @@ const NotificationChannelBaseV1Schema = lazyZodSchema(() => z.object({
   id: z.string().check(z.trim(), z.minLength(1)),
   enabled: z._default(z.boolean(), true),
   topics: z._default(NotificationChannelTopicsV1Schema, DEFAULT_NOTIFICATION_CHANNEL_TOPICS_V1),
-  readyIncludeMessageText: z._default(z.boolean(), true),
-  requestIncludeMessageText: z._default(z.boolean(), true),
+  readyIncludeMessageText: z._default(z.boolean(), false),
+  requestIncludeMessageText: z._default(z.boolean(), false),
 }));
 
 export const ExpoPushNotificationChannelV1Schema = lazyZodSchema(() => z.extend(NotificationChannelBaseV1Schema, {

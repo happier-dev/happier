@@ -252,4 +252,25 @@ describe('tracking consent', () => {
       expect(sentEvents()).toEqual([]);
     });
   });
+
+  it('disables PostHog analytics when browser Global Privacy Control is set, even if Account settings allow analytics', async () => {
+    await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
+    const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { globalPrivacyControl: true },
+    });
+    try {
+      const mod = await import('./tracking');
+      expect(mod.tracking).toBeNull();
+      expect(posthog.constructed).toEqual([]);
+      expect(sentEvents()).toEqual([]);
+    } finally {
+      if (previousNavigator) {
+        Object.defineProperty(globalThis, 'navigator', previousNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
 });

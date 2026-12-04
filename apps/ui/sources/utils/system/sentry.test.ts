@@ -432,4 +432,20 @@ describe('utils/system/sentry (runtime context)', () => {
             sdkVersion: '54.0.0',
         }));
     });
+
+    it('closes Sentry and resets crash-report consent to unknown on logout', async () => {
+        const { initializeSentryOnce, resetCrashReportsOnLogout, captureExceptionIfEnabled } = await import('./sentry');
+
+        initializeSentryOnce();
+        expect(sentry.init).toHaveBeenCalledTimes(1);
+
+        resetCrashReportsOnLogout();
+        expect(sentry.close).toHaveBeenCalledTimes(1);
+        expect(hostGlobals.__HAPPIER_SENTRY_INIT__).toBeUndefined();
+        expect(hostGlobals.__HAPPIER_CRASH_REPORTS_OPTOUT__).toBeUndefined();
+
+        captureExceptionIfEnabled(new Error('signed-out error'));
+        expect(sentry.init).toHaveBeenCalledTimes(1);
+        expect(sentry.addBreadcrumb).not.toHaveBeenCalled();
+    });
 });

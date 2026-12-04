@@ -258,7 +258,7 @@ export const CommittedServiceHealthDeliveryResultV1Schema = lazyZodSchema(() => 
 /** Push-only source navigation has Account custody without a persisted notice. */
 export const PluginSessionPushDataV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), topic: z.literal('plugin_session'), accountId: z.string().check(z.minLength(1)),
-  sessionId: asProtocolZod(SessionIdSchema), serverId: z.string().check(z.minLength(1)), serverUrl: z.string().check(z.minLength(1)),
+  sessionId: asProtocolZod(SessionIdSchema), serverId: z.string().check(z.minLength(1)), serverUrl: z.optional(z.string().check(z.minLength(1))),
   pluginNotification: z.optional(PluginNotificationPushContextV1Schema),
 }));
 

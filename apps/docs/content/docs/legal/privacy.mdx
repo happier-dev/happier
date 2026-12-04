@@ -44,6 +44,7 @@ To sync your devices, Happier Cloud needs some data it can read:
 - **Session and message identifiers and timestamps**, used to order and sync messages.
 - **Push notification tokens**, so notifications can reach your devices.
 - **Operational data** such as request times and the IP address a request came from, in server logs.
+- **Project source metadata:** When you register a Project Source, its display name, repository descriptor (owner/name, clone URL, base URL), default branch/ref, and subdirectory are stored server-readable so Happier can match checkouts and coordinate reviews or deployments.
 
 - **Session discussion metadata (0.3 development)**: The Conversations feature is
   on by default in current 0.3 development source, with an operator opt-out
@@ -236,6 +237,8 @@ Happier runs no general-purpose AI coding model of its own. By default, neither 
 
 **Always-On inbound payloads and delegated secrets.** When you explicitly opt into Happier Cloud's Always-On features (inbound webhooks, Slack/Discord/Telegram/email channels, or waking cloud machines/sandboxes while your computer is asleep), Happier Cloud receives inbound payloads in transit before sealing them for your account, and any secret you explicitly delegate to Always-On (such as a cloud provider API token to wake a machine) is server-readable rather than end-to-end encrypted.
 
+**Opt-in social media publishing (Meta / Social).** When you explicitly opt into publishing media to social platforms such as Meta, the vendor fetches readable media through a short-lived URL in transit so the platform can ingest the asset.
+
 **Your coding agents.** The coding agent you run through Happier, on your own computer or on a machine you set up (for example Claude Code, Codex, Gemini CLI or OpenCode), sends your prompts, the files you attach, and the code and terminal output it reads to the AI provider you chose and signed in to, such as Anthropic, OpenAI or Google. It does this under your own account with that provider, and that provider's terms and privacy policy apply. Features that draft text for you, such as commit messages, run through the same agents.
 
 **Bring-your-own-key & on-device voice.** Voice is off until you turn it on. On-device voice runs on your device and sends audio to no one. When you choose a bring-your-own-key voice provider and connect it with your own key or sign-in, Happier sends that provider the audio and the conversation context the voice session needs directly (not through Happier Cloud):
@@ -249,7 +252,7 @@ Happier runs no general-purpose AI coding model of its own. By default, neither 
 | Google | Gemini transcription and Cloud Text-to-Speech | Your computer, with that computer's Google API key |
 | An OpenAI-compatible endpoint you configure | Transcription and speech | Your computer, to the endpoint you set |
 
-Voice audio goes straight from your device or computer to the provider and does not pass through Happier Cloud. For Codex voice, the audio travels by WebRTC between the app and OpenAI; the Codex session on your computer still carries signaling, session control, delegation, tool and permission traffic, and network relays operated by the provider may take part in the media connection. Voice context-sharing controls decide which optional Happier context a provider receives. They do not change the audio and conversation data a voice session needs to work.
+For bring-your-own-key voice, audio goes straight from your device or computer to the provider and does not pass through Happier Cloud. For Codex voice, the audio travels by WebRTC between the app and OpenAI; the Codex session on your computer still carries signaling, session control, delegation, tool and permission traffic, and network relays operated by the provider may take part in the media connection. Voice context-sharing controls decide which optional Happier context a provider receives. They do not change the audio and conversation data a voice session needs to work.
 
 Depending on the agent or provider, what it receives can include:
 - Audio and conversation text
