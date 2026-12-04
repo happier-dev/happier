@@ -86,7 +86,10 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
      * centred under it, then what the link authorizes, centred and quiet.
      */
     presentation?: 'section' | 'sheet';
-    /** The section's title; left out where the surrounding surface already names the link (the issued invitation dialog). */
+    /**
+     * The section's title; left out where the surrounding surface already names the link. A `sheet` does not draw it:
+     * there it is the link field's spoken name.
+     */
     title?: string;
     copyLabel: string;
     shareLabel: string;
@@ -132,7 +135,7 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
             <TeamLinkSheetDelivery
                 url={url}
                 testIDPrefix={props.testIDPrefix}
-                copyLabel={props.copyLabel}
+                label={props.title ?? props.copyLabel}
                 share={sharingAvailable ? { label: props.shareLabel, onPress: () => void share() } : undefined}
                 qrAccessibilityLabel={props.qrAccessibilityLabel}
                 description={props.description}
@@ -181,7 +184,8 @@ export const TeamLinkDelivery = React.memo(function TeamLinkDelivery(props: Read
 function TeamLinkSheetDelivery(props: Readonly<{
     url: string;
     testIDPrefix: string;
-    copyLabel: string;
+    /** The link's spoken name ("Invitation link"). */
+    label: string;
     share: Readonly<{ label: string; onPress: () => void }> | undefined;
     qrAccessibilityLabel: string;
     description: string | undefined;
@@ -191,10 +195,9 @@ function TeamLinkSheetDelivery(props: Readonly<{
         <View style={styles.sheet}>
             <CopyValueField
                 value={props.url}
-                accessibilityLabel={props.copyLabel}
+                accessibilityLabel={props.label}
                 testID={`${prefix}-link`}
                 copyTestID={`${prefix}-copy-link`}
-                copyLabel={props.copyLabel}
                 {...(props.share ? { share: { ...props.share, testID: `${prefix}-share-link` } } : {})}
             />
             <View style={styles.sheetQr}>

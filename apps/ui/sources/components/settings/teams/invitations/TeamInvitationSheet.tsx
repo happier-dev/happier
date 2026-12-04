@@ -371,6 +371,7 @@ export function TeamInvitationReadyBody(
           url={props.joinUrl}
           testIDPrefix="team-invite"
           presentation="sheet"
+          title={t('teams.invitations.linkRow')}
           copyLabel={t('teams.invitations.copyLink')}
           shareLabel={t('teams.invitations.shareLink')}
           qrAccessibilityLabel={t('teams.invitations.qrLabel')}

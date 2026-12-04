@@ -17,8 +17,6 @@ export type CopyValueFieldProps = Readonly<{
   testID?: string;
   /** The copy button's test id (defaults to `${testID}:copy`). */
   copyTestID?: string;
-  /** The copy button's accessible name (defaults to the generic copy label). */
-  copyLabel?: string;
   /** Where the platform can share text, the caller's share action beside Copy. */
   share?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
 }>;
@@ -44,11 +42,7 @@ export const CopyValueField = React.memo(function CopyValueField(
       testID={props.testID}
       trailing={
         <View style={styles.actions}>
-          <CopyIconButton
-            text={props.value}
-            testID={copyTestID}
-            accessibilityLabel={props.copyLabel}
-          />
+          <CopyIconButton text={props.value} testID={copyTestID} />
           {props.share ? (
             <RoundButton
               testID={props.share.testID}
