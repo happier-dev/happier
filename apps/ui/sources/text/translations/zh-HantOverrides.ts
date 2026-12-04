@@ -14358,6 +14358,8 @@ settingsSession: {
         board: { charts: {
             ...usageChartInputTranslations['zh-Hant'],
             ...usageChartPlanetFamilyTranslations['zh-Hant'],
+            riverCaption: "每週的比例按該週用量計算。",
+            riverPartialCaption: "不完整的週會標示。",
             riverShareCaption: "每週分享的代理程式組成比例。寬度相同不代表每週總量相同。",
             galaxyCaption: "每顆星代表一個已完成的回合。回合越長，星星就越大。顏色表示對應的代理程式。",
             runOpenTurns: ({ count }: { count: string | number }) => `還有 ${count} 個仍在執行，未計入。`,

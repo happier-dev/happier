@@ -201,6 +201,7 @@ export function usageRiverLabels(query: Pick<UsageQuery, 'timeZoneOffsetMinutes'
   const shareOnly = model.width === 'share';
   return { week: short, inline: (name, share, week) => `${name} ${usageChartPercent(share)} · ${week}`,
     caption: shareOnly ? t('usage.board.charts.riverShareCaption') : t('usage.board.charts.riverCaption'), unknownAgent: usageAgentTitle(''),
+    partialCaption: t('usage.board.charts.riverPartialCaption'),
     partialWeek: (start, end) => t('usage.board.charts.partialWeek', { from: short(start), to: short(end) }),
     values: { ...usageChartValuesLabels(), weekColumn: t('usage.board.charts.weekColumn'),
       ...(!shareOnly ? totals : undefined), percent: usageChartPercent } };

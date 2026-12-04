@@ -397,6 +397,18 @@ describe('Agent chart exact data targets', () => {
     } finally { chart.unmount(); }
   });
 
+  it.each([false, true])('explains partial weeks only when a week is marked (%s)', partial => {
+    const partialCaption = 'Partial weeks are marked';
+    const chart = mount(<UsageAgentRiver {...common} model={{ width: 'amount', weeks: [
+      { start: 'first', end: 'last', partial, total: 2, shares: [{ agentId: 'claude', share: 1 }] },
+      { start: 'next', end: 'next-end', partial: false, total: 2, shares: [{ agentId: 'claude', share: 1 }] },
+    ] }} labels={{ week: String, partialWeek: (a, b) => `${a}–${b} partial`, inline: name => name, caption: '',
+      partialCaption, unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
+    try {
+      expect(chart.container.textContent?.includes(partialCaption)).toBe(partial);
+    } finally { chart.unmount(); }
+  });
+
   it('exposes each River week share with its own total and partial-week label', () => {
     const chart = mount(<UsageAgentRiver {...common} model={{ width: 'amount', weeks: [
       { start: 'first', end: 'last', partial: true, total: 1234.567, shares: [{ agentId: 'claude', share: 0.123456 }, { agentId: null, share: 0.876544 }] },
