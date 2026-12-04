@@ -1,4 +1,4 @@
-import { isAdmittedSecretUse, type AdmittedSecretUse } from "./admittedSecretUse";
+import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from "./admittedSecretUse";
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -813,6 +813,7 @@ function projectRow(
     accountId: string,
     encryptedMaterialStatus: EncryptedMaterialStatus,
     qualifiedTeamIds: ReadonlySet<string>,
+    includeHostedWorkerConsents = false,
 ): SavedSecretCatalogResultV1 | null {
     const isOwner = row.ownerAccountId === accountId;
     const hasDirect = row.accountGrants.some((grant) => grant.accountId === accountId);
@@ -842,6 +843,8 @@ function projectRow(
         name: row.displayName.trim().length > 0 ? row.displayName : null,
         kind: metadataKind,
         ...(metadata.storage ? { storage: metadata.storage } : {}),
+        ...(includeHostedWorkerConsents && isOwner && metadata.stored.t === 'plain' && metadata.stored.v.v === 1
+            && metadata.stored.v.hostedWorkerConsents ? { hostedWorkerConsents: metadata.stored.v.hostedWorkerConsents } : {}),
         encryptionMode: row.encryptionMode === "plain" || row.encryptionMode === "e2ee"
             ? row.encryptionMode
             : null,
@@ -938,7 +941,7 @@ export async function countSavedSecretResourcesInTx(tx: Tx, input: Readonly<{
 export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: SharedSavedSecretListInputV1 & Readonly<{
     actorAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
-    if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined) {
+    if (input.sharedWithTeamId === undefined && input.cursor === undefined && input.limit === undefined && !input.includeHostedWorkerConsents) {
         return { ok: true as const, value: { resources: await listSavedSecretResourcesForAccountInTx(tx, input.actorAccountId, input.authentication) } };
     }
     let rows: readonly StoredResourceRow[];
@@ -990,7 +993,7 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
     const readiness = account ? deriveAccountRecipientEnvelopeReadinessFromRow(account) : null;
     const resources = rows.flatMap(row => {
         const entry = projectRow(row, input.actorAccountId,
-            resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes?.[0] ?? null), qualifiedTeamIds);
+            resolveEncryptedMaterialStatus(readiness, row.keyEnvelopes?.[0] ?? null), qualifiedTeamIds, input.includeHostedWorkerConsents);
         const sharedWithTeamScope = catalogScope?.shareScopes.get(row.id);
         return entry ? [sharedWithTeamScope ? { ...entry, sharedWithTeamScope } : entry] : [];
     });
@@ -1230,7 +1233,7 @@ export type HostedWorkerSavedSecretResult =
     | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
 
 function emitHostedWorkerSecretAudit(
-    admitted: Partial<AdmittedSecretUse> | null,
+    admitted: Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse> | null,
     details: Readonly<{ outcome: 'granted' | HostedWorkerSavedSecretError; ownerAccountId?: string; revision?: number }>,
 ): void {
     // Plaintext secret values and storedContent are NEVER logged or persisted in durable job payloads.
@@ -1267,7 +1270,7 @@ function emitHostedWorkerSecretAudit(
  */
 export async function readHostedWorkerSavedSecretInTx(
     tx: Tx,
-    admitted: AdmittedSecretUse | HostedDeploymentExecution,
+    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | HostedDeploymentExecution,
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerSavedSecretResult> {
     if (!isAdmittedSecretUse(admitted)) {
@@ -1275,6 +1278,13 @@ export async function readHostedWorkerSavedSecretInTx(
         if (isHostedDeploymentExecution(admitted)) return await readHostedDeploymentOperationSecretInTx(tx, admitted);
         emitHostedWorkerSecretAudit(null, { outcome: 'invalid_usage_context' });
         return { ok: false, error: 'invalid_usage_context' };
+    }
+    if (admitted.domainOwner === 'deployment_target_check') {
+        if (admitted.transaction !== tx) {
+            emitHostedWorkerSecretAudit(admitted, { outcome: 'invalid_usage_context' });
+            return { ok: false, error: 'invalid_usage_context' };
+        }
+        return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, undefined, { ownerOnly: true });
     }
     const now = options?.now ?? new Date();
     if (
@@ -1345,7 +1355,7 @@ async function readHostedDeploymentOperationSecretInTx(tx: Tx,
 async function readConsentedHostedWorkerSavedSecretInTx(
     tx: Tx,
     use: Pick<AdmittedSecretUse, 'requesterAccountId' | 'resourceId' | 'expectedRevision' | 'service' | 'purpose'>
-        & Partial<AdmittedSecretUse>,
+        & Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse>,
     authentication?: TeamOperationAuthenticationContext,
     options?: Readonly<{ ownerOnly?: boolean }>,
 ): Promise<HostedWorkerSavedSecretResult> {

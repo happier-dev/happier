@@ -1,4 +1,4 @@
-import { hostedApiDeploymentTargets } from './hostedApiDeploymentTargets';
+import { hostedApiDeploymentTargets, type HostedApiDeploymentTargetKey } from './hostedApiDeploymentTargets';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import {
     readHostedWorkerSavedSecretInTx,
@@ -8,6 +8,7 @@ import {
 import {
     mintPluginWebhookSecretUseInTx,
     type AdmittedSecretUse,
+    type AdmittedDeploymentTargetCheckSecretUse,
 } from "@/app/account/savedSecrets/admittedSecretUse";
 import { PluginError } from "@happier-dev/cli-common/plugins/errors";
 import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
@@ -131,8 +132,32 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
     if (!grant.ok) return grant;
     signal.throwIfAborted();
 
+    const http = createHostedDeploymentHttp(target, grant.value.secretValue, fetchProvider);
+    return { ok: true as const, value: await run(job.receipt.operation.role, {
+        ...job.receipt.operation.operands, deploymentId: job.deploymentId, expectedDeploymentRevision: job.revision,
+    }, { http, signal, now: Date.now }) };
+}
+
+/** Inline admission exposes only the inspect role through the admitted provider transport. */
+export async function prepareHostedApiDeploymentTargetCheck(tx: Tx, use: AdmittedDeploymentTargetCheckSecretUse,
+    key: HostedApiDeploymentTargetKey, input: unknown, signal: AbortSignal,
+) {
+    const grant = await readHostedWorkerSavedSecretInTx(tx, use);
+    if (!grant.ok) return grant;
+    const target = hostedApiDeploymentTargets[key];
+    const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
+    return { ok: true as const, async inspect() {
+        signal.throwIfAborted();
+        const run = await target.load();
+        return run('inspect', input, { http, signal, now: Date.now });
+    } };
+}
+
+function createHostedDeploymentHttp(target: typeof hostedApiDeploymentTargets[HostedApiDeploymentTargetKey],
+    secretValue: string, fetchProvider: typeof fetch,
+): Pick<HttpService, 'request'> {
     const transport = createFetchPluginHttpRuntime(fetchProvider);
-    const http: Pick<HttpService, 'request'> = {
+    return {
         async request({ credentialBinding, ...request }, options) {
             if (credentialBinding?.kind !== 'connectedAccountPurpose' || credentialBinding.purpose !== target.purpose
                 || credentialBinding.origin !== target.origin || credentialBinding.method !== request.method
@@ -140,11 +165,8 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
                 || new URL(request.url).origin !== target.origin || request.redirect !== 'error') {
                 throw new PluginError({ code: 'deployment_access_denied', retryable: false });
             }
-            const headers = { ...request.headers, authorization: `Bearer ${grant.value.secretValue}` };
+            const headers = { ...request.headers, authorization: `Bearer ${secretValue}` };
             return await transport.request({ ...request, headers }, options);
         },
     };
-    return { ok: true as const, value: await run(job.receipt.operation.role, {
-        ...job.receipt.operation.operands, deploymentId: job.deploymentId, expectedDeploymentRevision: job.revision,
-    }, { http, signal, now: Date.now }) };
 }

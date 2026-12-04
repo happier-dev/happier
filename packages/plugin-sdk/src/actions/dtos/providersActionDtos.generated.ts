@@ -87,8 +87,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
-        displayName: string;
         mode: 'asCustom' | 'sameSource';
+        displayName: string;
         action: 'duplicate';
         connectionId: string;
         newConnectionId: string;

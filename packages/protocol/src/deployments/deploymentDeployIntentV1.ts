@@ -2,15 +2,13 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentRuntimeContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
-import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, DeploymentSourceMethodV1Schema, DeploymentServiceSubsetV1Schema } from './storedAppInputV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 
-export const DeploymentHostedCredentialPinV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceId: DeploymentIdentifierV1Schema, resourceRevision: DeploymentRevisionV1Schema,
-}));
+export { DeploymentHostedCredentialPinV1Schema };
 
 /** Authored deploy operands shared by deployment and token preparation. */
 export const DeploymentDeploySemanticInputV1Schema = lazyZodSchema(() => z.strictObject({

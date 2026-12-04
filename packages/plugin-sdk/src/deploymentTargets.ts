@@ -6,6 +6,9 @@ import type {
     DatabaseTargetsListResultV1,
 } from './database/index.js';
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from './errors.js';
+import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import type { PluginJsonSchema } from './identity.js';
 import type { ProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { DeploymentTargetContributionV1 as CanonicalDeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import { DeploymentDataParentBranchRefV1ProtocolSchema as canonicalParentBranch,
@@ -39,6 +42,32 @@ export { deploymentCreateOutputDirectoryPath, hasDeploymentTargetPreparationCoor
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
     type DeploymentDomainTunnelOwnershipV1, type DeploymentDomainTunnelDispositionV1 }
     from '@happier-dev/protocol/deployments/deploymentDomainProviderResultV1';
+
+const hostedRoleValidators = new WeakMap<PluginJsonSchema, ReturnType<typeof compilePluginJsonSchema>>();
+
+/** Hosted adapters retain the provider's role schema without the connected-account transport operand. */
+export function validateHostedDeploymentRoleInput(schema: PluginJsonSchema, input: unknown): boolean {
+    const supplied = input as { credentialPrincipal?: unknown } | null | undefined;
+    const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(supplied?.credentialPrincipal);
+    if (!principal.success || principal.data.kind !== 'account' || principal.data.target.kind !== 'hosted') {
+        return compilePluginJsonSchema(schema)(input);
+    }
+    let validate = hostedRoleValidators.get(schema);
+    if (!validate) {
+        validate = compilePluginJsonSchema(hostedRoleSchema(schema));
+        hostedRoleValidators.set(schema, validate);
+    }
+    return validate(input);
+}
+
+function hostedRoleSchema(schema: PluginJsonSchema): PluginJsonSchema {
+    const { credentialRef: _credentialRef, ...properties } = schema.properties ?? {};
+    return { ...schema, ...(schema.properties ? { properties } : {}),
+        ...(schema.required ? { required: schema.required.filter(key => key !== 'credentialRef') } : {}),
+        ...(schema.oneOf ? { oneOf: schema.oneOf.map(hostedRoleSchema) } : {}),
+        ...(schema.anyOf ? { anyOf: schema.anyOf.map(hostedRoleSchema) } : {}),
+        ...(schema.allOf ? { allOf: schema.allOf.map(hostedRoleSchema) } : {}) };
+}
 
 /** Response limits are detected after sending the request. A write may already have taken effect. */
 export function projectDeploymentTargetHttpFailureV1(error: unknown, intent: 'read' | 'write', phase: string): unknown {

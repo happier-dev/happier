@@ -1,15 +1,16 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
 
 import type { DeploymentContext } from './deploymentHttp.js';
+import { pagesPrepare } from './pagesPrepare.js';
 import { pagesLifecycleActions } from './pagesDeploy.js';
 import { isUploadedPreviewReference } from './previewDeploy.js';
 import { pagesTrafficActions } from './traffic.js';
 import { variableActions } from './variables.js';
 import { workerTrafficActions } from './workerTraffic.js';
-import { workerActions } from './workersActions.js';
+import { workerActions, workersPrepare } from './workersActions.js';
 
 const pagesRoles = {
+  inspect: pagesPrepare,
   deploy: pagesLifecycleActions['pages-deploy'],
   observe: pagesLifecycleActions['pages-observe'],
   rollback: pagesTrafficActions['pages-rollback'],
@@ -17,6 +18,7 @@ const pagesRoles = {
   'variables.sync': variableActions['pages-variables-sync'],
 } as const;
 const workersRoles = {
+  inspect: workersPrepare,
   deploy: workerActions['workers-deploy'],
   observe: workerActions['workers-observe'],
   rollback: workerTrafficActions['workers-rollback'],
@@ -24,12 +26,12 @@ const workersRoles = {
   'variables.sync': variableActions['workers-variables-sync'],
 } as const;
 
-type Role = keyof typeof pagesRoles;
+type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
 async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRoles, role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
   if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
-  if (!compilePluginJsonSchema(action.inputSchema)(input)) throw new PluginError({ code: 'invalid_input' });
+  if (!validateHostedDeploymentRoleInput(action.inputSchema, input)) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; providerDeploymentId?: string; telemetryDestination?: unknown };
   if (config.operation === 'teardown' || config.telemetryDestination !== undefined
     || (roles === workersRoles && isUploadedPreviewReference(config.providerDeploymentId))) {

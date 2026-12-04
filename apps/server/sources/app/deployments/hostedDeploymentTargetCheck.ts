@@ -1,0 +1,86 @@
+import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import type { DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+
+import { mintDeploymentTargetCheckSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
+import { prepareHostedApiDeploymentTargetCheck } from '@/app/workers/hostedWorkerExecution';
+import { inReadSnapshot } from '@/storage/inTx';
+import type { DeploymentAuthentication } from './deploymentAdmission';
+import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
+import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
+
+function failure(errorCode: string): ActionExecuteFailure {
+    return { ok: false, errorCode, error: errorCode };
+}
+
+export async function checkHostedDeploymentTarget(input: DeploymentTargetHostedCheckInputV1,
+    requesterAccountId: string, requestId: string, authentication: DeploymentAuthentication, signal: AbortSignal,
+) {
+    const entry = Object.entries(hostedApiDeploymentTargets).find(([key, target]) =>
+        key.startsWith(`${input.target.pluginId}/`) && target.contributionId === input.target.localId);
+    if (!entry) return failure('target_unavailable');
+    const targetKind = entry[0].slice(input.target.pluginId.length + 1);
+    const key = readHostedApiDeploymentTargetKey(input.target.pluginId, targetKind);
+    if (!key) return failure('target_unavailable');
+    const target = hostedApiDeploymentTargets[key];
+    const prepared = await inReadSnapshot(async tx => {
+        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
+        if (!admitted.ok) return admitted;
+        const repository = readProjectSourceRepositoryIdentityV1(admitted.source.repository);
+        if (!repository) return { ok: false as const, error: 'repository_required' };
+        const fields = { ...input.fields };
+        delete fields.environmentId;
+        delete fields.expectedRevision;
+        const operands = {
+            ...fields, v: 1, serverId: input.serverId, repository, sourceMethod: 'gitIntegration',
+            ...(admitted.environment ? { environmentId: admitted.environment.id, expectedRevision: admitted.environment.revision } : {}),
+            credentialPrincipal: { kind: 'account', accountId: requesterAccountId, purpose: {
+                consumer: { pluginId: input.target.pluginId, localId: target.inspectActionId }, purpose: target.purpose,
+            }, target: { kind: 'hosted', hostedCredential: input.hostedCredential } },
+        };
+        const adapter = await prepareHostedApiDeploymentTargetCheck(tx, admitted.use, key, operands, signal);
+        if (!adapter.ok) return adapter;
+        return { ok: true as const, inspect: adapter.inspect, owner: admitted.source.owner };
+    });
+    if (!prepared.ok) return failure(prepared.error);
+    let output: unknown;
+    try {
+        output = await prepared.inspect();
+    } catch (error) {
+        if (!isPluginError(error)) throw error;
+        return { ...failure(error.code), failureCause: projectActionFailureCauseV1(error, 'deployment.target.check') };
+    }
+    const inspection = readDeploymentTargetInspectionV1(output);
+    if (!('kind' in inspection) || inspection.kind !== 'ready') return inspection;
+    const association = await inReadSnapshot(tx => findExistingDeploymentTargetLinkV1({
+        serverId: input.serverId, environmentId: input.environmentId, source: { kind: 'plugin', contribution: input.target },
+        targetKind, provider: inspection.provider,
+    }, {
+        list: (selection, cursor) => listDeploymentTargetLinksInTx(tx, requesterAccountId, {
+            serverId: input.serverId, scope: prepared.owner, selection, cursor,
+        }, authentication),
+        async providerIdentities(links) {
+            const reads = await readPlainDeploymentContentsInTx(tx, requesterAccountId, links.map(reference => ({
+                owner: prepared.owner, reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                access: 'read' as const, open: readDeploymentTargetLinkArtifactV1,
+            })));
+            return reads.map(read => {
+                if (!read.ok || !read.content?.providerIdentity) {
+                    throw createActionExecuteFailureError(failure(read.ok ? 'deployment_content_unavailable' : read.error));
+                }
+                return read.content.providerIdentity;
+            });
+        },
+    })).catch((error: unknown) => {
+        const refused = parseActionExecuteFailure(error);
+        if (!refused) throw error;
+        return refused;
+    });
+    if (association && 'errorCode' in association) return association;
+    return association ? { kind: 'alreadyLinked' as const, association } : inspection;
+}

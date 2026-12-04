@@ -540,7 +540,11 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 try {
                     const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
                         bindings: roles, executionTarget, input: input.input, context, purposeAuthorization }, host);
-                    if (admitted.input.credentialPrincipal.kind === 'account') admittedPurposeTarget = admitted.input.credentialPrincipal.target;
+                    if (admitted.input.credentialPrincipal.kind === 'account') {
+                        const target = admitted.input.credentialPrincipal.target;
+                        if (target.kind === 'hosted') return unavailable('deployment_target_role_unavailable');
+                        admittedPurposeTarget = target;
+                    }
                     else {
                         admittedTeamPrincipal = admitted.input.credentialPrincipal;
                         if (admitted.receipt) admittedPlatformOperation = { kind: 'platform_operation', deploymentId: admitted.receipt.deployment.id,

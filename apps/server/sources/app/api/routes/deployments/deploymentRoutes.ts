@@ -31,7 +31,10 @@ import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx } from '@/a
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTargetLinkReadService';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { checkHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
+    DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
 import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/deploymentPublication';
 import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
@@ -73,10 +76,32 @@ function projectTelemetryAssignmentConflict(error: unknown) {
     throw error;
 }
 
-/** Authenticated storage only: the daemon owns review, effects and observation. */
+/** Deployment storage and the Home's finite hosted target inspection. */
 export function registerDeploymentRoutes(app: Fastify): void {
     registerDeploymentAppEnrollmentRoute(app);
     registerDeploymentDomainRoutes(app);
+    app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: DeploymentTargetHostedCheckInputV1Schema,
+            response: responses(z.union([DeploymentTargetCheckResultV1Schema, ActionExecuteFailureSchema])) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        reply.raw.once('close', abort);
+        try {
+            const result = await checkHostedDeploymentTarget(request.body, request.userId, request.id,
+                readTeamOperationAuthenticationFromRequest(request), controller.signal);
+            if ('kind' in result) return reply.send(result);
+            const code = result.errorCode;
+            return reply.code(code === 'deployment_unavailable' || code === 'target_unavailable' ? 404
+                : code === 'resource_changed' || code === 'deployment_content_unavailable' ? 409
+                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' ? 403
+                : 400).send(result);
+        } finally {
+            reply.raw.off('close', abort);
+        }
+    });
     app.post('/v1/deployments/machines/:machineId/telemetry-assignments', {
         preHandler: app.authenticate, attachValidation: true,
         schema: { params: z.strictObject({ machineId: z.string().check(z.minLength(1)) }),

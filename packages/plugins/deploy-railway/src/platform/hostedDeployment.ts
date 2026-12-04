@@ -1,11 +1,13 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
 
-import { railwayLifecycleActions } from './coreActions.js';
+import { coreActions, railwayLifecycleActions } from './coreActions.js';
 import { variableActions } from './variables.js';
 
+type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
+
 const roles = {
+  inspect: coreActions['targets-inspect-v1'],
   deploy: railwayLifecycleActions.deploy,
   observe: railwayLifecycleActions.observe,
   rollback: railwayLifecycleActions.rollback,
@@ -19,10 +21,10 @@ type Io = Readonly<{
 }>;
 
 /** Execute an admitted native Git-integrated Railway role with invocation-scoped IO. */
-export async function runRailwayHostedDeployment(role: keyof typeof roles, input: unknown, io: Io): Promise<JsonValue> {
+export async function runRailwayHostedDeployment(role: Role, input: unknown, io: Io): Promise<JsonValue> {
   if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
-  if (!compilePluginJsonSchema(action.inputSchema)(input)) throw new PluginError({ code: 'invalid_input' });
+  if (!validateHostedDeploymentRoleInput(action.inputSchema, input)) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; telemetryDestination?: unknown };
   if (config.operation === 'teardown' || config.telemetryDestination !== undefined) {
     throw new PluginError({ code: 'unsupported_action' });

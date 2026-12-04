@@ -164,7 +164,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const scopes = projectConnectedAccountHostAccessScopes(contribution.pluginId, hostAccessRequests);
         const principal = selected.principal;
         // Receipt-free Direct Team platform material has no admitted deployment operation.
-        if (principal.kind !== 'account') return refuse('deployment_target_role_unavailable');
+        if (principal.kind !== 'account' || principal.target.kind === 'hosted') return refuse('deployment_target_role_unavailable');
         const service = principal.target.kind === 'account' ? principal.target.account.service : principal.target.service;
         const scope = scopes.find(scope => scope.purpose === principal.purpose.purpose
             && scope.serviceRefs.some(candidate => sameStrictJsonValue(candidate, service)));

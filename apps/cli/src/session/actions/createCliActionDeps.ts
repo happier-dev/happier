@@ -134,7 +134,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from './readCliMemoryInheritedContext';
 import axios from '@/api/client/credentialAxios';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { checkDeploymentTargetV1, readDeploymentTargetV1 } from '@happier-dev/deployments';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
@@ -1486,6 +1486,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;
       if (!accountId) return executionRunActionFailure('not_authenticated');
       const homeId = await resolveProjectHomeIdentity();
+      if ('hostedCredential' in input) {
+        const path = DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1;
+        const body = { ...input, serverId: homeId };
+        const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
+          data: body, signal: context.signal, validateStatus: () => true,
+          headers: await resolveAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
+        await assertDeploymentCredentialCurrent(context);
+        if (isActionExecuteFailure(response.data)) return response.data;
+        const parsed = DeploymentTargetCheckResultV1Schema.safeParse(response.data);
+        return parsed.success ? parsed.data : executionRunActionFailure('deployment_target_role_unavailable');
+      }
       return checkDeploymentTargetV1(input, {
         accountId, inspect, assertCurrent: () => assertDeploymentCredentialCurrent(context),
         readSource: () => actionDeps.projectSourcesRead!({ serverId: input.serverId, sourceId: input.projectSourceId }, context),

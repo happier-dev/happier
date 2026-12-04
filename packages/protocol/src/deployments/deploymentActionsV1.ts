@@ -94,7 +94,7 @@ export * from './deploymentEnvironmentCopyV1.js';
 export { DeploymentDeployIntentInputV1Schema, type DeploymentDeployIntentInputV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentDeploySemanticInputV1Schema, type DeploymentDeploySemanticInputV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentEnvironmentRefV1Schema, type DeploymentEnvironmentRefV1 } from './deploymentEnvironmentRefV1.js';
-import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, DeploymentEnvironmentContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestIdV1Schema,
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
@@ -519,15 +519,27 @@ export const DeploymentTargetLinkAlreadyLinkedResultV1Schema = lazyZodSchema(() 
 }));
 export type DeploymentTargetLinkAlreadyLinkedResultV1 = z.infer<typeof DeploymentTargetLinkAlreadyLinkedResultV1Schema>;
 
-export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.strictObject({
+
+export const DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 = '/v1/deployments/targets/check';
+const deploymentTargetCheckFields = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
   projectSourceId: DeploymentIdentifierV1Schema,
   environmentId: z.optional(DeploymentIdentifierV1Schema),
-  controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
   target: asProtocolZod(PluginContributionIdentityV1Schema),
-  credentialRef: ConnectedAccountActionFormSelectionV1Schema,
   fields: withStrictJsonInput(z.record(z.string(), z.json())),
 }));
+const machineDeploymentTargetCheck = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
+  controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
+  credentialRef: ConnectedAccountActionFormSelectionV1Schema,
+}));
+export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
+  controllerMachineId: z.null(),
+  hostedCredential: DeploymentHostedCredentialPinV1Schema,
+}));
+export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
+export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
+  machineDeploymentTargetCheck, DeploymentTargetHostedCheckInputV1Schema,
+]));
 export type DeploymentTargetCheckInputV1 = z.infer<typeof DeploymentTargetCheckInputV1Schema>;
 export const DeploymentTargetCheckResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ready'), provider: DeploymentTargetLinkProviderContentV1Schema }),

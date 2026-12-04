@@ -50,10 +50,47 @@ export type AdmittedSecretUseMintResult<
     | Readonly<{ ok: true; value: AdmittedSecretUse<S, P> }>
     | Readonly<{ ok: false; error: AdmittedSecretUseMintError }>;
 
-export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse {
+export type AdmittedDeploymentTargetCheckSecretUse = Omit<AdmittedSecretUse<'always_on', 'api_deploy'>, 'expiresAt' | 'domainOwner'> & {
+    readonly transaction: Tx;
+    readonly domainOwner: 'deployment_target_check';
+};
+
+export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse {
     return typeof value === 'object'
         && value !== null
         && (value as Record<PropertyKey, unknown>)[ADMITTED_SECRET_USE_BRAND] === true;
+}
+
+/** Authorize an immediate inspect of a Source and pin the open to this transaction. */
+export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Readonly<{
+    serverId: string;
+    projectSourceId: string;
+    environmentId?: string;
+    requesterAccountId: string;
+    requestId: string;
+    hostedCredential: { resourceId: string; resourceRevision: number };
+    authentication: import('@/app/deployments/deploymentAdmission').DeploymentAuthentication;
+}>) {
+    const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
+    const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
+    const loaded = input.environmentId
+        ? await loadDeploymentEnvironmentInTx(tx, input.requesterAccountId, input.serverId, input.environmentId, input.authentication)
+        : await resolveDeploymentEnvironmentAdmissionInTx(tx, input.requesterAccountId, { ...input, includeDeletedSource: false }, input.authentication);
+    if (!loaded.ok) return loaded;
+    if (loaded.admission.source.id !== input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
+    if (!canAdmitHostedDeployment(loaded.admission.owner, input.requesterAccountId, input.authentication)) {
+        return { ok: false as const, error: 'deployment_access_denied' as const };
+    }
+    const environment = 'row' in loaded ? loaded.row : undefined;
+    if (environment && environment.controllerMachineId !== null) return { ok: false as const, error: 'unsupported_action' as const };
+    const use: AdmittedDeploymentTargetCheckSecretUse = Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const, transaction: tx,
+        domainOwner: 'deployment_target_check', workerIdentity: 'deployment_worker',
+        service: 'always_on', purpose: 'api_deploy', jobId: input.requestId, bindingId: input.projectSourceId,
+        requesterAccountId: input.requesterAccountId, resourceId: input.hostedCredential.resourceId,
+        expectedRevision: input.hostedCredential.resourceRevision,
+    });
+    return { ok: true as const, use, source: loaded.admission.source, environment };
 }
 
 function createAdmittedSecretUse<

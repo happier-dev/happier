@@ -416,6 +416,7 @@
 | `.` | `summarizeUsageRunLengthObservations` | value | any |
 | `.` | `tailscaleMembershipPrograms` | value | any |
 | `.` | `trimBugReportTextToMaxBytes` | value | any |
+| `.` | `validateHostedDeploymentRoleInput` | value | any |
 | `./access-providers` | `AccessCredentialPurposeRefV1` | type | any |
 | `./access-providers` | `AccessProviderAuthorDefinitionV1` | type | any |
 | `./access-providers` | `AccessProviderContributionV1` | type | any |

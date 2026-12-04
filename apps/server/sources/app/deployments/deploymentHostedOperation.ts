@@ -15,9 +15,10 @@ import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkCon
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 
 const ownedRoleFields = { deploymentId: true, expectedDeploymentRevision: true } as const;
+const legacyCredentialRef = z.optional(DeploymentTargetDeployInputV1Schema.shape.credentialRef);
 const storedOperation = z.discriminatedUnion('role', [
-    z.strictObject({ role: z.literal('deploy'), operands: z.omit(DeploymentTargetDeployInputV1Schema, ownedRoleFields) }),
-    z.strictObject({ role: z.literal('rollback'), operands: z.omit(DeploymentTargetRollbackInputV1Schema, ownedRoleFields) }),
+    z.strictObject({ role: z.literal('deploy'), operands: z.extend(z.omit(DeploymentTargetDeployInputV1Schema, ownedRoleFields), { credentialRef: legacyCredentialRef }) }),
+    z.strictObject({ role: z.literal('rollback'), operands: z.extend(z.omit(DeploymentTargetRollbackInputV1Schema, ownedRoleFields), { credentialRef: legacyCredentialRef }) }),
 ]);
 const targetKey = z.custom<HostedApiDeploymentTargetKey>(value => typeof value === 'string' && Object.hasOwn(hostedApiDeploymentTargets, value));
 const hostedReceipt = z.strictObject({
@@ -69,7 +70,7 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     if (principal?.kind !== 'account' || principal.accountId !== requesterAccountId
         || principal.purpose.consumer.pluginId !== link.pluginId
         || principal.purpose.purpose !== hostedApiDeploymentTargets[target].purpose
-        || principal.target.kind !== 'account') return deploymentFailure('deployment_access_denied');
+        || (principal.target.kind !== 'account' && principal.target.kind !== 'hosted')) return deploymentFailure('deployment_access_denied');
     return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
 }
 
@@ -101,6 +102,9 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     if (!candidate.ok) return candidate;
     if (!credentialAdmitted) return deploymentFailure('deployment_access_denied');
     const { claim, principal, target } = gitTarget;
+    if (principal.target.kind === 'hosted' && principal.target.hostedCredential.resourceId !== credential.resourceId) {
+        return deploymentFailure('deployment_access_denied');
+    }
     const reviewed = candidate.content;
     if (!reviewed || !('platform' in reviewed) || !reviewed.platform || reviewed.sourceMethod !== 'gitIntegration'
         || reviewed.sourceIntent?.kind !== 'repository') return deploymentFailure('unsupported_action');
@@ -116,7 +120,8 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const operands = {
         v: 1 as const, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision,
         actionOperationId: input.actionOperationId, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-        credentialRef: principal.target.account, credentialPrincipal: principal,
+        ...(principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
+        credentialPrincipal: principal,
         providerIdentity: claim.providerIdentity, providerEnvironment: claim.providerEnvironment,
         repositoryAccess: claim.repositoryAccess, preparedNative: claim.preparedNative,
     };

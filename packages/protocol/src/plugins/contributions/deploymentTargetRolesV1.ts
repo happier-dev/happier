@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
 import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
-import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
+import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
 import { DeploymentPlatformSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
 import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
 export * from './deploymentTargetVariablesV1.js';
@@ -23,7 +23,11 @@ export { DeploymentStepV1Schema, type DeploymentStepV1 } from '../../deployments
 
 /** The recorded credential owner and its existing purpose selection; never requester attribution. */
 export const DeploymentTargetCredentialPrincipalV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    z.extend(AccountPrincipalRefV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema.shape),
+    z.extend(AccountPrincipalRefV1Schema, {
+        purpose: QualifiedConnectedAccountPurposeBindingV1Schema.shape.purpose,
+        target: z.union([QualifiedConnectedAccountPurposeBindingV1Schema.shape.target,
+            z.strictObject({ kind: z.literal('hosted'), hostedCredential: DeploymentHostedCredentialPinV1Schema })]),
+    }),
     z.extend(TeamPrincipalRefV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema.shape),
 ]));
 export type DeploymentTargetCredentialPrincipalV1 = z.infer<typeof DeploymentTargetCredentialPrincipalV1Schema>;

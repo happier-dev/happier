@@ -1,11 +1,14 @@
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginError, validateHostedDeploymentRoleInput, type JsonValue } from '@happier-dev/plugin-sdk';
 
+import { projectPrepareAction } from './prepare.js';
 import { lifecycleActions } from './actions.js';
 import type { VercelPlatformContext } from './operations.js';
 import { variableActions } from './variables.js';
 
+type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
+
 const roles = {
+  inspect: projectPrepareAction,
   deploy: lifecycleActions.deploy,
   observe: lifecycleActions.observe,
   rollback: lifecycleActions.rollback,
@@ -13,10 +16,10 @@ const roles = {
   'variables.sync': variableActions['variables-sync'],
 } as const;
 /** Execute an admitted native Git-integrated Vercel role with invocation-scoped IO. */
-export async function runVercelHostedDeployment(role: keyof typeof roles, input: unknown, io: VercelPlatformContext): Promise<JsonValue> {
+export async function runVercelHostedDeployment(role: Role, input: unknown, io: VercelPlatformContext): Promise<JsonValue> {
   if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
-  if (!compilePluginJsonSchema(action.inputSchema)(input)) throw new PluginError({ code: 'invalid_input' });
+  if (!validateHostedDeploymentRoleInput(action.inputSchema, input)) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; telemetryDestination?: unknown };
   if (config.operation === 'teardown' || config.telemetryDestination !== undefined) {
     throw new PluginError({ code: 'unsupported_action' });

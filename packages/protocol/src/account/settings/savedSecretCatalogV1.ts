@@ -1,3 +1,4 @@
+import { HostedWorkerSecretConsentV1Schema } from './savedSecretResourceContentV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -71,6 +72,8 @@ export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObjec
   kind: z.nullable(z.enum(['apiKey', 'token', 'password', 'other'])),
   /** Absent on retained encrypted rows until their next content write. */
   storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+  /** Owner-only metadata for selecting a consented Home credential. */
+  hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
   encryptionMode: z._default(z.optional(z.nullable(SavedSecretResourceEncryptionModeV1Schema)), null),
   owner: z._default(z.optional(z.nullable(SavedSecretCatalogAccountSummaryV1Schema)), null),
   accessSources: z._default(z.optional(z.array(SavedSecretCatalogAccessSourceV1Schema)), []),

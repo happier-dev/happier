@@ -37,7 +37,7 @@ async function readTargetLinkArtifacts(
     return links.map(link => byId.get(link.contentArtifactId)!);
 }
 
-async function* readableTargetLinks(selection: TargetLinkSelection, reads: TargetLinkReads) {
+async function* readableTargetLinks(selection: TargetLinkSelection, reads: Pick<TargetLinkReads, 'list'>) {
     let cursor: string | undefined;
     do {
         const page = await reads.list(selection, cursor);
@@ -55,21 +55,28 @@ type ProviderLinkCandidate = Pick<DeploymentTargetLinkProviderIntentInputV1, 'se
     & Readonly<{ provider: Pick<DeploymentTargetLinkProviderIntentInputV1['provider'], 'providerIdentity'> }>;
 
 /** Check and admitted Link compare private provider tuples through their host's Artifact reader. */
-export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCandidate, reads: TargetLinkReads): Promise<DeploymentTargetLinkAlreadyLinkedResultV1 | undefined> {
+export async function findExistingDeploymentTargetLinkV1(input: ProviderLinkCandidate, reads: TargetLinkReads | (
+    Pick<TargetLinkReads, 'list'> & Readonly<{
+        providerIdentities(links: readonly DeploymentTargetLinkHeaderV1[]): Promise<readonly DeploymentTargetLinkProviderContentV1['providerIdentity'][]>;
+    }>
+)): Promise<DeploymentTargetLinkAlreadyLinkedResultV1 | undefined> {
     for await (const items of readableTargetLinks({ source: input.source, targetKind: input.targetKind }, reads)) {
         const candidates = items.filter(({ environment, targetLink }) =>
             !(environment.id === input.environmentId && targetLink.id === input.replacesLinkId));
-        const outcomes = await readTargetLinkArtifacts(candidates.map(({ targetLink }) => targetLink), reads);
+        const links = candidates.map(({ targetLink }) => targetLink);
+        const identities = 'providerIdentities' in reads ? await reads.providerIdentities(links)
+            : (await readTargetLinkArtifacts(links, reads)).map((outcome, index) => {
+                if (outcome.status === 'rejected') throw outcome.reason;
+                const opened = readDeploymentTargetLinkArtifactV1(links[index]!, outcome.value);
+                if (!opened.ok || !opened.content.providerIdentity) {
+                    const code = opened.ok ? 'deployment_content_unavailable' : opened.error;
+                    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+                }
+                return opened.content.providerIdentity;
+            });
         for (let index = 0; index < candidates.length; index++) {
             const { environment, targetLink } = candidates[index]!;
-            const outcome = outcomes[index]!;
-            if (outcome.status === 'rejected') throw outcome.reason;
-            const opened = readDeploymentTargetLinkArtifactV1(targetLink, outcome.value);
-            if (!opened.ok || !opened.content.providerIdentity) {
-                const code = opened.ok ? 'deployment_content_unavailable' : opened.error;
-                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
-            }
-            if (sameStrictJsonValue(opened.content.providerIdentity, input.provider.providerIdentity)) return {
+            if (sameStrictJsonValue(identities[index], input.provider.providerIdentity)) return {
                 ok: false, error: 'provider_scope_already_linked', targetLinkId: targetLink.id,
                 environment: { serverId: input.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
             };
@@ -111,8 +118,10 @@ export function readDeploymentTargetInspectionV1(output: unknown):
         : { kind: 'ready', provider };
 }
 
+type MachineTargetCheck = Extract<DeploymentTargetCheckInputV1, { credentialRef: unknown }>;
+
 /** The same Account Action produces provider readiness and the exact saved association for every caller. */
-export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV1, host: Readonly<{
+export async function checkDeploymentTargetV1(input: MachineTargetCheck, host: Readonly<{
     accountId: string;
     assertCurrent(): void | Promise<void>;
     readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
@@ -147,7 +156,7 @@ export async function checkDeploymentTargetV1(input: DeploymentTargetCheckInputV
     const credential = action && manifest ? readPluginActionCredentialPurposeV1(manifest, action.localId) : null;
     if (!action || !credential) return failure('target_unavailable');
     const purpose = { consumer: action, purpose: credential.purpose };
-    let inspectCredentialRef: DeploymentTargetCheckInputV1['credentialRef'] = input.credentialRef;
+    let inspectCredentialRef: MachineTargetCheck['credentialRef'] = input.credentialRef;
     let credentialPrincipal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'];
     if ('selection' in input.credentialRef) {
         if (input.credentialRef.selection.deliveryMode === 'direct') {

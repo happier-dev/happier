@@ -236,6 +236,7 @@ export const AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema = laz
 export type AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 = z.infer<typeof AccountEncryptionMigrateSavedSecretResourcesDirectiveV1Schema>;
 
 export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  includeHostedWorkerConsents: z.optional(z.literal(true)),
   sharedWithTeamId: z.optional(GrantIdSchema),
   cursor: z.optional(ResourceIdSchema),
   // This catalog has no existing page ceiling or default. The caller selects

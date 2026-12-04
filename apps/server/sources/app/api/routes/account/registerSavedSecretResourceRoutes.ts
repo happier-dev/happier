@@ -100,7 +100,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         // Catalog reads intentionally return metadata only. Raw plaintext or
         // recipient DEKs are never exposed through a generic HTTP reveal API;
         // materialization remains owned by the admitted daemon/client path.
-        schema: { querystring: SharedSavedSecretListInputV1Schema,
+        schema: { querystring: z.extend(SharedSavedSecretListInputV1Schema, {
+            includeHostedWorkerConsents: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+        }),
             response: { 200: SharedSavedSecretListOutputV1Schema, 403: SavedSecretResourceActionErrorV1Schema, 500: SavedSecretResourceActionErrorV1Schema } },
     }, async (request, reply) => {
         try {

@@ -375,3 +375,4 @@ export { settleDeploymentTargetResourceRemovalV1 } from './deploymentTargets.js'
 export { summarizeUsageRunLengthObservations } from './usage.js';
 export { tailscaleMembershipPrograms } from './machineSetup.js';
 export { trimBugReportTextToMaxBytes } from './diagnostics.js';
+export { validateHostedDeploymentRoleInput } from './deploymentTargets.js';

@@ -27,6 +27,7 @@ export function admitDeploymentTargetCredentialPrincipalForHost(
         throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_target_role_unavailable', error: 'deployment_target_role_unavailable' });
     }
     if ('selection' in input.credentialRef
+        || principal.target.kind === 'hosted'
         || principal.accountId !== credentialOwnerAccountId
         || (principal.target.kind === 'account' ? !sameStrictJsonValue(principal.target.account, input.credentialRef)
             : !sameStrictJsonValue(principal.target.service, input.credentialRef.service))) {

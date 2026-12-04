@@ -61,6 +61,23 @@ function requireAccount() {
     return account;
 }
 
+it('checks a zero-Machine platform target through the signed-in Home and preserves its typed refusal', async () => {
+    const writer = requireAccount();
+    const input = { serverId, projectSourceId: 'hosted-project-source', controllerMachineId: null,
+        target: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
+        hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 }, fields: {} };
+    const path = '/v1/deployments/targets/check';
+    homes.answer(serverId, `POST ${path}`, { select: payload => {
+        expect(payload).toEqual({ ...input, serverId: writer.serverIdentityId });
+        return { status: 403, body: { ok: false, errorCode: 'hosted_worker_use_not_allowed', error: 'hosted_worker_use_not_allowed' } };
+    } });
+    const executor = createActionExecutor(createUiDeploymentActionDeps(writer) as ActionExecutorDeps);
+    expect(await executor.execute('deployments.targets.check', input, {
+        ...uiHost, serverId, runtimeAccountId: writer.accountId,
+    })).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed' });
+    expect(homes.requestsFor(path)).toHaveLength(1);
+});
+
 it.each(['current', 'validation refused'] as const)('handles the r20 repository-backed UI Link (%s)', async outcome => {
     const input = {
     "environmentId": "cmw1zbyut002kmc4mg5avw0at",
