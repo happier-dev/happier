@@ -222,7 +222,8 @@ export type AgentExecutionRunConversationSendOptionsV1 = Readonly<{
 export type AgentExecutionRunConversationAdapterOptionsV1<
   Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
 > = Readonly<{
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' | 'resume' }>;
+  /** Opening is host-supplied. Only a create request carries an initial input. */
+  request: AgentExecutionRunOpenRequest;
   openConversation():
     | AgentExecutionRunConversationRuntimeV1<Event>
     | Promise<AgentExecutionRunConversationRuntimeV1<Event>>;
