@@ -373,10 +373,22 @@ describe('Looked after by', () => {
   });
 
   it('a one-off machine takes no managed-server slot: the Home shows no count and no add-on, only a missing plan', () => {
-    const oneOff = (offer: AlwaysOnOffer) => resolveLookedAfterByOptions({ offer, machines, canControlPower: true, unit: '/mo', t, consumesManagedServer: false })[2];
+    const oneOff = (offer: AlwaysOnOffer) => resolveLookedAfterByOptions({ offer, machines, canControlPower: true, unit: '/mo', t, purpose: 'oneOffMachine' })[2];
     expect(oneOff(PRO_TWO_USED)).toMatchObject({ price: null, fieldFact: null });
     expect(oneOff(PRO_FULL)).toMatchObject({ price: null, fieldFact: null });
     expect(oneOff(PRO_FREE)).toMatchObject({ price: '$19/mo with Pro' });
+  });
+
+  it('a one-off machine says who creates and wakes it; Deploy keeps its server sentences', () => {
+    const [mine, offline, home] = resolveLookedAfterByOptions({ offer: PRO_FREE, unit: '/mo', t, canControlPower: true, purpose: 'oneOffMachine',
+      machines: [...machines.slice(0, 1).map(machine => ({ ...machine, glyph: 'server' as const })), machines[1]!] });
+    expect(mine).toMatchObject({ glyph: 'server', description: 'Creates and wakes it while maya-mbp is online' });
+    expect(offline).toMatchObject({ glyph: 'laptop', description: 'Offline · creates it once omar-thinkpad is back' });
+    expect(home!.description).toBe('Creates and wakes it around the clock, even when your devices are off');
+    expect(options(PRO_FREE)[0]!.description).toBe('Starts, stops and checks it while it is online');
+    // A self-hosted Home names itself as the one that creates and wakes it (lab o-2home).
+    expect(resolveLookedAfterByOptions({ offer: SELF_HOSTED, machines, canControlPower: true, unit: '/mo', t, purpose: 'oneOffMachine' })[2])
+      .toMatchObject({ label: 'home.fathom.dev', price: null, description: 'Your Home creates and wakes it, even when your devices are off' });
   });
 
   it('a machine reads alone, with no price, under the consumer\'s own label', () => {

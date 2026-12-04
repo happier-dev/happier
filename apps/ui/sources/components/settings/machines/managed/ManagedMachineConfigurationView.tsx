@@ -20,6 +20,8 @@ import { projectManagedProvisionerFailure, type ManagedProvisionerFailure } from
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { type QualifiedConnectedAccountRef, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
+import { describeConnectSheetSavedAccount } from '@/components/settings/connectedServices/setup/connectSheetSavedAccount';
 import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputPath } from '@happier-dev/protocol/inputs';
@@ -27,7 +29,9 @@ import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inp
 import { isMachineRetainedWakeEligibleV1, resolveMachineRetentionPolicyV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { useIsMachineListSettled, useServerScopedMachine } from '@/sync/store/hooks';
+import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
+import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -1287,6 +1291,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The form is then the one Size choice; the fields that row assigns move into Size and no echo table is drawn.
     // A preset's sole size reads as that row (CPU, memory and disk in their units), like its image and place.
     const sizeAssigned = new Set(draft?.options?.dimensions.size.flatMap(row => row.assignments.map(assignment => assignment.path)) ?? []);
+    // One row that assigns a form field exactly echoes what the form asked (a free-form host's image or place).
+    const echoesField = (rows: readonly Readonly<{ assignments: readonly Readonly<{ path: string }>[] }>[], path: string) =>
+        rows.length === 1 && rows[0]!.assignments.some(assignment => assignment.path === path);
     // The fields that row assigns, and their siblings in the same input object (an optional disk the row only assigns
     // once given): the size is that object.
     const parentPath = (path: string) => path.includes('.') ? path.slice(0, path.lastIndexOf('.')) : null;
@@ -1311,9 +1318,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ? readInputPath(assignment.value, field.path.slice(assignment.path.length + 1)) : undefined;
             });
             // A root assignment supplies only its own operands. Keep a declared variant selector when
-            // its alternatives include a representation these rows cannot choose (a prepared native image).
+            // its alternatives include a representation these rows cannot choose (a prepared native image),
+            // and, while the launch is editable, a free-form field one row only echoes back (Vercel's image): the rows
+            // cannot choose its values. A preset's fixed launch reads as its chosen rows alone.
             return values.every(value => value !== undefined) && !(field.widget === 'select'
-                && field.options?.some(option => !values.some(value => pluginJsonValuesEqual(value, option.value))));
+                && field.options?.some(option => !values.some(value => pluginJsonValuesEqual(value, option.value))))
+                && !(!presetLocked && echoesField(rows, field.path) && field.widget !== 'select' && field.widget !== 'multiselect');
         }))
         .map(field => launchRefusal?.fieldPath === field.path
             ? { ...field, description: localized(provisioner.contribution.pluginId, launchRefusal.status) } : field);
@@ -1332,9 +1342,17 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A form led by one blank required field (a container's image) asks that first: what the provider defaulted is detail.
     // A provider with several required fields, or one editing a filled-in form, keeps them in view.
     const ledByRequiredField = advancedSet !== null && formFields.filter(field => field.required && !advancedSet.has(field.path)).length === 1;
+    // A flow step (lab o-2) edits an echoed image or place in its choice's place, as a form-sized host's size
+    // fields stand for Size: one editor per choice, never a one-row menu above and the raw field again under More.
+    const flowStep = !!props.flowHeading && !props.presetOnly;
+    const echoedFields = (dimension: 'image' | 'location') => flowStep && !presetLocked
+        ? formFields.filter(field => echoesField(draft?.options?.dimensions[dimension] ?? [], field.path)) : [];
+    const imageEcho = echoedFields('image');
+    const locationEcho = echoedFields('location');
+    const echoed = (field: (typeof formFields)[number]) => imageEcho.includes(field) || locationEcho.includes(field);
     const advancedFields = advancedSet && !presetLocked && (sizeChosenElsewhere && !props.presetOnly || ledByRequiredField)
-        ? formFields.filter(field => advancedSet.has(field.path)) : [];
-    const primaryFields = formFields.filter(field => !advancedFields.includes(field));
+        ? formFields.filter(field => advancedSet.has(field.path) && !echoed(field)) : [];
+    const primaryFields = formFields.filter(field => !advancedFields.includes(field) && !echoed(field));
     // An error, or a required field emptied since, is never hidden in a closed disclosure.
     const advancedNeedsYou = advancedFields.some(field => field.path === launchRefusal?.fieldPath
         || field.path === missingLaunchField?.path);
@@ -1408,9 +1426,32 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const service = purpose ? purposeService(purpose) : undefined;
             return service ? <ConnectedServiceMark legacyServiceId={null} service={service} size="inline" /> : undefined;
         };
-        // The Account is a field whose menu is the connected accounts, with Add at its end (lab o-2acc).
+        // The Account is a field whose menu is the connected accounts, with Add at its end (lab o-2acc). Each row is the
+        // connect sheet's saved-account row: the service mark, what it is used for or that it needs signing in again,
+        // its state at the end; the menu closes with where the account's key stays.
+        const accountState = (value: unknown) => {
+            const ref = typeof value === 'object' && value !== null && 'accountId' in value ? value as QualifiedConnectedAccountRef : null;
+            const entry = ref ? credentialAccounts.accounts.find(account => sameQualifiedConnectedAccountRef(account.ref, ref)) : undefined;
+            const status = parseDisplayableCredentialHealthStatus(entry?.status);
+            return status === null ? null : { signedOut: isConnectedAccountSignedOut(status) };
+        };
+        const accountKeyNote = controllerName && !flowHosted && !accountAcquire && !pooledDraft
+            ? <ManagedFlowFactLine testID="managed-config.flow.account-key" glyph="lock"
+                text={t('managedOneOff.accountKeyNote', { provider: title, machine: controllerName })} /> : undefined;
         const accountCells = !credentialPurposes?.length || !credentialFields.length ? [] : credentialFields.map(field =>
-            <ActionInputFields key={`credential:${field.path}`} fields={[{ ...field, title: t('managedMachines.config.account') }]}
+            <ActionInputFields key={`credential:${field.path}`} presentMarkedOptions fields={[{ ...field, title: t('managedMachines.config.account'),
+                options: field.options?.map(option => {
+                    const state = accountState(option.value);
+                    const name = credentialPresentations[`credential-choice:${actionInputOptionValueKey(option.value)}`];
+                    return state ? { ...option, description: describeConnectSheetSavedAccount({ signedOut: state.signedOut,
+                        identityLabel: name?.identityLabel, usedByCount: 0 }) } : option;
+                }) }]}
+                resolveOptionStatus={(_field, option) => {
+                    const state = accountState(option.value);
+                    return !state ? undefined : state.signedOut
+                        ? { label: t('connectedServicesSettings.signedOut'), tone: 'warning' } : { label: t('connectedServicesSetup.savedConnected') };
+                }}
+                resolveChoiceFooter={() => accountKeyNote}
                 input={credentialInput} editable={credentialEditable} busy={busy} resolveFieldOptions={credentialFieldOptions}
                 resolveFieldTestID={candidate => `managed-config.credential:${purposeAt(candidate)}`}
                 resolveOptionMark={candidate => serviceMark(purposeAt(candidate))}
@@ -1428,8 +1469,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 disabled={!credentialEditable} onConnect={() => { void openAccountSetup(purpose.purpose); }} />);
         const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : [])];
         const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
+        const imageCells = showLaunchFields ? imageEcho.map(flowLaunchField) : [];
+        const locationCells = showLaunchFields ? locationEcho.map(flowLaunchField) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
-        const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from"
+        const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
             selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHosted} homeName={homeName}
             disabled={busy} onHosted={setFlowHosted} />] : [];
         // Closed, it names what it holds in a few words (lab o-2 "name, network, start before Send"); the provider's
@@ -1447,16 +1490,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {!choicesBlocked && !launchPresentationPending ? <ManagedConfiguratorNativeChoices serverId={props.serverId} draft={draft} localized={localized} compact={compact} computer={controllerSentence}
                 disabled={!catalogProvisioner || !catalogController && !accountAcquire || busy || !!preset}
                 billing={selectedCapabilities!.billing} incomplete={!!missingLaunchField}
-                formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, after }}
+                formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, image: imageCells, location: locationCells, after }}
                 onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
-                : <ManagedFlowFields cells={[...before, ...after]} />}
+                : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
             {flowHosted && !accountAcquire ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name} /> : null}
             {accountAcquire ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
-                <ManagedFlowNameField value={draft.name} disabled={busy} onChange={name => setDraft(current => current ? { ...current, name } : current)} />
-                {advancedFields.length ? <ManagedFlowFields cells={advancedFields.map(flowLaunchField)} /> : null}
+                <ManagedFlowFields cells={[<ManagedFlowNameField key="name" value={draft.name} disabled={busy}
+                    onChange={name => setDraft(current => current ? { ...current, name } : current)} />, ...advancedFields.map(flowLaunchField)]} />
                 {receipt.keep ? <ManagedMachineKeepControl {...receipt.keep} presentation="field" testID="managed-config.flow.keep" /> : null}
                 {canPrewarm ? <ManagedFlowSwitch testID="managed-config.prewarm" label={t('managedMachines.prewarm.title')}
                     description={t('managedMachines.prewarm.description')} value={prewarm} onChange={setPrewarm} disabled={!mayCreate} /> : null}
@@ -1603,9 +1646,11 @@ function ManagedConfiguratorNativeChoices(props: Readonly<{
     formSize?: Readonly<{ editor?: React.ReactNode }>;
     /**
      * A flow step (lab o-2): every choice is a field, laid out in pairs after `before` (Account, the launch fields) and
-     * before `after` (Managed from). `size` is the form-sized host's own size fields, standing for the Size choice.
+     * before `after` (Managed from). `size` is the form-sized host's own size fields, standing for the Size choice;
+     * `image` and `location` are the form fields a one-row echo stands for, drawn in place of that choice.
      */
-    fields?: Readonly<{ before: readonly React.ReactNode[]; size: readonly React.ReactNode[]; after: readonly React.ReactNode[] }>;
+    fields?: Readonly<{ before: readonly React.ReactNode[]; size: readonly React.ReactNode[]; after: readonly React.ReactNode[];
+        image?: readonly React.ReactNode[]; location?: readonly React.ReactNode[] }>;
     onChange: (dimension: 'size' | 'image' | 'location' | 'network', id: string) => void;
 }>) {
     const { draft, billing } = props;
@@ -1704,11 +1749,11 @@ function ManagedConfiguratorNativeChoices(props: Readonly<{
                 description: [size.spec !== size.name ? size.spec : null, size.hourly ?? size.monthly ?? null, size.unavailableReason ?? null]
                     .filter((part): part is string => !!part).join(' · ') || undefined }))}
             onChange={id => props.onChange('size', id)} />] : [];
-        const imageCells = images.length ? [<ManagedFlowChoice key="image" testID="managed-config.flow.image" label={t('managedMachines.config.image')}
+        const imageCells = props.fields.image?.length ? props.fields.image : images.length ? [<ManagedFlowChoice key="image" testID="managed-config.flow.image" label={t('managedMachines.config.image')}
             value={selected.image ?? undefined} disabled={props.disabled}
             options={images.map(image => ({ value: image.id, label: image.name, description: image.description || undefined, disabled: !image.selectable }))}
             onChange={id => props.onChange('image', id)} />] : [];
-        const locationCells = locations.length ? [<ManagedFlowChoice key="location" testID="managed-config.flow.location" label={t('managedMachines.config.location')}
+        const locationCells = props.fields.location?.length ? props.fields.location : locations.length ? [<ManagedFlowChoice key="location" testID="managed-config.flow.location" label={t('managedMachines.config.location')}
             value={selected.location ?? undefined} disabled={props.disabled} glyph="globe"
             options={locations.map(location => ({ value: location.id, label: location.city, description: location.unavailableReason ?? location.country, disabled: !location.selectable }))}
             onChange={id => props.onChange('location', id)} />] : [];
@@ -1783,10 +1828,10 @@ function ManagedFlowConnectAccount(props: Readonly<{ provider: string; mark?: Re
 }
 
 /** One quiet fact under the fields (lab o-2 "No machine needed: …"). */
-function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string }>) {
+function ManagedFlowFactLine(props: Readonly<{ text: string; testID: string; glyph?: 'info' | 'lock' }>) {
     const { theme } = useUnistyles();
     return <View testID={props.testID} style={flowStyles.fact}>
-        <Icon name="info" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        <Icon name={props.glyph ?? 'info'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         <Text variant="meta" style={[flowStyles.factText, { color: theme.colors.text.secondary }]}>{props.text}</Text>
     </View>;
 }
@@ -1806,11 +1851,14 @@ function ManagedFlowMoreSettings(props: Readonly<{ hint: string; open: boolean; 
     </View>;
 }
 
+/** The machine's name: a labelled field like every other one on the step (lab o-2more). */
 function ManagedFlowNameField(props: Readonly<{ value: string; disabled: boolean; onChange: (name: string) => void }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    return <HappierTextField label={t('managedOneOff.name')} value={props.value} disabled={props.disabled} monospace theme={pluginTheme}
-        autoCapitalize="none" autoCorrect={false} testID="managed-config.flow.name" onChangeText={props.onChange} />;
+    return <ManagedFlowField label={t('managedOneOff.name')}>
+        <HappierTextField label={t('managedOneOff.name')} value={props.value} disabled={props.disabled} monospace theme={pluginTheme}
+            autoCapitalize="none" autoCorrect={false} testID="managed-config.flow.name" onChangeText={props.onChange} />
+    </ManagedFlowField>;
 }
 
 function ManagedFlowSwitch(props: Readonly<{ label: string; description: string; value: boolean; disabled: boolean; onChange: (value: boolean) => void; testID: string }>) {
@@ -1840,7 +1888,13 @@ function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; chec
  * "Managed from" (lab o-2mf / o-2home): Deploy's "Looked after by" field. One of the person's machines creates and wakes
  * it, or the Home (Happier Cloud, or a self-hosted Home's own name) does, priced from its plan.
  */
+/** The machine-kind glyph in the plugin UI's icon tokens: a server is the token's `server`. */
+const LOOKED_AFTER_BY_MACHINE_GLYPH = { laptop: 'laptop', 'hard-drives': 'server', desktop: 'desktop' } as const;
+const readMachinePlatforms = (machines: readonly Machine[]) => JSON.stringify(Object.fromEntries(machines.map(machine =>
+    [machine.id, typeof machine.metadata?.platform === 'string' ? machine.metadata.platform : null])));
+
 function ManagedFlowManagedFrom(props: Readonly<{
+    serverId: string;
     selection: NonNullable<ReturnType<typeof useManagedControllerScope>['selection']>;
     controllerMachineId: string | undefined;
     hosted: boolean;
@@ -1849,13 +1903,21 @@ function ManagedFlowManagedFrom(props: Readonly<{
     onHosted: (hosted: boolean) => void;
 }>) {
     const offer = useAlwaysOnOffer(props.homeName);
-    const machines = React.useMemo(() => props.selection.candidates.map(candidate => ({ id: candidate.target.machineId,
-        name: candidate.displayName, online: candidate.availability === 'online' })), [props.selection.candidates]);
+    // Each machine wears its kind (this computer, a server, another computer) from the one machine-kind glyph owner.
+    const platforms = useMachineListForServerSelection(props.serverId, readMachinePlatforms);
+    const thisComputer = useThisComputerMachineId();
+    const machines = React.useMemo(() => {
+        const platformById = JSON.parse(platforms) as Record<string, string | null>;
+        return props.selection.candidates.map(candidate => ({ id: candidate.target.machineId,
+            name: candidate.displayName, online: candidate.availability === 'online',
+            glyph: LOOKED_AFTER_BY_MACHINE_GLYPH[resolveMachineKindGlyph({ isThisComputer: candidate.target.machineId === thisComputer,
+                platform: platformById[candidate.target.machineId] ?? null })] }));
+    }, [platforms, props.selection.candidates, thisComputer]);
     const value: LookedAfterByChoice = props.hosted || !props.controllerMachineId ? { kind: 'home' }
         : { kind: 'machine', machineId: props.controllerMachineId };
     return <CorePluginUiPresentationScope>
         <LookedAfterByField label={t('managedMachines.config.managedFrom')} testID="managed-config.flow.managed-from"
-            offer={offer} machines={machines} canControlPower consumesManagedServer={false} disabled={props.disabled}
+            offer={offer} machines={machines} canControlPower purpose="oneOffMachine" disabled={props.disabled}
             value={props.hosted || props.controllerMachineId ? value : { kind: 'machine', machineId: '' }}
             onChange={choice => {
                 if (choice.kind === 'home') { props.onHosted(true); return; }

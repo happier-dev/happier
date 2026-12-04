@@ -16,11 +16,10 @@ import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetCost, ManagedPresetMark, Ma
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
-import { ManagedOneOffMachineFlowModal } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
+import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { Modal } from '@/modal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
@@ -97,7 +96,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
             serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
         };
         if (hostPresents) presentInHost(request);
-        else Modal.show({ component: ManagedOneOffMachineFlowModal, props: request });
+        else presentManagedOneOffMachineFlow(request);
     }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost]);
 }
 

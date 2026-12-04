@@ -27,6 +27,7 @@ import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugi
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
@@ -127,6 +128,13 @@ export function ActionInputFields(props: Readonly<{
      * does): it stands for every option's declared glyph, in the menu and on the field, so the marks agree (R3 D10).
      */
     resolveOptionMark?: (field: EffectiveActionInputField) => React.ReactNode | undefined;
+    /**
+     * A marked choice's state at its row's end ("Connected", or "Signed out" in the warning ink): an account picker's
+     * rows say which accounts work now (lab machine-pick-1204 o-2acc).
+     */
+    resolveOptionStatus?: (field: EffectiveActionInputField, option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
+    /** One quiet line under a marked choice's rows (where an account's key stays), drawn by the host. */
+    resolveChoiceFooter?: (field: EffectiveActionInputField) => React.ReactNode | undefined;
     resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{
         label: string;
         run: () => void;
@@ -205,6 +213,8 @@ export function ActionInputFields(props: Readonly<{
                         && (choiceAction?.presentation === 'dropdown' || mark !== undefined
                             || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
+                        status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
+                        footer={props.resolveChoiceFooter?.(field)}
                         mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
                         options={options} disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
@@ -264,6 +274,8 @@ function MarkedActionChoice(props: Readonly<{
     options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
     /** One mark for every choice in place of its declared glyph; the choice that makes a new one keeps its add mark. */
     mark?: React.ReactNode;
+    status?: (option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
+    footer?: React.ReactNode;
     placeholder?: string;
     disabled: boolean;
     testID: string | undefined;
@@ -275,17 +287,23 @@ function MarkedActionChoice(props: Readonly<{
         options: props.options, value: props.value, isEqual: isSameActionInputOptionValue,
         keyForOption: option => actionInputOptionValueKey(option.value), disabled: props.disabled,
     }).options;
-    const items = choices.map(({ key, option, selected, disabled }) => ({
-        id: key, title: option.label, subtitle: option.description, accessibilityLabel: option.accessibilityLabel,
+    const items = choices.map(({ key, option, selected, disabled }) => {
+        const status = option.value === CHOICE_ACTION_VALUE ? undefined : props.status?.(option);
+        return {
+        id: key, title: option.label, subtitle: option.description,
+        accessibilityLabel: status ? `${option.accessibilityLabel ?? option.label} · ${status.label}` : option.accessibilityLabel,
         checked: selected, disabled,
+        ...(status ? { rightElement: <Text variant="meta" numberOfLines={1} style={{ color: status.tone === 'warning'
+            ? theme.colors.state.warning.textForeground : theme.colors.text.secondary }}>{status.label}</Text> } : {}),
         icon: props.mark !== undefined && option.value !== CHOICE_ACTION_VALUE ? props.mark
             : option.icon === undefined ? undefined : <Icon name={resolvePluginUiIconName(option.icon)}
                 size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-    }));
+    };
+    });
     const selected = items.find(item => item.checked);
     return <ListPresentationProvider value="page">
         <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
-            testID={props.testID}
+            testID={props.testID} footer={props.footer}
             itemTrigger={{
                 title: props.frame === 'none' ? '' : props.label,
                 showSelectedSubtitle: false,

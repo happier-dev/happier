@@ -1947,6 +1947,7 @@ export {
   type LookedAfterByFieldProps,
   type LookedAfterByMachine,
   type LookedAfterByOption,
+  type LookedAfterByPurpose,
 } from './alwaysOn/LookedAfterBy.js';
 export {
   ALWAYS_ON_WAKE_STEPS,

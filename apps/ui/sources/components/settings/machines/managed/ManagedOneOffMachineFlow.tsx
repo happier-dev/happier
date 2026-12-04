@@ -5,7 +5,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import type { ManagedMachineConfigurationRequest } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
-import type { CustomModalInjectedProps } from '@/modal';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -18,6 +18,14 @@ import { ManagedMachineConfigurationView } from './ManagedMachineConfigurationVi
 
 /** The one-off flow's two steps (lab machine-pick-1204 o-1 / o-2): where it runs, then only what has no default. */
 const ONE_OFF_STEPS = ['where', 'start'] as const;
+
+/**
+ * Opens the one-off flow as its own sheet, top-placed like every flow sheet (FLOW-GRAMMAR 2026-12-04: y≈40 at 1440×900),
+ * so its head stays put between steps.
+ */
+export function presentManagedOneOffMachineFlow(request: ManagedMachineConfigurationRequest): void {
+  Modal.show({ component: ManagedOneOffMachineFlowModal, props: request, webPlacement: 'top' });
+}
 
 /** The one-off machine flow as its own modal: New Session's "One-off machine…" and a preset's review. */
 export function ManagedOneOffMachineFlowModal(

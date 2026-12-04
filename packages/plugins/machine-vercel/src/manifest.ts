@@ -135,11 +135,13 @@ export const PLUGIN = definePlugin({
           // public selection projector owns selection completeness and launch.
           return { base: { launch, guestPlatform: 'linux', available: launch.vcpus <= limits.vcpus && launch.timeoutMs <= limits.timeoutMs },
             dimensions: { ...dimensions,
-              image: [{ id: image.id, title: image.title, guestPlatform: 'linux', assignments: [], nativeFacts: { image,
+              // Each row echoes the form's own value and names the field it stands for, so a host edits that field in
+              // the choice's place instead of offering a one-row menu beside it.
+              image: [{ id: image.id, title: image.title, guestPlatform: 'linux', assignments: [{ path: 'image', value: launch.image }], nativeFacts: { image,
                 preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: VERCEL_PREPARATION_HOME },
               } }],
-              size: [{ id: size.id, title: size.title, assignments: [], nativeFacts: { size } }],
-              location: [{ id: location.id, title: location.title, assignments: [], nativeFacts: { location } }],
+              size: [{ id: size.id, title: size.title, assignments: [{ path: 'vcpus', value: launch.vcpus }], nativeFacts: { size } }],
+              location: [{ id: location.id, title: location.title, assignments: [{ path: 'region', value: launch.region }], nativeFacts: { location } }],
               duration: [{ id: duration.id, title: duration.title, assignments: [], nativeFacts: { duration } }],
             } };
         } catch (error) {

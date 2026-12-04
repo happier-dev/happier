@@ -2,9 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
-import { ManagedOneOffMachineFlowModal } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
+import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Modal } from '@/modal';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 
@@ -18,8 +17,8 @@ export default function OneOffMachineScreen() {
   const accountId = binding?.accountId ?? null;
   const open = React.useCallback(() => {
     if (!accountId) return;
-    Modal.show({ component: ManagedOneOffMachineFlowModal,
-      props: { serverId, preset: null, accountId, onUse: () => {}, startsSession: false } });
+    // As from a Home composer with a drafted message (lab o-2: "Your message sends as soon as it's ready").
+    presentManagedOneOffMachineFlow({ serverId, preset: null, accountId, onUse: () => {}, startsSession: true });
   }, [serverId, accountId]);
   React.useEffect(() => {
     if (isDevRouteEnabled()) open();

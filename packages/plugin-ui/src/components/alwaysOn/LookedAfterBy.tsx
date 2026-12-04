@@ -27,7 +27,16 @@ export type LookedAfterByMachine = Readonly<{
   id: string;
   name: string;
   online: boolean;
+  /** The machine's kind glyph from the consumer's machine owner (a laptop, a server); a laptop when not given. */
+  glyph?: IconName;
 }>;
+
+/**
+ * What the caretaker looks after, which picks the words its rows say: Deploy's `server` (start, stop, check and
+ * watch it) or a one-off machine (`oneOffMachine`: create and wake it). A one-off machine takes no managed-server slot,
+ * so the Home's row shows no "Uses N of M" and no add-on price; only a missing plan is priced.
+ */
+export type LookedAfterByPurpose = 'server' | 'oneOffMachine';
 
 export type LookedAfterByOption = Readonly<{
   id: string;
@@ -61,32 +70,33 @@ export function resolveLookedAfterByOptions(
     canControlPower: boolean;
     /** The server is already looked after by the Home, so choosing the Home adds nothing to the count. */
     alreadyLookedAfterByHome?: boolean;
-    /**
-     * False when what the Home looks after takes no managed-server slot (a one-off machine: the hosted acquire consumes
-     * none), so the Home's row shows no "Uses N of M" and no add-on price; only a missing plan is priced.
-     */
-    consumesManagedServer?: boolean;
+    purpose?: LookedAfterByPurpose;
     unit: string;
     t: PluginTranslate;
   }>,
 ): LookedAfterByOption[] {
   const { offer, t } = input;
   const hosted = offer.kind === 'hosted' ? offer : null;
+  const oneOff = input.purpose === 'oneOffMachine';
   // A machine costs nothing extra, so its row shows no price at all: only a priced choice (the Home's plan or add-on)
   // names one (owner ruling 2026-12-04).
   const options: LookedAfterByOption[] = input.machines.map((machine) => ({
     id: lookedAfterByChoiceId({ kind: 'machine', machineId: machine.id }),
     choice: { kind: 'machine', machineId: machine.id },
     label: machine.name,
-    description: !machine.online
-      ? t(`${K}.machine.offline`, 'Offline · checks wait for it')
-      : input.canControlPower
-        ? t(
-            `${K}.machine.power`,
-            'Starts, stops and checks it while it is online',
-          )
-        : t(`${K}.machine.checks`, 'Checks it while it is online'),
-    glyph: 'laptop',
+    description: oneOff
+      ? machine.online
+        ? t(`${K}.oneOff.machine`, 'Creates and wakes it while {machine} is online', { machine: machine.name })
+        : t(`${K}.oneOff.machine.offline`, 'Offline · creates it once {machine} is back', { machine: machine.name })
+      : !machine.online
+        ? t(`${K}.machine.offline`, 'Offline · checks wait for it')
+        : input.canControlPower
+          ? t(
+              `${K}.machine.power`,
+              'Starts, stops and checks it while it is online',
+            )
+          : t(`${K}.machine.checks`, 'Checks it while it is online'),
+    glyph: machine.glyph ?? 'laptop',
     price: null,
     fieldFact: null,
   }));
@@ -104,7 +114,7 @@ export function resolveLookedAfterByOptions(
           })
         : `${hosted.price.amount}${input.unit}`;
     }
-    if (input.consumesManagedServer === false) return null;
+    if (oneOff) return null;
     const uses =
       (hosted.activeManagedServers ?? 0) +
       (input.alreadyLookedAfterByHome ? 0 : 1);
@@ -123,7 +133,11 @@ export function resolveLookedAfterByOptions(
     id: lookedAfterByChoiceId({ kind: 'home' }),
     choice: { kind: 'home' },
     label: offer.homeName,
-    description: input.canControlPower
+    description: oneOff
+      ? offer.kind === 'selfHosted'
+        ? t(`${K}.oneOff.selfHostedHome`, 'Your Home creates and wakes it, even when your devices are off')
+        : t(`${K}.oneOff.home`, 'Creates and wakes it around the clock, even when your devices are off')
+      : input.canControlPower
       ? t(
           `${K}.home.power`,
           'Starts, reboots and watches it around the clock, even when your devices are off',
@@ -146,7 +160,7 @@ export type LookedAfterByFieldProps = Readonly<{
   disabled?: boolean;
   testID?: string;
   label?: string;
-  consumesManagedServer?: boolean;
+  purpose?: LookedAfterByPurpose;
 }>;
 
 /**
@@ -168,9 +182,7 @@ export function LookedAfterByField(
     ...(props.alreadyLookedAfterByHome === undefined
       ? {}
       : { alreadyLookedAfterByHome: props.alreadyLookedAfterByHome }),
-    ...(props.consumesManagedServer === undefined
-      ? {}
-      : { consumesManagedServer: props.consumesManagedServer }),
+    ...(props.purpose === undefined ? {} : { purpose: props.purpose }),
   });
   const selectedId = lookedAfterByChoiceId(props.value);
   const chosen = options.find((option) => option.id === selectedId) ?? null;

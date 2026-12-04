@@ -1033,6 +1033,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirstHint: ({ provider }: { provider: string }) => `登录一次，所有 ${provider} 沙盒和预设都会使用它。`,
         connectProvider: ({ provider }: { provider: string }) => `连接 ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} 直接向 ${account} 收费`,
+        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} 直接向你收费。密钥保存在 ${machine}，Happier 不会将它发送到你的 Home。`,
         cloudPending: ({ home }: { home: string }) => `${home} 暂时还不能启动一次性机器`,
     },
 };

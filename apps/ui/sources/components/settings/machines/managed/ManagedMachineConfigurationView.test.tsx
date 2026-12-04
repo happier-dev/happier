@@ -441,6 +441,79 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step, edits a form-echoing provider\'s fields in their choices\' place and repeats none under More settings (lab o-2more)', async () => {
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
+    restoreViewport = () => viewport.mockRestore();
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-echo.example', serverIdentityId: 'srv_one_off_echo',
+      accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const regions = ['iad1', 'sfo1', 'fra1'] as const;
+    const optionsSchema = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }),
+      region: defineProtocolUnion(regions.map(region => defineProtocolLiteral(region)) as never),
+      vcpus: defineProtocolNumber({ integer: true, minimum: 1 }), timeoutMs: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, { policy: 'closed' }).jsonSchema;
+    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema: optionsSchema } };
+    const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
+      occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
+      execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
+      inputHints: { fields: [
+        { path: 'image', title: 'Image', widget: 'text', required: true, defaultValue: 'sandbox/universal:latest' },
+        { path: 'region', title: 'Region', widget: 'select', required: true, defaultValue: 'iad1', options: regions.map(value => ({ value, label: value })) },
+        { path: 'vcpus', title: 'vCPUs', widget: 'integer', required: true },
+        { path: 'timeoutMs', title: 'Run timeout', widget: 'integer' },
+      ] } });
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+      installedPackagesById: { [action.pluginId]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: action.pluginId } },
+      actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
+    nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+      request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: optionsSchema }
+          : { ok: false, code: 'unsupported' });
+    const answer = (actionId: string, result: (input: unknown) => unknown) => answerProvisionerAction(serverId, `/v1/actions/${actionId}`, {
+      select: (value) => { const request = readProvisionerRequest(value);
+        return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result: result(request.input) } } }; } });
+    await answer('machines.provisioners.list', () => ({ controller: defaultController, provisioners: [native] }));
+    await answer('machines.provisioners.check', () => ({ available: true }));
+    // The provider answers with its form's own values, one row per choice, each assigning the field it echoes.
+    const answers: unknown[] = [];
+    await answer('machines.provisioners.options', (input) => {
+      answers.push(input);
+      const selectors = (input as { selectors?: { image?: string; region?: string; vcpus?: number } }).selectors ?? {};
+      const image = selectors.image ?? 'sandbox/universal:latest';
+      const region = selectors.region ?? 'iad1';
+      const vcpus = selectors.vcpus ?? 2;
+      return createMachineProvisionerOptionsFixture({ base: { launch: { image, region, vcpus } }, dimensions: { network: [], duration: [],
+        image: [{ id: image, title: image, assignments: [{ path: 'image', value: image }], nativeFacts: { image: { id: image, title: image } } }],
+        location: [{ id: region, title: region, assignments: [{ path: 'region', value: region }], nativeFacts: { location: { id: region, title: region } } }],
+        size: [{ id: `${vcpus}`, title: 'Custom size', assignments: [{ path: 'vcpus', value: vcpus }],
+          nativeFacts: { size: { id: `${vcpus}`, title: 'Custom size', cpuCores: vcpus } } }] } });
+    });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierInputField, HappierField } = await import('@happier-dev/plugin-ui/presentation');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const drawn = (path: string) => screen.tree.findAllByType(HappierInputField).filter(node => node.props.field.path === path).length;
+    try {
+      // The provider reads its choices once the one field with no default is filled, as a person does first.
+      await waitForHomeGovernance(() => expect(drawn('vcpus')).toBe(1));
+      await act(async () => screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === 'vcpus')!.props.onChange(2));
+      await waitForHomeGovernance(() => expect(answers.length).toBeGreaterThan(0));
+      await waitForHomeGovernance(() => expect(drawn('image')).toBe(1));
+      // The image and region are the provider's own fields, editable where their choices stood; no one-row echo menus.
+      expect(drawn('region')).toBe(1);
+      expect(drawn('vcpus')).toBe(1);
+      expect(screen.findByTestId('managed-config.flow.image')).toBeNull();
+      expect(screen.findByTestId('managed-config.flow.location')).toBeNull();
+      expect(screen.findByTestId('managed-config.flow.size')).toBeNull();
+      await screen.pressByTestIdAsync('managed-config.flow.more');
+      await waitForHomeGovernance(() => expect(drawn('timeoutMs')).toBe(1));
+      // More settings holds what has a default and isn't asked above, each once; the name is a labelled field.
+      expect(drawn('image')).toBe(1);
+      expect(drawn('region')).toBe(1);
+      expect(screen.tree.findAllByType(HappierField).filter(node => node.props.label === t('managedOneOff.name'))).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
   it('projects the pool owner answer before Use without deciding availability again', async () => {
     const { isManagedPoolUnavailableAtReview } = await import('./ManagedMachineConfigurationView');
     expect(isManagedPoolUnavailableAtReview({ availability: { state: 'known', connectedCount: 0, enabledCount: 1 } }, true)).toBe(true);

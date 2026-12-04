@@ -1033,6 +1033,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirstHint: ({ provider }: { provider: string }) => `Inicia sesión una vez; cada sandbox y preajuste de ${provider} la usa.`,
         connectProvider: ({ provider }: { provider: string }) => `Conectar ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} factura directamente a ${account}`,
+        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} te factura directamente. La clave se queda en ${machine}; Happier nunca la envía a tu Home.`,
         cloudPending: ({ home }: { home: string }) => `${home} todavía no puede iniciar máquinas puntuales`,
     },
 };

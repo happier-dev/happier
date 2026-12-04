@@ -1034,6 +1034,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirstHint: ({ provider }: { provider: string }) => `Войдите один раз — все песочницы и пресеты ${provider} будут его использовать.`,
         connectProvider: ({ provider }: { provider: string }) => `Подключить ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} выставляет счёт ${account} напрямую`,
+        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} выставляет счёт вам напрямую. Ключ остаётся на ${machine}; Happier никогда не отправляет его в ваш Home.`,
         cloudPending: ({ home }: { home: string }) => `${home} пока не может запускать разовые машины`,
     },
 };

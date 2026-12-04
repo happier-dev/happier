@@ -24,6 +24,8 @@ import {
 /** The non-secret account facts a qualified-target surface may present. */
 export type QualifiedConnectedAccountPresentationAccount = Readonly<{
   ref: QualifiedConnectedAccountRef;
+  /** The credential's health as the Account published it; read through `parseDisplayableCredentialHealthStatus`. */
+  status?: string | null;
   displayName?: string | null;
   providerIdentity?: Readonly<{
     email?: string | null;

@@ -1042,6 +1042,7 @@ export const managedMachinesEn = {
         connectFirstHint: ({ provider }: { provider: string }) => `Sign in once; every ${provider} sandbox and preset uses it.`,
         connectProvider: ({ provider }: { provider: string }) => `Connect ${provider}`,
         billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} bills ${account} directly`,
+        accountKeyNote: ({ provider, machine }: { provider: string; machine: string }) => `${provider} bills you directly. Its key stays on ${machine}; Happier never sends it to your Home.`,
         cloudPending: ({ home }: { home: string }) => `${home} can’t start one-off machines yet`,
     },
 };
