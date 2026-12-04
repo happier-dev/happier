@@ -483,6 +483,65 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         expect(channels).toHaveLength(2);
     });
 
+    it.each(['ready', 'mkdir refused', 'both refused'] as const)('overlaps warm Agent CLI verification with private home setup (%s)', async outcome => {
+        const { guest, target, channels } = await localGuest();
+        const command = join(guest, 'controller-agent');
+        await writeFile(command, macho(target.platform.arch));
+        const input = {
+            target: { ...target, platform: { ...target.platform, os: 'darwin' as const } },
+            runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agent: null,
+            agentCommand: command, workspace: { hostRoot: '/h', targetRoot: '/t' },
+        };
+        const cold = await deliverSessionTargetLaunch({ ...input, sessionKey: 'warm-overlap-seed', onSessionEnd() {} });
+        const placed = cold.executables[command]!;
+        const home = join(guest, '.happier', 'sessions', 'warm-overlap', 'agent-home');
+        const releaseMkdir = createDeferred();
+        const calls = { mkdir: 0, verify: 0 };
+        let verificationSettled = false;
+        const ended = sessionEnd();
+        const mkdirRefusal = Object.assign(new Error('Guest refused private directory creation'), { code: 'intent_changed' });
+        const verifyRefusal = Object.assign(new Error('Guest refused Agent CLI verification'), { code: 'provider_unavailable' });
+        const warm = deliverSessionTargetLaunch({ ...input, sessionKey: 'warm-overlap', onSessionEnd: ended.onSessionEnd,
+            target: { ...input.target, exec: async (guestCommand, signal) => {
+                if (guestCommand.includes(home)) {
+                    calls.mkdir++;
+                    await releaseMkdir.promise;
+                    if (outcome !== 'ready') throw mkdirRefusal;
+                }
+                if (guestCommand.includes('/.happier/agent-cli/') && guestCommand.includes('echo present')) {
+                    calls.verify++;
+                    if (outcome === 'both refused') {
+                        signal?.addEventListener('abort', () => { verificationSettled = true; }, { once: true });
+                        throw verifyRefusal;
+                    }
+                }
+                return target.exec(guestCommand, signal);
+            } },
+        });
+        void warm.catch(() => undefined);
+        try {
+            // Serial setup cannot issue both guest effects while mkdir is held.
+            await vi.waitFor(() => expect(calls).toEqual({ mkdir: 1, verify: 1 }));
+            if (outcome === 'both refused') await vi.waitFor(() => expect(verificationSettled).toBe(true));
+            expect(existsSync(home)).toBe(false);
+            releaseMkdir.resolve();
+            if (outcome === 'ready') {
+                await expect(warm).resolves.toMatchObject({ executables: { [command]: placed } });
+                expect((await stat(home)).mode & 0o777).toBe(0o700);
+                expect((await stat(placed)).mode & 0o777).toBe(0o700);
+            } else {
+                await expect(warm).rejects.toBe(mkdirRefusal);
+                expect(existsSync(home)).toBe(false);
+            }
+            expect(channels).toHaveLength(1); // The only upload belonged to the cold seed.
+            expect(calls).toEqual({ mkdir: 1, verify: 1 });
+        } finally {
+            releaseMkdir.resolve();
+            await warm.catch(() => undefined);
+            await ended.end();
+        }
+    });
+
     it('keeps a Darwin Agent home live across runner exit without an external flock utility', async () => {
         const { guest, target } = await localGuest();
         const { spawn } = await import('node:child_process');

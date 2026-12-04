@@ -448,13 +448,15 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
 
     let workspace: NonNullable<SessionTargetLaunch['workspace']>;
     let executablePath: string | undefined;
-    const parallelPreparation = Boolean(input.projectFiles && command);
+    const parallelPreparation = Boolean(command && (input.projectFiles || !archiveRoot));
     const overlapAgentHome = parallelPreparation && !archiveRoot;
     if (parallelPreparation) {
         const stop = new AbortController();
         const preparationSignal = AbortSignal.any([signal, stop.signal]);
+        const workspacePreparation = prepareSessionTargetWorkspace(input, preparationSignal);
         const work = [
-            prepareSessionTargetWorkspace(input, preparationSignal),
+            // With an existing workspace, settle its validation before issuing guest effects.
+            input.projectFiles ? workspacePreparation : await workspacePreparation,
             prepareRelease(preparationSignal),
             ...(overlapAgentHome ? [prepareEmptyAgentHome()] : []),
         ] as const;
@@ -463,7 +465,9 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         } catch (error) {
             // Cancel the transfers and wait for the already-issued mkdir before Session cleanup.
             stop.abort(error);
-            await Promise.allSettled(work);
+            const [, , home] = await Promise.allSettled(work);
+            // Existing-workspace launches historically settled the private home before the release.
+            if (!input.projectFiles && home?.status === 'rejected') throw home.reason;
             throw error;
         }
     } else {
@@ -520,7 +524,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     const installEnvironment: NodeJS.ProcessEnv = { ...env };
     for (const key of providerEnvironmentKeys ?? []) installEnvironment[key] = input.runnerEnvironment[key];
 
-    if (!input.projectFiles) {
+    if (command && !parallelPreparation) {
         executablePath = await prepareRelease(signal);
     }
     if (command && executablePath) executables[command] = executablePath;
