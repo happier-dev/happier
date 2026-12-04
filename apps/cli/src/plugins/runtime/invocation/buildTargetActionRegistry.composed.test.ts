@@ -3274,6 +3274,87 @@ describe('buildTargetActionInvocationRegistry', () => {
         expect(invoked).toBe(1);
     });
 
+    it('skips hidden inputType fields during revalidation while still validating visible inputType fields', async () => {
+        const envInputType = { pluginId: 'acme.alpha', localId: 'create-env' };
+        const pluginManifest = manifest({
+            inputSchema: {
+                type: 'object',
+                properties: {
+                    mode: { type: 'string', enum: ['newProject', 'existingProject'] },
+                    providerEnvironment: { type: 'object', additionalProperties: true },
+                },
+                required: ['mode', 'providerEnvironment'],
+                additionalProperties: false,
+            },
+            inputHints: {
+                fields: [{
+                    path: 'providerEnvironment',
+                    title: 'Environment',
+                    widget: 'select',
+                    inputType: envInputType,
+                    visibleWhen: { op: 'eq', path: 'mode', value: 'existingProject' },
+                }],
+            },
+            inputTypes: [{
+                id: 'create-env',
+                title: 'Create Environment',
+                semantic: 'createEnv',
+                valueSchema: {
+                    type: 'object',
+                    properties: { kind: { type: 'string', const: 'existing' }, envId: { type: 'string' } },
+                    required: ['kind', 'envId'],
+                    additionalProperties: false,
+                },
+                options: { resource: 'environments' },
+            }],
+            resources: [{ id: 'environments', source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global' }],
+        });
+        const contributes = registry({ pluginManifest });
+        let invoked = 0;
+        let resourceReads = 0;
+        const target = buildRegistry({
+            contributes,
+            readRuntimeRegistry: () => ({
+                contributes,
+                readUiResource: async () => {
+                    resourceReads++;
+                    return {
+                        kind: 'config',
+                        digest: 'resource-fixture',
+                        contentType: 'application/json',
+                        bytes: new TextEncoder().encode(JSON.stringify([])),
+                    };
+                },
+            }),
+            targetRegistrations: [{
+                pluginId: 'acme.alpha',
+                occurrenceId: '7',
+                registration: { family: 'actions', localId: 'run', value: async () => { invoked++; return { accepted: true }; } },
+            }],
+            targetActivationFacts: [fact()],
+        });
+
+        // When mode is 'newProject', providerEnvironment is hidden (visibleWhen is false),
+        // so its newProject-shaped payload must NOT fail create-env inputType/options validation.
+        expect(await target.invoke({
+            pluginId: 'acme.alpha',
+            localId: 'run',
+            input: { mode: 'newProject', providerEnvironment: { kind: 'newProject', projectName: 'my-app' } },
+            surface: 'cli',
+        })).toMatchObject({ status: 'executed', value: { accepted: true } });
+        expect(invoked).toBe(1);
+        expect(resourceReads).toBe(0);
+
+        // When mode is 'existingProject', providerEnvironment IS visible and must still be validated.
+        expect(await target.invoke({
+            pluginId: 'acme.alpha',
+            localId: 'run',
+            input: { mode: 'existingProject', providerEnvironment: { kind: 'newProject', projectName: 'my-app' } },
+            surface: 'cli',
+        })).toMatchObject({ status: 'invalid', code: 'input_type_value_invalid' });
+        expect(invoked).toBe(1);
+    });
+
     it('narrows headless host multiselections without widening their type schema', async () => {
         const pluginManifest = manifest({
             inputSchema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'object', additionalProperties: true } } }, required: ['queries'], additionalProperties: false },

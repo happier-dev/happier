@@ -507,7 +507,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 signal: input.signal,
                 ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
             };
-                for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
+                for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input)) {
                     if (!field.inputType) continue;
                     const value = readInputPath(input.input, field.path);
                     if (value === undefined) continue;
@@ -611,7 +611,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 signal: input.signal,
                 ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
             };
-            for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input, { includeHidden: true })) {
+            for (const field of resolveEffectiveInputFields({ inputHints: definition?.inputHints ?? undefined }, input.input)) {
                 if (!field.inputType) continue;
                 const value = readInputPath(input.input, field.path);
                 if (value === undefined) continue;

@@ -237,4 +237,116 @@ describe('admitTeamCredentialActionDeclarationInTx for deployments.* reviewed ch
             expect(forbidden, forbiddenLocalId).toEqual({ ok: false, reason: 'action_not_declared' });
         }
     });
+
+    it('admits declared optionsAction during same-plugin reviewed child and direct root revalidation, while refusing non-options, cross-plugin, and undeclared children', async () => {
+        mockDeclaration.current = { manifest };
+        const optionsConsumer = {
+            kind: 'action_operation' as const,
+            operationId: 'op-opt-child-1',
+            actionId: 'happier.deploy.railway/actions/target-options-read',
+            pluginVersion: '1.0.0',
+            purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: 'target-options-read' }, purpose: 'railway-manage' },
+        };
+
+        // deployments.targets.link executing reviewed child targets-create-v1 admits target-options-read for inputType revalidation.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'deployments.targets.link',
+            admittedReviewedChildActionId: 'happier.deploy.railway/actions/targets-create-v1',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        // action.invoke executing a declared same-plugin reviewed child admits target-options-read.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'action.invoke',
+            admittedReviewedChildActionId: 'happier.deploy.railway/actions/targets-create-v1',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        // deployments.targets.check admits target-options-read when manifest declares an inspect action.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'deployments.targets.check',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        // Direct same-plugin root action admits target-options-read.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'happier.deploy.railway/actions/targets-create-v1',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        // Security invariant: non-options readOnly actions MUST remain refused under deployments.targets.link with targets-create-v1.
+        for (const forbiddenLocalId of ['build-logs-read', 'targets-observe-v1', 'targets-inspect-v1']) {
+            await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+                accountId: 'custodian',
+                machineId: 'broker-machine',
+                consumer: {
+                    kind: 'action_operation' as const,
+                    operationId: `op-link-forbid-${forbiddenLocalId}`,
+                    actionId: `happier.deploy.railway/actions/${forbiddenLocalId}`,
+                    pluginVersion: '1.0.0',
+                    purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: forbiddenLocalId }, purpose: 'railway-manage' },
+                },
+                rootActionId: 'deployments.targets.link',
+                admittedReviewedChildActionId: 'happier.deploy.railway/actions/targets-create-v1',
+                pluginVersion: '1.0.0',
+                source,
+                preparedDeclaration: mockDeclaration.current as never,
+            }), forbiddenLocalId).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+        }
+
+        // Security invariant: cross-plugin admittedReviewedChildActionId MUST NOT admit target-options-read.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'deployments.targets.link',
+            admittedReviewedChildActionId: 'happier.deploy.vercel/actions/project-create',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+
+        // Security invariant: undeclared admittedReviewedChildActionId MUST NOT admit target-options-read.
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'deployments.targets.link',
+            admittedReviewedChildActionId: 'happier.deploy.railway/actions/other',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: optionsConsumer,
+            rootActionId: 'deployments.targets.link',
+            admittedReviewedChildActionId: 'happier.deploy.railway/actions/undeclared-side-action',
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+    });
 });
