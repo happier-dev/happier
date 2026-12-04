@@ -99,10 +99,10 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const])('carries a m
         } } });
       await project(failure);
       expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
-        expect.objectContaining({ ...(invalidKey ? { source: 'auth_error' } : { sanitizedPreview: expect.stringContaining(expectedMessage) }),
-          failureCause: expect.objectContaining({ providerErrorCode: requestErrorCode,
-            providerErrorMessage: expect.stringContaining(expectedMessage) }) }) }) }));
-      expect(JSON.stringify(writes)).not.toMatch(/synthetic-private-token|PRIVATE_BODY/);
+        expect.objectContaining({ source: invalidKey ? 'auth_error' : 'agent_session_error',
+          failureCause: expect.objectContaining({ providerErrorCode: requestErrorCode, phase: invalidKey ? 'authentication' : 'turn',
+            ...(invalidKey ? { failureReason: 'authentication_required' } : {}) }) }) }) }));
+      expect(JSON.stringify(writes)).not.toMatch(/providerErrorMessage|synthetic-private-token|PRIVATE_BODY/);
       await session.send({ inputIds: ['retry'], input: { text: 'Try again' }, delivery: { kind: 'newTurn', turnId: 'retry' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'retry')).toBe(true);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'RECOVERED_OK' }));

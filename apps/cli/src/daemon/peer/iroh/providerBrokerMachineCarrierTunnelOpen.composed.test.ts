@@ -27,7 +27,7 @@ import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
 import { IrohNativeOperationError, type IrohNodeStartMachineHttpTunnelRequest } from '@happier-dev/iroh-native/node';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
-import { presentSessionTeamCredentialDenial } from '../../../../../ui/sources/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
+import { installVitestRnShim } from '../../../../../ui/sources/dev/vitestRnShim';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { createProviderBrokerRouteGrantSigningInputV2, PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
   type ProviderBrokerAccountOpenResponseV2, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -43,10 +43,16 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('../../../../../ui/sources/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+vi.mock('@shopify/react-native-skia', async () => {
+  const { createReactNativeSkiaMock } = await import('../../../../../ui/sources/dev/testkit/mocks/reactNativeSkia');
+  return createReactNativeSkiaMock();
+});
 vi.mock('expo-updates', async () => {
   const { createExpoUpdatesMock } = await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
   return createExpoUpdatesMock();
 });
+installVitestRnShim();
+const { presentSessionTeamCredentialDenial } = await import('../../../../../ui/sources/components/sessions/presentation/sessionTeamCredentialDenialPresentation');
 
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
 const root = { keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') };
