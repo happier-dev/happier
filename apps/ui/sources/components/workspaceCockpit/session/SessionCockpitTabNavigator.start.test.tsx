@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { normalizeSessionMobileSurface, type SessionMobileSurface } from './sessionCockpitState';
 
 // Native geometry, modal presentation and the platform router are system boundaries.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -24,6 +25,55 @@ const { usePanePresentation } = await import('@/components/appShell/panes/panePr
 const { useSessionCockpitSurfaceNavigation } = await import('./SessionCockpitSurfaceNavigation');
 
 afterEach(async () => { await act(async () => Modal.hideAll()); await standardCleanup(); });
+
+it.each([true, false])('returns phone Details to its plugin rail, keeps selection, then returns the rail to Chat before leaving the Session (rail history=%s)', async (hasChatHistory) => {
+    const { useSessionRouteBack } = await import('@/components/sessions/shell/PhoneRetainedSessionViews');
+    const rail = 'plugin:example.insights:session-rail' as const;
+    let pane!: ReturnType<typeof useAppPaneScope>;
+    let back!: () => void;
+    let surface = 'chat';
+    const history: SessionMobileSurface[] = hasChatHistory ? ['chat'] : [];
+    const outer = { back: vi.fn(), canGoBack: () => true, replace: vi.fn() };
+    function Probe() {
+        pane = useAppPaneScope('phone-back');
+        back = useSessionRouteBack(outer);
+        return null;
+    }
+    function Host() {
+        const [current, setCurrent] = React.useState<SessionMobileSurface>(rail);
+        surface = current;
+        const navigation = {
+            navigate: (name: string) => {
+                const next = normalizeSessionMobileSurface(name);
+                if (!next) throw new Error('Expected a Session surface');
+                history.push(next); setCurrent(next);
+            },
+            canGoBack: () => history.length > 1,
+            goBack: () => { history.pop(); setCurrent(history.at(-1)!); },
+        };
+        return <SessionCockpitSceneNavigationBoundary cockpit surface={current} navigation={navigation} commitSurface={() => {}}>
+            <SessionCockpitPanePresentationBoundary cockpit scopeId="phone-back" sessionId="s1" serverId="home"
+                catalog={[]} navigate={navigation.navigate} commitSurface={() => {}}><Probe /></SessionCockpitPanePresentationBoundary>
+        </SessionCockpitSceneNavigationBoundary>;
+    }
+    history.push(rail);
+    const screen = await renderScreen(<AppPaneProvider><Host /></AppPaneProvider>);
+    try {
+        const tab = { key: 'statement:42', kind: 'plugin' as const, title: 'Statement',
+            resource: { kind: 'plugin' as const, pluginId: 'example.insights', surfaceId: 'statement', input: { statementId: '42' } } };
+        await act(async () => pane.openDetailsTab(tab, { intent: 'pinned' }));
+        expect(surface).toBe('tabs');
+        await act(async () => back());
+        expect(surface).toBe(rail);
+        expect(pane.scopeState?.details.activeTabKey).toBe(tab.key);
+        expect(pane.scopeState?.details.tabs[0]).toMatchObject(tab);
+        expect(outer.back).not.toHaveBeenCalled();
+        await act(async () => back());
+        expect(surface).toBe('chat');
+        await act(async () => back());
+        expect(outer.back).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+});
 
 it('retains phone Start before Session registration without leaving Chat, while ordinary Details navigates', async () => {
     let pane!: ReturnType<typeof useAppPaneScope>;

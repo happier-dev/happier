@@ -331,6 +331,7 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
                                         <SessionCockpitSceneActivityBoundary surface={surface}>
                                             <SessionCockpitSceneNavigationBoundary
                                                 cockpit={cockpit}
+                                                surface={surface}
                                                 navigation={navigation}
                                                 commitSurface={commitNavigatorSurface}
                                             >
@@ -367,24 +368,31 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     );
 });
 
-export function SessionCockpitSceneNavigationBoundary({ cockpit, navigation, commitSurface, children }: React.PropsWithChildren<Readonly<{
+export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat', navigation, commitSurface, children }: React.PropsWithChildren<Readonly<{
     cockpit: boolean;
+    surface?: SessionMobileSurface;
     navigation: Pick<BottomTabBarProps['navigation'], 'navigate' | 'canGoBack' | 'goBack'>;
     commitSurface: (surface: SessionMobileSurface) => void;
 }>>) {
     // Every tab press re-renders each scene with fresh navigator helpers. They are read when a surface switches, so
     // the switch every scene reader holds keeps its identity and a press does not render those readers.
-    const latest = React.useRef({ navigation, commitSurface });
-    latest.current = { navigation, commitSurface };
+    const latest = React.useRef({ navigation, commitSurface, surface });
+    latest.current = { navigation, commitSurface, surface };
     const value = React.useMemo(() => cockpit ? {
         switchSurface: (surface: SessionMobileSurface) => {
             latest.current.navigation.navigate(surface);
             latest.current.commitSurface(surface);
         },
         returnToPreviousSurface: () => {
+            if (latest.current.surface === 'chat') return false;
             const current = latest.current.navigation;
-            if (current.canGoBack()) current.goBack();
-            else current.navigate('chat');
+            if (current.canGoBack()) {
+                current.goBack();
+                return true;
+            }
+            current.navigate('chat');
+            latest.current.commitSurface('chat');
+            return true;
         },
     } : null, [cockpit]);
     return <SessionCockpitSurfaceNavigationProvider value={value}>{children}</SessionCockpitSurfaceNavigationProvider>;

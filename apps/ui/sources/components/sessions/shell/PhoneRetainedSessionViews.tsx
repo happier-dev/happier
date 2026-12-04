@@ -11,6 +11,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 
 /**
  * The Session route layout's qualified address when its native screen keeps presented Sessions mounted
@@ -25,10 +26,12 @@ export function useSessionRouteRetainedAddress(): SessionAddress | null {
 
 export function useSessionRouteBack(router: Pick<Router, 'back' | 'canGoBack' | 'replace'>): () => void {
     const retainedBack = React.useContext(SessionRouteRetentionContext)?.back;
+    const surfaceNavigation = useSessionCockpitSurfaceNavigation();
     return React.useCallback(() => {
+        if (surfaceNavigation?.returnToPreviousSurface() === true) return;
         if (retainedBack) retainedBack();
         else safeRouterBack({ router, fallbackHref: '/' });
-    }, [retainedBack, router]);
+    }, [retainedBack, router, surfaceNavigation]);
 }
 
 type RetainedSession = Readonly<{

@@ -11,6 +11,8 @@ import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionMobileSurface } from './sessionCockpitState';
+import { useSessionRouteBack } from '@/components/sessions/shell/PhoneRetainedSessionViews';
+import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -237,9 +239,10 @@ vi.mock('@/components/sessions/shell/SessionView', async () => {
     SessionView: (props: Record<string, unknown> & { contentOverride?: React.ReactNode }) => {
         const [composerDraft, setComposerDraft] = React.useState('');
         const pane = useAppPaneScope(typeof props.scopeId === 'string' ? props.scopeId : 'session:session-1');
+        const onBackPress = useSessionRouteBack(useDestinationRouter());
         return React.createElement(
             'SessionView',
-            { ...props, composerDraft, setComposerDraft, pane },
+            { ...props, composerDraft, setComposerDraft, pane, onBackPress },
             props.contentOverride ?? null,
         );
     },
@@ -1351,7 +1354,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         await connection.dispose();
     });
 
-    it('opens a plugin Details tab from the phone rail through the incumbent Details owner', async () => {
+    it('opens a plugin Details tab from the phone rail and returns through Session Back with its selection kept', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-details.example.test', serverIdentityId: 'srv_cockpit' });
         const source = createCockpitPluginProjection();
@@ -1365,15 +1368,28 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         cockpitPluginProjectionState.value = { pluginUiProjection: { ...source, surfacePlacementsById: {
             ...source.surfacePlacementsById, [details.id]: details,
         } }, machineId: 'machine-1', serverId: 'srv_cockpit', interactionEnabled: true, platform: 'web', phase: 'current' };
-        const Harness = await loadCockpitHarness();
-        const events: string[] = [];
-        const screen = await renderScreen(<Harness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" presentPanes />);
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { SessionCockpitShell } = await import('./SessionCockpitShell');
+        const screen = await renderScreen(<AppPaneProvider><SessionCockpitChromeRegistryProvider>
+            <SessionCockpitShell surface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit"
+                scopeId="session:session-1" sessionId="session-1" terminalTabAvailable={false} />
+        </SessionCockpitChromeRegistryProvider></AppPaneProvider>);
         const host = screen.tree.findByType('PluginSurfacePlacementHost' as never);
         await act(async () => {
             await expect(host.props.binding.openSurface({ destination: binding.destination, input: { statementId: '42' } })).resolves.toEqual({ ok: true });
         });
-        expect(events).toContain('surface:tabs');
+        expect(cockpitNavigatorState.activeSurface).toBe('tabs');
         expect(screen.tree.findAllByType('SessionDetailsPanel' as never)).toHaveLength(1);
+        const currentHeader = () => screen.findByTestId(`session-cockpit-scene:${cockpitNavigatorState.activeSurface}`)!.findByType('SessionView' as never);
+        const pane = currentHeader().props.pane as import('@/components/appShell/panes/hooks/useAppPaneScope').AppPaneScopeApi;
+        const selection = pane.scopeState?.details.activeTabKey;
+        expect(selection).toBeTruthy();
+        await act(async () => currentHeader().props.onBackPress());
+        expect(cockpitNavigatorState.activeSurface).toBe(REVIEW_PLUGIN_SURFACE);
+        expect(pane.scopeState?.details.activeTabKey).toBe(selection);
+        await act(async () => currentHeader().props.onBackPress());
+        expect(cockpitNavigatorState.activeSurface).toBe('chat');
         await screen.unmount();
         await connection.dispose();
     });
