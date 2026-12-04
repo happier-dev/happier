@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -5,6 +6,7 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { UsageChartValues } from '../usage/charts/chartKit.js';
 import { IntervalTimeline } from './IntervalTimeline.js';
 import { StackedSeriesChart } from './StackedSeriesChart.js';
+import { HappierDataValuesMenuContext, type HappierDataValuesMenuEntry } from './ValuesToggle.js';
 
 const query = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
@@ -31,5 +33,39 @@ describe('one values toggle under every chart', () => {
       // Quiet: not the strong caption weight a bold word would take.
       expect(series.fontWeight).not.toBe('600');
     } finally { mount.unmount(); }
+  });
+});
+
+describe("a frame's ⋯ takes every chart's values toggle", () => {
+  function lender() {
+    const entries = new Map<string, HappierDataValuesMenuEntry>();
+    const lend = (key: string, entry: HappierDataValuesMenuEntry | null) => { if (entry) entries.set(key, entry); else entries.delete(key); };
+    return { entries, lend, labels: () => [...entries.values()].map((entry) => entry.label) };
+  }
+
+  it('lends each toggle to the frame menu and opens the table under its chart from there', () => {
+    const frame = lender();
+    const table = { columns: [{ label: 'Day' }, { label: 'Tokens' }], rows: [['Mon', 1234]] as const };
+    const mount = mountThroughReactNativeWeb(<HappierDataValuesMenuContext.Provider value={frame.lend}>
+      <StackedSeriesChart theme={theme} label="Requests" width={480} size="full" testID="series"
+        series={[{ id: 'used', label: 'Used', points: [{ id: 'a', x: 'A', y: 1 }, { id: 'b', x: 'B', y: 2 }] }]} />
+      <UsageChartValues theme={theme} label="Daily · Tokens" labels={{ show: 'Exact values', hide: 'Hide values' }} testID="usage" table={table} />
+      <UsageChartValues theme={theme} label="Mix" labels={{ show: 'Exact values', hide: 'Hide values' }} testID="keyed" table={table}
+        lead={<span>Key</span>} />
+    </HappierDataValuesMenuContext.Provider>);
+    try {
+      // No toggle under any chart, neither on its own line nor at the end of a key.
+      expect(query(mount.container, 'series-values-toggle')).toBeNull();
+      expect(query(mount.container, 'usage-values-toggle')).toBeNull();
+      expect(query(mount.container, 'keyed-values-toggle')).toBeNull();
+      expect(query(mount.container, 'keyed')?.textContent ?? mount.container.textContent).toContain('Key');
+      expect(frame.labels().sort()).toEqual(['Details', 'Exact values', 'Exact values']);
+      const usage = [...frame.entries.values()].find((entry) => entry.accessibilityLabel === 'Daily · Tokens · Exact values')!;
+      act(() => usage.onPress());
+      // The values open under their chart, and the menu entry now says what pressing does.
+      expect(query(mount.container, 'usage-values')).not.toBeNull();
+      expect(frame.labels()).toContain('Hide values');
+    } finally { mount.unmount(); }
+    expect(frame.entries.size).toBe(0);
   });
 });

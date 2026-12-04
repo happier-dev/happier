@@ -16,6 +16,7 @@ export {
 // Host-only: the composer strip keeps a dismissible status item's floor when it sets the item's shrink priority.
 export { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from './status/ComposerStatusBadge.js';
 export { HappierSeriesTrailingReadingContext } from './data/StackedSeriesChart.js';
+export { HappierDataValuesMenuContext, type HappierDataValuesMenuEntry } from './data/ValuesToggle.js';
 // Host-only: core's type scale draws the compact title and its inline control in the same text flow.
 export { HappierPageHeaderInlineTitleContext } from './layout/PageHeader.js';
 // Host-only: a host surface that stands its controls at one height of its own (a signed-out step) scopes its field boxes to it.

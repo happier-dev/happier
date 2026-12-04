@@ -19,7 +19,7 @@ import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCar
 import { useWidgetGroupHeaderReading, widgetGroupFollowSource, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
 import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
 import { resolveWidgetGroupCells } from '@happier-dev/plugin-ui/components';
-import { resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataValuesMenuContext, resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
 import { resolveWidgetGroupPointerDestination, widgetGroupDropTarget, widgetLayoutCardDropTarget } from '@/components/widgets/group/widgetGroupDropTarget';
 import { WidgetGroupDropFeedback } from '@/components/widgets/group/WidgetGroupDropFeedback';
 import { WidgetGroupMembershipArrivalView, useWidgetGroupMembershipArrivals } from '@/components/widgets/group/widgetGroupMembershipArrival';
@@ -63,7 +63,7 @@ import {
 import { useWidgetAreaFrame } from '@/components/widgets/frame/useWidgetFrameStyle';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyCaptionHeldContext, WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { WidgetFrameBodyActionsContext } from '@/components/widgets/frame/widgetFrameBodyActions';
+import { useWidgetFrameValuesEntries, WidgetFrameBodyActionsContext } from '@/components/widgets/frame/widgetFrameBodyActions';
 import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
@@ -834,6 +834,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const switchedOff = isBuiltinWidgetSwitchedOff(instance.definition, useAtmosphereMoments());
     // The body may also lend the entries that act on what it shows; the frame's ⋯ stays the one menu.
     const [bodyActions, setBodyActions] = React.useState<readonly ItemAction[] | null>(null);
+    const values = useWidgetFrameValuesEntries();
     const supportsGroups = supportsWidgetGroupsV1(surface.owner.kind);
 
     const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings']) => runAcknowledgedWidgetSetupCommand(
@@ -954,7 +955,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                         ? { id: 'expand', title: t('projects.widgets.expand'), icon: 'arrows-out' as const, onPress: () => changeCollapsed(false) }
                         : { id: 'collapse', title: t('projects.widgets.collapse'), icon: 'arrows-in' as const, onPress: () => changeCollapsed(true) }] } : {}),
                     definition: buildWidgetDefinitionActions({ onAbout: definition.about, ...(props.canEdit ? { onAddTo: definition.addTo } : {}) }),
-                    surface: props.canEdit ? bodyActions ?? [] : [],
+                    surface: [...values.actions, ...(props.canEdit ? bodyActions ?? [] : [])],
                     remove: props.canEdit ? [{ id: 'remove', title: t('common.remove'), icon: 'trash', destructive: true,
                         onPress: () => { void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
                 })}
@@ -979,6 +980,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
             <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
             <WidgetFrameBodyActionsContext.Provider value={setBodyActions}>
+            <HappierDataValuesMenuContext.Provider value={values.lend}>
             <WidgetFrameInstanceIdContext.Provider value={instance.id}>
             <WidgetAboutContext.Provider value={definition.about ?? null}>
             {/* A header naming the followed value also says its state once (O2); this body then leaves it out. */}
@@ -1004,6 +1006,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </WidgetGroupSubjectStateScope>
             </WidgetAboutContext.Provider>
             </WidgetFrameInstanceIdContext.Provider>
+            </HappierDataValuesMenuContext.Provider>
             </WidgetFrameBodyActionsContext.Provider>
             </WidgetFrameBodyIdentityContext.Provider>
             </WidgetFrameBodyMetaContext.Provider>
@@ -1012,7 +1015,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </View>
             </PluginSurfaceFocusEligibilityProvider>
         ) : <View testID={`${testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />,
-    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, bodyInstance, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
+    }), [active, collapsed, focusEligible, currentUiEligible, lastBodyHeight, candidate, definition.about, edit.onRepairInputs, groupNamesFollowed, instance, onBodyLayout, values.lend, bodyInstance, providedContext, context.projectContext, groupContext, runtime, surface, testID, size, props.admittedViewer, props.othersCanWrite, props.isCurrent, props.isReadPending]);
 
     if (switchedOff) return null;
     return (
