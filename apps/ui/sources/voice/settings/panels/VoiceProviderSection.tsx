@@ -1093,7 +1093,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   // External Realtime's services, one per provider: the chosen option (or the first) of each, chooseable or not,
   // with the readiness its gallery tile used to carry.
   const externalProviders = React.useMemo(() => {
-    const byProvider = new Map<string, VoiceProviderSelectionRow>();
+    const byProvider = new Map<string, VoiceReadinessSelectionRow>();
     for (const row of visibleRows) {
       if (rowMode(row) !== 'external') continue;
       const known = byProvider.get(row.providerId);

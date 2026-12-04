@@ -339,6 +339,7 @@ export type VoiceRealtimeCanonicalEvent =
             | 'rate_limited'
             | 'provider_response_invalid'
             | 'voice_session_expired'
+            | import('@happier-dev/protocol/voice/hostedVoice').HostedVoiceStopCause
             | 'voice_transcription_failed'
             | 'voice_tool_result_delivery_unrecoverable'
             | 'voice_service_unavailable'

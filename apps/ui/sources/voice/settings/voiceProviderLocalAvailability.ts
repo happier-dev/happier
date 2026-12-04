@@ -359,7 +359,7 @@ export function resolveVoiceProviderLocalAvailability(input: Readonly<{
     const platformOs = input.platformOs ?? Platform.OS;
     const defaultBrowserSpeechCapability = getDefaultBrowserWebSpeechCapability(platformOs);
     return {
-        hostedVoiceEnabled: readServerEnabledBit(input.serverFeatures?.features, 'voice.happierVoice') === true,
+        hostedVoiceEnabled: input.serverFeatures != null && readServerEnabledBit(input.serverFeatures, 'voice.happierVoice') === true,
         browserSpeech: input.browserSpeechCapability ?? {
             support: input.browserSpeechSupport ?? defaultBrowserSpeechCapability.support,
             onDevice: input.browserSpeechOnDevice ?? defaultBrowserSpeechCapability.onDevice,

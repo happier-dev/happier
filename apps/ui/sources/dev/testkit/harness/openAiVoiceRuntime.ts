@@ -393,7 +393,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       hostBindingsByLocalId: Object.freeze({
         [entry.declaration.id]: Object.freeze({
           recipientContract,
-          createInvocationHostedConversation: (signal, isCurrent) => createBundledHostedConversationService({ signal, isCurrent }),
+          createInvocationHostedConversation: (signal: AbortSignal, isCurrent: () => boolean) =>
+            createBundledHostedConversationService({ signal, isCurrent }),
           createInvocationAccountOperations: (
             signal: AbortSignal,
             _conversationSessionId: string | null,

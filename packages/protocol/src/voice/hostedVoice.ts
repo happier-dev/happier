@@ -18,7 +18,9 @@ export const hostedVoicePurposeSchema = z.enum(["conversation", "dictation"]);
 export type HostedVoicePurpose = z.infer<typeof hostedVoicePurposeSchema>;
 export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
 
-export function isHostedVoiceStopCause(value: unknown): value is "voice_balance_depleted" | "voice_lease_expired" {
+export type HostedVoiceStopCause = "voice_balance_depleted" | "voice_lease_expired";
+
+export function isHostedVoiceStopCause(value: unknown): value is HostedVoiceStopCause {
     return value === "voice_balance_depleted" || value === "voice_lease_expired";
 }
 

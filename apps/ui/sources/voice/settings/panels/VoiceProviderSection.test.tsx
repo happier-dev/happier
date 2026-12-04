@@ -366,7 +366,7 @@ function checkedReadinessRow(tree: ReactTestRenderer) {
 }
 
 /** A rendered radio host: the SDK choice rows publish `role`, the segmented billing choice `accessibilityRole`. */
-const isRadioHost = (node: ReactTestInstance) => node.props.accessibilityRole === 'radio' || node.props.role === 'radio';
+const isRadioHost = (node: Pick<ReactTestInstance, 'props'>) => node.props.accessibilityRole === 'radio' || node.props.role === 'radio';
 
 /** Query the rendered SDK radio hosts; selection, admission and callbacks remain product-owned. */
 function findProviderChoiceRow(tree: ReactTestRenderer | ReactTestInstance, query: Readonly<{ testID?: string; title?: string }>) {

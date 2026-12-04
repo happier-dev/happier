@@ -120,6 +120,13 @@ function modelStatus(
 }
 
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it.each([true, false])('reads hosted Voice admission from the server feature envelope (%s)', (enabled) => {
+        const serverFeatures = createRootLayoutFeaturesResponse({
+            features: { voice: { enabled: true, happierVoice: { enabled } } },
+        });
+        expect(resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled: false })
+            .hostedVoiceEnabled).toBe(enabled);
+    });
     it('keeps unobserved speech packs unknown and preserves observed role readiness', () => {
         const stt = modelStatus('stt_sherpa');
         const catalog = { loading: false, errorCode: null, statuses: [] } as const;

@@ -79,7 +79,8 @@ const USED_UP_ATTEMPT: VoiceAttemptControlProjection = {
   ...failed, statusWord: 'Stopped', statusLabel: 'Stopped', elapsedStartedAt: null, canHoldToTalk: false, beginHoldToTalk: () => null,
   primaryActionLabel: null, primaryActionHint: null, recoveryLabel: null, recoveryIcon: null, micStateLabel: 'Microphone off',
   captionLabel: '', canDismissFailedAttempt: true, onDismissFailedAttempt: noop, onPrimaryAction: noop, onToggle: noop,
-  onToggleMute: noop, onRecover: noop, onOpenConversation: noop, openConversationSessionId: null, openConversationSessionAddress: null,
+  onToggleMute: noop, onRecover: noop, onOpenConversation: noop, canOpenConversation: false,
+  openConversationSessionId: null, openConversationSessionAddress: null,
 };
 const USED_UP: VoiceSurfaceViewModel = {
   attemptControl: USED_UP_ATTEMPT, activityFeedEnabled: false, canBargeIn: false, canCancelTurn: false, canOpenConversation: false,

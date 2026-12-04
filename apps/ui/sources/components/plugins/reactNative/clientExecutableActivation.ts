@@ -29,6 +29,7 @@ import {
 import {
     acquirePluginReactNativeArtifactAvailability,
 } from '@/sync/domains/plugins/availability/reactNativeArtifactAvailability';
+import { isAppBundledReactNativeExecutable } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -40,6 +41,7 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 export type PluginUiClientExecutableDerivedScopeFactory = (input: Readonly<{
     target: PluginUiProjectedClientExecutableTarget;
     registrationScope: PluginUiClientExecutableRegistrationScope<PluginClientApi | PluginAccountApi>;
+    appBundledExecutable: boolean;
 }>) => PluginUiClientExecutableDerivedScope | null | undefined;
 
 export type PluginUiClientExecutableReconciliationAttempt = Readonly<{
@@ -255,7 +257,11 @@ async function createAcquiredClientExecutableActivation(input: Readonly<{
             // creating its scope. Equivalent inventory updates retain that
             // claim even while foreign activation is still preparing.
             claimedByComposition = true;
-            const derivedScope = input.createDerivedScope?.({ target, registrationScope }) ?? null;
+            const derivedScope = input.createDerivedScope?.({
+                target,
+                registrationScope,
+                appBundledExecutable: target.voiceProviders.length > 0 && isAppBundledReactNativeExecutable(target.cacheIdentity),
+            }) ?? null;
             let unwound = false;
             return Object.freeze({
                 commit: async () => {
