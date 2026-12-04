@@ -577,7 +577,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
     sendSessionEvent: vi.fn(),
     // The transcript transport admits Ready into durable custody before notification.
-    enqueueSessionEventCommitted: vi.fn(async (): ReturnType<ApiSessionClient['enqueueSessionEventCommitted']> => ({
+    enqueueSessionEventCommitted: vi.fn<ApiSessionClient['enqueueSessionEventCommitted']>(async () => ({
       persisted: true,
       delivered: false,
     })),
@@ -2574,12 +2574,15 @@ describe('runHostSessionRuntime', () => {
       if (scenario === 'session-scoped') harness.config.runtimeAuthority = {
         scope: 'session', sessionCredentials: harness.opts.credentials, accountCredentials: null,
       };
-      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
-        promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'skill-rules', value: { v: 1, rules: [{
-          id: 'everywhere', skillId: 'library-skills', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1,
-        }] } } }], tombstones: [], diagnostics: [] },
-      });
+      expect(commitActivePromptLibraryCatalog({
+        scopeKey: resolveAccountSettingsScopeKey(harness.opts.credentials),
+        lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+        catalog: { status: 'ready', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 2,
+          record: key === 'skill-rules' ? { key, value: { v: 1, rules: [{
+            id: 'everywhere', skillId: 'library-skills', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1,
+          }] } } : emptyPromptLibraryRecordV1(key) })), tombstones: [], diagnostics: [] },
+      })).toBe(true);
+      harness.opts.accountSettingsContext = { ...getActiveAccountSettingsSnapshot()!, whenRefreshed: null };
       const body = JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
         { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from('---\nname: host-skill\ndescription: Host fixture\n---\nPrivate skill body').toString('base64') },
         { path: 'references/note.md', contentKind: 'utf8', contentBase64: Buffer.from('Supporting file').toString('base64') },
@@ -2591,8 +2594,17 @@ describe('runHostSessionRuntime', () => {
       // Account/Artifact HTTP and daemon control are external boundaries; selection, scan and resolution stay real.
       const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data:
         new URL(String(url)).pathname === '/v1/account/encryption' ? { mode: 'plain', updatedAt: 1 }
+          : new URL(String(url)).pathname === '/v1/account/encryption/currentness' ? {
+            mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
+          }
           : new URL(String(url)).pathname === '/v1/artifacts' ? [row]
           : new URL(String(url)).pathname === '/v1/artifacts/library-skills' ? row : {} }));
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => id === row.id ? row : null);
+        expect(path).toBe(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`);
+        return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }) };
+      });
       const ensured: Parameters<typeof daemonControl.ensureSkillSessionDirHttp>[0][] = [];
       const ensure = vi.spyOn(daemonControl, 'ensureSkillSessionDirHttp').mockImplementation(async input => {
         ensured.push(input);
@@ -2607,8 +2619,34 @@ describe('runHostSessionRuntime', () => {
         skills = params.skills;
         return { ...await createRuntime(params), ...(scenario === 'launch-unsupported' ? { skillsDelivered: false } : {}) };
       });
+      const noticeBlocked = scenario === 'daemon-unreachable' || scenario === 'launch-unsupported';
+      const noticeStarted = vi.fn();
+      const releaseNotice = Promise.withResolvers<void>();
+      const promptLoopStarted = vi.fn();
+      harness.session.enqueueSessionEventCommitted.mockImplementation(async event => {
+        if (noticeBlocked && event.type === 'message' && 'capabilityNoticeV1' in event) {
+          noticeStarted();
+          await releaseNotice.promise;
+        }
+        return { persisted: true, delivered: false };
+      });
+      const originalPromptLoop = harness.deps.runPermissionModePromptLoopFn!;
+      harness.deps.runPermissionModePromptLoopFn = async params => {
+        promptLoopStarted();
+        return await originalPromptLoop(params);
+      };
       try {
-        await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+        const run = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+        try {
+          if (noticeBlocked) {
+            void run.catch(() => undefined);
+            await vi.waitFor(() => expect(noticeStarted).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(promptLoopStarted).toHaveBeenCalledOnce());
+          }
+        } finally {
+          releaseNotice.resolve();
+          await run;
+        }
         expect(harness.metrics.cleanupCalls).toBe(1);
         if (scenario === 'session-scoped') {
           expect(skills).toBeUndefined(); expect(ensured).toEqual([]); expect(get).not.toHaveBeenCalled();
@@ -2616,15 +2654,18 @@ describe('runHostSessionRuntime', () => {
           expect(skills).toBeUndefined();
           expect(harness.session.enqueueSessionEventCommitted).toHaveBeenCalledWith(expect.objectContaining({
             capabilityNoticeV1: { v: 1, items: expect.arrayContaining([expect.objectContaining({ kind: 'skill', code: 'skills_unavailable' })]) },
-          }));
+          }), undefined, { awaitDelivery: false });
         } else {
-          expect(skills).toMatchObject({ pluginRoot: '/skills/session-1', items: [{ name: 'host-skill', skillId: 'library-skills' }] });
-          expect(ensured[0]?.items[0]?.files).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'references/note.md' })]));
+          expect(skills).toMatchObject({ pluginRoot: '/skills/session-1', items: expect.arrayContaining([
+            expect.objectContaining({ name: 'host-skill', skillId: 'library-skills' }),
+          ]) });
+          const personalSkill = ensured.flatMap(request => request.items).find(item => item.skillId === 'library-skills');
+          expect(personalSkill?.files).toEqual(expect.arrayContaining([expect.objectContaining({ path: 'references/note.md' })]));
           if (scenario === 'launch-unsupported') expect(harness.session.enqueueSessionEventCommitted).toHaveBeenCalledWith(expect.objectContaining({
             capabilityNoticeV1: { v: 1, items: expect.arrayContaining([expect.objectContaining({ kind: 'skill', code: 'skills_unavailable' })]) },
-          }));
+          }), undefined, { awaitDelivery: false });
         }
-      } finally { get.mockRestore(); ensure.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+      } finally { get.mockRestore(); post.mockRestore(); ensure.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
     },
   );
 

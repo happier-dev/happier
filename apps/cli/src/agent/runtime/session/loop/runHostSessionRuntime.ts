@@ -1356,6 +1356,8 @@ async function runHostedSessionRuntime(
   let ownerActivityDelivery: 'rich_sender' | 'home_required' = 'home_required';
   const runtimeState = { thinking: false };
   let reconnectionHandle: { cancel: () => void } | null = null;
+  let publishStartupSkillNotices: (() => Promise<void>) | undefined;
+  let startupSkillDeliveryRefused = false;
   let startupCoordinatorStart: (() => void | Promise<void>) | null = null;
   let commitPendingFirstInputAfterRuntimeReady: (() => Promise<void>) | null = null;
   let deferredStartupStart: DeferredStartupBootstrapResult['start'] = null;
@@ -1896,6 +1898,7 @@ async function runHostedSessionRuntime(
   const terminalizeBeforeAgentAdmission = async (): Promise<boolean> => {
     if (!runtimeStopRequested) return false;
     try {
+      await publishStartupSkillNotices?.();
       await session.endSessionAndClose();
       await cleanupFailedConstruction(false);
       resolveRuntimeStop();
@@ -3127,7 +3130,18 @@ async function runHostedSessionRuntime(
   const { happierMcpServer, mcpServers, mcpServersStrictMode, mcpServerIdentities, mcpToolPolicy,
     resolveMcpToolNaming, resolvedServers, reach: runnerMcpReach } = mcpProfile;
   runnerSkills = skillsPrepared.value;
-  if (runnerSkills) await publishRunnerSkillNotice(currentLifecycleSession, runnerSkills);
+  if (runnerSkills) {
+    const startupSkills = runnerSkills;
+    const startupSession = session;
+    let admission: Promise<void> | undefined;
+    publishStartupSkillNotices = () => {
+      admission ??= (async () => {
+        await publishRunnerSkillNotice(startupSession, startupSkills);
+        if (startupSkillDeliveryRefused) await publishRunnerSkillNotice(startupSession, startupSkills, false);
+      })();
+      return admission;
+    };
+  }
   startupPhaseStartedAt = performance.now();
   startupPhase = 'skills_preparation';
   readMcpToolContext = () => ({ mcpServerIdentities: mcpServerIdentities ?? {},
@@ -3463,9 +3477,7 @@ async function runHostedSessionRuntime(
       }),
     });
   }
-  if (skillsDelivered === false && runnerSkills?.delivery) {
-    await publishRunnerSkillNotice(currentLifecycleSession, runnerSkills, false);
-  }
+  startupSkillDeliveryRefused = skillsDelivered === false && Boolean(runnerSkills?.delivery);
   constructedRuntimeForConstructionCleanup = hookRuntime;
   await createSessionTurnLifecycle({ session: currentLifecycleSession, agentId: policyAgentId }).confirmSessionOpened();
   if (standaloneResumeStop && !('status' in standaloneResumeStop)) {
@@ -4463,16 +4475,21 @@ async function runHostedSessionRuntime(
         remoteOnlyTerminalDisplayComponent: deps.remoteOnlyTerminalDisplayComponent ?? deps.sessionLoopLifecycleDeps?.remoteOnlyTerminalDisplayComponent,
         onBeforeSessionClose: async (params) => {
           startupRegistrationLifetime.abort();
+          // Let the journal take custody before the Session client closes.
+          await publishStartupSkillNotices?.();
           await runtimeModelsPublisher?.stopAndDrain();
           await runtimeModesPublisher?.stopAndDrain();
           await deps.sessionLoopLifecycleDeps?.onBeforeSessionClose?.(params);
         },
-        runPermissionModePromptLoopFn: async (loopParams) => await (deps.runPermissionModePromptLoopFn ?? runPermissionModePromptLoop)({
-          ...loopParams,
-          inputConsumer,
-          uploadWorkspace,
-          prepareHostContext: effectivePrepareHostContext,
-        }),
+        runPermissionModePromptLoopFn: async (loopParams) => {
+          void publishStartupSkillNotices?.();
+          await (deps.runPermissionModePromptLoopFn ?? runPermissionModePromptLoop)({
+            ...loopParams,
+            inputConsumer,
+            uploadWorkspace,
+            prepareHostContext: effectivePrepareHostContext,
+          });
+        },
       },
       initialResumeId,
       onStrictInitialResumeFailure: async ({ resumeId, error }) => {
@@ -4497,6 +4514,7 @@ async function runHostedSessionRuntime(
     unsubscribePendingQueueDeliveryTiming();
     unsubscribeSessionLiveWork();
     unsubscribeRuntimePublication();
+    await publishStartupSkillNotices?.();
     if (!startupCoordinatorStart) {
       await startupBootstrapCleanup?.();
     }
@@ -4506,6 +4524,7 @@ async function runHostedSessionRuntime(
     if (runtimeStopRequested) rejectRuntimeStop(error);
     let preparationFailurePublished = false;
     if (!lifecycleOwnsConstructionResources) {
+      await publishStartupSkillNotices?.();
       if (hostOwnsSessionConstructionCleanup) {
         const startupIssue = !runtimeStopRequested ? classifyPrimarySessionRuntimeIssue({
           cause: 'session_error', error: startupInputRefusal ?? error, provider: policyAgentId, startupPhase: 'client_start',
