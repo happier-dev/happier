@@ -279,7 +279,7 @@ function resolveSessionSpawnNewResultFailureBody(
     const key = resolveSessionSpawnNewResultFailureMessageKey(result);
     if (result.type === 'error' && result.code === 'spawn_failed' && result.launchError?.profileRefusal) {
         const { profileId, reason, catalogStatus } = result.launchError.profileRefusal;
-        return `${t('errors.errorWithCode', { message: result.launchError.message, code: result.launchError.code })}\n\n${profileId}: ${reason}${catalogStatus ? ` (${catalogStatus})` : ''}`;
+        return `${t('errors.errorWithCode', { message: redactBugReportSensitiveText(result.launchError.message), code: result.launchError.code })}\n\n${profileId}: ${reason}${catalogStatus ? ` (${catalogStatus})` : ''}`;
     }
     if (result.type === 'error' && result.code === 'spawn_failed'
         && result.launchError?.code === 'currentness_unavailable') {
@@ -289,7 +289,7 @@ function resolveSessionSpawnNewResultFailureBody(
     }
     if (result.type === 'error' && result.code === 'spawn_failed'
         && result.launchError?.code === 'CHILD_EXITED_BEFORE_WEBHOOK' && result.launchError.childExit) {
-        return `${t('errors.errorWithCode', { message: t(key), code: result.launchError.code })}\n\n${result.launchError.message}`;
+        return `${t('errors.errorWithCode', { message: t(key), code: result.launchError.code })}\n\n${redactBugReportSensitiveText(result.launchError.message)}`;
     }
     if (result.type !== 'pending' && (key === 'newSession.failedToStart'
         || key === 'connectedServices.diagnostics.body.connected_service_credential_reconnect_required')) {

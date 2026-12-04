@@ -11,6 +11,23 @@ const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResult
 const { createPresentedFirstTurnSettlement } = await import('@/components/sessions/new/modules/presentedFirstTurnSettlement');
 
 describe('Provider causes in Session-start failures', () => {
+    it('redacts daemon diagnostics in Profile refusals and early child exits', async () => {
+        await preloadTranslations('en');
+        const message = 'Permission denied: token=private-daemon-token';
+        for (const launchError of [
+            { kind: 'launch_error' as const, code: 'profile_launch_unavailable', message,
+                profileRefusal: { profileId: 'default-profile', reason: 'profile_overlay_mismatch' as const } },
+            { kind: 'launch_error' as const, code: 'CHILD_EXITED_BEFORE_WEBHOOK', message,
+                childExit: { code: 1, signal: null } },
+        ]) {
+            const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false, launchError });
+            if (result.type !== 'error') throw new Error('Expected refusal');
+            const presented = resolveSessionSpawnNewResultFailureMessage(result);
+            expect(presented).toContain(launchError.code);
+            expect(presented).toContain('Permission denied');
+            expect(presented).not.toContain('private-daemon-token');
+        }
+    });
     it('translates every canonical launch phase in every locale', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await preloadTranslations(language);
