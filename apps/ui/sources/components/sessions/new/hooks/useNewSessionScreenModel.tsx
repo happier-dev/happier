@@ -3062,6 +3062,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const onOpenMachinePresets = React.useCallback(() => {
         router.push('/(app)/settings/machines');
     }, [router]);
+    // "Connect a machine…" opens the Add a machine flow sheet over the composer; the machine that joins comes back
+    // through the one exact-target commit. Create one keeps its Settings route until the one-off flow takes it.
     const onOpenAddMachine = React.useCallback(() => {
         presentMachineAddSheet({
             purpose: 'session',
@@ -3073,8 +3075,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectMachinePoolTarget = React.useCallback((target: Readonly<{
         serverId: string;
         poolId: string;
-    // "Connect a machine…" opens the Add a machine flow sheet over the composer; the machine that joins comes back
-    // through the one exact-target commit. Create one keeps its Settings route until the one-off flow takes it.
         machineId: string;
     }>) => {
         commitExactMachineTarget(target);
