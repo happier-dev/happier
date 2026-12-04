@@ -603,6 +603,7 @@ export function createCliMessageActionDeps(
       const workflowLocalId = workflow ? deriveWorkflowSessionInputLocalIdV2(workflow) : undefined;
       const protectedInputAdmission = pluginInputAdmission ?? causalSessionInputAdmission ?? workflowInputAdmission;
       const replyCredentials = params.credentials;
+      let resolvedSendSessionTarget: import('@/session/services/sendSessionMessage').ResolvedSessionTransportTarget | undefined;
       const settleCanonicalReply = async (sent: Extract<SendSessionMessageResult, { ok: true }>, admission: SessionMessageSendResultV1) => {
         if ((reply !== 'wait' && reply !== 'return') || (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted')) return admission;
         const address = { credentials: replyCredentials, sessionId: sent.sessionId, localId: admission.localId,
@@ -647,6 +648,8 @@ export function createCliMessageActionDeps(
           const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
+            ...(resolvedSendSessionTarget && replyCredentials === params.credentials
+              ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
             ...(recipient?.kind === 'execution_run' ? { recipient } : {}),
             ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
@@ -722,6 +725,7 @@ export function createCliMessageActionDeps(
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
         const protectedResult = await sendSessionMessage({
+          onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
           ...(readExecutionRun ? { readExecutionRun } : {}),
           explicitMessageSend: true,
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
@@ -805,6 +809,7 @@ export function createCliMessageActionDeps(
         ? (typeof localId === 'string' && localId.trim().length > 0 ? localId : randomUUID())
         : undefined;
       const result = await sendSessionMessage({
+        onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
         ...(readExecutionRun ? { readExecutionRun } : {}),
         explicitMessageSend: true,
         ...(context?.authority ? { executionAuthority: context.authority } : {}),

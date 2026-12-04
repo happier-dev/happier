@@ -225,7 +225,7 @@ it('pushes a native tool approval and its decision into the Workflow Run attenti
   let running = coordinator.run({ ...materialized.snapshot, runId, signal: controller.signal });
   try {
     await vi.waitFor(() => expect(socket.listenerCount('update')).toBeGreaterThan(0));
-    await vi.waitFor(() => expect(requests.some(url => url.endsWith('/turns'))).toBe(true));
+    await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/reply')).length).toBeGreaterThanOrEqual(2));
     const push = () => socket.emit('update', { id: 'approval-update', seq: 1, createdAt: 2,
       body: { t: 'update-session', id: sessionId,
         pendingPermissionRequestCount: deriveActivitySummaryFromAgentState(agentState).pendingPermissionRequestCount,
@@ -246,10 +246,10 @@ it('pushes a native tool approval and its decision into the Workflow Run attenti
     const attentionRevision = stored.run().revision;
     controller.abort('workflow_runtime_interrupted');
     await running.catch(error => { if (!(error instanceof WorkflowRuntimeInterruption)) throw error; });
-    const turnReads = requests.filter(url => url.endsWith('/turns')).length;
+    const replyReads = requests.filter(url => url.endsWith('/reply')).length;
     controller = new AbortController();
     running = coordinator.run({ ...materialized.snapshot, runId, signal: controller.signal });
-    await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/turns')).length).toBeGreaterThan(turnReads));
+    await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/reply')).length).toBeGreaterThanOrEqual(replyReads + 2));
     expect(stored.run()).toMatchObject({ invocationAttentionRequired: true, revision: attentionRevision });
     const snapshotReads = () => requests.filter(url => url.endsWith(`/v2/sessions/${sessionId}`)).length;
     const beforePushReads = snapshotReads();
@@ -328,12 +328,15 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
     if (url.endsWith('/reply') && !hasReplyObligation) return { status: 200, data: { v: 1, status: 'none' } };
-    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'available', progress: {
+    if (url.endsWith('/reply')) {
+      onNativeTranscriptRead?.();
+      return { status: 200, data: { v: 1, status: 'available', progress: {
       v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId, ...(outcome ? { outcome } : {}),
       ...(discussionWorkflow ? { workflow: { purpose: 'invocation', ...workflowInvocation }, discussion: {
         discussionId: 'discussion-1', messageId: 'question-1', throughSeq: 1, participantSessionId: sessionId,
       } } : {}),
     } } };
+    }
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
     if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 20, turns: [{
       turnId, status, startedAt: 3, updatedAt: 6, initiator: 'workflow', workDepth: 1, workflowInvocation: invocation,
@@ -372,9 +375,10 @@ it('rejoins only the original completed Workflow turn when retained reply anchor
   // row. Native prose alone may still recover the ordinary retained turn above.
   discussionWorkflow = true;
   await expect(observe()).resolves.toEqual({ ok: false, code: 'session_reply_timeout' });
+  let nativeTranscriptReads = 0;
   let nativeTranscriptRead = () => {};
   const nativeRead = new Promise<void>(resolve => { nativeTranscriptRead = resolve; });
-  onNativeTranscriptRead = nativeTranscriptRead;
+  onNativeTranscriptRead = () => { if (++nativeTranscriptReads >= 2) nativeTranscriptRead(); };
   const waitingForCustody = observeWorkflowSessionInputResult({ credentials: { token: 'token', encryption: null }, sessionId, localId });
   await nativeRead;
   outcome = { kind: 'answer', result: { sessionId, messageId: 'retained-row-5' } };

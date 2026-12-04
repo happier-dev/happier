@@ -72,7 +72,7 @@ import { fetchSessionById, fetchSessionTurnsProjection, type RawSessionRecord } 
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { createSessionInputAttentionObserver, type SessionInputAttention } from './sessionInputAttention';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { openSessionEventSource, waitForIdleViaSocket } from '@/session/transport/socket/sessionSocketAgentState';
+import { openSessionEventSource, waitForIdleViaSocket, type SessionEventSource, type SessionEventSourceWatch } from '@/session/transport/socket/sessionSocketAgentState';
 import {
   decryptSessionPayload,
   deriveSessionInputEqualityTagV1,
@@ -106,6 +106,8 @@ import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqua
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
 import { configuration } from '@/configuration';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+
+export type ResolvedSessionTransportTarget = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
 
 export type SendSessionMessageResult =
   | Readonly<{
@@ -209,6 +211,8 @@ export type WaitForSessionInputResultParams = Readonly<{
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
   /** Live Session request attention while observing this admitted input. */
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
+  /** Same-invocation transport target already resolved by `sendSessionMessage` for this exact Session. */
+  resolvedSessionTarget?: ResolvedSessionTransportTarget;
 }> & (
   | Readonly<{
       /** Incumbent bounded observer contract retained for Automation V1. */
@@ -228,6 +232,8 @@ type SendSessionMessageParams = Readonly<{
   credentials: StoredCredentials;
   idOrPrefix: string;
   /** Captured sending Home; direct local callers retain the active Home default. */
+  /** Optional observer receiving this invocation's resolved transport target for same-call reply waiting. */
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
   serverId?: string;
   /** Already observed portable Home identity; null is a ready legacy Home. */
   serverIdentityId?: string | null;
@@ -640,11 +646,24 @@ type CurrentPromptDeliveryObservationParams = Readonly<{
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   beforeInputObservation?: () => Promise<void>;
+  events?: SessionEventSource;
 }>;
+function buildPromptDeliveryWatch(sessionId: string, localId: string): SessionEventSourceWatch {
+  return {
+    sessionUpdates: false,
+    pendingChanges: true,
+    messages: true,
+    ephemerals: event => event.type === 'session-message-reply-pending-v1'
+      && event.sessionId === sessionId && event.requestLocalId === localId,
+  };
+}
 function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { replyCredentials: StoredCredentials }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation>;
 function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams): Promise<CurrentPromptDeliveryOutcome>;
 async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObservationParams & { replyCredentials?: StoredCredentials }): Promise<CurrentPromptDeliveryOutcome | FulfilledReplyObservation> {
-  const events = openSessionEventSource(params);
+  const watch = buildPromptDeliveryWatch(params.sessionId, params.localId);
+  const ownsEvents = !params.events;
+  const events = params.events ?? openSessionEventSource({ ...params, watch });
+  if (!ownsEvents) events.setWatch(watch);
   try {
     while (!params.signal?.aborted) {
       const revision = events.currentRevision();
@@ -706,7 +725,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     }
     return { kind: 'missing' };
   } finally {
-    await events.close();
+    if (ownsEvents) await events.close();
   }
 }
 
@@ -767,20 +786,41 @@ type AssistantCompletionObservationParams = Readonly<{
   initialSession?: RawSessionRecord;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
+  events?: SessionEventSource;
 }>;
 type RunReplyRefusal = NonNullable<ReturnType<typeof readExecutionRunReplyRefusal>>;
 type ReplyObservation = Readonly<{
   credentials: StoredCredentials;
   onRead: (original: Awaited<ReturnType<typeof readOriginalReply>>) => void;
 }>;
+function buildAssistantCompletionWatch(sessionId: string, localId: string, hasAttention: boolean): SessionEventSourceWatch {
+  return {
+    pendingChanges: false,
+    messages: true,
+    sessionUpdates: body => (body.latestTurnStatus !== undefined && body.latestTurnStatus !== 'in_progress')
+      || (hasAttention && (
+        body.pendingPermissionRequestCount !== undefined
+        || body.pendingUserActionRequestCount !== undefined
+        || body.agentState !== undefined
+      )),
+    ephemerals: event => event.type === 'session-message-reply-pending-v1'
+      && event.sessionId === sessionId && event.requestLocalId === localId,
+  };
+}
 function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal>;
 function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams): Promise<AssistantTurnOutcome>;
 async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply?: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal> {
   const attention = params.onAttentionRequired
     ? createSessionInputAttentionObserver({ ...params, onAttentionRequired: params.onAttentionRequired }) : undefined;
-  const events = openSessionEventSource({ ...params, ...(attention ? {
+  const watch = buildAssistantCompletionWatch(params.sessionId, params.localId, attention !== undefined);
+  const ownsEvents = !params.events;
+  const events = params.events ?? openSessionEventSource({ ...params, watch, ...(attention ? {
     onSessionUpdate: attention.onSessionUpdate, onConnected: attention.onConnected,
   } : {}) });
+  if (!ownsEvents) {
+    events.setWatch(watch);
+    events.setHandlers(attention ? { onSessionUpdate: attention.onSessionUpdate, onConnected: attention.onConnected } : {});
+  }
   try {
     while (!params.signal?.aborted) {
       const revision = events.currentRevision();
@@ -820,10 +860,10 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             return { kind: 'fulfilled', outcome: replyOutcome };
           }
         }
-        // A Run has no primary Session Turn. Its unsettled original is resolved
-        // by Home or the exact refusal marker checked above.
-        const awaitingRunReply = params.reply && params.sidechainId && !replyOutcome && !originalHasNoReply;
-        const outcome = awaitingRunReply ? { kind: 'missing' } as const : await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params,
+        // While an obligated reply is still unsettled, neither Session turns nor
+        // transcript rows can satisfy this wait; wait for reply progress instead.
+        const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
+        const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params,
           ...(acceptedTurnId ? { acceptedTurnId } : {}),
           ...(replyOutcome && 'result' in replyOutcome
             && replyOutcome.result.sessionId === params.sessionId
@@ -856,7 +896,8 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
     }
     return { kind: 'missing' };
   } finally {
-    await events.close();
+    if (ownsEvents) await events.close();
+    else events.setHandlers({});
   }
 }
 
@@ -1123,15 +1164,19 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         ? Math.max(1, Math.trunc(params.timeoutMs))
         : 1);
 
+  let events: SessionEventSource | undefined;
   try {
-    const sessionTarget = await resolveSessionTransportContext({
-      reason: 'session-control',
-      credentials: params.credentials,
-      idOrPrefix: params.idOrPrefix,
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
-    });
+    const sessionTarget = params.resolvedSessionTarget && params.resolvedSessionTarget.sessionId === params.idOrPrefix
+      ? params.resolvedSessionTarget
+      : await resolveSessionTransportContext({
+          reason: 'session-control',
+          usage: 'read',
+          credentials: params.credentials,
+          idOrPrefix: params.idOrPrefix,
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+          ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
+        });
     if (!sessionTarget.ok) {
       return {
         ok: false,
@@ -1140,12 +1185,19 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
+    events = openSessionEventSource({
+      token: params.credentials.token,
+      sessionId: sessionTarget.sessionId,
+      scope: params.scope,
+      watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId),
+    });
     const deliveryParams = {
       token: params.credentials.token,
       sessionId: sessionTarget.sessionId,
       localId,
       deadlineMs,
       scope: params.scope,
+      events,
       ...(params.recipient ? { recipient: params.recipient } : {}),
       ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -1202,6 +1254,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ctx: sessionTarget.ctx,
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
+      events,
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.onAttentionRequired ? { initialSession: sessionTarget.rawSession,
         onAttentionRequired: params.onAttentionRequired } : {}),
@@ -1237,6 +1290,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   } catch {
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     return { ok: false, code: 'result_read_failed' };
+  } finally {
+    await events?.close();
   }
 }
 
@@ -1281,6 +1336,7 @@ export async function sendSessionMessage(
         : {}),
     };
   }
+  params.onResolvedSessionTarget?.(sessionTarget);
   const sessionId = sessionTarget.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) {
     throw new Error('Resolved session transport context is missing session id');

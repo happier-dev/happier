@@ -10,7 +10,7 @@ import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusErro
 import { SessionMessageContentSchema } from '@/api/types';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import type { ChangeKind } from '@happier-dev/protocol/changes';
-import type { UpdateContainer } from '@happier-dev/protocol/updates';
+import type { EphemeralUpdate, UpdateContainer } from '@happier-dev/protocol/updates';
 import { decodeBase64, decrypt } from '@/api/encryption';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { summarizeAgentState, waitForIdleObservation, type AgentStateSummary, type IdleSocketObserver } from '@happier-dev/session-core/transcript/waitForSessionIdle';
@@ -142,24 +142,58 @@ export function observeSessionSocketEvents(
   return startSupervisedObservation(false);
 }
 
+export type SessionEventSourceWatch = Readonly<{
+    sessionUpdates?: boolean | ((body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => boolean);
+    pendingChanges?: boolean;
+    messages?: boolean;
+    ephemerals?: boolean | ((event: EphemeralUpdate) => boolean);
+}>;
+
+export type SessionEventSource = Readonly<{
+    currentRevision: () => number;
+    waitForChange: (observedRevision: number, params: { deadlineMs: number | null; signal?: AbortSignal }) => Promise<boolean>;
+    setWatch: (watch: SessionEventSourceWatch | undefined) => void;
+    setHandlers: (handlers: Readonly<{
+        onSessionUpdate?: (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => void;
+        onConnected?: () => void;
+    }>) => void;
+    close: () => Promise<void>;
+}>;
+
 /** Transport invalidation only. Readers retain authority over every wait predicate. */
 export function openSessionEventSource(opts: {
     token: string; sessionId: string; scope?: 'user';
     executionRun?: Readonly<{ runId: string; sidechainId: string | null }>;
+    watch?: SessionEventSourceWatch;
     onSessionUpdate?: (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => void;
     onConnected?: () => void;
-}): Readonly<{
-    currentRevision: () => number;
-    waitForChange: (observedRevision: number, params: { deadlineMs: number | null; signal?: AbortSignal }) => Promise<boolean>;
-    close: () => Promise<void>;
-}> {
+}): SessionEventSource {
     let revision = 0;
     let closed = false;
     let failure: unknown;
+    let currentWatch: SessionEventSourceWatch | undefined = opts.watch;
+    let currentOnSessionUpdate = opts.onSessionUpdate;
+    let currentOnConnected = opts.onConnected;
     const listeners = new Set<() => void>();
     const changed = () => {
         revision += 1;
         for (const listener of [...listeners]) listener();
+    };
+    const matchesSessionUpdate = (body: Extract<UpdateContainer['body'], { t: 'update-session' }>) => {
+        const rule = currentWatch?.sessionUpdates;
+        if (rule === undefined || rule === true) return true;
+        if (rule === false) return false;
+        return rule(body);
+    };
+    const matchesEphemeral = (event: EphemeralUpdate) => {
+        const rule = currentWatch?.ephemerals;
+        if (rule === undefined || rule === true) {
+            return ('sessionId' in event && event.sessionId === opts.sessionId
+                && event.type !== 'transcript-stream-segment' && event.type !== 'transcript-stream-segment-delta')
+                || (event.type === 'activity' && event.id === opts.sessionId);
+        }
+        if (rule === false) return false;
+        return rule(event);
     };
     const onUpdate = (raw: unknown) => {
         const parsed = UpdateContainerSchema.safeParse(raw);
@@ -173,11 +207,25 @@ export function openSessionEventSource(opts: {
                 || (body.t === 'delete-session' && body.sid === opts.sessionId)) changed();
             return;
         }
-        if (body.t === 'update-session' && body.id === opts.sessionId) opts.onSessionUpdate?.(body);
-        if ((body.t === 'new-session' || body.t === 'update-session' || body.t === 'delete-session')
-            && body.id === opts.sessionId) changed();
-        if ((body.t === 'new-message' || body.t === 'message-updated' || body.t === 'pending-changed')
-            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) changed();
+        if (body.t === 'update-session' && body.id === opts.sessionId) {
+            currentOnSessionUpdate?.(body);
+            if (matchesSessionUpdate(body)) changed();
+            return;
+        }
+        if ((body.t === 'new-session' || body.t === 'delete-session')
+            && body.id === opts.sessionId) {
+            if (body.t === 'delete-session' || currentWatch?.sessionUpdates !== false) changed();
+            return;
+        }
+        if (body.t === 'pending-changed'
+            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) {
+            if (currentWatch?.pendingChanges !== false) changed();
+            return;
+        }
+        if ((body.t === 'new-message' || body.t === 'message-updated')
+            && (body.sid === opts.sessionId || ('sessionId' in body && body.sessionId === opts.sessionId))) {
+            if (currentWatch?.messages !== false) changed();
+        }
     };
     const onEphemeral = (raw: unknown) => {
         const parsed = EphemeralUpdateSchema.safeParse(raw);
@@ -188,16 +236,19 @@ export function openSessionEventSource(opts: {
                 && event.run.runId === opts.executionRun.runId) changed();
             return;
         }
-        if (('sessionId' in event && event.sessionId === opts.sessionId
-            && event.type !== 'transcript-stream-segment' && event.type !== 'transcript-stream-segment-delta')
-            || (event.type === 'activity' && event.id === opts.sessionId)) changed();
+        if (matchesEphemeral(event)) changed();
     };
     const observation = observeSessionSocketEvents(opts, {
-      onUpdate, onEphemeral, onConnected: () => { opts.onConnected?.(); changed(); },
+      onUpdate, onEphemeral, onConnected: () => { currentOnConnected?.(); changed(); },
       onError: (error) => { failure = error; changed(); },
     });
     return {
         currentRevision: () => revision,
+        setWatch: (watch) => { currentWatch = watch; },
+        setHandlers: (handlers) => {
+            currentOnSessionUpdate = handlers.onSessionUpdate;
+            currentOnConnected = handlers.onConnected;
+        },
         waitForChange: (observedRevision: number, params: { deadlineMs: number | null; signal?: AbortSignal }): Promise<boolean> => {
             if (failure !== undefined) return Promise.reject(failure);
             if (closed || params.signal?.aborted) return Promise.resolve(false);
