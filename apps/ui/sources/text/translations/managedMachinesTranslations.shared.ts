@@ -1005,6 +1005,24 @@ export const managedMachinesEn = {
         retrySetup: "Retry setup",
         openMachine: "Open machine",
     },
+    managedOneOff: {
+        whereTitle: "Where should this Session run?",
+        whereSubtitle: "A new machine, just for this Session. Presets skip this step.",
+        cloudTitle: "In the cloud",
+        cloudAside: "your account is billed",
+        localTitle: ({ machine }: { machine: string }) => `On ${machine}`,
+        localAside: "free · uses its CPU and memory",
+        more: ({ count }: { count: number }) => `${count} more`,
+        showAll: "Show all",
+        showFewer: "Show fewer",
+        showFewerBody: "Back to the five you use most",
+        connectAccount: "Connect an account",
+        guide: "Guide",
+        isolationBefore: ({ machine }: { machine: string }) => `For a fresh sandbox in every Session on ${machine}, turn on`,
+        isolationLink: "Isolation",
+        isolationAfter: "instead.",
+        nothingCreated: "Nothing is created until you start",
+    },
 };
 
 type TranslationShape<T> = T extends (...args: infer Args) => infer Return

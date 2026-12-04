@@ -26,7 +26,11 @@ import { useManagedProvisioners } from './useManagedProvisioners';
 import { readManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 import { describeManagedProvisionerFailure, useManagedProvisionerPresentation, useManagedProvisionerRuntimeHost } from './useManagedProvisionerPresentation';
-import { MachineProvisionerSections, MachineProvisionerSectionsSkeleton } from './MachineProvisionerSections';
+import { MachineProvisionerFlowTiles, MachineProvisionerSections, MachineProvisionerSectionsSkeleton } from './MachineProvisionerSections';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { ManagedScopeRow } from './ManagedScopeRow';
 import { managedProvisionerStatusHint, type ManagedProvisionerCard } from './managedMachineDisplay';
 import { useManagedControllerScope, type ManagedControllerDraftSelection } from './useManagedControllerScope';
@@ -56,6 +60,15 @@ export type MachineProvisionerPickerProps = Readonly<{
     onSetUpThisComputer?: () => void;
     /** Local presentation handoff to the same configurator, without navigation or acquisition. */
     onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
+    /**
+     * The one-off flow's first step (lab machine-pick-1204 o-1): the cards become choice tiles, and the flow sheet's
+     * footer ("Nothing is created until you start" · Continue) is published here; Continue takes the chosen card's step.
+     */
+    flow?: Readonly<{
+        setFooter: (footer: React.ReactNode | null) => void;
+        /** The flow leaves for a page (the Machine's Isolation): the host closes first. */
+        onLeave: () => void;
+    }>;
 }>;
 
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
@@ -273,7 +286,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             // Opening an install guide cannot tell us the install completed: offer its existing check again.
             : repairAction && currentRepair?.kind === 'opened'
                 ? { kind: 'retry', label: t('machinePresets.setup.tab.checkAgain'), onPress: () => { setRepairOperation(null); catalog.refresh(); } }
-            : repairAction ? { kind: 'repair', label: t(readiness.repair?.kind === 'connect' ? 'managedMachines.add.action.connect'
+            : repairAction ? { kind: 'repair', repair: readiness.repair?.kind === 'connect' ? 'connect' : readiness.repair?.kind === 'install' ? 'install' : 'setUp',
+                label: t(readiness.repair?.kind === 'connect' ? 'managedMachines.add.action.connect'
                 : readiness.repair?.kind === 'install' ? 'managedMachines.add.action.getApp' : 'managedMachines.add.action.setUp'),
                 disabled: currentRepair?.kind === 'pending', onPress: () => {
                 const binding = catalog.binding;
@@ -339,12 +353,32 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     // What the folded computer-run kinds wait for: a computer added at all, one online, or a choice among online ones.
     const waitingFor: 'computer' | 'online' | 'choice' = !scope.hasCandidates ? 'computer' : scope.hasOnlineCandidate ? 'choice' : 'online';
     return { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
-        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName };
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller };
 }
 
 function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
     const { approval, router, cards, waiting, waitingFor, scope, scopeState, homeUnreachable, catalog, compact, localDescription,
-        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer } = useMachineProvisionerCatalog(props);
+        sectionScope, shown, reading, pageSections, retryMachineList, setUpThisComputer, controllerName, controller } = useMachineProvisionerCatalog(props);
+    const flow = props.flow;
+    const [chosenId, setChosenId] = React.useState<string | null>(null);
+    const chosen = chosenId === null ? undefined : cards.find(card => card.id === chosenId);
+    // Cards are rebuilt each render: the footer depends on whether Continue can be pressed, and presses through one stable handler.
+    const canContinue = chosen !== undefined && !chosen.action.disabled;
+    const continueWithChosen = useEventCallback(() => { if (chosen && !chosen.action.disabled) chosen.action.onPress(); });
+    const setFlowFooter = flow?.setFooter;
+    React.useEffect(() => {
+        if (!setFlowFooter) return;
+        setFlowFooter(<ModalCardFooterActions note={t('managedOneOff.nothingCreated')} noteTestID="managed-picker.flow.note">
+            <RoundButton testID="managed-picker.flow.continue" title={t('common.continue')} disabled={!canContinue}
+                onPress={continueWithChosen} />
+        </ModalCardFooterActions>);
+    }, [setFlowFooter, canContinue, continueWithChosen]);
+    React.useEffect(() => setFlowFooter ? () => setFlowFooter(null) : undefined, [setFlowFooter]);
+    const openIsolation = flow && controller ? () => {
+        flow.onLeave();
+        router.push(machinePageHref({ door: 'rail', target: { machineId: controller.machineId, serverId: props.serverId },
+            tab: { id: 'security', page: 'isolation' } }) as never);
+    } : undefined;
     const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
@@ -368,10 +402,15 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
                     {homeUnreachable ? <SurfaceStateCard testID="managed-picker.caveat" kind="warning" size="line" title={t('managedMachines.add.homeUnreachable')}
                         action={{ label: t('homeGovernance.reach.setAddress'), onPress: () => router.push(homeAdministrationReachPath(props.serverId) as never) }} /> : null}
                 </ItemGroup> : null}
-                <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
+                {flow ? <>
+                    {/* Several Machines can run the local kinds: which one stays a choice; one Machine needs no chip (lab o-1). */}
+                    {scope.chip && (scope.selection?.candidates.length ?? 0) > 1 ? <ManagedScopeRow testID="managed-picker.scope" chip={scope.chip} /> : null}
+                    <MachineProvisionerFlowTiles cards={cards} controllerName={controllerName} selectedId={chosenId} onSelect={setChosenId}
+                        compact={compact} onOpenIsolation={openIsolation} testID="managed-picker.provisioners" />
+                </> : <MachineProvisionerSections cards={cards} compact={compact} testID="managed-picker.provisioners" scope={sectionScope}
                     localCollapsed={waiting.length > 0 ? { names: waiting, waitingFor, onAddComputer: setUpThisComputer } : undefined}
                     localTitle={t('managedMachines.add.onThisComputer')} localDescription={localDescription}
-                    onHandoff={showCloudHandoff} />
+                    onHandoff={showCloudHandoff} />}
             </>
             // Nothing to offer yet: the Machine choice is the only step, so its chip stays with the line that asks for it.
             : pageSections ? <ItemGroup title={scope.chip ? t('managedMachines.config.managedFrom') : undefined} action={scope.chip ?? undefined} surface="none">{scopeState}</ItemGroup>

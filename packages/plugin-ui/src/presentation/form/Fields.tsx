@@ -272,6 +272,11 @@ export function HappierValidationMessage({
 
 export type HappierFieldProps = Readonly<{
   label: string;
+  /**
+   * A quiet fact set beside the label on its line (a flow's tile group: "In the cloud" · "your account is billed"):
+   * the meta role in the muted ink. It never replaces the description.
+   */
+  aside?: string;
   /** What to enter, before the control. */
   description?: string;
   /**
@@ -323,6 +328,9 @@ function combineAccessibilityHints(...hints: readonly (string | undefined)[]): s
   }, '');
 }
 
+/** The label and its aside share one line of text: a space parts them, so they wrap and read as one name. */
+const HAPPIER_FIELD_ASIDE_SEPARATOR = '\u2002';
+
 /** How far a field that cannot be used right now (disabled, or waiting on its choices) recedes. */
 export const HAPPIER_FIELD_DISABLED_OPACITY = 0.5;
 
@@ -373,6 +381,11 @@ export function HappierField(props: HappierFieldProps) {
           {marksOptional && !props.required ? (
             <HappierText style={{ color: props.theme.colors.mutedText }}>
               {` ${localization?.translate('happier.plugin-ui.form.optional', 'optional') ?? 'optional'}`}
+            </HappierText>
+          ) : null}
+          {props.aside ? (
+            <HappierText style={{ ...hintStyle, color: props.theme.colors.mutedText }}>
+              {`${HAPPIER_FIELD_ASIDE_SEPARATOR}${props.aside}`}
             </HappierText>
           ) : null}
         </HappierLabel>

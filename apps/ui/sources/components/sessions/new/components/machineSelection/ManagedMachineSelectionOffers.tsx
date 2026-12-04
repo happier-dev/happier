@@ -3,7 +3,6 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
@@ -16,12 +15,12 @@ import { useMachinePresets } from '@/components/settings/machines/managed/useMac
 import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetCost, ManagedPresetMark, ManagedPresetOfferLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
-import { MachineProvisionerPicker, type ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
-import { ManagedMachineConfigurationView } from '@/components/settings/machines/managed/ManagedMachineConfigurationView';
+import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import { ManagedOneOffMachineFlowModal } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { Modal } from '@/modal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
@@ -98,7 +97,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
             serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
         };
         if (hostPresents) presentInHost(request);
-        else Modal.show({ component: ManagedMachineSelectionConfigurationModal, props: request });
+        else Modal.show({ component: ManagedOneOffMachineFlowModal, props: request });
     }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost]);
 }
 
@@ -194,42 +193,4 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
         {state?.error ? <SurfaceStateCard kind="error" title={t('machinePresets.loadFailed')} diagnosticCode={state.error}
             action={{ label: t('common.retry'), onPress: presets.refresh }} /> : null}
     </>;
-}
-
-function ManagedMachineSelectionConfigurationModal(props: CustomModalInjectedProps & ManagedMachineConfigurationRequest) {
-    React.useEffect(() => { props.setChrome?.({ kind: 'card', title: t('managedMachines.picker.newMachine'),
-        dimensions: { size: 'lg' }, phonePresentation: 'sheet', bodyScroll: 'auto', closeButtonTestID: 'managed-selection.back' }); }, [props.setChrome]);
-    return <ManagedMachineSelectionConfiguration {...props} />;
-}
-
-/**
- * The one "New machine" review body: its own modal for New Session, or presented in place by a host sheet.
- * `onClose` leaves it (the modal closes, the host returns to its own body).
- */
-export function ManagedMachineSelectionConfiguration(props: ManagedMachineConfigurationRequest & Readonly<{ onClose: () => void }>) {
-    // The review holds its own Account binding (the picker that opened it may be gone): it closes once
-    // the Home is bound to a different Account, and only uses a draft while the opening Account is
-    // the current one. A profile refresh that rebinds the same Account leaves it open.
-    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-    const closeRef = React.useRef(props.onClose);
-    closeRef.current = props.onClose;
-    const otherAccount = binding !== null && binding.accountId !== props.accountId;
-    React.useEffect(() => {
-        if (otherAccount) closeRef.current();
-    }, [otherAccount]);
-    // Options (`{ send: true }`) pass through unchanged to the composer's one Send.
-    const use: ManagedMachineUse = (draft, options) => {
-        if (!binding?.isCurrent() || binding.accountId !== props.accountId) return;
-        props.onClose();
-        props.onUse(draft, options);
-    };
-    const [selected, setSelected] = React.useState<ManagedProvisionerSelection | null>(() => props.preset ? {
-        serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(props.preset.launch.provider), controller: props.preset.controller,
-    } : props.initialConfiguration?.serverId === props.serverId ? props.initialConfiguration : null);
-    return selected ? <ManagedMachineConfigurationView serverId={selected.serverId} provisioner={selected.provisioner}
-        initialController={selected.controller} presetId={props.preset?.id}
-        initialConnectPurpose={selected.connectPurpose}
-        initialOptionsSelectors={!props.preset && selected === props.initialConfiguration ? props.initialConfiguration?.optionsSelectors : undefined}
-        onUse={use} startsSession={props.startsSession} allowPrewarm={props.allowPrewarm} />
-        : <MachineProvisionerPicker serverId={props.serverId} onSelectProvisioner={setSelected} />;
 }

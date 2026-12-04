@@ -91,7 +91,7 @@ const SessionHandoffMachineSelectionContent = React.lazy(async () => ({
 }));
 // New Session's one "New machine" review, presented in this sheet's place instead of a second dialog over it.
 const ManagedMachineSelectionConfiguration = React.lazy(async () => ({
-    default: (await import('@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers')).ManagedMachineSelectionConfiguration,
+    default: (await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow')).ManagedOneOffMachineFlow,
 }));
 
 export type SessionHandoffPickerModalProps = CustomModalInjectedProps & Readonly<{

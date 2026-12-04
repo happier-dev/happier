@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -24,6 +24,9 @@ import {
 import { MANAGED_PROVISIONER_MARK_SIZE, ManagedProvisionerRepairFailureNotice } from './useManagedProvisionerPresentation';
 import { ManagedScopeRow } from './ManagedScopeRow';
 import { joinList } from '@/utils/text/joinList';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 /** Where the "Managed from" chip sits: a page section's header, or its own row where headers carry no actions. */
 export type ManagedProvisionerScope = Readonly<{ chip: React.ReactNode; placement: 'header' | 'row' }>;
@@ -134,6 +137,156 @@ export const MachineProvisionerSections = React.memo(
     );
   },
 );
+
+/** The flow's first step shows this many kinds of a group; one more tile opens the rest in place (lab o-1, o-1more). */
+const FLOW_TILES_SHOWN = 6;
+const FLOW_MORE_TILE = '__more';
+/** A flow tile's description stops at two lines, so every tile in a row keeps one height (lab o-1). */
+const FLOW_TILE_DESCRIPTION_LINES = 2;
+
+/**
+ * The one-off flow's first step (lab machine-pick-1204 o-1): the same cards as Add a machine, as choice tiles in two
+ * groups — what runs in the cloud on the person's accounts, then what runs on the Machine that manages them. A tile
+ * chooses; the flow's Continue takes the chosen card's own step. Kinds that need installing first stay drawn, quiet,
+ * with their guide.
+ */
+export const MachineProvisionerFlowTiles = React.memo(
+  function MachineProvisionerFlowTiles(
+    props: Readonly<{
+      cards: readonly ManagedProvisionerCard[];
+      /** The Machine that runs the local kinds, by name ("maya-mbp"). */
+      controllerName: string;
+      selectedId: string | null;
+      onSelect: (id: string) => void;
+      compact: boolean;
+      /** Where "turn on Isolation" leads for the Machine; absent, the line is not drawn. */
+      onOpenIsolation?: () => void;
+      testID: string;
+    }>,
+  ) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const [expanded, setExpanded] = React.useState(false);
+    // Ready kinds lead (lab o-1: connected ones first, even when they'd be in "more"); each keeps the catalog's order.
+    const cloud = React.useMemo(() => {
+      const all = props.cards.filter((card) => card.location === 'cloud');
+      return [...all.filter(isFlowReady), ...all.filter((card) => !isFlowReady(card))];
+    }, [props.cards]);
+    const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
+    const select = (id: string) => {
+      if (id === FLOW_MORE_TILE) { setExpanded((open) => !open); return; }
+      props.onSelect(id);
+    };
+    const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'local', label: string, aside: string) => {
+      if (cards.length === 0) return null;
+      const folds = cards.length > FLOW_TILES_SHOWN;
+      const shownCount = FLOW_TILES_SHOWN - 1;
+      // A chosen kind folded away stays in view: it takes the last shown place.
+      const chosenIndex = cards.findIndex((card) => card.id === props.selectedId);
+      const shown = !folds || expanded ? cards
+        : chosenIndex >= shownCount ? [...cards.slice(0, shownCount - 1), cards[chosenIndex]!] : cards.slice(0, shownCount);
+      const rest = cards.filter((card) => !shown.includes(card));
+      const options: Array<SelectionTile<string>> = shown.map((card) => flowTile(card, `${props.testID}.${key}`));
+      if (folds) {
+        options.push(expanded ? {
+          id: FLOW_MORE_TILE, title: t('managedOneOff.showFewer'), subtitle: t('managedOneOff.showFewerBody'),
+          mark: <Icon name="chevron-up" size={FLOW_TILE_GLYPH_SIZE} color={theme.colors.text.secondary} />,
+          testID: `${props.testID}.${key}.more`,
+        } : {
+          id: FLOW_MORE_TILE, title: t('managedOneOff.more', { count: rest.length }),
+          // A glimpse of the rest, cut short rather than listed in full (lab o-1 "Fly Machines, Cua BYOC, Docker cloud…").
+          subtitle: `${rest.slice(0, 3).map((card) => card.title).join(', ')}\u2026`,
+          status: t('managedOneOff.showAll'),
+          mark: <Icon name="plus" size={FLOW_TILE_GLYPH_SIZE} color={theme.colors.text.secondary} />,
+          testID: `${props.testID}.${key}.more`,
+        });
+      }
+      const byId = new Map(cards.map((card) => [card.id, card]));
+      return (
+        <HappierField key={key} label={label} aside={aside} theme={pluginTheme} testID={`${props.testID}.${key}`}>
+          <SelectionTiles<string>
+            accessibilityLabel={label}
+            testIdPrefix={`${props.testID}.${key}`}
+            options={options}
+            value={props.selectedId}
+            onChange={(next) => { if (next) select(next); }}
+            selectionMark="outline"
+            density="compact"
+            tileGap="tight"
+            descriptionPlacement="below"
+            subtitleLines={FLOW_TILE_DESCRIPTION_LINES}
+            minimumColumns={props.compact ? 2 : 3}
+            maximumColumns={props.compact ? 2 : 3}
+            renderOptionFooter={({ option }) => {
+              const card = byId.get(option.id);
+              return card && isFlowInstallStep(card) ? (
+                <FlowInstallLine card={card} testID={`${props.testID}.${card.id}.guide`} />
+              ) : null;
+            }}
+          />
+        </HappierField>
+      );
+    };
+    return (
+      <View style={styles.flow} testID={props.testID}>
+        {group(cloud, 'cloud', t('managedOneOff.cloudTitle'), t('managedOneOff.cloudAside'))}
+        {local.length > 0 ? (
+          <View style={styles.flowLocal}>
+            {group(local, 'local', t('managedOneOff.localTitle', { machine: props.controllerName }), t('managedOneOff.localAside'))}
+            {props.onOpenIsolation ? (
+              <View style={styles.flowLine} testID={`${props.testID}.isolation`}>
+                <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationBefore', { machine: props.controllerName })}</Text>
+                <TextLinkButton size="meta" label={t('managedOneOff.isolationLink')} onPress={props.onOpenIsolation}
+                  testID={`${props.testID}.isolation.link`} />
+                <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationAfter')}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    );
+  },
+);
+
+/** The glyph a flow tile draws before its name, at the title line's size (lab o-1 `mk`). */
+const FLOW_TILE_GLYPH_SIZE = 14;
+
+/** A kind the flow can continue with now: its step is to configure it, and nothing stands before that. */
+function isFlowReady(card: ManagedProvisionerCard): boolean {
+  return card.action.kind === 'choose' && !card.action.disabled && !card.needsSetup;
+}
+
+/** A kind whose only step is installing something first: drawn quiet, with its guide, and not chosen. */
+function isFlowInstallStep(card: ManagedProvisionerCard): boolean {
+  return card.action.kind === 'repair' && card.action.repair === 'install';
+}
+
+function flowTile(card: ManagedProvisionerCard, testID: string): SelectionTile<string> {
+  const install = isFlowInstallStep(card);
+  const unusable = card.action.disabled === true && card.action.kind !== 'choose';
+  const connect = card.action.repair === 'connect' || (card.needsSetup && card.action.kind === 'choose' && card.action.label === t('managedMachines.add.action.connect'));
+  return {
+    id: card.id,
+    title: card.title,
+    ...(card.description ? { subtitle: card.description } : {}),
+    // The state in a word under the description; a kind that needs an account says what to do instead.
+    ...(install ? {} : connect ? { status: t('managedOneOff.connectAccount') } : card.status.label ? { status: card.status.label } : {}),
+    mark: card.mark(FLOW_TILE_GLYPH_SIZE),
+    ...(install || unusable ? { disabled: true } : {}),
+    ...(install ? { footerLabel: card.status.label } : {}),
+    testID: `${testID}.${card.id}`,
+  };
+}
+
+/** "Not installed · Guide": the state, then the kind's own install step as a link. */
+function FlowInstallLine(props: Readonly<{ card: ManagedProvisionerCard; testID: string }>) {
+  return (
+    <View style={styles.flowLine}>
+      <Text variant="meta" style={styles.flowInstall}>{`${props.card.status.label} \u00b7`}</Text>
+      <TextLinkButton size="meta" label={t('managedOneOff.guide')} onPress={props.card.action.onPress} testID={props.testID} />
+    </View>
+  );
+}
 
 /** Placeholder offers before the first catalog read answers: a wide page's tile grid, a phone's rows. */
 const SKELETON_OFFERS = Array.from({ length: 6 }, (_, index) => `offer-${index}`);
@@ -380,6 +533,25 @@ function toneColor(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  flow: {
+    gap: theme.space.s16,
+  },
+  flowLocal: {
+    gap: theme.space.s8,
+  },
+  // A sentence with a link in it: the words and the link wrap as one line of meta text.
+  flowLine: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: theme.space.s4,
+  },
+  flowNote: {
+    color: theme.colors.text.secondary,
+  },
+  flowInstall: {
+    color: theme.colors.text.tertiary,
+  },
   skeletonHead: {
     flexDirection: 'row',
     alignItems: 'center',

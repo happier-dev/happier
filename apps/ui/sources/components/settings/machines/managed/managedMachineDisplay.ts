@@ -55,6 +55,8 @@ export type ManagedProvisionerCard = Readonly<{
    */
   action: Readonly<{
     kind: 'choose' | 'repair' | 'handoff' | 'retry';
+    /** A `repair`'s step: connecting an account, installing a tool, or setting the provider up. */
+    repair?: 'connect' | 'install' | 'setUp';
     label: string;
     onPress: () => void;
     /** No configuration step can start yet (for example, a missing tool without a repair Action). */
