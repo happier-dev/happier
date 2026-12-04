@@ -8,6 +8,17 @@ import { HappierChoiceField } from './ChoiceField.js';
 const theme = createSurfaceContext().theme;
 
 describe('choice field', () => {
+  it('opens from ArrowDown without selecting a value', async () => {
+    const view = mountThroughReactNativeWeb(<HappierChoiceField label="Team"
+      options={[{ value: 'studio', label: 'Studio' }]} value="studio"
+      onChange={() => { throw new Error('Opening must not change the selection'); }} theme={theme} testID="team" />);
+    onTestFinished(() => view.unmount());
+    const trigger = view.container.querySelector<HTMLElement>('[data-testid="team.trigger"]')!;
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(view.container.querySelector('[data-testid="team"]')).not.toBeNull();
+  });
+
   it('keeps its reading while busy, replaces the caret with progress, and cannot open until settled', async () => {
     const renderField = (busy: boolean) => <HappierChoiceField
       label="Team" options={[{ value: 'studio', label: 'Fathom Studio' }, { value: 'solo', label: 'Solo' }]}

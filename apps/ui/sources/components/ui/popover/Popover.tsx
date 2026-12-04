@@ -2090,7 +2090,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // being squeezed into the leftover strip.
                 const startRoom = boundaryRect.x + boundaryRect.width - anchorRectState.x;
                 const endRoom = anchorRight - boundaryRect.x;
-                const fullWidth = Math.min(computed.maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx);
+                const contentWidthCap = Math.max(CONTENT_SIZED_POPOVER_WIDTH.maxPx, matchAnchorWidthOnPortal ? Math.floor(anchorRectState.width) : 0);
+                const fullWidth = Math.min(computed.maxWidth, contentWidthCap);
                 const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, boundaryRect) === 'end';
                 const requestedRoom = requestedEnd ? endRoom : startRoom;
                 const otherRoom = requestedEnd ? startRoom : endRoom;
@@ -2104,7 +2105,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                         : alignEnd
                             ? endRoom
                             : startRoom;
-                const maxWidth = Math.max(0, Math.min(computed.maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx, Math.floor(room)));
+                const maxWidth = Math.max(0, Math.min(computed.maxWidth, contentWidthCap, Math.floor(room)));
                 // A content-sized popover that matches its anchor keeps the anchor's width as a floor, never as
                 // its width: a narrow trigger does not make a narrow menu, a wide one is not outgrown.
                 const minWidth = Math.min(

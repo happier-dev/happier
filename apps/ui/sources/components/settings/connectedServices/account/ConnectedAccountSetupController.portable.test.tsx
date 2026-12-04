@@ -1482,7 +1482,7 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
                 expect(screen.findHostByTestId('connect-sheet:saved-team:select.trigger')!.props.accessibilityLabel).toContain('Original Team');
                 const readsBeforeRefresh = configurationReads;
                 await screen.pressByTestIdAsync('connect-sheet:saved-team:refresh');
-                await vi.waitFor(() => expect(configurationReads).toBeGreaterThan(readsBeforeRefresh));
+                await vi.waitFor(() => expect(configurationReads).toBe(readsBeforeRefresh + 1));
                 await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:failure')).toBeNull());
                 expect(writes).toBe(1);
             } else {

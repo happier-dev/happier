@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
+import { readSecretDocumentSummary } from './readSecretDocumentSummary';
 import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useUnistyles } from 'react-native-unistyles';
@@ -191,12 +192,9 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     );
     const secretDocumentDetails = React.useMemo(() => new Map(fields.flatMap(field => {
         if (field.secret !== true || field.presentation?.control !== 'textarea') return [];
-        try {
-            const document: unknown = JSON.parse(draft[field.id] ?? '');
-            if (document && typeof document === 'object' && 'project_id' in document && typeof document.project_id === 'string') {
-                return [[field.id, document.project_id] as const];
-            }
-        } catch { /* An incomplete document has no safe metadata yet; descriptor validation remains authoritative. */ }
+        const summary = readSecretDocumentSummary(draft[field.id] ?? '');
+        if (summary) return [[field.id, summary.kind === 'serviceAccount'
+            ? summary.identity : t('connectedServicesSettings.secretDocumentJsonSummary', { count: summary.keys })] as const];
         return [];
     })), [draft, fields]);
     const validators = React.useMemo(() => new Map(fields.map((field) => {
@@ -283,10 +281,12 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             monospace={field.secret === true && field.presentation?.control === 'textarea'}
             acceptTextFileDrop={field.secret === true && field.presentation?.control === 'textarea'}
             secretDocument={field.secret === true && field.presentation?.control === 'textarea'
-                ? { label: t('connectedServicesSettings.serviceAccountJson'), detail: secretDocumentDetails.get(field.id) }
+                ? { label: t('connectedServicesSettings.secretDocumentAdded'), detail: secretDocumentDetails.get(field.id) }
                 : undefined}
             placeholder={field.secret === true && field.presentation?.control === 'textarea'
-                ? t(Platform.OS === 'web' ? 'connectedServicesSettings.secretJsonPasteOrDrop' : 'connectedServicesSettings.secretJsonPaste')
+                ? Platform.OS === 'web'
+                    ? resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize) || t('connectedServicesSettings.secretDocumentPaste')
+                    : t('connectedServicesSettings.secretDocumentPaste')
                 : resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
             trailing={props.guided && field.secret && field.presentation?.control !== 'textarea' ? <View style={styles.accessories}>

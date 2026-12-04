@@ -3237,6 +3237,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             switchFailed: '無法為此工作階段切換認證。',
             confirmAction: '切換認證',
             errors: {
+            accountConfigurationChanged: "此帳戶的設定已變更。請重新整理以查看目前設定。",
                 groupGenerationConflict: '帳號群組在切換完成前已變更。請重新整理帳號清單後再試一次。',
                 providerStateSharingRequired: "在執行中的工作階段使用此帳戶之前，必須啟用代理程式狀態共享。",
                 notGroupSelection: 'Choose an account group so Happier can switch away from an exhausted account automatically.',

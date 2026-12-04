@@ -899,18 +899,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             const record = await params.read(target);
             await assertRuntimeCurrent(service, runtimeIdentity);
-            const normalized = await normalize({ target, mode: effective.mode, record });
-            if (!await isTargetRevisionCurrent(
-                service,
-                runtimeIdentity,
-                target,
-                normalized.revision,
-            )) {
-                throw new ConnectedAccountConfigurationError(
-                    'connected_account_configuration_stale',
-                    'Connected-account configuration changed during inspection',
-                );
-            }
+            const normalized = await normalize({ target, mode: effective.mode, record, allowUnavailableReferences: target.kind !== 'service' });
             return configurationControlView(normalized, effective.displayMode);
         },
 

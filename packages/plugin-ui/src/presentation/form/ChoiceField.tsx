@@ -277,6 +277,12 @@ export function HappierChoiceField<Value = string>(
         disabled={disabled}
         busy={props.busy}
         expanded={props.onOpen === undefined ? open : undefined}
+        onKeyDown={(key) => {
+          if (key !== 'ArrowDown') return false;
+          if (props.onOpen) props.onOpen();
+          else onOpenChange(true);
+          return true;
+        }}
         onPress={() => {
           if (props.onOpen) props.onOpen();
           else onOpenChange(!open);

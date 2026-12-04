@@ -52,11 +52,20 @@ describe('ConnectedAccountManualForm', () => {
             const screen = await renderScreen(<ConnectedAccountManualForm embedded title="Service account" submitting={false}
                 fields={jsonFields} onSubmit={vi.fn()} />);
             expect(screen.findHostByTestId('connected-account-manual:credentials')!.props.placeholder)
-                .toBe('connectedServicesSettings.secretJsonPaste');
+                .toBe('connectedServicesSettings.secretDocumentPaste');
             await screen.unmount();
         } finally {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });
         }
+    });
+
+    it('uses the field’s declared placeholder on web', async () => {
+        const screen = await renderScreen(<ConnectedAccountManualForm embedded title="Document" submitting={false}
+            fields={[{ id: 'document', title: 'Signing document', schema: { type: 'string' }, secret: true,
+                presentation: { control: 'textarea', placeholder: 'Paste the signing document' } }]} onSubmit={vi.fn()} />);
+        expect(screen.getTextContent()).toContain('Paste the signing document');
+        expect(screen.findHostByTestId('connected-account-manual:document')!.props.accessibilityHint).toBe('Paste the signing document');
+        await screen.unmount();
     });
 
     it('collapses pasted service-account JSON to safe metadata and submits the original document', async () => {
@@ -67,11 +76,11 @@ describe('ConnectedAccountManualForm', () => {
         ]).map(field => ({ ...field, secret: Boolean(field.secret) }));
         const screen = await renderScreen(<ConnectedAccountManualForm embedded title="Service account" submitting={false}
             fields={jsonFields} onSubmit={onSubmit} />);
-        const secret = JSON.stringify({ project_id: 'studio', private_key: 'PRIVATE KEY MUST STAY HIDDEN' });
+        const secret = JSON.stringify({ type: 'service_account', project_id: 'studio', private_key: 'PRIVATE KEY MUST STAY HIDDEN' });
         await act(async () => { screen.changeTextByTestId('connected-account-manual:credentials', secret); });
         const input = screen.findHostByTestId('connected-account-manual:credentials')!;
         expect(input.props.multiline).toBe(false);
-        expect(input.props.value).toBe('connectedServicesSettings.serviceAccountJson · studio');
+        expect(input.props.value).toBe('studio');
         expect(screen.findHostByTestId('connected-account-manual:credentials.mask')!.props.children).toBe('· ••••');
         expect(input.props.editable).toBe(false);
         await screen.pressByTestIdAsync('connected-account-manual:submit');

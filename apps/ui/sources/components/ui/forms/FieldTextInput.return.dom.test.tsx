@@ -67,7 +67,7 @@ describe('FieldTextInput Return key', () => {
         const mask = container!.querySelector<HTMLElement>('[data-testid="field.mask"]');
         expect(mask?.textContent).toBe('· ••••');
         expect(mask!.closest('[aria-hidden="true"]')).toBeNull();
-        expect(filled.value).toBe('studio.json · studio');
+        expect(filled.value).toBe('studio');
         expect(container!.innerHTML).not.toContain('PRIVATE KEY MUST STAY HIDDEN');
         await act(async () => { container!.querySelector<HTMLElement>('[data-testid="field.replace"]')!.click(); });
         const replacement = container!.querySelector<HTMLTextAreaElement>('[data-testid="field"]')!;
@@ -88,7 +88,7 @@ describe('FieldTextInput Return key', () => {
             await act(async () => { input.dispatchEvent(event); });
         };
         await drop(async () => { throw new DOMException('Sensitive path', 'NotReadableError'); });
-        expect(container!.querySelector('[role="alert"]')!.textContent).toBe('files.fileReadFailed');
+        expect(container!.querySelector('[role="alert"]')!.textContent).toBe('connectedServicesSettings.secretDocumentReadFailed');
         expect(container!.innerHTML).not.toContain('Sensitive path');
         await drop(async () => '{}');
         expect(container!.querySelector('[role="alert"]')?.textContent ?? null).toBe(error ?? null);

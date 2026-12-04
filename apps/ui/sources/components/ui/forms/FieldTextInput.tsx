@@ -155,12 +155,11 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
         const surfaceState = resolveThemeSurfaceState('input', { disabled: props.editable === false });
         const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
         const textSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'input', part: 'text', state: surfaceState } : undefined);
-        const error = dropFailure === 'file_read_failed' ? t('files.fileReadFailed') : props.error || null;
+        const error = dropFailure === 'file_read_failed' ? t('connectedServicesSettings.secretDocumentReadFailed') : props.error || null;
         const invalid = Boolean(error) || props.invalid === true;
         const emptyDrop = Platform.OS === 'web' && props.acceptTextFileDrop && !props.value;
         const displayedValue = filledSecretDocument ? [
-            droppedDocument?.value === props.value && droppedDocument.name ? droppedDocument.name : props.secretDocument!.label,
-            props.secretDocument!.detail,
+            props.secretDocument!.detail || (droppedDocument?.value === props.value && droppedDocument.name ? droppedDocument.name : props.secretDocument!.label),
         ].filter(Boolean).join(' · ') : props.secretDocument ? '' : props.value;
         const replaceDocument = () => { handleChangeText(''); };
         // The textarea host is recreated when the summary is cleared; focus its new host after commit.
