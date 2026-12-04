@@ -2668,8 +2668,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     });
   }
   const hiddenColumns = columnResult.decision.hidden;
+  // Table or list is structural: the width and the declared columns, never which columns the rows loaded so far
+  // happen to fill. A window that streams in (a pinned row first, the rest after) would otherwise recompose the rows
+  // and mount the header under them once a later row fills a narrow column (delta check 41 A5). Empty columns still
+  // give their width to the title inside the table.
   const tableFits = size === null ? null : size.width >= props.minListWidth
-    && tableShowsBesideTitle(anatomy, hiddenColumns, size.width, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth);
+    && tableShowsBesideTitle(anatomy, EMPTY_COLUMN_DECISION.hidden, size.width, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth);
   const target = resolveHappierCollectionComposition({
     presentation,
     detail,

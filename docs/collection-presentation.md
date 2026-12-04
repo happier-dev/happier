@@ -771,6 +771,9 @@ result. Scrolling the viewport leaves that decision alone. An empty cell in a di
 reads “—”. An entirely empty column releases its width to the title and takes its declared place
 when it returns. A column with focus or an active cell cursor waits until that interaction ends.
 Columns explicitly shown through More → Columns remain eligible regardless of their values.
+Whether a narrow Collection is a table or the two-line list is decided from its width and declared
+columns, never from which columns the loaded rows fill, so a window that streams in (a pinned row first,
+the rest after) keeps its composition and its header from the first paint.
 
 In 0.3 development source, `Collection.sort.orders` optionally supplies named orders as `{ key, label }`.
 The resting table's title column then is a quiet text trigger (the column's own title naming the active

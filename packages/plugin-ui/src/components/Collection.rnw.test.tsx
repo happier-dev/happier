@@ -5288,6 +5288,23 @@ describe('a phone-width page in a pane host', () => {
     expect(view.query('row:a')?.textContent).toContain('Review requested');
     view.unmount();
   });
+
+  it('keeps the table and its header from the first paint while later rows fill a narrow column (delta check 41 A5)', async () => {
+    // PRs at 390 first painted with only its pinned row: Where, no Age. Where cannot stand beside the title there,
+    // so the table recomposed into the list; the rest of the window brought Age, the table and its header mounted
+    // and pushed every row down. Which loaded rows happen to fill a column must not choose the composition.
+    const pane = createPaneHost();
+    const firstWindow = entries.slice(0, 1).map((entry) => ({ ...entry, reason: '', age: '' }));
+    const view = mount({ pane, items: firstWindow, grouped: false });
+    view.measure(390);
+    const firstPaint = headerTitles(view.container);
+    expect(firstPaint[0], 'the header stands from the first paint').toBe('Entry');
+    await view.update({ items: entries.map((entry) => ({ ...entry, reason: '' })) });
+    expect(headerTitles(view.container)).toEqual(['Entry', 'Age']);
+    // The rows keep the table's one-line geometry: no byline line comes or goes as the window fills.
+    expect(view.query('row:a')?.textContent).not.toContain('payments-api ·');
+    view.unmount();
+  });
 });
 
 describe('a page-sized collection (scroll page)', () => {
