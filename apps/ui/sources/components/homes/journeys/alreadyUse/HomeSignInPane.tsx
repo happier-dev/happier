@@ -133,7 +133,10 @@ export function HomeSignInPane(props: Readonly<{
     const wayAction = way && catalog.state === 'ready' ? catalogActionAt(way.index) : undefined;
     const { onPrimaryChange } = props;
     const wayNote = way?.note;
+    // While the chosen way is signing in, the other ways hold still (lab s6: the rest dimmed).
+    const [wayBusy, setWayBusy] = React.useState(false);
     const publishWayPrimary = React.useCallback((primary: JourneyPanePrimary | null) => {
+        setWayBusy(primary?.loading === true);
         onPrimaryChange?.(primary ? { ...primary, ...(wayNote ? { note: wayNote } : {}) } : null);
     }, [onPrimaryChange, wayNote]);
     React.useLayoutEffect(() => {
@@ -164,7 +167,7 @@ export function HomeSignInPane(props: Readonly<{
                 <WelcomeEntryView model={viewModel} compact={compact}
                     chosenWay={way ? { index: way.index, detail: wayIsForm ? wayFlow : undefined } : undefined}
                     interaction={{
-                        admission,
+                        admission: wayBusy ? { ...admission, pendingActionId: way?.display.testID ?? 'way' } : admission,
                         getActionId: (index) => model.actions[index]?.id,
                         onAction: setChosenWayIndex,
                         onNoticeAction: () => catalog.retry(),
