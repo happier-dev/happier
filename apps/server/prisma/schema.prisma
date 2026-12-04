@@ -118,10 +118,14 @@ model Account {
     planEndsAt    DateTime?
     /// false once cancelled: "Ends on" vs "Renews on".
     planRenews    Boolean     @default(false)
+    /// true during past_due / cancel_at_period_end grace so spend-bearing hosted Voice is blocked while retention stays intact.
+    planVoiceBillingBlocked Boolean @default(false)
     /// Supporter ring shown to others. Only the person's own flow writes true; a purchase never does.
     supporterRing Boolean     @default(false)
 
     SupporterRecord        SupporterRecord?
+    voicePackCreditEntries VoicePackCreditEntry[]
+    ContributorRecord     ContributorRecord?
     Session                Session[]
     responsibleSessions    Session[]                  @relation("SessionResponsibleAccount")
     AccountPushToken       AccountPushToken[]
@@ -321,6 +325,7 @@ enum TeamAdmissionMode {
 model Team {
     paidSeats                   Int                       @default(0)
     planEndsAt                  DateTime?
+    planVoiceBillingBlocked     Boolean                   @default(false)
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
@@ -1345,6 +1350,10 @@ model VoiceSessionLease {
 
     /// Durable hosted bridge claim and usage attestation.
     claimedAt DateTime?
+    lastHeartbeatAt DateTime?
+    purpose String @default("conversation")
+    packReservedSeconds Int @default(0)
+    providerUsage Json?
     attestedDurationSeconds Int?
     endedAt DateTime?
 
@@ -1355,6 +1364,36 @@ model VoiceSessionLease {
     @@index([accountId, providerId, providerConversationKey], map: "VoiceSessionLease_provider_binding_key_lookup_idx")
     @@index([accountId, periodKey])
     @@index([expiresAt])
+}
+
+/// Append-only Voice prepaid pack credit & debit ledger (reconciled idempotently by `key`).
+model VoicePackCreditEntry {
+    key          String   @id
+    accountId    String
+    account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    polarOrderId String?
+    seconds      Int
+    createdAt    DateTime @default(now())
+
+    @@index([accountId])
+    @@index([accountId, polarOrderId])
+}
+
+/// Durable atomic monthly metering bucket shared across Always-On ingress events, probes,
+/// analytics, and deployments (metering only; domain rows retain job durability).
+model HostedUsageBucket {
+    ownerKind String
+    ownerId   String
+    /// UTC billing period `YYYY-MM`.
+    period    String
+    metric    String
+    reserved  Int      @default(0)
+    settled   Int      @default(0)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@id([ownerKind, ownerId, period, metric])
+    @@index([period, metric])
 }
 
 model VoiceConversation {
