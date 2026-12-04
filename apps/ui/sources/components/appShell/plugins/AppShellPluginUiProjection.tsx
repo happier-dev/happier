@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
 import type { AppShellPluginUiProjectionRead } from './committedPluginUiProjection';
 import { prepareAppShellWidgetDeclarations } from './appShellWidgetDeclarations';
+import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import {
     createAppShellPluginUiProjectionPublication,
     EMPTY_APP_SHELL_PLUGIN_UI_PROJECTION_SNAPSHOT,
@@ -126,6 +127,11 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 export type AppShellPluginUiProjectionValue = Readonly<{
     pluginUiProjection: PluginUiProjectionModel | null;
+    /**
+     * `pluginUiProjection`'s destination placements, sorted, held by its `surfacePlacementsById` identity (the
+     * publication's list; the value provider derives it once per identity for a standalone value that omits it).
+     */
+    destinationSurfacePlacements?: ReturnType<typeof selectPluginDestinationSurfacePlacements>;
     mountedActionProjections?: readonly PluginUiClientExecutableProjectionSource[];
     pluginBrowserProjection: PluginBrowserProjectionModel | null;
     phase: PluginUiProjectionPhase;
@@ -311,6 +317,8 @@ export async function settleAppShellPluginRuntimeUpdate(input: Readonly<{
     }
 }
 
+const NO_DESTINATION_SURFACE_PLACEMENTS: ReturnType<typeof selectPluginDestinationSurfacePlacements> = Object.freeze([]);
+
 export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
     value: AppShellPluginUiProjectionValue;
     declarationReady?: boolean;
@@ -321,14 +329,26 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
 }>): React.ReactElement {
     // Subscribe to the fields a consumer uses. Machine/source reports must not
     // broadcast unrelated executable and catalog changes through the tree.
-    const valueRef = React.useRef(props.value);
-    valueRef.current = props.value;
+    // A standalone value (a composition, a specimen) carries no published placement list: derive it once per
+    // `surfacePlacementsById` identity, so every value this provider hands out carries the same held list.
+    const standalonePlacementsById = props.value.destinationSurfacePlacements === undefined
+        ? props.value.pluginUiProjection?.surfacePlacementsById ?? null : undefined;
+    const standalonePlacements = React.useMemo(() => standalonePlacementsById === undefined ? undefined
+        : props.value.pluginUiProjection ? selectPluginDestinationSurfacePlacements(props.value.pluginUiProjection)
+            : NO_DESTINATION_SURFACE_PLACEMENTS,
+    // The placements are a function of `surfacePlacementsById` alone.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [standalonePlacementsById]);
+    const providedValue = React.useMemo(() => standalonePlacements === undefined ? props.value
+        : Object.freeze({ ...props.value, destinationSurfacePlacements: standalonePlacements }), [props.value, standalonePlacements]);
+    const valueRef = React.useRef(providedValue);
+    valueRef.current = providedValue;
     const [valueListeners] = React.useState(() => new Set<() => void>());
     const [valueSubscription] = React.useState<AppShellPluginUiProjectionSubscription>(() => ({
         getSnapshot: () => valueRef.current,
         subscribe(listener) { valueListeners.add(listener); return () => { valueListeners.delete(listener); }; },
     }));
-    React.useLayoutEffect(() => { for (const listener of valueListeners) listener(); }, [props.value, valueListeners]);
+    React.useLayoutEffect(() => { for (const listener of valueListeners) listener(); }, [providedValue, valueListeners]);
     // A retained value still belongs to its original Account, even if a
     // render after withdrawal can already capture another active lifetime.
     const lifetime = props.value.accountLifetime;
@@ -945,6 +965,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
 
     const value = React.useMemo<AppShellPluginUiProjectionValue>(() => ({
         pluginUiProjection,
+        destinationSurfacePlacements,
         mountedActionProjections,
         pluginBrowserProjection,
         phase,
@@ -964,7 +985,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         getVoiceProviderActivation,
         reloadClientExecutables,
         reloadConnectedAccountProjection,
-    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
+    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
             {machineProjectionReaders.map((projectionTarget) => (

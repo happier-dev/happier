@@ -3,8 +3,6 @@ import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScr
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import * as React from 'react';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { Platform, View } from 'react-native';
 import Animated, { FadeIn, type EntryOrExitLayoutType } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,7 +13,7 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
-import { useWebScrollLockBypass } from '@/components/ui/scroll/useWebScrollLockBypass';
+import { useDetailsTabGlyphs } from './detailsTabGlyphs';
 import { DIFF_SPLIT_MIN_WIDTH_PX, DiffPresentationWidthProvider, resolveDiffSplitFits } from '@/components/ui/code/diff/diffPresentationStyle';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { t } from '@/text';
@@ -286,12 +284,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const foldedTabKey = foldedTab?.key ?? null;
     const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
     // One tab-model projection feeds both the strip and its folded phone header.
-    const hasPluginTabs = props.group.tabs.some(tab => tab.kind === 'pluginDetailsDestination');
-    const glyphs = useAppShellPluginUiProjection(value => {
-        const placements = hasPluginTabs && value.pluginUiProjection ? selectPluginDestinationSurfacePlacements(value.pluginUiProjection) : [];
-        return Object.fromEntries(props.group.tabs.filter(tab => tab.kind === 'pluginDetailsDestination')
-            .map(tab => [tab.key, resolveDetailsTabGlyph(tab, null, placements)] as const));
-    }, hasPluginTabs);
+    const glyphs = useDetailsTabGlyphs(props.group.tabs);
     const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
     const groupTabs = props.group.tabs;
     const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
