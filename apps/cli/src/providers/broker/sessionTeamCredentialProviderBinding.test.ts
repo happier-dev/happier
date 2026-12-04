@@ -962,6 +962,22 @@ describe('Session Team credential Provider binding', () => {
     await opened?.cleanup();
   });
 
+  it('refuses a brokered Run when the catalog revision differs from its admitted selection', async () => {
+    const current = { ...row, selection: { ...row.selection, expectedResourceRevision: 8 } };
+    const openBroker = vi.fn(async () => ({ ok: false as const, reasonCode: 'resource_unavailable' as const }));
+    await expect(openSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', consumer: { kind: 'execution_run', executionRunId: 'run-1' },
+      machineId: 'worker-1', agentId: 'codex', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1',
+        expectedResourceRevision: 3, deliveryMode: 'brokered' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-broker-test', signal: new AbortController().signal,
+      readCatalog: async () => [current], openBroker,
+      openTunnel: async () => { throw new Error('unexpected tunnel open'); },
+    })).rejects.toMatchObject({ code: 'resource_changed' });
+    expect(openBroker).not.toHaveBeenCalled();
+  });
+
   it('does not revalidate a selected brokered binding against its available direct twin', async () => {
     const directTwin = {
       ...row,

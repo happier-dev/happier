@@ -554,11 +554,6 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     return await materializeSessionTeamCredentialNativeBinding({ ...input, consumer, row, binding: input.binding, opened });
   }
   const rows = await input.readCatalog(input.signal);
-  // The selection's revision was the precondition of the selection mutation,
-  // not the binding's identity: a policy edit since then must not strand a
-  // fresh open. The catalog owner reports the current revision, the open binds
-  // it, and the Home rechecks it (`04-private-iroh-broker-transport.md:272`,
-  // 10.11 A2(3)-(4)).
   const row = rows.find((candidate) => (
     candidate.selection.resourceId === input.binding.resourceId
     && candidate.selection.deliveryMode === input.binding.deliveryMode
@@ -567,6 +562,12 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     && candidate.availability === 'available'
   ));
   if (!row) throw new SessionTeamCredentialLaunchUnavailableError();
+  // Session reopens admit the current revision. A brokered Run opens its captured revision,
+  // which prevents a resource edit from replacing the source after Run selection.
+  if (consumer.kind === 'execution_run' && input.binding.deliveryMode === 'brokered'
+    && row.selection.expectedResourceRevision !== input.binding.expectedResourceRevision) {
+    throw new SessionTeamCredentialLaunchUnavailableError('resource_changed', 'binding');
+  }
   if (input.binding.deliveryMode === 'direct') {
     const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
       model: { ...row, deliveryMode: 'direct' }, signal: input.signal });

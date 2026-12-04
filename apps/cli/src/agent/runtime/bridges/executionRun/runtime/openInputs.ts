@@ -82,17 +82,22 @@ function projectInheritedConnectedServices(
     sameAgent: boolean,
     agentCatalogEntry: Pick<AgentCatalogEntry, 'connectedAccountServiceIds'> | null | undefined,
     providerServiceIds?: ReadonlySet<string>,
+    brokeredTeamModelResourceId?: string,
 ): ConnectedServiceBindingsV2 | null {
     if (bindings === null) return null;
     const parsed = providerServiceIds
         ? projectConnectedServiceBindingsForChild(bindings)
         : ConnectedServiceBindingsV2Schema.parse(bindings);
-    const declaredServiceIds = sameAgent ? null : agentCatalogEntry === undefined
+    const declaredServiceIds = sameAgent && !brokeredTeamModelResourceId ? null : agentCatalogEntry === undefined
         ? resolveCatalogAgentConnectedAccountServiceIds(resolveExecutionRunRuntimeBackendId(backendTarget))
         : readDeclaredCatalogConnectedAccountServiceIds(agentCatalogEntry);
     const bindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {};
     for (const [serviceId, binding] of Object.entries(parsed.bindingsByServiceId)) {
-        if (declaredServiceIds && !declaredServiceIds.includes(serviceId) && !providerServiceIds?.has(serviceId)) {
+        const undeclaredService = declaredServiceIds && !declaredServiceIds.includes(serviceId);
+        // A Provider-only source already carried by the applied Team model opens through the broker.
+        if (undeclaredService && binding.source === 'team_resource' && binding.deliveryMode === 'brokered'
+            && binding.resourceId === brokeredTeamModelResourceId) continue;
+        if (!sameAgent && undeclaredService && !providerServiceIds?.has(serviceId)) {
             if (providerServiceIds || binding.source === 'native') continue;
             throw childSelectionRefusal('execution_run_child_choice_required',
                 'Choose a connected account or pool supported by the child Agent.');
@@ -250,6 +255,11 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         throw childSelectionRefusal('execution_run_child_choice_required',
             'Choose a child credential route; direct Team credential custody cannot be inherited.');
     }
+    const sameAgentBrokeredTeam = sameAgent && inheritedTeam?.deliveryMode === 'brokered' ? inheritedTeam : undefined;
+    if (sameAgentBrokeredTeam && modelId !== undefined && modelId !== sameAgentBrokeredTeam.modelId) {
+        throw childSelectionRefusal('execution_run_child_choice_required',
+            'Choose an explicit child credential route for a different model.');
+    }
     const inheritedModel = parent.modelSelection;
     if (!sameAgent && !inheritedTeam && !(inheritedModel && isSessionModelRefSourceBound(inheritedModel)) && !modelId) {
         throw childSelectionRefusal('execution_run_child_choice_required',
@@ -269,10 +279,12 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
     ) : undefined;
     const connectedServices = projectInheritedConnectedServices(
         parent.connectedServices, input.backendTarget, sameAgent, input.agentCatalogEntry, providerServiceIds,
+        sameAgentBrokeredTeam?.resourceId,
     );
     return {
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
-        ...(inheritedTeam ? { teamCredentialModel: { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
+        ...(inheritedTeam ? { teamCredentialModel: sameAgentBrokeredTeam
+            ?? { ...inheritedTeam, agentTargetKey, modelId: resolvedModelId ?? inheritedTeam.modelId } } : {}),
         ...(!inheritedTeam && resolvedModelId ? {
             modelSelection: { ...(inheritedModel ?? { providerConnectionId: null }), agentTargetKey, modelId: resolvedModelId },
         } : {}),

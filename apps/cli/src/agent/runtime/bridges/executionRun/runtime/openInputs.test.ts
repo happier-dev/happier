@@ -343,6 +343,30 @@ describe('resolveExecutionRunChildSelection', () => {
         }
     });
 
+    it('projects only the brokered Team model source out of the same-Agent native Connected Services', () => {
+        const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
+            expectedResourceRevision: 2, agentTargetKey: providerSelection.agentTargetKey, modelId: 'team-model', deliveryMode: 'brokered' as const };
+        const supported = { source: 'connected', selection: 'group', groupId: 'parent-pool' } as const;
+        const otherResource = { source: 'team_resource', resourceId: 'other-resource', deliveryMode: 'brokered' } as const;
+        const input = {
+            backendTarget: codexTarget, lifecycle: 'attached', agentCatalogEntry: findCatalogEntry('codex'),
+            parent: { status: 'applied', backendTarget: codexTarget, modelId: 'team-model', teamCredentialModel,
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.muse/muse-account': { ...otherResource, resourceId: teamCredentialModel.resourceId },
+                    'happier.agent.codex/openai-codex': supported,
+                    'acme.provider/other': otherResource,
+                } } },
+        } as const;
+        const child = resolveExecutionRunChildSelection(input);
+        expect(child.teamCredentialModel).toEqual(teamCredentialModel);
+        expect(child.connectedServices?.bindingsByServiceId).toEqual({
+            'happier.agent.codex/openai-codex': supported,
+            'acme.provider/other': otherResource,
+        });
+        expect(() => resolveExecutionRunChildSelection({ ...input, modelId: 'other-model' }))
+            .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
+    });
+
     it('rejects conflicting explicit target/model before inheritance', () => {
         expect(() => resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached', modelSelection: providerSelection, modelId: 'different' }))
             .toThrow('does not match modelId');
