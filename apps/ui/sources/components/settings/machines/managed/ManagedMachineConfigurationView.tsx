@@ -112,7 +112,8 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierTextField } from '@happier-dev/plugin-ui/presentation';
-import { Checkbox } from '@happier-dev/plugin-ui/components';
+import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, resolveAlwaysOnOffer, type AlwaysOnOffer, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
@@ -246,6 +247,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A flow step's More settings and its "Also save as a preset" (lab machine-pick-1204 o-2).
     const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
     const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
+    // "Managed from" Happier Cloud (Always-On's hosted controller) instead of one of the person's machines.
+    const [flowHosted, setFlowHosted] = React.useState(false);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -972,10 +975,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     };
     const billedAccount = credentialPresentations['credential:0']?.primaryLabel;
     // A local machine's receipt already says where it runs and that nobody bills it.
+    // A flow step's footer note is one quiet line (lab o-2 "Vercel bills fathom directly"); the receipt keeps the sentence.
     const billingFootnote = billing?.location === 'cloud' && billedAccount
-        ? t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount }) : null;
+        ? props.flowHeading ? t('managedOneOff.billsNote', { provider: title, account: billedAccount })
+        : t('managedMachines.receipt.cloudFootnote', { provider: title, account: billedAccount }) : null;
     // A hand-off into the editor goes back the way it came; leaving writes nothing.
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
+    // Happier Cloud's one-off acquire (Always-On M6, `machines.managed.acquire` hosted) is not callable yet: the step
+    // shows its plan and billing, and Start waits for that seam.
+    const flowHostedPending = !!props.flowHeading && flowHosted && !accountAcquire;
     const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
     // A Preset with setup changes the new Machine: the receipt's Create opens one review of what it does, and that review's confirm is the Create.
@@ -1053,11 +1061,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 // "Also save as a preset" rides along with the flow's one primary: saved first, then used.
                 else if (props.onUse && flowSavesPreset && maySave) void save().then(saved => { if (saved) void commitUse(); });
                 else if (props.onUse) void commitUse(); else void create(); },
-            disabled: props.presetOnly ? !maySave : !mayCreate, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
+            disabled: props.presetOnly ? !maySave : !mayCreate || flowHostedPending, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
+                : flowHostedPending ? { footnote: t('managedOneOff.cloudPending', { home: homeName }) }
                 : creationUnavailableReason ?? (billingFootnote || accountSignInLine)
-                    ? { footnote: creationUnavailableReason ?? [billingFootnote, accountSignInLine].filter(Boolean).join(' ') } : {}) },
+                    ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
         // A flow step saves its preset through the body's checkbox, not a second footer action.
         secondary: !props.presetOnly && !props.flowHeading ? [...(continuationCancel ?? []), { label: t('managedMachines.receipt.saveAsPreset'), onPress: () => { void save(); }, disabled: !maySave, testID: 'managed-config.save-preset', tone: 'text' }]
             : continuationCancel,
@@ -1420,10 +1429,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const before = [...accountCells, ...(showLaunchFields ? primaryFields.map(flowLaunchField) : [])];
         const sizeCells = formSized && showLaunchFields ? sizeFields.map(flowLaunchField) : [];
         // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
-        const after = pageChip && !accountAcquire ? [<ManagedFlowField key="managed-from" testID="managed-config.flow.managed-from"
-            label={t('managedMachines.config.managedFrom')}>{pageChip}</ManagedFlowField>] : [];
+        const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from"
+            selection={scope.selection} controllerMachineId={controller?.machineId} hosted={flowHosted} homeName={homeName}
+            disabled={busy} onHosted={setFlowHosted} />] : [];
+        // Closed, it names what it holds in a few words (lab o-2 "name, network, start before Send"); the provider's
+        // own advanced fields are read when it opens.
         const moreHint = [t('managedOneOff.moreName'), receipt.keep ? t('managedOneOff.moreKeep') : null,
-            ...advancedFields.map(field => field.title), canPrewarm ? t('managedOneOff.morePrewarm') : null]
+            canPrewarm ? t('managedOneOff.morePrewarm') : null]
             .filter((part): part is string => !!part).join(', ');
         return <>
             {connectCells}
@@ -1438,6 +1450,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, after }}
                 onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
                 : <ManagedFlowFields cells={[...before, ...after]} />}
+            {flowHosted && !accountAcquire ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name} /> : null}
             {accountAcquire ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
@@ -1454,6 +1467,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             </ManagedFlowMoreSettings>
             <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')} hint={t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={!maySave || busy} />
+            {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling homeName={homeName} /> : null}
         </>;
     })() : null;
     return <ManagedMachineConfigurator title={pageTitle} description={props.presetOnly ? (props.presetId ? t('machinePresets.futureOnly')
@@ -1820,6 +1834,65 @@ function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; chec
         </CorePluginUiPresentationScope>
         {compact ? null : <Text variant="meta" numberOfLines={1} style={[flowStyles.hint, { color: theme.colors.text.tertiary }]}>{props.hint}</Text>}
     </View>;
+}
+
+const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
+
+/** The Home's Always-On offer, read once from its plan (the one owner every Always-On surface reads). */
+function useFlowAlwaysOnOffer(homeName: string): AlwaysOnOffer {
+    const plan = useAccountPlan(selectAccountPlan);
+    return React.useMemo(() => resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }), [plan, homeName]);
+}
+
+/**
+ * "Managed from" (lab o-2mf / o-2home): Deploy's "Looked after by" field. One of the person's machines creates and wakes
+ * it, or the Home (Happier Cloud, or a self-hosted Home's own name) does, priced from its plan.
+ */
+function ManagedFlowManagedFrom(props: Readonly<{
+    selection: NonNullable<ReturnType<typeof useManagedControllerScope>['selection']>;
+    controllerMachineId: string | undefined;
+    hosted: boolean;
+    homeName: string;
+    disabled: boolean;
+    onHosted: (hosted: boolean) => void;
+}>) {
+    const offer = useFlowAlwaysOnOffer(props.homeName);
+    const machines = React.useMemo(() => props.selection.candidates.map(candidate => ({ id: candidate.target.machineId,
+        name: candidate.displayName, online: candidate.availability === 'online' })), [props.selection.candidates]);
+    const value: LookedAfterByChoice = props.hosted || !props.controllerMachineId ? { kind: 'home' }
+        : { kind: 'machine', machineId: props.controllerMachineId };
+    return <CorePluginUiPresentationScope>
+        <LookedAfterByField label={t('managedMachines.config.managedFrom')} testID="managed-config.flow.managed-from"
+            offer={offer} machines={machines} canControlPower consumesManagedServer={false} disabled={props.disabled}
+            value={props.hosted || props.controllerMachineId ? value : { kind: 'machine', machineId: '' }}
+            onChange={choice => {
+                if (choice.kind === 'home') { props.onHosted(true); return; }
+                const candidate = props.selection.candidates.find(entry => entry.target.machineId === choice.machineId);
+                if (candidate) props.selection.selectTarget(candidate.target);
+                props.onHosted(false);
+            }} />
+    </CorePluginUiPresentationScope>;
+}
+
+/** Happier Cloud chosen: how it keeps the provider's token (Deploy's token info, unchanged; lab o-2cloud). */
+function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName: string; machineName: string }>) {
+    const offer = useFlowAlwaysOnOffer(props.homeName);
+    return <CorePluginUiPresentationScope>
+        <HomeTokenInformation offer={offer} providerName={props.providerName} machineName={props.machineName} canControlPower
+            testID="managed-config.flow.token" />
+    </CorePluginUiPresentationScope>;
+}
+
+/**
+ * Happier Cloud without Pro: Deploy's Pro · Always-On block, unchanged (lab o-2cloud-pro). With Pro there is no count
+ * and no block (15:42 ruling); at its limit the hosted acquire's typed refusal says so where Start is refused.
+ */
+function ManagedFlowHostedBilling(props: Readonly<{ homeName: string }>) {
+    const offer = useFlowAlwaysOnOffer(props.homeName);
+    if (offer.kind !== 'hosted' || offer.status !== 'available') return null;
+    return <CorePluginUiPresentationScope>
+        <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID="managed-config.flow.billing" />
+    </CorePluginUiPresentationScope>;
 }
 
 const flowStyles = StyleSheet.create(theme => ({

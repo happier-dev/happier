@@ -1032,5 +1032,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirst: ({ provider }: { provider: string }) => `${provider} を接続すると作成できるものが表示されます`,
         connectFirstHint: ({ provider }: { provider: string }) => `一度サインインすれば、${provider} のすべてのサンドボックスとプリセットで使えます。`,
         connectProvider: ({ provider }: { provider: string }) => `${provider} を接続`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} が ${account} に直接請求します`,
+        cloudPending: ({ home }: { home: string }) => `${home} はまだ単発マシンを開始できません`,
     },
 };

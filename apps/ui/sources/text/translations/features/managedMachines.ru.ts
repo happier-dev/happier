@@ -1033,5 +1033,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirst: ({ provider }: { provider: string }) => `Подключите ${provider}, чтобы увидеть, что можно создать`,
         connectFirstHint: ({ provider }: { provider: string }) => `Войдите один раз — все песочницы и пресеты ${provider} будут его использовать.`,
         connectProvider: ({ provider }: { provider: string }) => `Подключить ${provider}`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} выставляет счёт ${account} напрямую`,
+        cloudPending: ({ home }: { home: string }) => `${home} пока не может запускать разовые машины`,
     },
 };

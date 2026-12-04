@@ -1032,5 +1032,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirst: ({ provider }: { provider: string }) => `連接 ${provider} 後即可查看可建立的內容`,
         connectFirstHint: ({ provider }: { provider: string }) => `登入一次，所有 ${provider} 沙盒和預設都會使用它。`,
         connectProvider: ({ provider }: { provider: string }) => `連接 ${provider}`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} 直接向 ${account} 收費`,
+        cloudPending: ({ home }: { home: string }) => `${home} 暫時還不能啟動一次性機器`,
     },
 };

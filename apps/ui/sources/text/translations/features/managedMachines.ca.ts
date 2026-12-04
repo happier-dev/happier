@@ -1032,5 +1032,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirst: ({ provider }: { provider: string }) => `Connecta ${provider} per veure què pots crear`,
         connectFirstHint: ({ provider }: { provider: string }) => `Inicia la sessió un cop; tots els sandbox i predefinits de ${provider} l’utilitzen.`,
         connectProvider: ({ provider }: { provider: string }) => `Connecta ${provider}`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} factura directament a ${account}`,
+        cloudPending: ({ home }: { home: string }) => `${home} encara no pot iniciar màquines puntuals`,
     },
 };

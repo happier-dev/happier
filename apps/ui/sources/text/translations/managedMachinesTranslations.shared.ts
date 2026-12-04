@@ -1041,6 +1041,8 @@ export const managedMachinesEn = {
         connectFirst: ({ provider }: { provider: string }) => `Connect ${provider} to see what you can create`,
         connectFirstHint: ({ provider }: { provider: string }) => `Sign in once; every ${provider} sandbox and preset uses it.`,
         connectProvider: ({ provider }: { provider: string }) => `Connect ${provider}`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} bills ${account} directly`,
+        cloudPending: ({ home }: { home: string }) => `${home} can’t start one-off machines yet`,
     },
 };
 

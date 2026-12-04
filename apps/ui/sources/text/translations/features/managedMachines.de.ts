@@ -1032,5 +1032,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         connectFirst: ({ provider }: { provider: string }) => `${provider} verbinden, um zu sehen, was du erstellen kannst`,
         connectFirstHint: ({ provider }: { provider: string }) => `Einmal anmelden; jede ${provider}-Sandbox und Vorlage nutzt es.`,
         connectProvider: ({ provider }: { provider: string }) => `${provider} verbinden`,
+        billsNote: ({ provider, account }: { provider: string; account: string }) => `${provider} rechnet direkt mit ${account} ab`,
+        cloudPending: ({ home }: { home: string }) => `${home} kann noch keine Einmal-Maschinen starten`,
     },
 };
