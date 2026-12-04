@@ -338,6 +338,8 @@ type _MetadataEntryKeysAreCurated = Assert<IsEqual<keyof MetadataEntry,
 type _MenuGroupKeysAreCurated = Assert<IsEqual<keyof MenuGroup,
   | 'id'
   | 'accessibilityLabel'
+  // A chooser heads its first group only (deploy-flow-final f-d2 "Looked after by").
+  | 'showLabel'
   | 'items'
 >>;
 
