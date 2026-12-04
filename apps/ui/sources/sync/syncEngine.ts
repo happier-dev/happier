@@ -600,7 +600,13 @@ import {
     resolveAutomationRunDetailAccountMaterial,
     type AutomationRunDetailRouteInspection,
 } from './domains/automations/automationRunDetailInspection';
-import { readPluginEventAutomationEditSeed, type PluginEventAutomationEditSeed } from './domains/automations/pluginEventAutomationEditSeed';
+import {
+    readHealthCheckMonitorPlacementEditSeed,
+    readPluginEventAutomationEditSeed,
+    type HealthCheckMonitorPlacementEditSeed,
+    type PluginEventAutomationEditSeed,
+    type PluginEventAutomationStoredContentAccess,
+} from './domains/automations/pluginEventAutomationEditSeed';
 import { applyTodoSocketUpdates as applyTodoSocketUpdatesEngine, fetchTodos as fetchTodosEngine } from './engine/todos/syncTodos';
 import { fetchAndApplyAccountPets } from './domains/pets/syncAccountPets';
 import { placeSessionListRows, readSessionListRowPlacementFacts } from './domains/session/listing/sessionListRowPlacement';
@@ -9904,11 +9910,30 @@ class Sync {
         return (await this.getAutomationPluginEventEditSeeds([{ automationId, triggerId }]))?.[0] ?? null;
     }
 
+    public async getHealthCheckMonitorPlacementEditSeed(
+        automationId: string,
+        triggerId: string,
+        signal?: AbortSignal,
+    ): Promise<HealthCheckMonitorPlacementEditSeed | null> {
+        const seeds = await this.readAutomationPluginEventSeeds(
+            [{ automationId, triggerId }], readHealthCheckMonitorPlacementEditSeed, signal,
+        );
+        return seeds?.[0] ?? null;
+    }
+
     /** Opens the candidates for one active editor disclosure with one fresh Account witness. */
     public async getAutomationPluginEventEditSeeds(
         candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
         signal?: AbortSignal,
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
+        return this.readAutomationPluginEventSeeds(candidates, readPluginEventAutomationEditSeed, signal);
+    }
+
+    private async readAutomationPluginEventSeeds<T>(
+        candidates: readonly Readonly<{ automationId: string; triggerId: string }>[],
+        readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess) => T | null,
+        signal?: AbortSignal,
+    ): Promise<readonly T[] | null> {
         if (candidates.length === 0) return [];
         const credentials = this.credentials;
         if (!credentials) throw new Error('Not authenticated');
@@ -9942,11 +9967,11 @@ class Sync {
         }
         assertCanDisclose();
         const material = resolveAutomationRunDetailAccountMaterial({ credentials, accountCurrentness });
-        if (material.kind !== 'available') return null;
-        const account = { mode: accountCurrentness.mode, ...(material.material ? { material: material.material } : {}) };
-        const seeds: PluginEventAutomationEditSeed[] = [];
+        const account: PluginEventAutomationStoredContentAccess = accountCurrentness.mode === 'plain' ? { mode: 'plain' }
+            : { mode: 'e2ee', ...(material.kind === 'available' && material.material ? { material: material.material } : {}) };
+        const seeds: T[] = [];
         for (const { definition, triggerId } of reads) {
-            const seed = readPluginEventAutomationEditSeed(definition, triggerId, account);
+            const seed = readSeed(definition, triggerId, account);
             if (!seed) return null;
             seeds.push(seed);
         }

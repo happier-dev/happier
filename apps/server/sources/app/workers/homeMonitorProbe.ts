@@ -6,7 +6,7 @@ import {
     readTcpHealthCheckV1,
     resolveHealthDnsRecords,
 } from '@happier-dev/cli-common/deploymentHealth';
-import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { parseIpAddress } from '@/app/net/addressPolicy';
 import {
@@ -25,7 +25,6 @@ type ProbeOutcome = { status: ProbeStatus } | { status: 'unavailable'; reason: s
 const vantage = { observer: 'home', vantage: 'outside' } as const;
 // Query the public DNS view even when Home itself uses a split-horizon resolver.
 const PUBLIC_DNS_RESOLVERS = ['1.1.1.1', '1.0.0.1'];
-const MAX_NETWORK_PROBE_TIMEOUT_MS = 30_000;
 
 type ProbeInput = Readonly<{
     now(): number;
@@ -45,7 +44,7 @@ export async function probeHomeMonitor(definition: HomeMonitorDefinitionV1, inpu
             lastAcceptedAt: input.lastAcceptedAt ?? null }, input.now());
         return { status: result.status };
     }
-    const timeout = AbortSignal.timeout(Math.min(definition.timeoutMs, MAX_NETWORK_PROBE_TIMEOUT_MS));
+    const timeout = AbortSignal.timeout(Math.min(definition.timeoutMs, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS));
     const signal = AbortSignal.any([input.signal, timeout]);
     try {
         // Bound the caller's wait even if a transport operation or its teardown is slow to settle.

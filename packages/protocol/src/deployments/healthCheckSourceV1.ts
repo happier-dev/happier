@@ -317,6 +317,9 @@ export function isHealthCheckLoopbackRefusedV1(input: Readonly<{
     return config.success && isLoopbackHostname(new URL(config.data.endpoint).hostname);
 }
 
+/** The worker's hard deadline and the default for newly placed Home checks. */
+export const MAX_HOME_MONITOR_PROBE_TIMEOUT_MS = 30_000;
+
 /** Explicit Home-readable settings for a Home-placed built-in check. */
 export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
   const timing = {
@@ -339,6 +342,12 @@ export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
     && (definition.kind !== 'certificate' || new URL(definition.target.endpoint).protocol === 'https:')));
 });
 export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Schema>;
+
+/** The definition exposed by the private Automation detail, independent of worker progress. */
+export const HomeMonitorStoredDefinitionV1Schema = lazyZodSchema(() => z.object({
+  v: z.literal(1),
+  definition: HomeMonitorDefinitionV1Schema,
+}));
 
 /** Proposals carried in a Home-authored incident. The selected Action owns review and execution. */
 export function buildHomeMonitorIncidentPayloadV1(

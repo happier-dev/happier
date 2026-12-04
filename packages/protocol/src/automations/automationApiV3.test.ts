@@ -111,6 +111,14 @@ describe('buildHealthCheckMonitorPlacementInputV1', () => {
     });
   });
 
+  it('defaults the Home probe deadline to the worker ceiling, bounded by the check cadence', () => {
+    const build = (periodMs: number) => Api.buildHealthCheckMonitorPlacementInputV1({
+      ...identity, placement: 'home', check: { ...check, periodMs },
+    });
+    expect(build(120_000)).toMatchObject({ definition: { timeoutMs: 30_000 } });
+    expect(build(5_000)).toMatchObject({ definition: { timeoutMs: 5_000 } });
+  });
+
   it('refuses a saved HTTP keyword check instead of dropping its body assertion', () => {
     expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', timeoutMs: 4_000,
       check: { ...check, config: { ...check.config, keyword: 'ready' } },

@@ -1,5 +1,5 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { HomeMonitorDefinitionV1Schema, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HomeMonitorDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
@@ -1257,7 +1257,7 @@ export type HealthCheckMonitorPlacementInputV1 = Readonly<{
   triggerId: string;
   expectedRevision: number;
 }> & (
-  | Readonly<{ placement: 'home'; check: HealthCheckDefinitionV1; timeoutMs: number }>
+  | Readonly<{ placement: 'home'; check: HealthCheckDefinitionV1; timeoutMs?: number }>
   | Readonly<{ placement: 'machine'; trigger: Extract<HomeMonitorPlacementSetInputV1, { placement: 'machine' }>['trigger'] }>
 );
 
@@ -1285,7 +1285,7 @@ export function buildHealthCheckMonitorPlacementInputV1(
       kind: check.kind.localId,
       target: check.config,
       intervalSeconds: check.periodMs / 1_000,
-      timeoutMs,
+      timeoutMs: timeoutMs ?? Math.min(MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, check.periodMs),
       consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
     },
   });
