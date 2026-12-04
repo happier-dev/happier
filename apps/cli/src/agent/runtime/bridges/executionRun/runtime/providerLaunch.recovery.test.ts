@@ -23,6 +23,9 @@ import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionS
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -717,7 +720,7 @@ describe('real custom Provider Run recovery', () => {
         } finally { await test.cleanup(); }
     });
 
-    it('recovers a failed attached Run with its exact experimental-confirmed custom Provider through the pinned service', async () => {
+    it('recovers a failed attached Run through execution.run.send with its exact pinned Provider', async () => {
         const test = await createRecoveryFixture();
         try {
             const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
@@ -725,10 +728,25 @@ describe('real custom Provider Run recovery', () => {
                 permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
             await test.bridge.waitForTerminal(started.runId);
             expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'failed', lifecycle: { state: 'recoverable_with_input' } });
-            const result = await test.bridge.send(started.runId, { message: 'Recover the same thread.', localInputId: 'recovery-input', resume: true });
-            expect(result).toEqual({ ok: true });
+            const executor = createExecutionRunRpcActionExecutor({ manager: test.bridge,
+                context: { sessionId: 'parent', cwd: test.fixture.happyHomeDir }, policy: resolveExecutionRunPolicy(),
+                isExecutionRunsEnabled: () => true });
+            const client = createEncryptedRpcTestClient({ scopePrefix: 'parent', callerAuthority: 'present_user',
+                registerHandlers: rpc => registerExecutionRunActionRpcHandlers(rpc, { executor, defaultSessionId: 'parent' }) });
+            const send = (input: unknown) => client.call(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, input);
+            const request = { sessionId: 'parent', runId: started.runId, message: 'Recover the same thread.',
+                localInputId: 'recovery-input', resume: true };
+            await expect(send({ ...request, resume: false })).resolves.toMatchObject({ ok: false });
+            await expect(send({ ...request, sessionId: 'other-parent' })).resolves.toMatchObject({ ok: false });
+            await expect(send({ ...request, localInputId: undefined })).resolves.toMatchObject({
+                ok: false, errorCode: 'session_input_target_update_required',
+            });
+            expect(test.nativeRequests).toHaveLength(1);
+            const recovered = await send(request);
+            expect(recovered, JSON.stringify(recovered)).toMatchObject({ ok: true });
             await test.bridge.waitForTerminal(started.runId);
-            expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'succeeded' });
+            expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'succeeded',
+                inputTurns: { last: { state: 'completed', inputIds: ['recovery-input'] } } });
             expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
             expect(test.nativeRequests.every(request => request.providerBinding?.connectionId === 'pc_recovery'
                 && request.providerBinding.model.id === 'gpt-5')).toBe(true);

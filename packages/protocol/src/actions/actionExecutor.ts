@@ -9091,7 +9091,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     context: ActionExecutorContext,
   ): boolean {
     const record = readRecord(input);
-    if (typeof record.sessionId === 'string') return true;
+    if (typeof record.sessionId === 'string') return record.resume !== true;
     if (Object.prototype.hasOwnProperty.call(record, 'sessionId')) return false;
     const defaultSessionId = typeof context.defaultSessionId === 'string'
       ? context.defaultSessionId.trim()

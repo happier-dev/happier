@@ -560,7 +560,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Send to execution run',
-    description: 'Send to a detached run or continue a promoted side question using its Session id and resume: true. Other Session-owned runs use session.message.send with a recipient.',
+    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },

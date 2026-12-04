@@ -8416,7 +8416,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.send`
 
-**Send to execution run** — Send to a detached run or continue a promoted side question using its Session id and resume: true. Other Session-owned runs use session.message.send with a recipient.
+**Send to execution run** — Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.

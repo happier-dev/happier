@@ -812,8 +812,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunSendRequestSchema.parse(request);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
-      if (sessionId !== null && (run.intent !== 'side_question' || run.promoted !== true)) {
-        return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+      if (sessionId !== null) {
+        // Ordinary attached input uses Session Pending. Exact recovery takes
+        // the same checkpoint lifecycle decision the host publishes to callers.
+        const canSend = run.intent === 'side_question'
+          ? run.promoted === true
+          : parsed.resume === true && parsed.localInputId !== undefined
+            && params.manager.projectPublicState(run).lifecycle?.state === 'recoverable_with_input';
+        if (!canSend) {
+          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+        }
       }
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority);
       if (refusal) return refusal;
