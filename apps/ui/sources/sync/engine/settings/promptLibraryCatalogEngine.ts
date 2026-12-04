@@ -20,7 +20,7 @@ const rowTargetFor = (scope: ServerAccountScope, row: PromptLibraryCatalogKeyV1)
     return { ...target, key: `${target.key}:${row}`, row };
 };
 const PROMPT_LIBRARY_LEGACY_SETTINGS_KEYS: readonly string[] = [
-    ...new Set(Object.values(PROMPT_LIBRARY_RETAINED_ROOTS_V1).filter((root): root is string => root !== null)),
+    ...new Set(Object.values(PROMPT_LIBRARY_RETAINED_ROOTS_V1).filter(root => root !== null)),
 ];
 const publicationGuards = new Map<string, () => void>();
 // Demand pending on the existing single-flight loader, consumed by its next pass.
