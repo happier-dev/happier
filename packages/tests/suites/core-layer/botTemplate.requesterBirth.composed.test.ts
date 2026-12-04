@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -6,16 +8,24 @@ import { withSessionInputRequestV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '
 import { createSessionCreateOrLoad } from '../../../../apps/ui/sources/sync/domains/session/hostedSystemSession';
 import { withCurrentAccountStoredContentCompatibilityHeaders } from '../../../../apps/ui/sources/sync/http/accountStoredContentCompatibility';
 import { createLightSqliteHarness } from '../../../../apps/server/sources/testkit/lightSqliteHarness';
-import { createSignedDiscussionHttpFixture } from '../../../../apps/server/sources/app/api/routes/actions/discussionExecutionAuthorization.testkit';
 import { db } from '../../../../apps/server/sources/storage/db';
 import { inTx } from '../../../../apps/server/sources/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '../../../../apps/server/sources/testkit/machineAccessGrant.testkit';
 import { auth } from '../../../../apps/server/sources/app/auth/auth';
 import { getOrCreateServerIdentityId } from '../../../../apps/server/sources/app/serverIdentity/serverIdentity';
 
+// Load the real Server fixture at runtime without compiling it under the CLI alias map.
+const serverTestkitPath = '../../../../apps/server/sources/app/api/routes/actions/discussionExecutionAuthorization.testkit';
+type RequesterBirthFixture = Readonly<{
+    app: Pick<FastifyInstance, 'listen' | 'close'>;
+    account: { id: string };
+    machine: { id: string; accountId: string };
+    presentUserToken: string;
+}>;
+
 describe('ordinary Account template Session birth over real HTTP', () => {
     let harness: Awaited<ReturnType<typeof createLightSqliteHarness>>;
-    let fixture: Awaited<ReturnType<typeof createSignedDiscussionHttpFixture>>;
+    let fixture: RequesterBirthFixture;
     let credentials: { token: string };
     let baseUrl: string;
     const birthStatuses: number[] = [];
@@ -29,6 +39,10 @@ describe('ordinary Account template Session birth over real HTTP', () => {
         await getOrCreateServerIdentityId();
     });
     beforeEach(async () => {
+        const { createSignedDiscussionHttpFixture } = await import(serverTestkitPath) as {
+            createSignedDiscussionHttpFixture(actionId: ActionId, sessionIds: readonly string[], candidateDirectories: boolean,
+                custodianAccountId: string, options: { pending: true }): Promise<RequesterBirthFixture>;
+        };
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         fixture = await createSignedDiscussionHttpFixture('template.instantiate', [], false, custodian.id, { pending: true });
         await db.machine.update({ where: { id: fixture.machine.id }, data: {
@@ -102,7 +116,9 @@ describe('ordinary Account template Session birth over real HTTP', () => {
     it('refuses foreign control binding and onboarding, including an editor, and rejects an invalid Account bearer', async () => {
         const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: randomUUID() });
         const created = await create(tag);
-        const otherToken = await auth.createToken(fixture.machine.accountId, undefined, { kind: 'account', authority: 'present_user' });
+        const otherToken = await auth.createToken(fixture.machine.accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
         const postAsOther = (path: string, body: unknown) => requestAsBearer(path, { method: 'POST',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, otherToken);
         expect((await postAsOther(accessKeyPath(created.session.id), { data: 'foreign-binding' })).status).toBe(404);

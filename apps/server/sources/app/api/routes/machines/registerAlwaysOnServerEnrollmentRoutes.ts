@@ -3,9 +3,9 @@ import {
     AlwaysOnServerEnrollmentSetFailureV1Schema, AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
-import type { Fastify } from '@/app/api/types';
-import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
+import type { Fastify } from '../../types';
+import { PresentUserRequiredResponseSchema, requirePresentUser } from '../../utils/requirePresentUser';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { inTx } from '@/storage/inTx';
