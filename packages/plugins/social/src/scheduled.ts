@@ -8,8 +8,9 @@ import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
+import { hashContent } from './postHash.js';
 import {
-    campaignFields, closed, collection, hashContent, historyError, jsonValue, parts, postRefs, recordedPosts,
+    campaignFields, closed, collection, historyError, jsonValue, parts, postRefs, recordedPosts,
     recordPublication, scheduledProject, scheduledPublicationClaim, providerOperand, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';

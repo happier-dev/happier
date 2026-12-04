@@ -4,7 +4,8 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { findUnboundMedia } from './postDraft.js';
-import { artifactRevision, closed, hashBytes, scheduledProject, text, type StoredAttachment, type StoredPart } from './postRecords.js';
+import { hashBytes } from './postHash.js';
+import { artifactRevision, closed, scheduledProject, text, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { refusal, type Media } from './providers/contract.js';
 
 const mediaTypes = new Map<string, Media['type']>([

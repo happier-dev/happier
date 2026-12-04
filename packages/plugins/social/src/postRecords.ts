@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -41,19 +40,6 @@ export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
-
-export function hashBytes(bytes: string | Uint8Array) {
-    return createHash('sha256').update(bytes).digest('hex');
-}
-
-export function hashContent(draft: readonly StoredPart[]) {
-    return hashBytes(JSON.stringify(draft.map(({ text, media, article }) => [
-        text, (media ?? []).map(attachment => [attachment.sha256, attachment.altText ?? null,
-            ...(attachment.mediaDeliveryUrl === undefined ? [] : [attachment.mediaDeliveryUrl]),
-        ]),
-        ...(article ? [[article.title, article.canonicalUrl ?? null, article.tags ?? []]] : []),
-    ])));
-}
 
 export function recordedPosts(outcome: Record<string, unknown>): readonly Post[] {
     return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);
