@@ -1483,6 +1483,13 @@ Copilot CLI accepts Chat Completions and Anthropic, and Pi and Oh My Pi accept
 credentialed OpenAI Responses. Droid's native custom-model settings configure
 inference after Factory authentication. Standalone Provider connections are
 unavailable for Droid.
+Qwen Code binds a credentialed OpenAI Chat endpoint through a private
+`QWEN_CODE_SYSTEM_SETTINGS_PATH` file and selects the model at ACP launch.
+The Qwen launcher replaces the binding's ambient settings-path unset with
+the private path, which the host carries into the selected native process.
+The credential stays in the child environment. The ACP OpenAI auth-required
+reply projects to `provider_endpoint_auth_required` without carrying vendor
+prose into the diagnostic.
 Pi and Oh My Pi register only the selected model in a private native home;
 undeclared model metadata uses the native owner's defaults. Oh My Pi refuses an
 empty public-header value because its native configuration would omit it.
@@ -1505,8 +1512,8 @@ native config. They never update shared Agent authentication or model config.
 Unsupported native credential/header forms are refused rather than silently
 dropping routing requirements. These development adapters use restart semantics;
 real Agent CLI and Provider-key acceptance is a release check. Native model
-configuration support alone does not establish a safe generic binding for Qwen,
-Kimi, CodeBuddy, Grok, FX or an arbitrary Custom ACP definition. See the
+configuration support alone does not establish a generic binding for Kimi,
+CodeBuddy, Grok, FX or an arbitrary Custom ACP definition. See the
 [Agent catalog](agents-catalog.md#additional-provider-bindings-03-development)
 and the published Agent pages for each native constraint.
 

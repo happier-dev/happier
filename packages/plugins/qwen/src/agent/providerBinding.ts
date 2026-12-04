@@ -1,5 +1,7 @@
+import { isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpModelControls,
+  AgentAcpTerminalEvidence,
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
   AgentSessionProviderBinding,
@@ -7,7 +9,8 @@ import type {
 
 export const QWEN_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_QWEN_PROVIDER_API_KEY';
 export const QWEN_PROVIDER_SETTINGS_PATH = 'settings.json';
-export const QWEN_PROVIDER_OWNED_ENV_KEYS = Object.freeze([QWEN_PROVIDER_SECRET_ENV_KEY, 'QWEN_CODE_SYSTEM_SETTINGS_PATH'] as const);
+export const QWEN_PROVIDER_SETTINGS_ENV_KEY = 'QWEN_CODE_SYSTEM_SETTINGS_PATH';
+export const QWEN_PROVIDER_OWNED_ENV_KEYS = Object.freeze([QWEN_PROVIDER_SECRET_ENV_KEY, QWEN_PROVIDER_SETTINGS_ENV_KEY] as const);
 
 function sameTransport(left: AgentProviderBindingMaterializeInput['binding']['runtimeCredentialTransport'], right: AgentProviderBindingMaterializeInput['credential'] extends infer T ? T extends { transport: infer U } ? U : never : never): boolean {
   return left !== null && JSON.stringify(left) === JSON.stringify(right);
@@ -44,7 +47,7 @@ export const QWEN_PROVIDER_BINDING_ADAPTER = {
       v: 1 as const,
       kind: 'configFile' as const,
       env: [{ name: QWEN_PROVIDER_SECRET_ENV_KEY, value: apiKey, source: 'provider' as const },
-        { name: 'QWEN_CODE_SYSTEM_SETTINGS_PATH', value: null, source: 'provider' as const }],
+        { name: QWEN_PROVIDER_SETTINGS_ENV_KEY, value: null, source: 'provider' as const }],
       files: [{ relativePath: QWEN_PROVIDER_SETTINGS_PATH, utf8: JSON.stringify({
         $version: 4,
         modelProviders: { openai: [{ id: model.id, envKey: QWEN_PROVIDER_SECRET_ENV_KEY,
@@ -59,6 +62,22 @@ export const QWEN_PROVIDER_BINDING_ADAPTER = {
 } satisfies AgentProviderBindingAdapter;
 
 function nativeModelId(modelId: string): string { return `${modelId}(openai)`; }
+
+export function projectQwenProviderAuthRefusal(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
+  // Qwen Code 0.29.4 reports missing OpenAI launch credentials via ACP authRequired.
+  if (evidence.kind !== 'request_error' || evidence.code !== -32000 || !isRecord(evidence.data)
+    || !Array.isArray(evidence.data.authMethods)
+    || !evidence.data.authMethods.some(method => isRecord(method) && method.id === 'openai')) return null;
+  const code = 'provider_endpoint_auth_required';
+  return {
+    code,
+    severity: 'error',
+    message: 'Qwen Code could not authenticate with the selected Provider.',
+    details: { v: 1, source: 'auth_error', failureCause: {
+      code, phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: evidence.code,
+    } },
+  };
+}
 
 export function qwenProviderLaunchArgs(binding: AgentSessionProviderBinding): readonly string[] {
   if (binding.materialization.kind !== 'configFile'
