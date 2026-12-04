@@ -1045,6 +1045,11 @@ describe('useNewSessionConnectedServices', () => {
     it('admits a selected Provider without purpose defaults only for the native services its ready route suppresses', async () => {
         const { useNewSessionConnectedServices } = await import('./useNewSessionConnectedServices');
         const { DaemonProviderModelProjectionGroupV1Schema } = await import('@happier-dev/protocol/rpc');
+        const { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts } = await import('@/providers/catalog/accountProviderDeclarations');
+        const codexTarget = 'agent:happier.agent.codex/codex';
+        const codexRequirements = readAccountAgentProviderRequirements(codexTarget, { kind: 'account' });
+        const codexPurposes = readAccountAgentQualifiedConnectedAccounts(codexTarget, { kind: 'account' });
+        if (!codexRequirements || !codexPurposes) throw new Error('Expected bundled Codex declaration');
         const originalRequest = globalThis.fetch;
         const purposeReads: string[] = [];
         const request: typeof fetch = async (input, init) => {
@@ -1061,7 +1066,7 @@ describe('useNewSessionConnectedServices', () => {
             connectionId: 'pc_no_key', providerName: 'No-key stub', connectionName: 'No-key stub',
             connectionRole: 'named', connectionDisplayNameMode: 'custom', connectionRevision: 1,
             modelLoadAction: 'descriptor_absent', authorization: { authorized: true }, manualModelPolicy: 'allowed',
-            supportsFreeformModelIds: true, suppressedConnectedServiceIds: ['openai-codex'],
+            supportsFreeformModelIds: true, suppressedConnectedServiceIds: codexRequirements.authIsolation.suppressConnectedServiceIds,
             rows: [{ ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_no_key', modelId: 'stub-model' },
                 descriptor: { id: 'stub-model', name: 'Stub' }, sources: { manual: false, static: true, probe: false },
                 confidence: 'verified_static', compatibility: { result: { status: 'experimental', selectedProtocol: 'openai-responses',
@@ -1074,7 +1079,7 @@ describe('useNewSessionConnectedServices', () => {
         const nativePurpose = { purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } };
         const hook = await renderHook((props: Readonly<{ selected: boolean; suppresses: boolean; available: boolean; extraPurpose: boolean }>) => useNewSessionConnectedServices({
             agentCore: null, defaultAuthAgentId: 'codex', defaultAuthConsumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
-            connectedAccounts: [nativePurpose, ...(props.extraPurpose ? NOVEL_CONNECTED_ACCOUNTS : [])], agentOptionState: null,
+            connectedAccounts: props.extraPurpose ? codexPurposes : [nativePurpose], agentOptionState: null,
             modelSelection: props.selected ? source.rows[0]!.ref : null,
             providerSources: [{ ...source, rows: props.available ? source.rows : [],
                 suppressedConnectedServiceIds: props.suppresses ? source.suppressedConnectedServiceIds : [] }],

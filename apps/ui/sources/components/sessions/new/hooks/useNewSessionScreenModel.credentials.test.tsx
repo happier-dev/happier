@@ -380,6 +380,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: false, selected: 'native', acpReady: true, ready: false },
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: false, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider', acpReady: true, ready: true },
+        { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: false },
@@ -430,6 +431,9 @@ describe('New Session selected credential launch gate', () => {
                 if (lateDraft && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
                     ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 })));
                 if (lateDraft && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
+                if (path === '/v1/account/entity-rows/connected-accounts/purposes' && scenario.selected === 'provider-catalog-unavailable') {
+                    return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+                }
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
                     status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
                 if (path === '/v1/account/entity-rows/acp') return scenario.acpReady
@@ -444,7 +448,9 @@ describe('New Session selected credential launch gate', () => {
             profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
-        applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: purposeValue } }, true);
+        if (scenario.selected !== 'provider-catalog-unavailable') {
+            applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: purposeValue } }, true);
+        }
         applyAcpCatalogSnapshot(scope, scenario.acpReady
             ? { status: 'ready', revision: 1, record: acpRecord }
             : { status: 'loading' }, true);
@@ -662,6 +668,17 @@ describe('New Session selected credential launch gate', () => {
                 statusBadges: model.simpleProps.statusBadges,
             });
             expect(model.simpleProps.canCreate, observedAdmission).toBe(scenario.ready);
+            if (scenario.selected === 'provider-catalog-unavailable') {
+                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
+                    .toMatchObject({ status: 'unavailable' }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
+                try { expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState)
+                    .toMatchObject({ disabled: false }); } finally { await panel.unmount(); }
+                return;
+            }
             expect(model.simpleProps.agentPickerOptions?.find(option => option.id === agentTargetKey)?.disabled).toBe(false);
             // An installed signed-out executable still offers its model/source
             // detail, so the Provider credential can actually be selected.
