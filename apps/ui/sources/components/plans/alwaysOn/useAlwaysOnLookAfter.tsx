@@ -57,6 +57,8 @@ function outcomeLine(outcome: AlwaysOnLookAfterOutcome, home: string): string | 
     if (outcome.kind === 'done') return null;
     if (outcome.kind === 'checkout') return t('alwaysOnLookAfter.checkoutOpened', { home });
     if (outcome.kind === 'approvalPending') return t('alwaysOnLookAfter.approvalPending');
+    if (outcome.kind === 'checkoutUnavailable') return t('planSurface.checkoutUnavailable');
+    if (outcome.kind === 'capacityPending') return t('alwaysOnLookAfter.capacityUpdating', { home });
     if (outcome.code === 'managed_server_limit') return t('alwaysOnLookAfter.refusedLimit', { home });
     if (outcome.code === 'machine_unavailable') return t('alwaysOnLookAfter.refusedMachine', { home });
     if (outcome.code === 'plan_config_unavailable' || outcome.code === 'always_on_unavailable' || outcome.code === 'provider_unavailable') {

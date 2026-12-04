@@ -7,23 +7,29 @@ import { resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/pl
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
-import { openPlanCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { openPlanCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 /**
  * What one "Looked after by" change did. `checkout` means a purchase page opened: the Home looks after the Machine
  * once that purchase lands and the person asks again (only the Home's signed webhook raises capacity).
+ * `checkoutUnavailable` means this app cannot sell it here (the phone apps never open an outside purchase page,
+ * App Store 3.1.1(a)); `capacityPending` means the added server is bought but the Home has not counted it yet.
  */
 export type AlwaysOnLookAfterOutcome =
     | Readonly<{ kind: 'done' }>
     | Readonly<{ kind: 'checkout' }>
+    | Readonly<{ kind: 'checkoutUnavailable' }>
+    | Readonly<{ kind: 'capacityPending' }>
     | Readonly<{ kind: 'approvalPending' }>
     | Readonly<{ kind: 'refused'; code: string | null }>;
 
 const DONE: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'done' });
 const CHECKOUT: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'checkout' });
 const APPROVAL_PENDING: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'approvalPending' });
+const CHECKOUT_UNAVAILABLE: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'checkoutUnavailable' });
+const CAPACITY_PENDING: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'capacityPending' });
 
 function refused(failure: HomeDomainFailure | null): AlwaysOnLookAfterOutcome {
     return { kind: 'refused', code: failure?.code ?? null };
@@ -48,6 +54,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 }>): Promise<AlwaysOnLookAfterOutcome> {
     const { scope, offer, machineId, enabled } = params;
     if (offer.kind === 'unavailable') return refused(null);
+    let addedServer = false;
     try {
         if (enabled && !isMachineLookedAfterByHome(offer, machineId)) {
             const billing = resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 });
@@ -57,7 +64,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
                     ? getAccountPlanEntry().data?.offers?.plans.find(entry => entry.id === offer.planId) : undefined;
                 if (!definition) return refused(null);
                 const opened = await openPlanCheckout({ plan: definition, interval: 'month', accountId: scope.accountId });
-                return opened === 'opened' ? CHECKOUT : refused(null);
+                return opened === 'opened' ? CHECKOUT : opened === 'unavailable' ? CHECKOUT_UNAVAILABLE : refused(null);
             }
             if (billing.kind === 'extraServer' && offer.kind === 'hosted') {
                 const added = await runTeamAction({ scope, actionId: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, approval: 'surface_confirmed',
@@ -65,13 +72,18 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
                     outputSchema: AlwaysOnAddOnSetResultV1Schema });
                 if (added.kind === 'failed') return refused(added.failure);
                 if (added.value.kind === 'checkout') {
+                    // The purchase owner's platform rule: only web and desktop open a hosted checkout.
+                    if (!supportsHostedCheckout()) return CHECKOUT_UNAVAILABLE;
                     return await openExternalUrl(added.value.url) ? CHECKOUT : refused(null);
                 }
+                addedServer = true;
             }
         }
         const set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input: { machineId, enabled }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
-        return set.kind === 'failed' ? refused(set.failure) : DONE;
+        if (set.kind === 'succeeded') return DONE;
+        // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
+        return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;

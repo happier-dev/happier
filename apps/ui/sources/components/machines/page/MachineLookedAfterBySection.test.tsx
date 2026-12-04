@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
@@ -82,12 +82,15 @@ const originalPlatform = Platform.OS;
 afterEach(() => {
   Platform.OS = originalPlatform;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   resetAccountPlanResourceForTests();
   standardCleanup();
 });
 
+let mounts = 0;
 async function mount(state: HomeState) {
-  const serverUrl = `https://always-on-${state.toLowerCase()}.example`;
+  // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
+  const serverUrl = `https://always-on-${state.toLowerCase()}-${++mounts}.example`;
   const serverId = await homes.addHome({
     name: `Always-On ${state}`, serverUrl, accountId: 'alice',
     serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true,
@@ -120,8 +123,10 @@ async function mount(state: HomeState) {
   const actionRequests = () => homes.requests.filter(request => request.serverUrl === serverUrl
     && (request.path === ENROLLMENT_PATH || request.path === ADD_ON_PATH))
     .map(({ path, input }) => ({ path, input }));
+  const notice = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy.notice'
+    && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
   await settle(() => field());
-  return { serverId, screen, settle, field, choose, has, apply, actionRequests };
+  return { serverId, serverUrl, screen, settle, field, choose, has, apply, actionRequests, notice };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -139,7 +144,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await act(async () => view.apply().props.onPress());
     await view.settle(() => expect(open).toHaveBeenCalledWith(CHECKOUT_URL, '_blank', 'noopener,noreferrer'));
     expect(view.actionRequests()).toEqual([]);
-    expect(homes.requests.find(request => request.serverUrl === 'https://always-on-free.example' && request.path === '/v1/billing/checkout')?.input).toMatchObject({ product: 'plan:always-on:month' });
+    expect(homes.requests.find(request => request.serverUrl === view.serverUrl && request.path === '/v1/billing/checkout')?.input).toMatchObject({ product: 'plan:always-on:month' });
     expect(view.has('machine-detail.alwaysOn.lookedAfterBy.notice')).toBe(true);
   });
 
@@ -170,6 +175,45 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
       { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } },
       { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
     ]));
+  });
+
+  it.each(['ios', 'android'] as const)('Pro at its limit on %s: an add-on checkout never opens outside the app and nothing is enrolled', async (os) => {
+    Platform.OS = os;
+    const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const view = await mount('proAtLimit');
+    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'checkout', url: CHECKOUT_URL } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.notice()).toBe(t('planSurface.checkoutUnavailable')));
+    expect(openURL).not.toHaveBeenCalled();
+    expect(view.actionRequests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } }]);
+  });
+
+  it('Pro at its limit on web and desktop: an add-on checkout opens its page and asks for a second press', async () => {
+    Platform.OS = 'web';
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    const view = await mount('proAtLimit');
+    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'checkout', url: CHECKOUT_URL } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(open).toHaveBeenCalledWith(CHECKOUT_URL, '_blank', 'noopener,noreferrer'));
+    expect(view.notice()).toBe(t('alwaysOnLookAfter.checkoutOpened', { home: 'Fathom Cloud' }));
+    expect(view.actionRequests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } }]);
+  });
+
+  it('Pro at its limit: an updated add-on whose capacity has not landed yet asks for a second press, not a hard limit', async () => {
+    const view = await mount('proAtLimit');
+    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'updated', units: 1 } });
+    homes.answer(view.serverId, ENROLLMENT_PATH, { status: 409,
+      body: { ok: false, error: 'managed_server_limit', included: 3, current: 3, pricePreview: null } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.capacityUpdating', { home: 'Fathom Cloud' })));
+    expect(view.actionRequests()).toEqual([
+      { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } },
+      { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
+    ]);
   });
 
   it('a Machine the Home already looks after opens on the Home, is not counted twice, and can go back to itself', async () => {
