@@ -265,6 +265,7 @@ describe('OhMyPi plugin activation', () => {
         modelConfigOptionId: 'model',
         models: { catalogConfidence: 'account_unverified', projectModel: expect.any(Function) },
         mcp: { policy: 'pass_through' },
+        sessionUpdates: { project: expect.any(Function), projectOutputDiagnostic: expect.any(Function) },
       },
     });
     await expect(opened.cancel?.({
@@ -294,7 +295,7 @@ describe('OhMyPi plugin activation', () => {
       watch: () => ({ dispose() {} }),
       dispose: nativeDispose,
     } satisfies AgentSessionRuntime;
-    const open = vi.fn(async () => nativeSession);
+    const open = vi.fn(async (_request: AgentSessionOpenRequest, _options: AgentAcpRuntimeOptions) => nativeSession);
     const signal = new AbortController().signal;
     const lifecycle: string[] = [];
     const services = new Map([
@@ -389,6 +390,17 @@ describe('OhMyPi plugin activation', () => {
     }), expect.any(Object));
     expect(open.mock.calls[0]?.[0].launchEnvironment?.values).not.toHaveProperty('REFRESH_TOKEN');
     expect(open.mock.calls[0]?.[0].launchEnvironment?.values).not.toHaveProperty('ID_TOKEN');
+    const projectFailure = open.mock.calls[0]?.[1].definition?.sessionUpdates?.projectOutputDiagnostic;
+    expect(projectFailure?.('You have hit your ChatGPT usage limit.')).toMatchObject({
+      code: 'provider_usage_limit',
+      details: {
+        runtimeAuthClassification: {
+          serviceId: 'happier.agent.codex/openai-codex',
+          kind: 'usage_limit',
+          quotaScope: 'unknown',
+        },
+      },
+    });
     expect(nativeDispose).not.toHaveBeenCalled();
 
     listeners.get('openai')?.({ kind: 'resync', authorityChanged: true });

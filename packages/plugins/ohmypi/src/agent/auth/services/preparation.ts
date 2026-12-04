@@ -19,6 +19,8 @@ type OhMyPiAccountPreparationRequest = Pick<OhMyPiOpenRequest, 'launchEnvironmen
 type PreparedOhMyPiConnectedAccounts<Request extends OhMyPiAccountPreparationRequest> = Readonly<{
   request: Request;
   nativeModelProvider: string | undefined;
+  /** The service each materialized oh-my-pi provider runs with in this launch, for failure attribution. */
+  servicesByNativeProvider: ReadonlyMap<string, Readonly<{ pluginId: string; localId: string }>>;
   isInvalidated(): boolean;
   bind(session: AgentSessionRuntime): AgentSessionRuntime;
   bindExecutionRun(run: AgentExecutionRunRuntime): AgentExecutionRunRuntime;
@@ -205,6 +207,8 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
     return {
       request: preparedRequest,
       nativeModelProvider: materializedEnvironment.find(entry => entry.declaration.unqualifiedModelIds)?.route?.nativeProvider,
+      servicesByNativeProvider: new Map(materializedEnvironment.flatMap(entry => entry.route
+        ? [[entry.route.nativeProvider, entry.declaration.service] as const] : [])),
       isInvalidated: () => invalidated,
       bind(session) {
         // The host owns account-change recovery at the Session turn boundary.

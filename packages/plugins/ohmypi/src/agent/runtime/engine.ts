@@ -13,6 +13,7 @@ import { prepareOhMyPiQualifiedAccounts } from '../auth/services/preparation.js'
 import { OH_MY_PI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { OH_MY_PI_ACP_COMMAND } from '../preflight/models.js';
 import { ohMyPiProviderLaunch, ohMyPiProviderModelControls } from '../providerBinding.js';
+import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
 
 export {
   ohMyPiExternalSessionsContribution,
@@ -46,7 +47,9 @@ async function openOhMyPiExecutionRun(
           },
           args: [...OH_MY_PI_ACP_COMMAND.args, ...providerLaunch.args],
         },
-        definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider) },
+        definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider),
+          sessionUpdates: { project: () => null,
+            projectOutputDiagnostic: createOhMyPiOutputDiagnosticProjector(prepared.servicesByNativeProvider) } },
       },
     );
     return prepared.bindExecutionRun(run);
@@ -76,7 +79,9 @@ async function openOhMyPiSession(
         },
         args: [...OH_MY_PI_ACP_COMMAND.args, ...providerLaunch.args],
       },
-      definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider) },
+      definition: { ...OH_MY_PI_ACP_RUNTIME_DEFINITION, models: ohMyPiProviderModelControls(prepared.request.providerBinding, prepared.nativeModelProvider),
+          sessionUpdates: { project: () => null,
+            projectOutputDiagnostic: createOhMyPiOutputDiagnosticProjector(prepared.servicesByNativeProvider) } },
     });
     return prepared.bind(session);
   } catch (error) {
