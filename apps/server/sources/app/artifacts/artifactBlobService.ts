@@ -102,13 +102,17 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     return input.currentBlobId === existing.id || Boolean(await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: existing.id }, select: { bodyVersion: true } }));
 }
 
-export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string }>) {
+export async function readArtifactBlob(input: Readonly<{ actorAccountId: string; artifactId: string; blobId: string; bodyVersion?: number }>) {
     const admitted = await captureReadSnapshot({ capture: async tx => {
         const read = await readArtifactForCallerInTx(tx, input);
         if (!read.ok) return read;
         const row = await tx.artifactBlob.findFirst({ where: { id: input.blobId, artifactId: input.artifactId } });
-        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true } });
-        if (!row || (head?.currentBlobId !== row.id && !await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: row.id } }))) {
+        const head = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: { currentBlobId: true, bodyVersion: true } });
+        const isHead = head?.currentBlobId === input.blobId
+            && (input.bodyVersion === undefined || head.bodyVersion === input.bodyVersion);
+        if (!row || (!isHead && !await tx.artifactRevision.findFirst({
+            where: { artifactId: input.artifactId, blobId: row.id, bodyVersion: input.bodyVersion },
+        }))) {
             return { ok: false as const, error: 'artifact_not_found' as const };
         }
         if (row.encryptionMode !== read.artifact.encryptionMode) return { ok: false as const, error: 'artifact_content_unavailable' as const };

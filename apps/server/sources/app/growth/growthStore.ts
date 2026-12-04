@@ -8,13 +8,15 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 
-const destinationSchema = z.discriminatedUnion('kind', [
+export const growthPlacementDestinationSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('machine'), machineId: z.string().min(1) }),
     z.object({ kind: z.literal('cloud') }),
 ]);
 const placementSchema = z.discriminatedUnion('kind', [
-    ...destinationSchema.options,
-    z.object({ kind: z.literal('moving'), from: destinationSchema, to: destinationSchema, imported: z.boolean() }),
+    ...growthPlacementDestinationSchema.options,
+    z.object({
+        kind: z.literal('moving'), from: growthPlacementDestinationSchema, to: growthPlacementDestinationSchema, imported: z.boolean(),
+    }),
 ]);
 const storedPlacementSchema = z.object({ v: z.literal(1), placement: placementSchema });
 const snapshotRefSchema = z.object({
@@ -30,14 +32,27 @@ const rowSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.enum(['site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension']), id: z.string().min(1), value: z.json() }),
 ]);
 const storedRowSchema = z.object({ v: z.literal(1), row: rowSchema });
+const placementRevisionSchema = z.number().int().positive();
+const placementRefusalSchema = z.object({
+    ok: z.literal(false),
+    error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable']),
+});
+export const growthPlacementResultSchema = z.discriminatedUnion('ok', [
+    z.object({ ok: z.literal(true), revision: placementRevisionSchema, placement: placementSchema }),
+    placementRefusalSchema,
+]);
+export const growthPlacementTransferSchema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('cloud'), revision: placementRevisionSchema, rows: z.array(rowSchema) }),
+    z.strictObject({ kind: z.literal('machine'), revision: placementRevisionSchema }),
+]);
 
-export type GrowthPlacementDestination = z.infer<typeof destinationSchema>;
+export type GrowthPlacementDestination = z.infer<typeof growthPlacementDestinationSchema>;
 export type GrowthPlacement = z.infer<typeof placementSchema>;
 export type GrowthRow = z.infer<typeof rowSchema>;
 export type GrowthSnapshotRef = z.infer<typeof snapshotRefSchema>;
 type PlacementRecord = Readonly<{ revision: number; placement: GrowthPlacement }>;
-type PlacementRefusal = Readonly<{ ok: false; error: 'placement_conflict' | 'import_required' | 'destination_unavailable' }>;
-type PlacementResult = Readonly<{ ok: true } & PlacementRecord> | PlacementRefusal;
+type PlacementRefusal = Readonly<z.infer<typeof placementRefusalSchema>>;
+type PlacementResult = Readonly<z.infer<typeof growthPlacementResultSchema>>;
 type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string }>;
 type HistoryTransfer = Readonly<{ kind: 'cloud'; rows: readonly GrowthRow[] }> | Readonly<{ kind: 'machine' }>;
@@ -45,11 +60,13 @@ type MoveSitePlacementInput = Readonly<{
     siteId: string;
     revision: number;
     destination: GrowthPlacementDestination;
+    /** A transfer coordinated outside Home acknowledges the already-started move revision. */
+    transfer?: z.infer<typeof growthPlacementTransferSchema>;
     /**
      * Wait for admitted runs to settle, then transfer committed history. The Machine
      * acknowledges only after its import commits and uses (siteId, revision) to dedupe.
      */
-    transferHistory: (move: Readonly<{
+    transferHistory?: (move: Readonly<{
         siteId: string;
         revision: number;
         from: GrowthPlacementDestination;
@@ -146,7 +163,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     }
 
     function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination) {
-        const to = destinationSchema.parse(requested);
+        const to = growthPlacementDestinationSchema.parse(requested);
         return move(siteId, revision, from => {
             if (from.kind === 'moving' || from.kind === to.kind) return conflict;
             return { kind: 'moving', from, to, imported: false };
@@ -185,7 +202,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
 
     return {
         async createPlacement(siteId, requested) {
-            const placement = destinationSchema.parse(requested);
+            const placement = growthPlacementDestinationSchema.parse(requested);
             const key = placementKey(siteId);
             assertUserKvKeyStorageAdmission(key, provider());
             try {
@@ -202,13 +219,14 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         beginMove,
         importSite: (siteId, revision, rows) => completeHistoryTransfer(siteId, revision, { kind: 'cloud', rows }),
         finishMove,
-        async moveSitePlacement({ siteId, revision, destination, transferHistory }) {
+        async moveSitePlacement({ siteId, revision, destination, transfer, transferHistory }) {
+            if (transfer && (transfer.revision !== revision + 1 || transfer.kind !== destination.kind)) return conflict;
             const current = await readPlacement(siteId);
             if (!current) return conflict;
             if (current.revision === revision + 2 && sameDestination(current.placement, destination)) {
                 return { ok: true, ...current };
             }
-            const moving = current.revision === revision
+            const moving = current.revision === revision && !transfer
                 ? await beginMove(siteId, revision, destination)
                 : { ok: true as const, ...current };
             if (!moving.ok) return moving;
@@ -216,8 +234,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 || !sameDestination(moving.placement.to, destination)) return conflict;
             if (!moving.placement.imported) {
                 const { from, to } = moving.placement;
-                const transfer = await transferHistory({ siteId, revision: moving.revision, from, to });
-                const imported = await completeHistoryTransfer(siteId, moving.revision, transfer);
+                const history = transfer ?? await transferHistory?.({ siteId, revision: moving.revision, from, to });
+                if (!history) return moving;
+                const imported = await completeHistoryTransfer(siteId, moving.revision, history);
                 if (!imported.ok) return imported;
             }
             return finishMove(siteId, moving.revision);

@@ -21,7 +21,7 @@ export type GrowthMediaBinding = Readonly<{
     provider: 'instagram' | 'facebook' | 'threads';
 }>;
 
-type AdmittedMedia = Readonly<{
+export type AdmittedGrowthMedia = Readonly<{
     binding: GrowthMediaBinding;
     mime: string;
     sha256: string;
@@ -29,25 +29,32 @@ type AdmittedMedia = Readonly<{
     storedSizeBytes: number;
 }>;
 
-type GrantRead =
-    | Readonly<{ status: 200; media: AdmittedMedia }>
+type GrantRead<Media extends AdmittedGrowthMedia> =
+    | Readonly<{ status: 200; media: Media }>
     | Readonly<{ status: 404 | 410 }>;
 
-interface GrowthMediaDeliveryOptions {
+type GrowthMediaDeliveryLimits = Readonly<{
+    maxStoredBytes: number;
+    maxPlaintextBytes: number;
+    concurrentBodies: number;
+    requestsPerGrant: number;
+}>;
+
+export function areGrowthMediaDeliveryLimitsValid(limits: GrowthMediaDeliveryLimits): boolean {
+    const { maxStoredBytes, maxPlaintextBytes, concurrentBodies, requestsPerGrant } = limits;
+    return [maxStoredBytes, maxPlaintextBytes, concurrentBodies, requestsPerGrant].every(positiveInteger);
+}
+
+interface GrowthMediaDeliveryOptions<Media extends AdmittedGrowthMedia> {
     origin: string;
     now?: () => number;
-    limits: Readonly<{
-        maxStoredBytes: number;
-        maxPlaintextBytes: number;
-        concurrentBodies: number;
-        requestsPerGrant: number;
-    }>;
+    limits: GrowthMediaDeliveryLimits;
     /** The occurrence owner atomically inserts once for the admitted blob, including across attempts. */
-    issueOnce(input: Readonly<{ media: AdmittedMedia; digest: string; expiresAt: number; requests: number }>): Promise<boolean>;
+    issueOnce(input: Readonly<{ media: Media; digest: string; expiresAt: number; requests: number }>): Promise<boolean>;
     /** One active-job lookup and atomic request debit. The occurrence owner checks expiry and attempt here. */
-    consume(digest: string, now: number): Promise<GrantRead>;
-    /** Open the worker-recipient envelope for the admitted tuple and read its immutable ciphertext. */
-    open(media: AdmittedMedia): Promise<Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | null>;
+    consume(digest: string, now: number): Promise<GrantRead<Media>>;
+    /** Return the admitted worker key and the immutable ciphertext for the tuple. */
+    open(media: Media): Promise<Readonly<{ key: Uint8Array; ciphertext: Uint8Array }> | null>;
 }
 
 type DeliveryResponse = Readonly<{
@@ -69,19 +76,19 @@ function readRange(range: string, size: number) {
  * the admitted tuple and grant lifecycle, and Artifact custody supplies the key
  * and bytes for that tuple.
  */
-export function createGrowthMediaDelivery(options: GrowthMediaDeliveryOptions) {
+export function createGrowthMediaDelivery<Media extends AdmittedGrowthMedia = AdmittedGrowthMedia>(options: GrowthMediaDeliveryOptions<Media>) {
     const origin = new URL(options.origin);
     if (origin.protocol !== 'https:' || origin.href !== origin.origin + '/') {
         throw new Error('Growth media delivery requires a public HTTPS origin');
     }
     const { limits } = options;
-    if (![limits.maxStoredBytes, limits.maxPlaintextBytes, limits.concurrentBodies, limits.requestsPerGrant].every(positiveInteger)) {
+    if (!areGrowthMediaDeliveryLimitsValid(limits)) {
         throw new Error('Growth media delivery limits are invalid');
     }
-    const now = options.now ?? Date.now;
+    const now = options.now ?? (() => Date.now());
     let activeBodies = 0;
 
-    async function openBody(media: AdmittedMedia) {
+    async function openBody(media: Media) {
         const opened = await options.open(media);
         if (!opened || opened.key.byteLength !== SESSION_DATA_KEY_BYTES
             || opened.ciphertext.byteLength !== media.storedSizeBytes) return null;
@@ -93,7 +100,7 @@ export function createGrowthMediaDelivery(options: GrowthMediaDeliveryOptions) {
     }
 
     return {
-        async issue(media: AdmittedMedia): Promise<string | null> {
+        async issue(media: Media): Promise<string | null> {
             if (!positiveInteger(media.sizeBytes) || media.sizeBytes > limits.maxPlaintextBytes
                 || !positiveInteger(media.storedSizeBytes) || media.storedSizeBytes > limits.maxStoredBytes
                 || !/^(?:image|video)\/[a-z\d][a-z\d.+-]*$/.test(media.mime)

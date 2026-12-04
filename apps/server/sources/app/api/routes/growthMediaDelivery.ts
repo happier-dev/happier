@@ -9,7 +9,7 @@ const querySchema = z.strictObject({ capability: z.string().regex(/^[A-Za-z0-9_-
 /** Mount on the key-holding ingress, with query strings excluded from access logs. */
 export function registerGrowthMediaDeliveryRoute<Logger extends FastifyBaseLogger, TypeProvider extends FastifyTypeProvider>(
     app: FastifyInstance<RawServerDefault, IncomingMessage, ServerResponse, Logger, TypeProvider>,
-    delivery: GrowthMediaDelivery,
+    delivery: Pick<GrowthMediaDelivery, 'serve'>,
 ): void {
     app.route({
         method: ['HEAD', 'GET'],

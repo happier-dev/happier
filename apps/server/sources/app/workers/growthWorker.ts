@@ -6,6 +6,8 @@ import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement
 import { settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { inTx } from '@/storage/inTx';
 
+export { issueGrowthMediaDeliveryGrant } from '@/app/growth/hostedGrowthMediaDelivery';
+
 type SeoCrawlJob = Readonly<{
     requesterAccountId: string;
     siteId: string;
