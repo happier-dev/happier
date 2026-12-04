@@ -18,6 +18,10 @@ import { Typography } from '@/constants/Typography';
 
 const ROSTER_LIST_FADE_SIZE_PX = 18;
 
+/** The head's end padding: its trailing icon buttons' glyphs end on the rows' text edge, as the columns do. */
+export const RAIL_POPOVER_HEAD_TRAILING_INSET_PX = HAPPIER_COLLECTION_LIST_METRICS.contentInset
+  - (HAPPIER_ICON_BUTTON_SIZE - resolveIconButtonGlyphSize(HAPPIER_ICON_BUTTON_SIZE)) / 2;
+
 /**
  * The list's frame: it takes what the popover's height leaves after the header, any line above it and
  * the action rows (which vary with the freshness line and two-line actions), and scrolls inside it. Where
@@ -226,7 +230,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     // Counts on the rows' text edge; the trailing icon buttons' glyphs end on the same edge as the rows' columns.
     paddingLeft: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
-    paddingRight: HAPPIER_COLLECTION_LIST_METRICS.contentInset - (HAPPIER_ICON_BUTTON_SIZE - resolveIconButtonGlyphSize(HAPPIER_ICON_BUTTON_SIZE)) / 2,
+    paddingRight: RAIL_POPOVER_HEAD_TRAILING_INSET_PX,
     paddingTop: theme.space.s6,
     minHeight: theme.space.s32 + theme.space.s2,
   },
@@ -245,7 +249,8 @@ const styles = StyleSheet.create((theme) => ({
   // A collection row stands its text 5 px inside its bottom edge (two lines in the compact row): 6 + 5 + its glyph
   // box keep the one 12 px rhythm above the line.
   ruleAfterRows: { marginTop: theme.space.s6 },
-  actionsRule: { marginBottom: theme.space.s2 },
+  // The add rows stand their text 8 px under their top: 4 + 8 keeps the one 12 px rhythm under the line.
+  actionsRule: { marginBottom: theme.space.s4 },
   actions: {
     paddingTop: 0,
     paddingBottom: theme.space.s4,

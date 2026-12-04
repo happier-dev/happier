@@ -35,7 +35,9 @@ const stylesheet = StyleSheet.create({
     markSlot: {
         width: PAGE_HEADER_MARK_SLOT_SIZE_PX.page,
         height: PAGE_HEADER_MARK_SLOT_SIZE_PX.page,
-        alignItems: 'center',
+        // The mark stands on the page's text edge, where the purpose, facts and section titles start; the slot's spare
+        // width falls between the mark and the title, as the plugin header's slot draws it (TRIAGE-DESIGN-ACCEPT-250 F11).
+        alignItems: 'flex-start',
         justifyContent: 'center',
     },
     markSlotRow: {

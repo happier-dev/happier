@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform, View, type TextInput } from 'react-native';
 import { useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierCollectionListMark, HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark, HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useMachineLastSeenOnOpen } from '@/hooks/machine/useMachineLastSeenOnOpen';
@@ -73,7 +73,7 @@ import { unionWindowFlightRects } from '@/components/ui/motion/rectFlight';
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 
 import { MachinesNeedsYouGroup, MachinesSinceYouLastLooked, selectLatestGuardAction } from './MachinesPopoverAttention';
-import { RailPopoverRoster, RailPopoverRosterList, RailPopoverRosterRule } from './RailPopoverRoster';
+import { RAIL_POPOVER_HEAD_TRAILING_INSET_PX, RailPopoverRoster, RailPopoverRosterList, RailPopoverRosterRule } from './RailPopoverRoster';
 import type { SidebarFooterPopoverContentProps } from './SidebarFooterPopoverButton';
 
 /**
@@ -638,9 +638,9 @@ function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (v
             }}
             rightAdornment={(
                 <>
-                {props.filterButton}
-                <IconButton testID="sidebar-machines-search-close" iconName="x" variant="plain" size={ICON_SIZE.md + 4}
+                <IconButton testID="sidebar-machines-search-close" iconName="x" variant="plain"
                     accessibilityLabel={t('common.close')} onPress={props.onClose} />
+                {props.filterButton}
                 </>
             )}
         />
@@ -734,15 +734,16 @@ const styles = StyleSheet.create((theme) => ({
         textAlign: 'right',
         flexShrink: 1,
     },
+    // The fold and its rows stand on the collection column's geometry: glyph on the text edge, names on the rows' edge.
     fold: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s10,
+        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
         minHeight: PAGE_ROW_TOUCH_MIN_HEIGHT_PX - theme.space.s8,
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     },
     foldMark: {
-        width: ICON_SIZE.md,
+        width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
         alignItems: 'center',
     },
     foldText: {
@@ -763,16 +764,16 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     foldSearch: {
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
         paddingTop: theme.space.s4,
         paddingBottom: theme.space.s6,
     },
     offlineRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s10,
+        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
         minHeight: theme.space.s32 + theme.space.s4,
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     },
     offlineName: {
         ...Typography.variant('body'),
@@ -791,8 +792,9 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         paddingTop: theme.space.s6,
         paddingBottom: theme.space.s4,
-        paddingRight: theme.space.s16,
-        paddingLeft: theme.space.s16 + ICON_SIZE.md + theme.space.s10,
+        paddingRight: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
+        paddingLeft: HAPPIER_COLLECTION_LIST_METRICS.contentInset + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox
+            + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
     },
     offlineMoreLink: {
         color: theme.colors.text.secondary,
@@ -800,17 +802,19 @@ const styles = StyleSheet.create((theme) => ({
     },
     searchHead: {
         minHeight: theme.space.s32 + theme.space.s12,
+        // The funnel ends where the resting head's last button does: on the columns' edge.
+        paddingRight: RAIL_POPOVER_HEAD_TRAILING_INSET_PX,
     },
     searchEmpty: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     },
     signedOut: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s12,
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
         paddingVertical: theme.space.s8,
     },
     signedOutText: {
@@ -820,7 +824,7 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
     invitation: {
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
         paddingVertical: theme.space.s16,
     },
 }));

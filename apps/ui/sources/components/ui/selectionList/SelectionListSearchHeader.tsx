@@ -71,6 +71,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderBottomColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,
     },
+    // Trailing controls (close, a filter) stand side by side on the field's line, the head row's icon-button rhythm.
+    rightAdornment: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+    },
     leadingSlot: {
         marginRight: theme.space.s8,
         alignItems: 'center',
@@ -509,7 +515,7 @@ export function SelectionListSearchHeader(props: SelectionListSearchHeaderProps)
                     {props.inputSuffix}
                 </View>
             ) : null}
-            {props.rightAdornment != null ? <View>{props.rightAdornment}</View> : null}
+            {props.rightAdornment != null ? <View style={styles.rightAdornment}>{props.rightAdornment}</View> : null}
         </Animated.View>
     );
 }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
@@ -19,7 +19,7 @@ import { useMachineSummarySettingValue } from '@/components/machines/summary/use
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
@@ -47,7 +47,7 @@ export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(p
     const subjects = React.useMemo(() => selectAttentionSubjects(props.entries), [props.entries]);
     if (subjects.length === 0) return null;
     return (
-        <View testID="sidebar-machines-needs-you">
+        <View testID="sidebar-machines-needs-you" style={stylesheet.needsYou}>
             <CollectionListGroupLabel first title={t('machineAttention.groups.needsYou')} count={subjects.length} />
             {subjects.map((entry, index) => (
                 <MachineNeedsYouRow key={entry.key} entry={entry} first={index === 0} nowMs={props.nowMs} onOpen={props.onOpen} />
@@ -146,6 +146,7 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
                             testID={`${id}.open`}
                             size="small"
                             display="ghost"
+                            style={styles.openAction}
                             title={t('allMachines.openMachine', { machine: entry.name })}
                             onPress={() => onOpen(machinePageHref({ door: 'rail', target }), 'SidebarMachines.needsYouOpen')}
                         />
@@ -209,7 +210,7 @@ const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entr
     };
     return (
         <View style={styles.guard} testID={`sidebar-machines-guard.${props.entry.serverId}.${props.entry.machineId}`}>
-            <Icon name="shield-check" size={16} color={theme.colors.text.secondary} />
+            <View style={styles.mark}><Icon name="shield-check" size={16} color={theme.colors.text.secondary} /></View>
             <Text style={styles.guardText} numberOfLines={2}>{describeAutomaticAction(props.action, props.entry.name)}</Text>
             {props.action.undoable && !undone ? (
                 <RoundButton
@@ -226,9 +227,17 @@ const GuardActionRow = React.memo(function GuardActionRow(props: Readonly<{ entr
     );
 });
 
+// The group stands on the collection column's geometry (its rows' text edge, glyph column and glyph gap), so a machine
+// that needs you shares its mark, name and readings edges with the machine rows below it.
+const ROW_TEXT_EDGE = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox + HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap;
+
 const stylesheet = StyleSheet.create((theme) => ({
+    // The group ends on text, not on rows: the hairline after it (`afterRows`) leaves the rest of the one rhythm to it.
+    needsYou: {
+        paddingBottom: theme.space.s6,
+    },
     entry: {
-        paddingHorizontal: theme.space.s16,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
         gap: theme.space.s10,
     },
     // A second machine that needs you sits after the one hairline, with the rhythm on both sides of it.
@@ -241,17 +250,16 @@ const stylesheet = StyleSheet.create((theme) => ({
     header: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s8,
+        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
     },
     mark: {
-        width: ICON_SIZE.md,
+        width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
         alignItems: 'center',
     },
     name: {
         ...Typography.variant('label'),
         flex: 1,
         minWidth: 0,
-        paddingLeft: theme.space.s2,
         color: theme.colors.text.primary,
     },
     work: {
@@ -261,7 +269,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // Everything under the name stands on the name's edge.
     body: {
-        marginLeft: ICON_SIZE.md + theme.space.s10,
+        marginLeft: ROW_TEXT_EDGE,
         gap: theme.space.s10,
     },
     reason: {
@@ -279,8 +287,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
     },
+    // A long machine name shortens "Open <machine>" on the readings' end edge instead of running past it.
+    openAction: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
     folded: {
-        marginLeft: ICON_SIZE.md + theme.space.s10,
+        marginLeft: ROW_TEXT_EDGE,
         flexDirection: 'row',
         alignItems: 'baseline',
         gap: theme.space.s6,
@@ -297,8 +310,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     guard: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s10,
-        paddingHorizontal: theme.space.s16,
+        gap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
         paddingVertical: theme.space.s8,
     },
     guardText: {
