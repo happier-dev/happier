@@ -5391,6 +5391,7 @@ const connectedServicesSetupTranslations = { 'zh-Hans': {
         accountNew: '添加账户',
         accountSaved: '你的账户',
         accountField: '账户',
+        savedTeam: '团队',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? '1 个智能体在使用' : `${count} 个智能体在使用`,
         keyTitle: '添加密钥',
         sheetUnavailable: '此登录属于另一个账户，无法在这里更改。',

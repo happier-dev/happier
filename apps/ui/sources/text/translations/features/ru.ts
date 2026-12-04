@@ -5519,6 +5519,7 @@ const connectedServicesSetupTranslations = { ru: {
         accountNew: 'Добавить аккаунт',
         accountSaved: 'Ваши аккаунты',
         accountField: 'Аккаунт',
+        savedTeam: 'Команда',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'Используется 1 агентом' : `Агентов, которые используют: ${count}`,
         keyTitle: 'Добавить ключ',
         sheetUnavailable: 'Этот вход принадлежит другому аккаунту, поэтому его нельзя изменить здесь.',

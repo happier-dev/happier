@@ -41,6 +41,7 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     accountNew: string;
     accountSaved: string;
     accountField: string;
+    savedTeam: string;
     savedUsedBy: (params: Readonly<{ count: number }>) => string;
     keyTitle: string;
     sheetUnavailable: string;
@@ -92,6 +93,7 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         accountNew: 'Add account',
         accountSaved: 'Your accounts',
         accountField: 'Account',
+        savedTeam: 'Team',
         savedUsedBy: ({ count }) => count === 1 ? 'Used by 1 agent' : `Used by ${count} agents`,
         keyTitle: 'Add a key',
         sheetUnavailable: 'This sign-in belongs to another account, so it can’t be changed here.',

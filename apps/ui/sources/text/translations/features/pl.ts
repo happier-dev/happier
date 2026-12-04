@@ -5516,6 +5516,7 @@ const connectedServicesSetupTranslations = { pl: {
         accountNew: 'Dodaj konto',
         accountSaved: 'Twoje konta',
         accountField: 'Konto',
+        savedTeam: 'Zespół',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'Używa go 1 agent' : `Używa go agentów: ${count}`,
         keyTitle: 'Dodaj klucz',
         sheetUnavailable: 'To logowanie należy do innego konta i nie można go tu zmienić.',

@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierField, HappierRadioChoiceList, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierField, HappierFieldBoxTrigger, HappierRadioChoiceList, HappierSegmentedChoice, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
   RoundButtonSizeScope,
 } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -457,21 +458,56 @@ function ConnectSheetSavedChoices(props: Readonly<{
           && candidate.service.localId === profile.ref.service.localId) ?? props.fallbackEntry;
         const serviceKey = buildQualifiedPluginContributionKey(profile.ref.service);
         const usedBy = indexModel.sheets.find((sheet) => sheet.serviceKey === serviceKey)?.usedByByAccountId?.[profile.ref.accountId]?.usedBy;
+        const mark = <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="inline" />;
         const description = describeConnectSheetSavedAccount({
           signedOut, identityLabel: name?.identityLabel, usedByCount: usedBy?.length ?? 0,
         });
         return {
           id: profile.ref.accountId,
           title: name?.primaryLabel ?? entry?.label ?? props.serviceTitle,
-          leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="inline" />,
+          leading: mark,
           trailing: signedOut ? t('connectedServicesSettings.signedOut') : t('connectedServicesSetup.savedConnected'),
           ...(signedOut ? { trailingTone: 'warning' as const } : {}),
           ...(description ? { description } : {}),
+          ...(profile.scopeSelection && profile.scopeSelection.scopes.length > 1
+            ? { detail: <ConnectSheetSavedTeam selection={profile.scopeSelection} mark={mark} /> } : {}),
         };
       })}
       value={props.value}
       onChange={props.onChange}
     />
+  );
+}
+
+/**
+ * The chosen saved account's Team (lab saved-teams): which of the Teams its credential reached it works in
+ * (`scopeSelection`, discovered at sign-in). Shown only when it reached several; an account without the fact has no field.
+ * It names the selected Team; choosing another needs a writer for `selectedScopeId`, which the producer does not offer yet.
+ */
+function ConnectSheetSavedTeam(props: Readonly<{
+  selection: NonNullable<ConnectSheetAccountModel['savedAccounts'][number]['scopeSelection']>;
+  mark: React.ReactNode;
+}>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const colors = resolveFieldBoxColors(theme);
+  const chosen = props.selection.scopes.find((scope) => scope.id === props.selection.selectedScopeId);
+  if (!chosen) return null;
+  return (
+    <View testID="connect-sheet:saved-team">
+      <HappierField label={t('connectedServicesSetup.savedTeam')} theme={pluginTheme}>
+        <HappierFieldBoxTrigger
+          colors={colors}
+          span="row"
+          leading={props.mark}
+          trailing={chosen.detail ? <Text variant="meta" numberOfLines={1} style={styles.teamDetail}>{chosen.detail}</Text> : undefined}
+        >
+          <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: chosen.label, placeholder: chosen.label, colors }).style, styles.teamValue]}>
+            {chosen.label}
+          </Text>
+        </HappierFieldBoxTrigger>
+      </HappierField>
+    </View>
   );
 }
 
@@ -514,6 +550,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   trustText: {
     flexShrink: 1,
+    color: theme.colors.text.secondary,
+  },
+  teamValue: {
+    flex: 1,
+  },
+  teamDetail: {
+    flexShrink: 0,
     color: theme.colors.text.secondary,
   },
   body: {

@@ -1381,6 +1381,35 @@ it('lists saved accounts as one choice list whose primary uses a connected one o
     } finally { await screen.unmount(); }
 }));
 
+// JOURNEYS-A-ACCEPT-4-1204 / CONNECT-PRODUCERS ad5334d6d6a: the chosen saved account names its Team when its credential
+// reached several; an account without discovered Teams (or with one) has no Team field.
+it('shows the chosen saved account\'s Team only when its credential reached several Teams', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel);
+    const account = (accountId: string, scopeSelection?: { selectedScopeId: string; scopes: { id: string; label: string; detail?: string }[] }) =>
+        QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service: vercel, accountId }, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+            ...(scopeSelection ? { scopeSelection } : {}) });
+    await publishPortableProfile(fixture.serverId, [
+        account('studio', { selectedScopeId: 'team_studio', scopes: [
+            { id: 'team_personal', label: 'leeroy’s projects' }, { id: 'team_studio', label: 'Fathom Studio', detail: 'Pro' }] }),
+        account('solo', { selectedScopeId: 'team_solo', scopes: [{ id: 'team_solo', label: 'Solo' }] }),
+        account('older'),
+    ]);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} connectSheet linkExistingAccount onCancel={() => {}} />);
+    try {
+        const team = () => screen.findHostByTestId('connect-sheet:saved-team');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved:studio'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('connect-sheet:saved:studio');
+        await vi.waitFor(() => expect(team()).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Fathom Studio');
+        await screen.pressByTestIdAsync('connect-sheet:saved:solo');
+        await vi.waitFor(() => expect(team()).toBeNull());
+        await screen.pressByTestIdAsync('connect-sheet:saved:older');
+        await vi.waitFor(() => expect(team()).toBeNull());
+    } finally { await screen.unmount(); }
+}));
+
 it('shows a fresh Connect as in progress while the Account description loads, then connects once', () => withPortableSheetBrowser(async () => {
     let releaseAccounts!: () => void;
     const accountsReady = new Promise<void>(resolve => { releaseAccounts = resolve; });

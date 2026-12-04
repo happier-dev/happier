@@ -5487,6 +5487,7 @@ const connectedServicesSetupTranslations = { pt: {
         accountNew: 'Adicionar conta',
         accountSaved: 'As suas contas',
         accountField: 'Conta',
+        savedTeam: 'Equipe',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'Usada por 1 agente' : `Usada por ${count} agentes`,
         keyTitle: 'Adicionar uma chave',
         sheetUnavailable: 'Este início de sessão pertence a outra conta e não pode ser alterado aqui.',

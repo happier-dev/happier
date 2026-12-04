@@ -5392,6 +5392,7 @@ const connectedServicesSetupTranslations = { 'zh-Hant': {
         accountNew: '新增帳戶',
         accountSaved: '你的帳戶',
         accountField: '帳號',
+        savedTeam: '團隊',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? '1 個代理在使用' : `${count} 個代理在使用`,
         keyTitle: '新增金鑰',
         sheetUnavailable: '此登入屬於另一個帳戶，無法在這裡變更。',

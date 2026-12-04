@@ -5500,6 +5500,7 @@ const connectedServicesSetupTranslations = { it: {
         accountNew: 'Aggiungi account',
         accountSaved: 'I tuoi account',
         accountField: 'Account',
+        savedTeam: 'Team',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'Usato da 1 agente' : `Usato da ${count} agenti`,
         keyTitle: 'Aggiungi una chiave',
         sheetUnavailable: 'Questo accesso appartiene a un altro account e non si può cambiare qui.',

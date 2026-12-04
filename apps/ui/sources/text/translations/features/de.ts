@@ -5506,6 +5506,7 @@ const connectedServicesSetupTranslations = { de: {
         accountNew: 'Konto hinzufügen',
         accountSaved: 'Deine Konten',
         accountField: 'Konto',
+        savedTeam: 'Team',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'Von 1 Agent genutzt' : `Von ${count} Agenten genutzt`,
         keyTitle: 'Schlüssel hinzufügen',
         sheetUnavailable: 'Diese Anmeldung gehört zu einem anderen Konto und kann hier nicht geändert werden.',

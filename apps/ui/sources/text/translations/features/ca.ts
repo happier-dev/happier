@@ -5493,6 +5493,7 @@ const connectedServicesSetupTranslations = { ca: {
         accountNew: 'Afegeix un compte',
         accountSaved: 'Els teus comptes',
         accountField: 'Compte',
+        savedTeam: 'Equip',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? 'El fa servir 1 agent' : `El fan servir ${count} agents`,
         keyTitle: 'Afegeix una clau',
         sheetUnavailable: 'Aquest inici de sessió és d’un altre compte i no es pot canviar aquí.',

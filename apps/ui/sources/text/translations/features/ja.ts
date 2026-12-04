@@ -5451,6 +5451,7 @@ const connectedServicesSetupTranslations = { ja: {
         accountNew: 'アカウントを追加',
         accountSaved: 'あなたのアカウント',
         accountField: 'アカウント',
+        savedTeam: 'チーム',
         savedUsedBy: ({ count }: { count: number }) => count === 1 ? '1 個のエージェントが使用' : `${count} 個のエージェントが使用`,
         keyTitle: 'キーを追加',
         sheetUnavailable: 'このサインインは別のアカウントのものなので、ここでは変更できません。',
