@@ -170,8 +170,12 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   );
   const autopsy = typeof shownQuery.session === 'string' || shownQuery.session?.length === 1
     ? <UsageWorkAutopsy {...props} testID={`${props.testID}.autopsy`} /> : null;
+  const cards = React.useMemo(
+    () => viewModel === null ? [] : buildUsageRecapCardModels({ viewModel, filters, query: shownQuery }),
+    [viewModel, filters, shownQuery],
+  );
   const highlights = React.useMemo(
-    () => viewModel === null ? [] : buildUsageRecapCardModels({ viewModel, filters, query: shownQuery })
+    () => viewModel === null ? [] : cards
       .map((highlight): UsageRecapHighlight => {
         const base = { id: highlight.id, testID: highlight.testID, label: highlight.label,
           value: formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
@@ -193,7 +197,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           ? { ...base, datum: { label: highlight.value, value: `${exact} ${t(highlight.id === 'model' ? 'usage.modelSwitches' : 'usage.events')}`, subtitle: highlight.label } }
           : base;
       }),
-    [viewModel, filters, shownQuery],
+    [viewModel, cards, filters.metric],
   );
   // The report's lead and its observed bests (lab urecap-M): one sentence of the period's measured facts, then the best
   // day (the Personal records owner's busiest day) and the fastest merge (the Outcomes owner's open-to-merged time).
@@ -229,14 +233,19 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   }, [props.slice, props.query.metric, shownQuery, props.testID]);
   // One fact row (lab urecap-M): the period's measure first, then the streak, the go-to model and the busiest window. The
   // measure's cell is named by what it counts, since the sentence and the caption already say the period (V12).
+  // A lower bound reads as the Period summary sets it: a small "at least" before the figure, so the cell's value is the
+  // figure alone and fits its column on a phone (R2, finding 13).
+  const usageQualifier = cards.find(card => card.id === 'usage')?.qualifier;
   const facts = React.useMemo((): FactStripFact[] => {
     const order = ['usage', 'streak', 'model', 'rhythm'];
     return [...highlights].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
       key: highlight.id, testID: highlight.testID, value: highlight.value, detail: highlight.detail,
+      ...(highlight.id === 'usage' && usageQualifier
+        ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{usageQualifier}</Text> } : {}),
       label: highlight.id === 'usage' ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : highlight.label,
       ...(highlight.datum ? { datum: highlight.datum } : {}),
     }));
-  }, [highlights, props.query.metric]);
+  }, [highlights, usageQualifier, appTheme.colors.text.secondary, props.query.metric]);
   const phone = useDeviceType() === 'phone';
   // Its active days and streak count days with recorded usage (W2).
   const { period: cardPeriod } = useUsageCardCaptionFacts(props.query);

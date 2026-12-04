@@ -101,6 +101,23 @@ const styles = StyleSheet.create((theme) => ({
         letterSpacing: -2,
         color: theme.colors.text.primary,
     },
+    figureLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        columnGap: theme.space.s10,
+    },
+    figureGroup: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        maxWidth: '100%',
+        columnGap: theme.space.s10,
+    },
+    figureAside: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.secondary,
+    },
     subtitle: {
         fontSize: 16,
         lineHeight: 22,
@@ -396,14 +413,22 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                     <SlideEnter animate={animateSlide}>
                         <Text style={[styles.label, { color: accentColor }]}>{slide.label}</Text>
                         {slide.numericValue !== null ? (
-                            <AnimatedNumber
-                                testID="usage-recap-story-value"
-                                value={slide.numericValue}
-                                format={() => slide.value}
-                                emphasisPulse
-                                emphasisColor={accentColor}
-                                textStyle={styles.value}
-                            />
+                            // Only the figure is set at display size; "at least" and the unit stay small beside it, and
+                            // the figure with its unit wraps whole under the qualifier where the width runs out (R2).
+                            <View style={styles.figureLine}>
+                                {slide.qualifier ? <Text style={styles.figureAside}>{slide.qualifier}</Text> : null}
+                                <View style={styles.figureGroup}>
+                                    <AnimatedNumber
+                                        testID="usage-recap-story-value"
+                                        value={slide.numericValue}
+                                        format={() => slide.value}
+                                        emphasisPulse
+                                        emphasisColor={accentColor}
+                                        textStyle={styles.value}
+                                    />
+                                    {slide.unit ? <Text style={styles.figureAside}>{slide.unit}</Text> : null}
+                                </View>
+                            </View>
                         ) : (
                             <Text style={styles.value} numberOfLines={2} adjustsFontSizeToFit>
                                 {formatIdentifierLabel(slide.value)}

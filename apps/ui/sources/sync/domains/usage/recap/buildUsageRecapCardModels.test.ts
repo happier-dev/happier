@@ -99,18 +99,20 @@ describe('buildUsageRecapCardModels', () => {
                 tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } } }, filters);
         const qualifier = t('usage.board.page.atLeast');
         const tokens = `${qualifier} ${formatTokenCount(1713)}`;
+        // The figure stands alone and "at least" travels beside it, so a display-size figure is the number only (R2).
         const card = buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage');
-        expect(card?.value).toBe(tokens);
+        expect(card).toMatchObject({ qualifier, value: formatTokenCount(1713) });
         expect(card?.subtitle).toContain(qualifier);
         expect(card?.subtitle).not.toContain(t('usage.board.page.tokensFromParts'));
         const cost = buildUsageRecapCardModels({ viewModel, filters: { ...filters, metric: 'cost' } }).find(card => card.id === 'usage');
-        expect(cost?.value).toContain(qualifier);
+        expect(cost?.qualifier).toBe(qualifier);
+        expect(cost?.value).not.toContain(qualifier);
         expect(cost?.subtitle).toContain(tokens);
         const share = buildUsageRecapCardModels({ viewModel, filters, shareFields: { names: false, dollars: false } }).find(card => card.id === 'usage');
-        expect(share?.value).toBe(tokens);
+        expect(share).toMatchObject({ qualifier, value: formatTokenCount(1713) });
         expect(share?.subtitle).toBe(t('usage.tokens'));
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
-            .toMatchObject({ value: `${tokens} ${t('usage.board.recap.tokensUnit')}`, numericValue: 1713 });
+            .toMatchObject({ qualifier, value: formatTokenCount(1713), unit: t('usage.board.recap.tokensUnit'), numericValue: 1713 });
     });
     it('withholds the streak from Recap and story under incomplete history', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;

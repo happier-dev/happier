@@ -204,7 +204,7 @@ function mixCaption(group: UsageStatCardMixGroup): string {
 function describeCard(model: UsageStatCardModel): string {
   return [
     model.periodLabel,
-    model.headline ? `${model.headline.value} ${model.headline.unit}` : null,
+    model.headline ? [model.headline.qualifier, model.headline.value, model.headline.unit].filter(Boolean).join(' ') : null,
     ...drawnMixGroups(model).flatMap((group) => [
       mixCaption(group),
       ...group.rows.map((row) => [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ')),
@@ -253,6 +253,13 @@ function Headline(
         columnGap: 10,
       }}
     >
+      {/* A lower bound reads with its figure, small, never as a footer far from the number (82 R2, #13). */}
+      {model.headline!.qualifier ? (
+        <Text allowFontScaling={false} style={{ ...font(palette, 'semiBold'), fontSize: USAGE_STAT_CARD_TYPE.unit,
+          lineHeight: USAGE_STAT_CARD_TYPE.unit * 1.3, color: palette.inkSecondary }}>
+          {model.headline!.qualifier}
+        </Text>
+      ) : null}
       <Text
         allowFontScaling={false}
         style={{

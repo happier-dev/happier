@@ -46,6 +46,8 @@ export type UsageRecapCardModel = Readonly<{
     shareTestID: string;
     label: string;
     value: string;
+    /** A lower bound's word ("at least"), set small before `value`, so a display-size value is the figure alone. */
+    qualifier?: string;
     subtitle: string;
     numericValue?: number | null;
     valueTone: UsageRecapCardValueTone;
@@ -228,7 +230,11 @@ export function buildUsageRecapCardModels(input: Readonly<{
             testID: 'usage-recap-usage-card',
             shareTestID: 'usage-recap-share-usage',
             label: selectedPeriod,
-            value: filters.metric === 'cost' ? costValue : tokensValue,
+            ...(filters.metric === 'cost'
+                ? { value: totals.cost === null ? costValue : formatUsageCost(totals.cost, totals.currency),
+                    ...(totals.cost !== null && totals.costQualifier ? { qualifier: totals.costQualifier } : {}) }
+                : { value: formatTokenCount(totals.tokens),
+                    ...(totals.tokensQualifier ? { qualifier: totals.tokensQualifier } : {}) }),
             numericValue: filters.metric === 'cost' ? totals.cost : totals.tokens,
             subtitle: usageSubtitle,
             valueTone: 'numeric',

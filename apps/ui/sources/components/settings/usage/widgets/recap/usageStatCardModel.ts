@@ -70,7 +70,8 @@ export type UsageStatCardModel = Readonly<{
   /** The exact selected-field manifest the result was composed with. */
   manifest: readonly UsageRecapField[];
   unavailable: readonly UsageRecapField[];
-  headline: Readonly<{ value: string; unit: string }> | null;
+  /** `qualifier`: a lower bound's word ("at least"), set small with the figure as the Period summary sets it. */
+  headline: Readonly<{ value: string; unit: string; qualifier?: string }> | null;
   /** Distinct selected populations; render each group, never blend their shares. */
   mixGroups: readonly UsageStatCardMixGroup[];
   stats: readonly UsageStatCardStat[];

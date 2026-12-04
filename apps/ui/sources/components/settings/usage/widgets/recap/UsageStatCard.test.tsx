@@ -53,6 +53,18 @@ describe('private stat card renderer', () => {
             expect(screen.getTextContent()).toContain(t('usage.board.page.tokensFromParts'));
         } finally { standardCleanup(); }
     });
+    it('sets a lower bound\'s "at least" small with the headline figure, and says it in the card\'s name (82 R2)', async () => {
+        const base = buildUsageStatCardModel(composed);
+        const model = { ...base, headline: { ...base.headline!, qualifier: t('usage.board.page.atLeast') } };
+        const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="bound" />);
+        try {
+            const texts = screen.findByTestId('bound')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
+            // The qualifier leads the figure on its line, before the value and never after the card's last line.
+            expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeGreaterThanOrEqual(0);
+            expect(texts.indexOf(t('usage.board.page.atLeast'))).toBeLessThan(texts.indexOf(base.headline!.value));
+            expect(screen.findByTestId('bound')!.props.accessibilityLabel).toContain(`${t('usage.board.page.atLeast')} ${base.headline!.value}`);
+        } finally { standardCleanup(); }
+    });
     it('renders measured token parts from the canonical recap composer with their qualifier', async () => {
         const parts = { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
         const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, totals: { ...accounting.totals, tokens: parts } });

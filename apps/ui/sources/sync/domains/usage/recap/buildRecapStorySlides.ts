@@ -26,6 +26,9 @@ export type RecapStorySlide = Readonly<{
     id: RecapStorySlideId;
     label: string;
     value: string;
+    /** A lower bound's word ("at least") and the figure's unit, both set small beside the display-size value. */
+    qualifier?: string;
+    unit?: string;
     subtitle: string;
     /** Numeric slides animate their value with the odometer. */
     numericValue: number | null;
@@ -37,6 +40,7 @@ function toSlide(card: UsageRecapCardModel, numericValue: number | null): RecapS
         id: card.id,
         label: card.label,
         value: card.value,
+        ...(card.qualifier ? { qualifier: card.qualifier } : {}),
         subtitle: card.subtitle,
         numericValue,
         visual: card.visual,
@@ -103,7 +107,7 @@ export function buildRecapStorySlides(input: Parameters<typeof buildUsageRecapCa
         const showsCost = input.filters.metric === 'cost' && input.shareFields?.dollars !== false;
         const slide = toSlide(usage, usage.numericValue ?? null);
         slides.push(showsCost || slide.numericValue === null ? slide
-            : { ...slide, value: `${slide.value} ${t('usage.board.recap.tokensUnit')}` });
+            : { ...slide, unit: t('usage.board.recap.tokensUnit') });
     }
     const streak = byId.get('streak');
     if (streak) {
