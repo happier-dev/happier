@@ -15,7 +15,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, isPreparedHostedDeploymentActionV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, type DeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentPromoteInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -264,8 +264,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     try {
       const denied = await params.admitAccount(input.serverId, context);
       if (denied) return denied;
-      if (actionId === 'deployments.deploy' && !DeploymentDeployInputV1Schema.safeParse(input).success) return failure('client_required');
-      if (actionId === 'deployments.targets.link' && !DeploymentTargetLinkInputV1Schema.safeParse(input).success) return failure('client_required');
+      if (actionId === 'deployments.deploy' && !isPreparedHostedDeploymentActionV1(actionId, input) && !DeploymentDeployInputV1Schema.safeParse(input).success) return failure('client_required');
+      if (actionId === 'deployments.targets.link' && !DeploymentTargetLinkStorageInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.rollback' && !DeploymentRollbackInputV1Schema.safeParse(input).success) return failure('client_required');
       if (actionId === 'deployments.environments.create') {
         const prepared = DeploymentEnvironmentCreateInputV1Schema.safeParse(input);
@@ -366,7 +366,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
         inputSchema: actionId === 'deployments.environments.create'
           ? DeploymentEnvironmentCreateStorageInputV1Schema : actionId === 'deployments.targets.link'
-          ? DeploymentTargetLinkInputV1Schema : actionId === 'deployments.rollback'
+          ? DeploymentTargetLinkStorageInputV1Schema : actionId === 'deployments.rollback'
           ? DeploymentRollbackInputV1Schema : isDeploymentPromoteActionIdV1(actionId)
           ? DeploymentPromoteInputV1Schema : DeploymentActionInputSchemasV1[actionId], input: transportInput });
       method = bound.method;
@@ -392,7 +392,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         if (!hosted && !actionOperationId) return failure('operation_unavailable');
         const approvalProfileId = !hosted && actionId === 'deployments.deploy' && context.approvalProfile?.resolution.status === 'available'
           ? context.approvalProfile.resolution.requestedId : undefined;
-        body = { ...transportInput, ...(actionOperationId ? { actionOperationId } : {}), ...(approvalProfileId ? { approvalProfileId } : {}) };
+        const authored = hosted && actionId === 'deployments.deploy' && !('contentArtifactId' in transportInput)
+          ? DeploymentHostedDeployAdmissionInputV1Schema.parse(transportInput) : null;
+        body = { ...transportInput, ...(actionOperationId ? { actionOperationId } : {}), ...(approvalProfileId ? { approvalProfileId } : {}),
+          ...(authored ? { requestKey: authored.requestKey ?? context.actionRequestId } : {}) };
       }
       if (actionId === 'deployments.domains.add' || actionId === 'deployments.domains.remove') {
         const actionOperationId = context.operationAcceptance?.operationId;

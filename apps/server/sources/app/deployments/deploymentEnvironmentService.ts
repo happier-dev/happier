@@ -546,7 +546,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     if (content.content?.eventsPublicKey !== undefined) return deploymentFailure('deployment_conflict');
     const linkContentFailures = await admitDeploymentStoredContentsInTx(tx, actorAccountId, source.admission.owner,
         [...(input.firstTargetLink ? [input.firstTargetLink] : []), ...dataRequests].map(reference => ({
-            reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 })));
+            reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, preserveOwnerMode: true })));
     const linkContentFailure = linkContentFailures.find(item => item !== null);
     if (linkContentFailure) return linkContentFailure;
     const pending = input.referencedSavedSecretRevisions ? await preparePendingDeploymentBindingCapturesInTx(tx,

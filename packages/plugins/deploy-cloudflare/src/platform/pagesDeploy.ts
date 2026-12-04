@@ -29,7 +29,11 @@ export function pagesBranch(input: Pick<CloudflareRoleInput<DeploymentTargetDepl
 export async function createPagesDeployment(input: CloudflareRoleInput<DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1, PagesSelection>,
   form: FormData, context: DeploymentContext): Promise<DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1> {
   const branch = pagesBranch(input);
-  if (!branch || input.sourceIntent.kind !== 'repository') return failure('unsupported_action', 'admission');
+  const source = input.sourceIntent;
+  if (!branch || (source.kind !== 'repository' && source.kind !== 'repositoryRef')
+    || (source.kind === 'repositoryRef' && (source.commitSha || (source.branch && source.branch !== branch)))) {
+    return failure('unsupported_action', 'admission');
+  }
   form.set('branch', branch);
   // Git builds branch HEAD; commit_hash only labels the deployment. Uploads
   // contain the exact reviewed checkout and can truthfully carry that label.

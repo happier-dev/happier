@@ -610,7 +610,7 @@ function projectArtifactHeaderForRecipient(row: Prisma.ArtifactGetPayload<{ sele
 }
 
 function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
-    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, actorAccountId: string,
+    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, actorAccountId: string,
     recipientReadiness?: AccountRecipientEnvelopeReadiness, admittedAccess?: ArtifactAccess): ArtifactHeaderReadResult {
     const access = admittedAccess ?? resolveArtifactAccessFromFacts(row, actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
@@ -623,7 +623,7 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
 }
 
 export type ArtifactPageReadRow = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
-    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts'>
+    & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>
     & Readonly<{ body: Uint8Array; bodyVersion: number; provenance: Uint8Array | null }>;
 
 /** Composed page captures consume the ordinary Artifact admission and content projection. */

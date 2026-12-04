@@ -11,6 +11,7 @@ import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
+import { isPlainArtifactDataKeyBytes } from './artifactStoredContent';
 import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
@@ -315,13 +316,25 @@ export function projectArtifactSourceReadersFromFacts<T extends Readonly<{ accou
 }
 
 /** Source supplies read access only to its actual, privately held deployment content. */
-export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts>(tx: Tx, rows: readonly T[], actorAccountId?: string,
+export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(tx: Tx, rows: readonly T[], actorAccountId?: string,
     projectSourceId?: string,
 ) {
-    // Source audience adds only view access. A caller who already holds direct
-    // access gains nothing, so their reads skip the reverse-reference lookup.
-    const content = rows.filter(row => row.kind !== PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 && isProjectSourceContentStoredKind(row.kind) && (actorAccountId === undefined
-        || !resolveResourceGrantAccessFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] }), actorAccountId)));
+    // Direct readers only need the reverse reference when it establishes the
+    // explicit Home disclosure for deployment content on an E2EE Account.
+    const hostedCandidates = new Set<string>();
+    const needsSourceAudience = new Set<string>();
+    const content = rows.filter(row => {
+        if (row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 || !isProjectSourceContentStoredKind(row.kind)) return false;
+        const hostedCandidate = row.account?.encryptionMode === 'e2ee' && row.dataEncryptionKey !== undefined
+            && (row.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || row.kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1)
+            && isPlainArtifactDataKeyBytes(row.dataEncryptionKey);
+        if (hostedCandidate) hostedCandidates.add(row.id);
+        const direct = actorAccountId !== undefined
+            && resolveResourceGrantAccessFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] }), actorAccountId);
+        if (!direct) needsSourceAudience.add(row.id);
+        return hostedCandidate || !direct;
+    });
+    const hosted = new Set<string>();
     const readersByArtifact = new Map<string, ArtifactSourceReader[]>();
     let selectedReference: ProjectSourceContentReference | null = null;
     if (content.length) {
@@ -335,8 +348,13 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             if (ids) ids.push(id);
             else idsByKind.set(kind, [id]);
         }
-        const references = (await Promise.all([...idsByKind].map(([storedKind, artifactIds]) =>
+        const relatedContent = (await Promise.all([...idsByKind].map(([storedKind, artifactIds]) =>
             readProjectSourceContentReferencesInTx(tx, { artifactIds, storedKind })))).flat();
+        const references = relatedContent.filter(reference => {
+            const id = reference.contentArtifactId;
+            if (hostedCandidates.has(id) && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);
+            return needsSourceAudience.has(id);
+        });
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
         const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
         const admittedSources = admitted === undefined ? undefined
@@ -442,6 +460,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
         }
     }
     return rows.map(row => ({ ...row, sourceReaderAccounts: readersByArtifact.get(row.id) ?? [],
+        ...(hosted.has(row.id) ? { hostedDeploymentContent: true as const } : {}),
         ...(selectedReference?.contentArtifactId === row.id ? { projectSourceContentReference: selectedReference } : {}) }));
 }
 

@@ -23,7 +23,7 @@ import { DeploymentTeardownContentV1Schema } from './deploymentTeardownContentV1
 import { DeploymentDataCreationReferenceV1Schema } from './deploymentTeardownRequestV1.js';
 import { DeploymentPreviewCleanupV1Schema } from './deploymentTeardownVolumesV1.js';
 import { DeploymentDigestV1Schema, DeploymentTextV1Schema as text, DeploymentIngressV1Schema,
-    DeploymentOnFailureV1Schema, DeploymentPlatformSourceIntentV1Schema, DeploymentSourceMethodV1Schema,
+    DeploymentOnFailureV1Schema, DeploymentGitIntegrationSourceIntentV1Schema, DeploymentSourceMethodV1Schema,
     DeploymentFolderSourceIntentV1Schema, DeploymentRepositorySourceIntentV1Schema, DeploymentStoredDefinitionV1Schema,
     DeploymentServiceSubsetV1Schema, EnvironmentSecretBindingStoredReadV1Schema,
     OwnServerEnvironmentConfigurationV1Schema } from './storedAppInputV1.js';
@@ -198,7 +198,8 @@ export const DeploymentPlatformProvenanceV1Schema = z.extend(DeploymentTargetLin
 export type DeploymentPlatformProvenanceV1 = z.infer<typeof DeploymentPlatformProvenanceV1Schema>;
 export const DeploymentPlatformContentV1Schema = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
-    sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: DeploymentSourceMethodV1Schema,
+    sourceIntent: DeploymentGitIntegrationSourceIntentV1Schema, sourceMethod: DeploymentSourceMethodV1Schema,
+    reason: z.optional(z.string()),
     commitSubject: z.optional(z.string()), failure: z.optional(DeploymentReceiptFailureV1Schema),
     correlations: z.optional(z.array(DeploymentCorrelationV1Schema)),
     machines: z.array(id).check(z.maxLength(0)), images: z.array(DeploymentImageV1Schema).check(z.maxLength(0)),

@@ -26,6 +26,10 @@ export function projectDeploymentReviewRevisionV1(
   if (!source) return null;
   if (source.kind === 'folder') return projectDeploymentFolderReviewRevisionV1(source);
   if (source.kind === 'stored') return { kind: source.kind, contentRevision: source.contentRevision, composeDigest: source.composeDigest };
+  if (source.kind === 'repositoryRef') {
+    const sha = receipt?.platform?.observation.builtSha ?? source.commitSha;
+    return sha ? { kind: 'repository', sha } : null;
+  }
   // Pages Git submits a branch. Only the provider's saved observation establishes the commit it built.
   const pagesGit = receipt?.sourceMethod === 'gitIntegration' && receipt.platform?.preparedNative?.pages?.projectMode === 'gitIntegration';
   const sha = pagesGit ? receipt.platform?.observation.builtSha : source.sha;

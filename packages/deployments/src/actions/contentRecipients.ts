@@ -138,10 +138,11 @@ export function withDeploymentEnvironmentRecipientDeliveryV1(route: DeploymentAc
     if (actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1) {
       const saved = DeploymentTargetLinkResultV1Schema.safeParse(result);
       if (!saved.success || !saved.data.ok) return result;
+      const linkInput = DeploymentTargetLinkActionInputV1Schema.safeParse(input);
+      if (!linkInput.success || 'hostedProvider' in linkInput.data) return result;
       const ports = portsFor(context);
       if (!ports) return result;
-      const linkInput = DeploymentTargetLinkActionInputV1Schema.safeParse(input);
-      const preparedArtifactId = linkInput.success && 'contentArtifactId' in linkInput.data
+      const preparedArtifactId = 'contentArtifactId' in linkInput.data
         ? linkInput.data.contentArtifactId : undefined;
       const targetLinkId = saved.data.targetLinkId;
       await deliver(ports, context, async heads => {
@@ -149,7 +150,6 @@ export function withDeploymentEnvironmentRecipientDeliveryV1(route: DeploymentAc
           heads.push(preparedArtifactId);
           return;
         }
-        if (!linkInput.success) return;
         const detail = readResult(DeploymentEnvironmentGetResultV1Schema, await ports.deploymentAction(
           'deployments.environments.get',
           { serverId: linkInput.data.serverId, environmentId: linkInput.data.environmentId },

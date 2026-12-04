@@ -1,16 +1,17 @@
-import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+import { randomUUID } from 'node:crypto';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     type ArtifactJsonUpdateHttpInputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentPendingDeployV1 } from '@happier-dev/protocol';
 import * as privacyKit from 'privacy-kit';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { deploymentArtifactReadFailureV1, type DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readArtifactForCallerInTx, readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, type ArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
-import { updateArtifactTx } from '@/app/artifacts/artifactWriteService';
+import { createArtifactTx, updateArtifactTx } from '@/app/artifacts/artifactWriteService';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readDeploymentTargetLinkArtifactV1, readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactReadResultV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { eventRouter, buildUpdateArtifactUpdate } from '@/app/events/eventRouter';
@@ -64,13 +65,14 @@ export async function admitDeploymentCandidateContentInTx(tx: Tx, actorAccountId
 export async function admitDeploymentStoredContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
     reference: DeploymentContentReference, expectedStoredKind: string, access: 'read' | 'write' = 'write',
     pendingDeploy?: DeploymentPendingDeployV1,
+    preserveOwnerMode?: true,
 ): Promise<DeploymentFailure | null> {
     return (await admitDeploymentStoredContentsInTx(tx, actorAccountId, owner,
-        [{ reference, expectedStoredKind, access, pendingDeploy }]))[0]!;
+        [{ reference, expectedStoredKind, access, pendingDeploy, preserveOwnerMode }]))[0]!;
 }
 
 type DeploymentStoredContentInput = Readonly<{ reference: DeploymentContentReference; expectedStoredKind: string;
-    access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1 }>;
+    access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1; preserveOwnerMode?: true }>;
 
 /** One finite parent read admits its exact Artifact heads together, retaining each reference's failure. */
 export async function admitDeploymentStoredContentsInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
@@ -79,7 +81,22 @@ export async function admitDeploymentStoredContentsInTx(tx: Tx, actorAccountId: 
     const ids = [...new Set(inputs.map(input => input.reference.contentArtifactId))];
     const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: ids }))
         .map(item => [item.artifactId, item.read]));
-    return admitDeploymentStoredContentReadsInTx(tx, reads, inputs.map(input => ({ ...input, owner })));
+    const admissions = await admitDeploymentStoredContentReadsInTx(tx, reads, inputs.map(input => ({ ...input, owner })));
+    // A Home-only Artifact from an encrypted Account must never become a Machine operand.
+    const plainOwnerModeInputs = inputs.flatMap((input, index) => {
+        if (!input.preserveOwnerMode || admissions[index]) return [];
+        const read = reads.get(input.reference.contentArtifactId);
+        return read?.ok && read.artifact.encryptionMode === 'plain' ? [{ index, ownerId: read.artifact.ownerAccountId }] : [];
+    });
+    if (plainOwnerModeInputs.length > 0) {
+        const owners = await tx.account.findMany({ where: { id: { in: plainOwnerModeInputs.map(input => input.ownerId) } },
+            select: { id: true, encryptionMode: true } });
+        const plainOwners = new Set(owners.filter(account => account.encryptionMode === 'plain').map(account => account.id));
+        for (const { index, ownerId } of plainOwnerModeInputs) {
+            if (!plainOwners.has(ownerId)) admissions[index] = deploymentFailure('deployment_content_unavailable');
+        }
+    }
+    return admissions;
 }
 
 /** Deployment custody and revision admission also consume already-opened Artifact page reads. */
@@ -219,6 +236,22 @@ export function readPlainDeploymentEnvironmentContentInTx(tx: Tx, actorAccountId
 export function readPlainDeploymentTargetLinkContentInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1, reference: DeploymentContentReference) {
     return readPlainDeploymentContentInTx(tx, actorAccountId, owner, reference,
         DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, readDeploymentTargetLinkArtifactV1);
+}
+
+/** Called only after Home approves the machine-free Environment and its provider operands. */
+export async function createHostedDeploymentStoredContentInTx(tx: Tx, ownerAccountId: string,
+    kind: typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+    content: object, title: string,
+) {
+    const result = await createArtifactTx(tx, {
+        actorUserId: ownerAccountId, artifactId: randomUUID(), kind: `v1:other:${kind}`, hostedDeploymentContent: true,
+        header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title })),
+        body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
+        dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    });
+    if (!result.ok) throw new Error('Unable to write the admitted hosted deployment Artifact');
+    return { contentArtifactId: result.artifact.id, contentHeaderVersion: result.artifact.headerVersion,
+        contentBodyVersion: result.artifact.bodyVersion };
 }
 
 /** The Artifact owner writes prepared bytes in the same transaction as the owning record CAS. */

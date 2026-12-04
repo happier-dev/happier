@@ -5,6 +5,7 @@ import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, DeploymentSourceMethodV1Schema, DeploymentServiceSubsetV1Schema } from './storedAppInputV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 
@@ -47,8 +48,20 @@ export const DeploymentDeployInputV1Schema = lazyZodSchema(() => z.strictObject(
   z.refine(input => input.pendingDeploy?.t !== 'plain'
     || (input.pendingDeploy.v.requestKey === input.requestKey && input.pendingDeploy.v.targetLinkId === input.targetLinkId),
   { message: 'Pending intent must match the admitted deploy identity.' })));
+export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: DeploymentIdentifierV1Schema,
+  environmentId: DeploymentIdentifierV1Schema,
+  targetLinkId: DeploymentIdentifierV1Schema,
+  hostedCredential: DeploymentHostedCredentialPinV1Schema,
+  branch: z.optional(ScmBranchSourceRefSchema),
+  commitSha: z.optional(ScmCommitOidSchema),
+  reason: z.optional(z.string()),
+  requestKey: z.optional(DeploymentIdentifierV1Schema),
+}));
+export type DeploymentHostedDeployIntentInputV1 = z.infer<typeof DeploymentHostedDeployIntentInputV1Schema>;
+
 export const DeploymentDeployActionInputV1Schema = lazyZodSchema(() => z.union([
-  DeploymentDeployInputV1Schema, DeploymentDeployIntentInputV1Schema,
+  DeploymentDeployInputV1Schema, DeploymentDeployIntentInputV1Schema, DeploymentHostedDeployIntentInputV1Schema,
 ]));
 export const DeploymentRollbackInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...DeploymentRuntimeContentCasV1Schema.shape,
@@ -66,10 +79,10 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
 export const DeploymentRollbackActionInputV1Schema = lazyZodSchema(() => z.union([
   DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema,
 ]));
-/** The prepared credential pin selects Home placement. Home admits the target and credential. */
+/** The hosted credential pin selects Home placement. Home admits the target and credential. */
 export function isPreparedHostedDeploymentActionV1(actionId: string, input: unknown): boolean {
   if (!input || typeof input !== 'object' || !('hostedCredential' in input)) return false;
-  const schema = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentDeployInputV1Schema
+  const schema = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentDeployActionInputV1Schema
     : actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? DeploymentRollbackInputV1Schema : undefined;
   return input.hostedCredential !== undefined && schema?.safeParse(input).success === true;
 }

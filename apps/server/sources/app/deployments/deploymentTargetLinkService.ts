@@ -1,8 +1,10 @@
 import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
+import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTargetLinkHeaderV1Schema, type DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
-import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -10,7 +12,7 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
@@ -302,7 +304,7 @@ export async function migrateTargetLinkArtifactGrantsInTx(
 }
 
 /** Source-admitted associations keep one selected runtime and independent data links with retained predecessors. */
-export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
+export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1 | DeploymentHostedTargetLinkInputV1,
     authentication: DeploymentAuthentication = {},
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
@@ -322,7 +324,7 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
 }
 
 /** Trusted write continuation: the public writer (or coupled create) already admitted Source and requester placement. */
-export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
+export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1 | DeploymentHostedTargetLinkInputV1,
     loaded: AdmittedDeploymentEnvironment, authentication: DeploymentAuthentication,
     preparation?: Readonly<{
         creatingEnvironment?: true;
@@ -330,6 +332,8 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
+    const authored = 'hostedProvider' in input ? input : null;
+    if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
     if (!loaded.row.controllerMachineId) {
         if (!canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication)) return deploymentFailure('deployment_access_denied');
         if (!plugin || !input.targetKind) return deploymentFailure('unsupported_action');
@@ -337,9 +341,12 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,
         });
         if (!placement.ok) return placement;
+        if (authored && (placement.principal.target.kind !== 'hosted' || !await admitHostedDeploymentCredentialPinInTx(
+            tx, actorAccountId, placement.principal.target.hostedCredential))) return deploymentFailure('deployment_access_denied');
     }
-    const contentFailure = preparation?.creatingEnvironment || !loaded.row.controllerMachineId ? null
-        : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+    const contentFailure = !preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input
+        ? await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,
+            DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'write', undefined, true) : null;
     if (contentFailure) return contentFailure;
     // The Environment create intent already records these first links atomically with the new row.
     const standaloneRepeat = preparation?.creatingEnvironment ? null : {
@@ -424,9 +431,13 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         })
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
+    const content = 'hostedProvider' in input
+        ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+            input.hostedProvider.v, input.title ?? input.targetId)
+        : deploymentContentReference(input);
     const link = replacesPreviewData && previous
         ? await tx.deploymentTargetLink.update({ where: { id: previous.id }, data: {
-            ...deploymentContentReference(input), revision: { increment: 1 },
+            ...content, revision: { increment: 1 },
         } })
         : await tx.deploymentTargetLink.create({ data: {
         environmentId: input.environmentId, role: input.role,
@@ -435,7 +446,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             : { sourceKind: 'host', hostTargetId: input.targetId }),
         targetKind: plugin ? input.targetKind! : 'ownServer',
         state: retainsOwnServer ? previous.state : input.provisioned ? 'provisioned' : 'configured',
-        createdByAccountId: actorAccountId, ...deploymentContentReference(input),
+        createdByAccountId: actorAccountId, ...content,
         ...(predecessorForLineage ? { predecessorTargetLinkId: predecessorForLineage.id,
             ...(retainsOwnServer && previous ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
         machines: { create: input.machines.map((machine, position) => ({ ...machine, position,

@@ -3,10 +3,12 @@ import { z } from 'zod/mini';
 import type { DeploymentDeployAdmissionInputV1, DeploymentRollbackAdmissionInputV1 } from '@happier-dev/protocol';
 import {
     DeploymentTargetDeployInputV1Schema, DeploymentTargetRollbackInputV1Schema, DeploymentTargetRoleResultV1Schema,
+    type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DeploymentHostedCredentialPinV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentHostedCredentialPinV1Schema, type DeploymentHostedDeployAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
+import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import type { Tx } from '@/storage/inTx';
 import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey, type HostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
 import { deploymentFailure } from './deploymentAdmission';
@@ -25,6 +27,7 @@ const hostedReceipt = z.strictObject({
     target: targetKey,
     operation: storedOperation,
     credential: DeploymentHostedCredentialPinV1Schema,
+    authoredIntentDigest: z.optional(z.string()),
     outcome: z.optional(z.union([
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),
         z.strictObject({ error: z.string().check(z.minLength(1)) }),
@@ -38,7 +41,7 @@ export function readHostedDeploymentReceipt(value: unknown): HostedDeploymentRec
     return result.success ? result.data : null;
 }
 
-type HostedTarget = DeploymentContentReference & Readonly<{
+type HostedTarget = Readonly<{
     pluginId: string | null;
     targetKind: string;
     role: string;
@@ -47,13 +50,14 @@ type HostedTarget = DeploymentContentReference & Readonly<{
 }>;
 
 export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccountId: string,
-    loaded: AdmittedDeploymentEnvironment, link: HostedTarget,
+    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & (DeploymentContentReference | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
 ) {
     const target = readHostedApiDeploymentTargetKey(link.pluginId, link.targetKind);
     if (!target || link.role !== 'runtime' || link.machineId || link.machines.length || loaded.row.buildMachineId) {
         return deploymentFailure('unsupported_action');
     }
-    const targetClaim = await readPlainDeploymentTargetLinkContentInTx(tx, requesterAccountId, loaded.admission.owner, link);
+    const targetClaim = 'hostedProvider' in link ? { ok: true as const, content: link.hostedProvider.v }
+        : await readPlainDeploymentTargetLinkContentInTx(tx, requesterAccountId, loaded.admission.owner, link);
     if (!targetClaim.ok) return targetClaim;
     const claim = targetClaim.content;
     if (!claim || claim.sourceMethod !== 'gitIntegration' || claim.repositoryAccess?.status !== 'ready') {
@@ -74,7 +78,8 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
 }
 
-type HostedRequest = DeploymentDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1;
+type HostedRequest = DeploymentDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1
+    | (DeploymentHostedDeployAdmissionInputV1 & { actionOperationId: string });
 type HostedRollbackSource = Readonly<{
     id: string;
     environmentId: string;
@@ -84,31 +89,46 @@ type HostedRollbackSource = Readonly<{
 }>;
 
 export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: string, input: HostedRequest,
-    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
-    prior: HostedRollbackSource | null,
+    loaded: AdmittedDeploymentEnvironment, link: HostedTarget & DeploymentContentReference & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
+    prior: HostedRollbackSource | null, authoredIntentDigest?: string,
 ) {
     const credential = input.hostedCredential;
     if (!credential || link.sourceKind !== 'plugin' || link.detachedAt) return deploymentFailure('unsupported_action');
     const rollback = 'deploymentId' in input;
-    if (rollback && input.restoreBackupId || !rollback && (input.pendingDeploy || input.whenBusy === 'supersede'
-        || input.onFailure || input.services || input.approvalProfileId)) return deploymentFailure('unsupported_action');
+    if (rollback && input.restoreBackupId || !rollback && 'contentArtifactId' in input
+        && (input.pendingDeploy || input.whenBusy === 'supersede' || input.onFailure || input.services || input.approvalProfileId)) {
+        return deploymentFailure('unsupported_action');
+    }
 
     const [gitTarget, candidate, credentialAdmitted] = await Promise.all([
         readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link),
-        readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input),
+        'contentArtifactId' in input ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input) : null,
         admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential),
     ]);
     if (!gitTarget.ok) return gitTarget;
-    if (!candidate.ok) return candidate;
+    if (candidate && !candidate.ok) return candidate;
     if (!credentialAdmitted) return deploymentFailure('deployment_access_denied');
     const { claim, principal, target } = gitTarget;
     if (principal.target.kind === 'hosted' && principal.target.hostedCredential.resourceId !== credential.resourceId) {
         return deploymentFailure('deployment_access_denied');
     }
-    const reviewed = candidate.content;
-    if (!reviewed || !('platform' in reviewed) || !reviewed.platform || reviewed.sourceMethod !== 'gitIntegration'
-        || reviewed.sourceIntent?.kind !== 'repository') return deploymentFailure('unsupported_action');
     const source = loaded.admission.source;
+    const authoredContent = 'contentArtifactId' in input ? null : {
+        sourceMethod: 'gitIntegration' as const,
+        sourceIntent: { kind: 'repositoryRef' as const, projectSourceId: source.id, sourceRevision: source.revision,
+            branch: input.branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
+                ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
+            commitSha: input.commitSha },
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+        machines: [], images: [], machineResults: [], steps: [],
+        platform: { ...claim, targetLinkRevision: link.revision,
+            observation: { v: 1 as const, state: 'queued' as const, observedAtMs: (await readTransactionDatabaseTime(tx)).getTime() } },
+    };
+    const reviewed = authoredContent ?? candidate?.content;
+    if (!reviewed || !('platform' in reviewed) || !reviewed.platform || reviewed.sourceMethod !== 'gitIntegration'
+        || (reviewed.sourceIntent?.kind !== 'repository' && reviewed.sourceIntent?.kind !== 'repositoryRef')) {
+        return deploymentFailure('unsupported_action');
+    }
     if (reviewed.sourceIntent.projectSourceId !== source.id || reviewed.sourceIntent.sourceRevision !== source.revision
         || reviewed.platform.targetLinkRevision !== link.revision
         || !isDeepStrictEqual(reviewed.platform.providerIdentity, claim.providerIdentity)
@@ -118,7 +138,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     }
 
     const operands = {
-        v: 1 as const, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision,
+        v: 1 as const, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: 'expectedRevision' in input ? input.expectedRevision : loaded.row.revision,
         actionOperationId: input.actionOperationId, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
         ...(principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
         credentialPrincipal: principal,
@@ -145,7 +165,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             ...operands, sourceIntent: reviewed.sourceIntent, sourceMethod: 'gitIntegration',
         } };
     }
-    const admitted = hostedReceipt.safeParse({ target, operation, credential });
+    const admitted = hostedReceipt.safeParse({ target, operation, credential, authoredIntentDigest });
     if (!admitted.success) return deploymentFailure('deployment_invalid');
-    return { ok: true as const, receipt: admitted.data };
+    return { ok: true as const, receipt: admitted.data, authoredContent };
 }

@@ -1622,9 +1622,13 @@ async function writeSavedSecretResourceInTx(
             ? { ok: true, value: { resourceId: input.resourceId, revision: existing.revision, created: false } }
             : { ok: false, error: "resource_changed" };
     }
-    // Account.encryptionMode is the authority for new owner writes: an E2EE
-    // Account never gains server-readable Saved Secret material.
-    if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") return { ok: false, error: "account_mode_mismatch" };
+    if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") {
+        // Explicit owner-only disclosure for the existing API deploy reader.
+        const consents = input.storedContent.t === 'plain' && input.storedContent.v.v === 1
+            ? input.storedContent.v.hostedWorkerConsents : undefined;
+        if (!consents?.length || consents.some(grant => grant.service !== 'always_on' || grant.purpose !== 'api_deploy')
+            || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
+    }
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
     )];

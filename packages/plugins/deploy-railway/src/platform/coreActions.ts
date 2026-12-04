@@ -45,7 +45,7 @@ const inspectService = `query InspectRepository($environmentId: String!, $servic
   serviceInstance(environmentId: $environmentId, serviceId: $serviceId) { ${serviceFields} serviceName source { repo } }
   gitHubRepoAccessAvailable(fullRepoName: $repo) { hasAccess isPublic }
 }`;
-const submitDeploy = `mutation DeployReviewedCommit($environmentId: String!, $serviceId: String!, $commitSha: String!) {
+const submitDeploy = `mutation DeployReviewedCommit($environmentId: String!, $serviceId: String!, $commitSha: String) {
   serviceInstanceDeployV2(environmentId: $environmentId, serviceId: $serviceId, commitSha: $commitSha)
 }`;
 const observeDeployment = `query ObserveDeployment($id: String!, $environmentId: String!, $serviceId: String!) {
@@ -246,12 +246,17 @@ function removeServiceInstance(input: DeploymentTargetObserveInputV1, context: R
 
 async function deploy(input: DeploymentTargetDeployInputV1, context: RailwayAccountIo): Promise<DeploymentTargetRoleResultV1> {
   if (input.providerDeploymentId) return observe(input, context);
-  if (input.sourceIntent.kind !== 'repository') throw new PluginError({ code: 'repository_required' });
+  const source = input.sourceIntent;
+  if (source.kind !== 'repository' && source.kind !== 'repositoryRef') throw new PluginError({ code: 'repository_required' });
+  if (source.kind === 'repositoryRef' && source.branch && !source.commitSha) {
+    throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
+  }
+  const commitSha = source.kind === 'repository' ? source.sha : source.commitSha;
   const { environmentId, serviceId } = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
   try {
     // The source owner already reconciled the retained link with the reviewed repository.
-    const result = await graphql(submitDeploy, { environmentId, serviceId, commitSha: input.sourceIntent.sha });
+    const result = await graphql(submitDeploy, { environmentId, serviceId, ...(commitSha ? { commitSha } : {}) });
     if (typeof result.serviceInstanceDeployV2 !== 'string' || !result.serviceInstanceDeployV2) {
       throw new PluginError({ code: 'outcome_unknown', retryable: false });
     }

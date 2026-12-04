@@ -83,11 +83,14 @@ export async function deployPreview(input: Pick<DeploymentTargetDeployInputV1, '
   preview: PreviewDeployment, context: DeploymentContext): Promise<Outcome> {
   context.signal.throwIfAborted();
   if (input.providerDeploymentId) return observePreview(input, preview, context);
-  if (input.sourceIntent.kind !== 'repository') return failure('unsupported_action', 'source');
+  const source = input.sourceIntent;
+  if (source.kind !== 'repository' && source.kind !== 'repositoryRef') return failure('unsupported_action', 'source');
+  if (source.kind === 'repositoryRef' && source.branch && source.branch !== preview.gitBranch) return failure('unsupported_action', 'source');
+  const sha = source.kind === 'repository' ? source.sha : source.commitSha;
   if (preview.repositoryAccess.status !== 'ready') return failure('needsGitAccess', 'source');
   const reply = await request(context, preview.accountId,
     `/builds/workers/${encodeURIComponent(preview.workerTag)}/previews/${encodeURIComponent(preview.previewId)}/builds`,
-    'send', ['write', 'POST'], { commit_hash: input.sourceIntent.sha, branch: preview.gitBranch });
+    'send', ['write', 'POST'], { ...(sha ? { commit_hash: sha } : {}), branch: preview.gitBranch });
   return 'code' in reply ? reply : observation(reply.value, preview, context, 'send');
 }
 

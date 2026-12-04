@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema } from '../../teams/principal.js';
 import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountPurposeBindingV1Schema, QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentTimestampV1Schema as timestamp } from '../../deployments/deploymentIdentifiersV1.js';
-import { DeploymentPlatformSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
+import { DeploymentPlatformSourceIntentV1Schema, DeploymentGitIntegrationSourceIntentV1Schema, DeploymentSecretBindingSourceV1Schema, DeploymentSourceMethodV1Schema, EnvironmentVariableBindingV1Schema } from '../../deployments/storedAppInputV1.js';
 import { DeploymentOwnedTelemetryDestinationsV1Schema, DeploymentTargetOwnedVariableV1Schema } from './deploymentTargetVariablesV1.js';
 export * from './deploymentTargetVariablesV1.js';
 import { DeploymentEffectStateV1Schema, DeploymentStepV1Schema, DeploymentReceiptOperationV1Schema } from '../../deployments/deploymentStateV1.js';
@@ -263,7 +263,7 @@ export const DeploymentTargetLifecycleInputV1Schema = lazyZodSchema(() => z.exte
 }));
 export type DeploymentTargetLifecycleInputV1 = z.infer<typeof DeploymentTargetLifecycleInputV1Schema>;
 export const DeploymentTargetDeployInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
-    sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: z.literal('gitIntegration'),
+    sourceIntent: DeploymentGitIntegrationSourceIntentV1Schema, sourceMethod: z.literal('gitIntegration'),
 }));
 export const DeploymentTargetUploadDeployInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetLifecycleInputV1Schema, {
     sourceIntent: DeploymentPlatformSourceIntentV1Schema, sourceMethod: z.literal('upload'),

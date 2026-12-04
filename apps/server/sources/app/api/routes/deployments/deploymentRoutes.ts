@@ -8,16 +8,17 @@ import { ActionOperationCancelV1ResponseSchema } from '@happier-dev/protocol/act
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import {
     DeploymentActionInputSchemasV1 as inputs, DeploymentActionOutputSchemasV1 as outputs,
-    DeploymentDeployAdmissionInputV1Schema, DeploymentRollbackAdmissionInputV1Schema, DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
+    DeploymentRollbackAdmissionInputV1Schema, DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
     DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
     DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
     DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
     DeploymentPendingCancelInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
-    DeploymentTargetLinkInputV1Schema,
     DeploymentTimestampV1Schema,
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
 } from '@happier-dev/protocol';
+import { DeploymentDeployStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+    DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -347,17 +348,18 @@ export function registerDeploymentRoutes(app: Fastify): void {
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/targets', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
-        schema: { params: environmentParams, body: DeploymentTargetLinkInputV1Schema, response: responses(outputs['deployments.targets.link']) },
+        schema: { params: environmentParams, body: DeploymentTargetLinkStorageInputV1Schema, response: responses(outputs['deployments.targets.link']) },
     }, async (request, reply) => {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(deploymentLinkValidationFailure(
             'target_link.associate', request.validationError ? request.validationError.validation
-                : [{ instancePath: '/environmentId', keyword: 'path_mismatch' }], DeploymentTargetLinkInputV1Schema.shape));
+                : [{ instancePath: '/environmentId', keyword: 'path_mismatch' }],
+            { ...DeploymentTargetLinkInputV1Schema.shape, ...DeploymentHostedTargetLinkInputV1Schema.shape }));
         const result = await inTx(tx => linkDeploymentTargetInTx(tx, request.userId, request.body,
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/deploy', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
-        schema: { params: environmentParams, body: DeploymentDeployAdmissionInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
+        schema: { params: environmentParams, body: DeploymentDeployStorageInputV1Schema, response: responses(DeploymentReceiptResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'deploy',

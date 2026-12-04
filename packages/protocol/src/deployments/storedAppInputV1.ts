@@ -9,6 +9,7 @@ import { RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from '../regi
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../plugins/ui/runtimeOccurrenceV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
@@ -168,12 +169,21 @@ export const DeploymentRepositorySourceIntentV1Schema = lazyZodSchema(() => z.st
     kind: z.literal('repository'), projectSourceId: id, sourceRevision: revision, sha: ScmCommitOidSchema,
     compose: z.optional(DeploymentRepositoryComposeV1Schema), railpack: z.optional(DeploymentRailpackOverridesV1Schema), pullRequestHead: z.optional(z.strictObject({ number: revision })),
 }));
+/** A Home-authored Git deployment can ask the provider to build a configured branch head. */
+export const DeploymentHostedRepositorySourceIntentV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('repositoryRef'), projectSourceId: id, sourceRevision: revision,
+    branch: z.optional(ScmBranchSourceRefSchema), commitSha: z.optional(ScmCommitOidSchema),
+}));
 export const DeploymentFolderSourceIntentV1Schema = lazyZodSchema(() => z.extend(DeploymentFolderDefinitionV1Schema,
     DeploymentFolderReviewRevisionV1Schema.shape));
 
 export const DeploymentPlatformSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     DeploymentRepositorySourceIntentV1Schema,
     DeploymentStoredDefinitionV1Schema,
+]));
+
+export const DeploymentGitIntegrationSourceIntentV1Schema = lazyZodSchema(() => z.union([
+    DeploymentPlatformSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
 ]));
 
 /** One exact source contract for the receipt, approval and protected pending transport. */

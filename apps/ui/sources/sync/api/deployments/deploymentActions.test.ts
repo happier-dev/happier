@@ -61,6 +61,31 @@ function requireAccount() {
     return account;
 }
 
+it('deploys an admitted zero-Machine target through the signed-in Home', async () => {
+    const writer = requireAccount();
+    const input = { serverId, environmentId: 'hosted-env', targetLinkId: 'hosted-link',
+        hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 } };
+    const environmentPath = '/v1/deployments/environments/hosted-env';
+    const path = `${environmentPath}/deploy`;
+    const detail = createDeploymentEnvironmentDetailV1();
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+        environment: { ...detail.environment, id: input.environmentId, controllerMachineId: null },
+        targetLinks: detail.targetLinks.map(item => item.targetLink),
+    } });
+    const receipt = { ok: true, environmentId: input.environmentId, revision: 3,
+        deploymentId: 'hosted-receipt', deploymentRevision: 1, state: 'queued' };
+    homes.answer(serverId, `POST ${path}`, { select: payload => {
+        expect(payload).toEqual({ ...input, serverId: writer.serverIdentityId, requestKey: 'hosted-request' });
+        return { body: receipt };
+    } });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const deployed = await createDefaultActionExecutor().executeConfirmed('deployments.deploy', input, {
+        ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-request',
+    });
+    expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });
+    expect(homes.requestsFor(path)).toHaveLength(1);
+});
+
 it('checks a zero-Machine platform target through the signed-in Home and preserves its typed refusal', async () => {
     const writer = requireAccount();
     const input = { serverId, projectSourceId: 'hosted-project-source', controllerMachineId: null,

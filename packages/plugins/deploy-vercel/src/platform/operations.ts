@@ -43,6 +43,7 @@ export type VercelProjectPreparation = Readonly<{
   projectName: string;
   reviewNotice?: string;
   gitSource?: VercelGitSource;
+  gitBranch?: string;
 }>;
 type Outcome = DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1;
 type VercelRequestOperation = readonly [intent: 'read' | 'write', method: HttpMethod];
@@ -314,7 +315,8 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
     repositoryAccess: ready ? { status: 'ready', repository: input.repository }
       : { status: 'needsGitAccess', repository: input.repository,
         grantUrl: vercelGitGrantUrl(input.repository.kind) },
-    ...(ready && linked ? { gitSource: linked.gitSource } : {}),
+    ...(ready && linked ? { gitSource: linked.gitSource,
+      ...(record(link) && text(link.productionBranch) ? { gitBranch: link.productionBranch } : {}) } : {}),
   };
 }
 
@@ -376,13 +378,21 @@ export async function deployVercelCommit(input: VercelProjectPreparation & Pick<
   & Readonly<{ providerDeploymentId?: string }>, context: VercelPlatformContext): Promise<Outcome> {
   context.signal.throwIfAborted();
   if (input.providerDeploymentId) return observeVercelDeployment(input, context);
-  if (input.sourceIntent.kind !== 'repository') return failure('unsupported_action', 'source');
+  if (input.sourceIntent.kind !== 'repository' && input.sourceIntent.kind !== 'repositoryRef') {
+    return failure('unsupported_action', 'source');
+  }
   // Connect/Check again owns repository inspection. Consume its admitted facts;
   // the provider request itself decides current write permissions.
   if (input.repositoryAccess?.status !== 'ready' || !input.gitSource) return failure('needsGitAccess', 'source');
-  return createVercelDeployment(input, { gitSource: { ...input.gitSource,
-    ref: input.providerEnvironment.selection.kind === 'preview' && input.providerEnvironment.selection.gitBranch
-      ? input.providerEnvironment.selection.gitBranch : input.sourceIntent.sha, sha: input.sourceIntent.sha } }, context, input.gitSource.type);
+  const previewBranch = input.providerEnvironment.selection.kind === 'preview' ? input.providerEnvironment.selection.gitBranch : undefined;
+  const source = input.sourceIntent;
+  const sha = source.kind === 'repository' ? source.sha : source.commitSha;
+  const ref = source.kind === 'repository' ? previewBranch ?? sha
+    : source.branch ?? previewBranch ?? sha ?? input.gitBranch;
+  if (!ref || (source.kind === 'repositoryRef' && previewBranch && source.branch && source.branch !== previewBranch)) {
+    return failure('unsupported_action', 'source');
+  }
+  return createVercelDeployment(input, { gitSource: { ...input.gitSource, ref, ...(sha ? { sha } : {}) } }, context, input.gitSource.type);
 }
 
 export type VercelUploadedFile = Readonly<{ file: string; sha: string; size: number; mode: number }>;

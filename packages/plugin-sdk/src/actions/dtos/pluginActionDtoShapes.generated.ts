@@ -43771,6 +43771,21 @@ export type ActionDtoShape_e47f13cfabd55309 = [
         nextCursor: null | string;
     }
 ][0];
+export type ActionDtoShape_e481d2a7256c98d6 = [
+    {
+        credentialPrincipal: ActionDtoShape_0e062fe544bda702;
+        providerIdentity: ActionDtoShape_8e124a1cc130c17c;
+        providerEnvironment: ActionDtoShape_0f6ad4f0c125ff07;
+        providerResourceOrigin?: 'adopted' | 'created' | undefined;
+        sourceMethod?: 'gitIntegration' | 'upload' | undefined;
+        repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
+        preparedNative?: ActionDtoShape_9f0e02f233fd824b;
+        ownedVariables?: ActionDtoShape_54d2751f46a5214f;
+        ownedTelemetryDestinations?: ActionDtoShape_532d53c73130a02c;
+        data?: ActionDtoShape_8760d25be4598fbe;
+        providerUrl?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_e48e8dd074a01bc5 = [
     {
         v: 1;

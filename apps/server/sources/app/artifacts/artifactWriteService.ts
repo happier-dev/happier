@@ -1,3 +1,4 @@
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
@@ -875,6 +876,8 @@ export async function createArtifact(params: {
 }
 
 type CreateArtifactTxParams = {
+    /** Only the hosted deployment owner may explicitly disclose these two kinds. */
+    hostedDeploymentContent?: true;
     actorUserId: string;
     artifactId: string;
     idScope?: ArtifactIdScopeV1;
@@ -1050,7 +1053,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     });
     const state = await readArtifactCreateStateInTx(tx, params, knownAbsent);
     if ("ok" in state) return state;
-    const { mode, ownerDisplayName } = state;
+    const mode = params.hostedDeploymentContent ? "plain" : state.mode;
+    const { ownerDisplayName } = state;
     // Existing owner rows above retain exact-id retry semantics. Only new
     // creates enter the reserved namespace, including opaque/ordinary kinds.
     if (!artifactIdScopeMatchesAccountV1({ artifactId: params.artifactId,
@@ -1077,6 +1081,8 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (!kind || publication?.requiredStoredKind !== undefined && kind.kind !== publication.requiredStoredKind) {
         return { ok: false, error: 'invalid-params' };
     }
+    if (params.hostedDeploymentContent && kind.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
+        && kind.kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'invalid-params' };
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: params.actorUserId,
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
     const decodedKind = decodeArtifactKindV1(kind.kind);

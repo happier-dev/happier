@@ -57,12 +57,12 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
 }
 
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
-export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[] }>;
+export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true }>;
 
-export function artifactGrantFacts(row: StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'sourceReaderAccounts'>): ResourceGrantAccessFacts {
+export function artifactGrantFacts(row: StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>): ResourceGrantAccessFacts {
     const mode = row.account ? resolveEffectiveAccountEncryptionModeFromAccountRow(row.account) : null;
     const grants = projectResourceGrantRows(row.grants);
-    return { ownerAccountId: row.accountId, encryptionMode: mode?.status === 'ready' ? mode.mode : null,
+    return { ownerAccountId: row.accountId, encryptionMode: mode?.status === 'ready' ? row.hostedDeploymentContent ? 'plain' : mode.mode : null,
         accountGrants: [...grants.accountGrants, ...row.sourceReaderAccounts.map(reader => ({ ...reader, accessLevel: 'view' as const }))],
         teamGrants: grants.teamGrants, groupGrants: grants.groupGrants };
 }

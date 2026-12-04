@@ -20,7 +20,7 @@ export * from './deploymentDomainDnsV1.js';
 export { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1, DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentBindingsSetInputV1Schema } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPreparedInputV1Schema, DeploymentBindingsSetInputV1Schema, type DeploymentBindingsPreparedInputV1, type DeploymentBindingsSetInputV1 } from './deploymentBindingPatchV1.js';
-import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
+import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentHostedDeployIntentInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentHostedCredentialPinV1Schema, DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentRollbackActionInputV1Schema, type DeploymentDeployInputV1, type DeploymentDeployActionInputV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1, type DeploymentRollbackActionInputV1 } from './deploymentDeployIntentV1.js';
 import { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema } from './deploymentPromoteIntentV1.js';
 export { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema, type DeploymentPromoteActionInputV1, type DeploymentPromoteInputV1 } from './deploymentPromoteIntentV1.js';
@@ -292,6 +292,20 @@ z.refine(link => link.provisioned !== true || link.source?.kind === 'plugin' && 
 export const DeploymentTargetLinkInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentTargetLinkIntentInputV1Schema, DeploymentArtifactContentReferenceV1Schema.shape,
 ));
+/** Home can store the explicitly disclosed provider link for a machine-free environment. */
+export const DeploymentHostedTargetLinkInputV1Schema = lazyZodSchema(() => z.safeExtend(
+  DeploymentTargetLinkIntentInputV1Schema, {
+    source: deploymentPluginTargetSourceV1Schema,
+    targetKind: DeploymentIdentifierV1Schema,
+    role: z.literal('runtime'),
+    hostedProvider: z.strictObject({ t: z.literal('plain'), v: DeploymentTargetLinkProviderContentV1Schema }),
+    title: z.optional(z.string()),
+  },
+));
+export type DeploymentHostedTargetLinkInputV1 = z.infer<typeof DeploymentHostedTargetLinkInputV1Schema>;
+export const DeploymentTargetLinkStorageInputV1Schema = lazyZodSchema(() => z.union([
+  DeploymentTargetLinkInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+]));
 /** Private provider operands are authored into an Artifact by the admitted Action host. */
 export const DeploymentTargetLinkProviderIntentInputV1Schema = lazyZodSchema(() => z.safeExtend(
   DeploymentTargetLinkIntentInputV1Schema, {
@@ -316,7 +330,7 @@ export const DeploymentTargetLinkCreateIntentInputV1Schema = lazyZodSchema(() =>
 ));
 export type DeploymentTargetLinkCreateIntentInputV1 = z.infer<typeof DeploymentTargetLinkCreateIntentInputV1Schema>;
 export const DeploymentTargetLinkActionInputV1Schema = lazyZodSchema(() => z.union([
-  DeploymentTargetLinkInputV1Schema,
+  DeploymentTargetLinkStorageInputV1Schema,
   z.safeExtend(DeploymentTargetLinkIntentInputV1Schema, { source: z.optional(deploymentHostTargetSourceV1Schema) }),
   DeploymentTargetLinkProviderIntentInputV1Schema,
   DeploymentTargetLinkCreateIntentInputV1Schema,
@@ -391,6 +405,14 @@ export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.pipe
     { message: 'Pending intent belongs to the accepted Action operation.' })),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
+export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentHostedDeployIntentInputV1Schema, {
+  actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+}));
+export type DeploymentHostedDeployAdmissionInputV1 = z.infer<typeof DeploymentHostedDeployAdmissionInputV1Schema>;
+export const DeploymentDeployStorageInputV1Schema = lazyZodSchema(() => z.union([
+  DeploymentDeployAdmissionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema,
+]));
+
 export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pipe(
   z.extend(DeploymentRollbackInputV1Schema, {
     actionOperationId: z.optional(DeploymentIdentifierV1Schema),
@@ -1040,6 +1062,7 @@ export function isDeploymentEnvironmentPlacementActionV1(
   if (!isDeploymentActionIdV1(actionId) || !input || typeof input !== 'object'
     || !('environmentId' in input) || typeof input.environmentId !== 'string') return false;
   if (isPreparedHostedDeploymentActionV1(actionId, input)) return false;
+  if (isDeploymentTargetLinkActionIdV1(actionId) && 'hostedProvider' in input) return false;
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) return placement === 'machine';
   if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && options?.canPrepareAccountBindings) {
     return isDeploymentDataRoleBindingWriteV1(input);

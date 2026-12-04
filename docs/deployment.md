@@ -1,5 +1,29 @@
 # Deployment
 
+## Git-integrated Deploy from Home (0.3 development)
+
+An Account-owned Environment with `controllerMachineId: null` can link a
+Git-integrated Vercel, Railway, Cloudflare Pages, or Cloudflare Workers target.
+The Account explicitly saves an owner-only API credential with
+`always_on` / `api_deploy` consent and supplies its resource ID and revision to
+`deployments.targets.check` and `deployments.deploy`. To link the checked target,
+pass the returned `provider` inside `hostedProvider: { t: 'plain', v: provider }`
+to `deployments.targets.link`. Home stores this disclosed provider metadata and
+the deployment Receipt in private Artifacts, including on encrypted Accounts.
+Machine-backed Environments continue to use their Account's encryption mode.
+
+The compact deploy Action takes `serverId`, `environmentId`, `targetLinkId`,
+and `hostedCredential`. The branch, commit SHA, reason, and request key are
+optional. Home pins the current Source and target link, admits one Receipt, and
+wakes the deployment worker. Metered Homes debit one hosted ingress event per
+admitted request. Retries with the original request key return the same Receipt.
+
+Vercel defaults to the linked project's branch and Cloudflare Pages defaults to
+the selected environment's configured branch. Pages accepts a branch deployment.
+Railway defaults to the service's Git integration ref and accepts a commit SHA.
+Cloudflare Workers accepts a branch or commit SHA and defaults to the linked
+branch or the Source repository's default branch when available.
+
 ## Account erasure (0.3 development)
 
 `purgeRetiredAccountDeploymentGraphInTx` owns deployment cleanup for whole-Account

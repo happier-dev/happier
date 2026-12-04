@@ -361,6 +361,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
         isPreparedHostedDeploymentActionV1(id, input) ? 'account' : 'machine',
     } : {}),
+    ...(id === deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 ? {
+      executionPlacements: ['account', 'machine'],
+      executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
+        'hostedProvider' in readRecord(input) ? 'account' : 'machine',
+    } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? { executionPlacements: ['account', 'machine'],
       executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
         readRecord(input).detachKeepRunning === true ? 'account' : 'machine' } : {}),
@@ -517,7 +522,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     operationReentry: snapshot => snapshot.error?.errorCode === 'railway_options_unavailable' ? 'freshEquivalentInput' : 'replay',
     requesterAccountContentDemandForInput: (input: unknown) => {
       const link = readRecord(input);
-      return !('contentArtifactId' in link) || link.role === 'runtime' && readRecord(link.source).kind === 'plugin';
+      return !('hostedProvider' in link) && (!('contentArtifactId' in link) || link.role === 'runtime' && readRecord(link.source).kind === 'plugin');
     } },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, 'Unlink deployment target', '/v1/deployments/environments/:environmentId/targets/:targetLinkId/unlink', 'Remove the specified target association from the Environment. Deleting provider resources is a separate reviewed operation.'),
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, 'Delete deployment environment', '/v1/deployments/environments/:environmentId/delete', 'Remove the saved Environment record after its dependencies permit deletion. Use teardown when deployed resources also need to be removed.'),

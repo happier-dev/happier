@@ -175,10 +175,14 @@ export async function deployWorker(input: Pick<DeploymentTargetDeployInputV1, 's
   worker: PreparedWorker, context: WorkerContext): Promise<Outcome> {
   context.signal.throwIfAborted();
   if (input.providerDeploymentId) return observeWorker({ ...worker, providerDeploymentId: input.providerDeploymentId }, context);
-  if (input.sourceIntent.kind !== 'repository') return failure('unsupported_action', 'source');
+  const source = input.sourceIntent;
+  if (source.kind !== 'repository' && source.kind !== 'repositoryRef') return failure('unsupported_action', 'source');
+  const sha = source.kind === 'repository' ? source.sha : source.commitSha;
+  const branch = source.kind === 'repositoryRef' ? source.branch : undefined;
+  if (!sha && !branch) return failure('unsupported_action', 'source');
   if (worker.repositoryAccess.status !== 'ready') return failure('needsGitAccess', 'source');
   const reply = await request(context, worker.providerIdentity.providerAccountId,
-    `/builds/triggers/${encodeURIComponent(worker.triggerUuid)}/builds`, 'send', ['write', 'POST'], { commit_hash: input.sourceIntent.sha });
+    `/builds/triggers/${encodeURIComponent(worker.triggerUuid)}/builds`, 'send', ['write', 'POST'], { ...(sha ? { commit_hash: sha } : {}), ...(branch ? { branch } : {}) });
   return 'code' in reply ? reply : observation(reply.value, worker, context, 'send');
 }
 

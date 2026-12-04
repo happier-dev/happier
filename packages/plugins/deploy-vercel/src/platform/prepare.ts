@@ -59,6 +59,7 @@ export const projectPrepareAction: ProjectAccountAction = {
       ...(request.sourceMethod !== undefined ? { sourceMethod: request.sourceMethod } : {}),
       ...(prepared.repositoryAccess ? { repositoryAccess: prepared.repositoryAccess } : {}),
       preparedNative: { projectName: prepared.projectName, ...(prepared.gitSource ? { gitSource: prepared.gitSource } : {}),
+        ...(prepared.gitBranch ? { gitBranch: prepared.gitBranch } : {}),
         ...(prepared.reviewNotice ? { reviewNotice: prepared.reviewNotice } : {}) } });
   },
 };
