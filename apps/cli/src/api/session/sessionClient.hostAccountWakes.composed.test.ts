@@ -7,7 +7,8 @@ import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { openAccountUpdatesSocket, shareAccountUpdatesInThisProcess } from './sharedAccountUpdatesSocket';
+import { openAccountUpdatesSocket } from './sharedAccountUpdatesSocket';
+import { shareAccountUpdatesInThisProcess } from './accountUpdatesSocketSharing';
 import { ApiSessionClient } from './sessionClient';
 
 /** The Account update connection as the server side of socket.io presents it (the network boundary). */

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { shareAccountUpdatesInThisProcess } from '@/api/session/sharedAccountUpdatesSocket';
+import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSocketSharing';
 import { createAccountSessionClientTransport } from './createAccountSessionClientTransport';
 import { runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 

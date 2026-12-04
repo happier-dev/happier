@@ -42,6 +42,9 @@ describe('session-host and configuration cold boot import graph', () => {
       readStaticClosure('src/agent/runtime/lifecycle/sessionHost.ts'),
     ]);
 
+    expect(sessionHostGraph.filter(path => path.endsWith('src/api/session/sharedAccountUpdatesSocket.ts')),
+      'a cold host does not load the socket implementation before accepting a Session').toEqual([]);
+
     for (const [name, graph] of [
       ['configuration', configGraph],
       ['sessionHost', sessionHostGraph],

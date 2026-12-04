@@ -7,7 +7,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { createSessionLifecycleRpcActionExecutor, registerSessionLifecycleRpcHandlers, type SessionLifecycleActionHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { createSessionLifecycleRpcActionExecutor, type SessionLifecycleActionHandlers } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';

@@ -20,7 +20,8 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 
 import { createSessionMcpToolInventory } from '@/mcp/server/sessionMcpToolInventory';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
-import { registerHappierSessionAgentToolRpc, startHappyServer } from '@/mcp/startHappyServer';
+import { startHappyServer } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';

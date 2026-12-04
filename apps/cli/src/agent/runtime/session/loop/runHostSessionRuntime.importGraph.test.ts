@@ -29,6 +29,15 @@ it('keeps server and client HTTP stacks out of the Runner start graph', async ()
       if (!dependency.external && dependency.kind !== 'dynamic-import') pending.push(dependency.path);
     }
   }
+  const startupUnrelatedEntries = [
+    'src/mcp/startHappyServer.ts',
+    'src/rpc/handlers/sessionLifecycle.ts',
+    'src/agent/runtime/session/follow/discussionFollowInput.ts',
+    'src/agent/runtime/session/follow/sessionFollowSourceHydrator.ts',
+    'src/agent/runtime/session/realtime/admitNativeRealtimeInput.ts',
+    'src/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle.ts',
+  ];
+  expect(startupUnrelatedEntries.filter(path => eager.has(path))).toEqual([]);
   const packageOf = (path: string) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path.replaceAll('\\', '/'))?.[1];
   const coldPackages = ['fastify', 'undici'];
   // The packages are still bundled behind their first-use imports.

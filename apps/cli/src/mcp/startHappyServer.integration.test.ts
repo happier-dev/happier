@@ -17,8 +17,8 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { reloadConfiguration } from '@/configuration';
 import { registerExecutionRunHandlers as registerExecutionRunHandlersBase } from '@/rpc/handlers/executionRuns';
 import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerHappierMcpResources';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import {
-  registerHappierSessionAgentToolRpc,
   startHappyServer as startHappyServerBase,
   type HappyMcpSessionClient,
 } from '@/mcp/startHappyServer';

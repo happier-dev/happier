@@ -7,7 +7,7 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { registerHappierSessionAgentToolRpc } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';

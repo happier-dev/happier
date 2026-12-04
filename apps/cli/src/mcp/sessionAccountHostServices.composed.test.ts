@@ -20,7 +20,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { registerHappierSessionAgentToolRpc } from './startHappyServer';
+import { registerHappierSessionAgentToolRpc } from './sessionAgentToolRpc';
 
 // Replace only the provider transport used by the real plugin HTTP adapter.
 vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));

@@ -40,8 +40,8 @@ import {
 
 import type { RpcHandlerManager } from '../../rpc/RpcHandlerManager';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import {
-  createSessionLifecycleRpcActionExecutor,
   registerSessionLifecycleRpcHandlers,
   withSessionHandoffRequesterBootstrap,
   SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,

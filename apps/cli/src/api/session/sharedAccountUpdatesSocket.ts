@@ -8,6 +8,7 @@ import {
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import type { ClientToServerEvents, ServerToClientEvents } from '../types';
 import type { AccountUpdatesSocket } from './client/transport/sessionClientTransport';
+import { isAccountUpdatesSocketSharedInThisProcess } from './accountUpdatesSocketSharing';
 
 type Listener = (...args: never[]) => void;
 type ServerSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -46,15 +47,6 @@ function createAccountUpdatesConnection(create: CreateSocket) {
 
 /** Process-wide: a session host holds many Sessions of one Account; each gets a view, not a socket. */
 const connections = new Map<string, ReturnType<typeof createAccountUpdatesConnection>>();
-let sharedInThisProcess = false;
-
-/**
- * Called once by the session host, the one process that holds many Sessions. A runner process holds
- * a single Session, so its one Session client keeps its own socket: there is nothing to share.
- */
-export function shareAccountUpdatesInThisProcess(): void {
-    sharedInThisProcess = true;
-}
 
 /**
  * The Account (user-scoped) update connection for one Session client. In a session host it is one
@@ -64,6 +56,7 @@ export function shareAccountUpdatesInThisProcess(): void {
  * attached view and closes when none remain.
  */
 export function openAccountUpdatesSocket(key: string, create: CreateSocket): AccountUpdatesSocket {
+    const sharedInThisProcess = isAccountUpdatesSocketSharedInThisProcess();
     const shared = (sharedInThisProcess ? connections.get(key) : undefined) ?? createAccountUpdatesConnection(create);
     if (sharedInThisProcess) connections.set(key, shared);
     const listeners = new Map<string, Set<Listener>>();

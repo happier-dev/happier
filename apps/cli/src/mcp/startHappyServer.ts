@@ -31,8 +31,7 @@ import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/r
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { z } from 'zod/mini';
+import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal } from './sessionMcpToolContext';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionClientServerBinding } from '@/api/session/client/transport/sessionClientTransport';
@@ -49,12 +48,6 @@ import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './r
 import type { ForwardingMcpUpstreamKind } from './bridges/forwardingMcpServer';
 import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, type SessionMcpRelayAcceptor } from '@/subprocess/supervision/sessionHolder';
 import { sessionMcpRegistrationId } from './runtime/sessionMcpLocalContext';
-
-const NativeAgentToolCallRequestV1Schema = z.strictObject({
-    toolName: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    args: z.unknown(),
-    toolCallId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
-});
 
 export type HappyMcpExecutionRunService = Readonly<{
     start: (request: unknown) => Promise<ExecutionRunServiceResult<unknown>>;
@@ -131,7 +124,7 @@ export type HappyMcpSessionClient = {
 
 export type HappyMcpServerStartupPhase = 'tool_inventory' | 'endpoint_registration';
 
-type HappySessionToolRuntimeOptions = Readonly<{
+export type HappySessionToolRuntimeOptions = Readonly<{
     happierToolsEnabled?: boolean;
     managedNativeOnly?: boolean;
     onStartupPhase?: (phase: HappyMcpServerStartupPhase, startedAt: number) => void;
@@ -150,146 +143,6 @@ type HappySessionToolRuntimeOptions = Readonly<{
     /** Exact caller-owned registry lease for daemonless scoped runtimes. */
     pluginRuntimeRegistryLease?: PluginRuntimeRegistryLease;
 }>;
-
-export function filterPluginToolsForActiveAgentComposition(
-    pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],
-    selection: AgentCompositionToolSelection | null | undefined,
-): readonly ProjectedPluginToolCatalogEntry[] {
-    if (!selection || selection.managedPluginIds.length === 0) {
-        return pluginToolCatalog;
-    }
-    const managedPluginIds = new Set(selection.managedPluginIds);
-    const selectedToolIds = new Set(selection.selectedTools.map(
-        (tool) => `${tool.pluginId}/${tool.localId}`,
-    ));
-    const currentUnmanagedTools = pluginToolCatalog.filter((tool) => {
-        const separatorIndex = tool.toolId.indexOf('/');
-        const pluginId = separatorIndex > 0 ? tool.toolId.slice(0, separatorIndex) : null;
-        return pluginId === null || !managedPluginIds.has(pluginId);
-    });
-    const selectedTurnTools = selection.selectedToolBindings.flatMap((binding) => {
-        const separatorIndex = binding.tool.toolId.indexOf('/');
-        const pluginId = separatorIndex > 0 ? binding.tool.toolId.slice(0, separatorIndex) : null;
-        const occurrenceId = binding.expectedContributorOccurrenceId.trim();
-        if (
-            pluginId === null
-            || !managedPluginIds.has(pluginId)
-            || !selectedToolIds.has(binding.tool.toolId)
-            || occurrenceId.length === 0
-        ) {
-            return [];
-        }
-        return [Object.freeze({
-            ...binding.tool,
-            expectedContributorOccurrenceId: occurrenceId,
-        })];
-    });
-    // The supplied catalog remains the sole current catalog for unmanaged tools.
-    // Managed selections use only the process occurrence admitted for this
-    // turn; a missing/invalid binding fails closed instead of rereading a
-    // replacement plugin after a reload.
-    return Object.freeze([
-        ...currentUnmanagedTools,
-        ...selectedTurnTools,
-    ].sort((left, right) => left.name.localeCompare(right.name) || left.toolId.localeCompare(right.toolId)));
-}
-
-async function readCurrentPluginToolCatalog(
-    client: HappyMcpSessionClient,
-    inventory: ReturnType<typeof createSessionMcpToolInventory>,
-    signal?: AbortSignal,
-): Promise<readonly ProjectedPluginToolCatalogEntry[]> {
-    return filterPluginToolsForActiveAgentComposition(
-        await inventory.readPluginToolCatalog(signal),
-        client.getActiveAgentCompositionToolSelection?.() ?? null,
-    );
-}
-
-function readMcpToolExecutionSignal(client: HappyMcpSessionClient, requestSignal?: AbortSignal): AbortSignal | undefined {
-    const signals = [requestSignal, client.getHostTurnAbortSignal?.(), client.getRuntimeLifetimeSignal?.()]
-        .filter((signal): signal is AbortSignal => Boolean(signal));
-    return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
-}
-
-export function registerHappierSessionAgentToolRpc(
-    client: HappyMcpSessionClient,
-    opts?: HappySessionToolRuntimeOptions,
-): void {
-    const actionSettingsProvider = opts?.actionsSettingsProvider ?? createMcpActionSettingsProvider({
-        accountSettings: opts?.accountSettings ?? null,
-        getAccountSettings: opts?.getAccountSettings ?? null,
-        credentials: opts?.credentials,
-        sessionCredentials: opts?.sessionCredentials,
-        authorityScope: opts?.authorityScope,
-    });
-    const readToolInventory = createSessionMcpToolInventory({
-        client, actionSettingsProvider,
-        happierToolsEnabled: opts?.happierToolsEnabled,
-        hasAuthenticatedRuntime: (opts?.sessionCredentials ?? opts?.credentials ?? null) !== null,
-        readSessionToolsBootstrap: () => opts?.sessionToolsBridge?.codeMode?.bootstrap === true,
-        authorityScope: opts?.authorityScope, requiredDirectActionIds: opts?.requiredDirectActionIds,
-        pluginRuntimeRegistryLease: opts?.pluginRuntimeRegistryLease,
-    });
-    let cachedExecutor: Readonly<{
-        toolInventory: ReturnType<typeof readToolInventory>;
-        executor: ReturnType<typeof createHappierMcpToolExecutor>;
-    }> | undefined;
-    client.rpcHandlerManager.registerHandler(
-        SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1,
-        async (raw, requestContext) => {
-            const toolExecutionSignal = readMcpToolExecutionSignal(client, requestContext?.signal);
-            if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-            const parsed = NativeAgentToolCallRequestV1Schema.safeParse(raw);
-            if (!parsed.success) {
-                return {
-                    ok: false as const,
-                    errorCode: 'invalid_action_input',
-                    error: 'invalid_action_input',
-                };
-            }
-            let pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
-            try {
-                pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
-            } catch (error) {
-                if (toolExecutionSignal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-                if (!(error instanceof DaemonPluginToolCatalogUnavailableError)) throw error;
-                return { ok: false as const, errorCode: error.code, error: error.message };
-            }
-            const toolInventory = readToolInventory(pluginToolCatalog);
-            if (!cachedExecutor || cachedExecutor.toolInventory !== toolInventory) {
-                cachedExecutor = {
-                    toolInventory,
-                    executor: createHappierMcpToolExecutor(client, {
-                        ...(opts?.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
-                        mcpToolCallIdMetaKey: opts?.mcpToolCallIdMetaKey,
-                        happierToolsEnabled: opts?.happierToolsEnabled,
-                        sessionCredentials: opts?.sessionCredentials ?? opts?.credentials ?? null,
-                        credentials: opts?.credentials ?? null,
-                        isCredentialCurrent: opts?.isCredentialCurrent,
-                        authorityScope: opts?.authorityScope ?? 'account',
-                        ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
-                        actionsSettingsProvider: actionSettingsProvider,
-                        accountSettings: opts?.accountSettings ?? null,
-                        getAccountSettings: opts?.getAccountSettings ?? null,
-                        pluginToolCatalog,
-                        toolInventory,
-                        ...(opts?.pluginRuntimeRegistryLease
-                            ? { pluginRuntimeRegistryLease: opts.pluginRuntimeRegistryLease }
-                            : {}),
-                        requiredDirectActionIds: opts?.requiredDirectActionIds,
-                        sessionInputVia: 'action',
-                    }),
-                };
-            }
-            return await cachedExecutor.executor.executeTool({
-                toolName: parsed.data.toolName,
-                args: parsed.data.args,
-                ...(parsed.data.toolCallId ? { toolCallId: parsed.data.toolCallId } : {}),
-                ...(toolExecutionSignal ? { signal: toolExecutionSignal } : {}),
-            });
-        },
-    );
-}
 
 export async function startHappyServer(
     client: HappyMcpSessionClient,

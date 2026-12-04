@@ -12,7 +12,7 @@ import {
   type SessionHostLaunchRecordV1,
   type LocalSessionHostEndResult,
 } from '@/session/transport/rpc/localSessionRpcChannel';
-import { shareAccountUpdatesInThisProcess } from '@/api/session/sharedAccountUpdatesSocket';
+import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSocketSharing';
 import { createHostedSessionHttpTransport } from '@/utils/proxy/agents';
 
 import { readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHandover, type HostedSessionScope } from './hostedSessionScope';

@@ -15,8 +15,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
+import { createSessionLifecycleRpcActionExecutor } from './sessionLifecycleActionExecutor';
 import {
-    createSessionLifecycleRpcActionExecutor,
     registerPrivateSpawnSessionRpcHandlers,
     registerSessionLifecycleRpcHandlers,
     registerSessionSpawnNewRpcHandlers,

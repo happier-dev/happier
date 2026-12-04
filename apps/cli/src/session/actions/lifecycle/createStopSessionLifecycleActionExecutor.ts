@@ -1,5 +1,5 @@
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycle';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import { logger } from '@/ui/logger';
 import { readSessionStopRequestSource } from '@/daemon/sessions/stopSessionDiagnostics';
 import { StopSessionResultSchema, type StopSessionResult } from '@/daemon/sessions/stopSessionContract';

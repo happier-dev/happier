@@ -9,7 +9,6 @@ import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
 import { serveFailedStartupInputs } from './serveFailedStartupInputs';
-import { createRepositoryCheckpointCodeRollback } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -25,7 +24,6 @@ import { readStoredCredentialsForServerId, sameStoredCredentials } from '@/persi
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 
-import { admitNativeRealtimeInput } from '@/agent/runtime/session/realtime/admitNativeRealtimeInput';
 import type {
   AccountSettings,
   AgentExecutionTargetV1,
@@ -172,7 +170,7 @@ import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { registerHappierSessionAgentToolRpc } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import type { StructuredInputCatalogReaders } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -197,6 +195,7 @@ import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/
 import type { runSessionLoopLifecycle, SessionLoopLifecycleDeps } from '@/agent/runtime/session/loop/lifecycle';
 import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import {
+  type SessionRollbackRuntimeFacet,
   registerSessionRollbackRpcHandler,
   resolveSessionRollbackRuntimeFacet,
   type SessionRollbackRuntimeFacet,
@@ -308,10 +307,8 @@ import {
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnly/workflowStepWithdrawal';
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
-import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
-import {
-  createSessionFollowSourceHydrator,
-} from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
+import type { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
+import type { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import type { SessionFollowSourceMaterialController } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { measureSessionFollowUtf8Bytes, resolveSessionFollowContextUtf8AllowanceV1, sameSessionFollowContextAllowanceUsage } from '@/agent/runtime/session/follow/sessionFollowContextBudget';
 import { createLiveWorkPrompt } from '@/agent/prompting/coding/liveWorkPrompt';
@@ -2196,16 +2193,31 @@ async function runHostedSessionRuntime(
   // facts are unavailable.
   // Restricted runtimes inject only their process-local prepared source DEKs into this
   // same hydrator; they do not construct another Follow reconciler or source reader.
-  const createSessionFollowSourceHydratorFn = deps.createSessionFollowSourceHydratorFn
-    ?? createSessionFollowSourceHydrator;
+  const followSource = {
+    session: currentLifecycleSession,
+    credentials: runtimeOpts.credentials,
+    sourceMaterialResolver: config.sessionFollowSourceMaterialResolver,
+  };
+  let discussionIntake: ReturnType<typeof createDiscussionFollowInputIntake> | undefined;
+  let hydrateFollowSource = deps.createSessionFollowSourceHydratorFn?.(followSource);
   const defaultSessionFollowContextReconciler = createSessionFollowContextReconciler({
     session: currentLifecycleSession,
-    intakeDiscussionObservation: createDiscussionFollowInputIntake({ session: currentLifecycleSession, credentials: runtimeOpts.credentials }),
-    hydrateObservation: createSessionFollowSourceHydratorFn({
-      session: currentLifecycleSession,
-      credentials: runtimeOpts.credentials,
-      sourceMaterialResolver: config.sessionFollowSourceMaterialResolver,
-    }),
+    intakeDiscussionObservation: async (request) => {
+      if (!discussionIntake) {
+        const { createDiscussionFollowInputIntake } = await import('@/agent/runtime/session/follow/discussionFollowInput');
+        if (request.signal.aborted) return false;
+        discussionIntake ??= createDiscussionFollowInputIntake(followSource);
+      }
+      return discussionIntake(request);
+    },
+    hydrateObservation: async (request) => {
+      if (!hydrateFollowSource) {
+        const { createSessionFollowSourceHydrator } = await import('@/agent/runtime/session/follow/sessionFollowSourceHydrator');
+        request.signal.throwIfAborted();
+        hydrateFollowSource ??= createSessionFollowSourceHydrator(followSource);
+      }
+      return hydrateFollowSource(request);
+    },
     sourceMaterialController: config.sessionFollowSourceMaterialResolver,
   });
   let liveWorkSessionId: string | undefined;
@@ -2575,12 +2587,19 @@ async function runHostedSessionRuntime(
   if (runtimeDirectory) bindHostedSessionWorkingDirectory(runtimeDirectory);
   // A placed Session's checkpoints, review fingerprints and media act on its target, not this Machine's path.
   bindPlacedSessionWorkspaceSource();
-  const checkpointCodeRollback = createRepositoryCheckpointCodeRollback({
-    session: currentLifecycleSession,
-    runtimeDirectory,
-    scmCommandRunner: input => runtimeForSessionRollback?.runScmCommand?.(input)
-      ?? Promise.resolve({ success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 }),
-  });
+  let rollbackCode: SessionRollbackRuntimeFacet['checkpointCodeRollback'];
+  const checkpointCodeRollback: NonNullable<SessionRollbackRuntimeFacet['checkpointCodeRollback']> = async (request) => {
+    if (!rollbackCode) {
+      const { createRepositoryCheckpointCodeRollback } = await import('@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle');
+      rollbackCode ??= createRepositoryCheckpointCodeRollback({
+        session: currentLifecycleSession,
+        runtimeDirectory,
+        scmCommandRunner: input => runtimeForSessionRollback?.runScmCommand?.(input)
+          ?? Promise.resolve({ success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 }),
+      });
+    }
+    return rollbackCode(request);
+  };
   registerSessionRollbackRpcHandler(
     currentControlRpcRegistrar.registrar,
     () => ({
@@ -3385,9 +3404,12 @@ async function runHostedSessionRuntime(
         },
         ownerId: sessionTag,
         agentGeneration: voiceAuthority.occurrenceId,
-        admitNativeInput: ({ admission, conversation, sessionId, signal }) => admitNativeRealtimeInput({
-          runtime: hookRuntime, admission, conversation, sessionId, signal, starterDepth: currentLifecycleSession.getWorkDepth?.(),
-        }),
+        admitNativeInput: async ({ admission, conversation, sessionId, signal }) => {
+          const { admitNativeRealtimeInput } = await import('@/agent/runtime/session/realtime/admitNativeRealtimeInput');
+          return admitNativeRealtimeInput({
+            runtime: hookRuntime, admission, conversation, sessionId, signal, starterDepth: currentLifecycleSession.getWorkDepth?.(),
+          });
+        },
         isOccurrenceCurrent: voiceAuthority.isCurrent,
         resolveProviderOccurrenceId: voiceAuthority.resolveProviderOccurrenceId,
         resolveRetirementSignal: voiceAuthority.resolveRetirementSignal,

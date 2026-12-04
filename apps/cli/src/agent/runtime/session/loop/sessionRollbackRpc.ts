@@ -1,7 +1,5 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
-import {
-  createSessionLifecycleRpcActionExecutor,
-} from '@/rpc/handlers/sessionLifecycle';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { CheckpointCodeRollbackActionRequestSchema } from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';

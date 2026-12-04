@@ -42,7 +42,8 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
-import { registerHappierSessionAgentToolRpc, startHappyServer } from '@/mcp/startHappyServer';
+import { startHappyServer } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';

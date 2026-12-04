@@ -30,7 +30,7 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 }));
 
 import { resolveRunnerMcpServers } from './runtime/resolveRunnerMcpServers';
-import { registerHappierSessionAgentToolRpc } from './startHappyServer';
+import { registerHappierSessionAgentToolRpc } from './sessionAgentToolRpc';
 import { sessionMcpAgentTransport, sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 
 afterEach(() => {

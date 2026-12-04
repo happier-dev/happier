@@ -1,6 +1,6 @@
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycle';
+import { createSessionLifecycleRpcActionExecutor } from '@/rpc/handlers/sessionLifecycleActionExecutor';
 
 import { createContinueWithReplayLifecycleActionHandler } from './lifecycle/createContinueWithReplayLifecycleActionHandler';
 import { createForkSessionLifecycleActionHandler } from './lifecycle/createForkSessionLifecycleActionHandler';

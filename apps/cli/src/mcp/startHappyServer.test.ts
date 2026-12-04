@@ -54,7 +54,8 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
     requestDaemonPluginActionExecution: async () => ({ matched: false }),
 }));
 
-import { registerHappierSessionAgentToolRpc, startHappyServer } from '@/mcp/startHappyServer';
+import { startHappyServer } from '@/mcp/startHappyServer';
+import { registerHappierSessionAgentToolRpc } from '@/mcp/sessionAgentToolRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';

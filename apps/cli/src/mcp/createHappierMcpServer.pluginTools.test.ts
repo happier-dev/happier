@@ -35,7 +35,8 @@ vi.mock('@/daemon/controlHttp', () => ({ daemonPost: boundary.daemonPost }));
 afterEach(() => boundary.daemonPost.mockClear());
 
 import { createHappierMcpServer } from './createHappierMcpServer';
-import { filterPluginToolsForActiveAgentComposition, registerHappierSessionAgentToolRpc } from './startHappyServer';
+import { registerHappierSessionAgentToolRpc } from './sessionAgentToolRpc';
+import { filterPluginToolsForActiveAgentComposition } from './sessionMcpToolContext';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PLUGIN_ACTION_EXECUTE_PATH } from '@/plugins/daemon/controlRoutes';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
