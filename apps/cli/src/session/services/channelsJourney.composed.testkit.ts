@@ -29,6 +29,7 @@ import { createConversationSessionProjectionFrontierRow } from '../../../../../p
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { registerPrivateSpawnSessionRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
@@ -128,9 +129,35 @@ export async function createCliChannelsJourney(input: {
     // The canonical CLI cancellation owner must project this acknowledgement.
     return undefined;
   });
+  // Session birth preflights plain-path directories and checks installed Agent
+  // readiness through authenticated Machine RPC (49abd3d602d, 42272298ecd).
+  const invokeMachineBoundary = async (request: Readonly<{ machineId: string; method: string }>) => {
+    if (request.machineId !== machineId) throw new Error(`Unexpected Machine RPC target ${request.machineId}`);
+    if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
+      || request.method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE) {
+      return { ok: true, directory: '/repo/channels', directoryKind: 'path', directoryCreationRequired: false, checkout: null };
+    }
+    if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+      return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+        claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+      } } };
+    }
+    if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+      return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: Date.now(), data: {
+        installed: true, available: true, resolvedPath: '/agent/claude', version: '1.0', latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+      } } } };
+    }
+    throw new Error(`Unexpected Machine RPC ${request.method}`);
+  };
+  const exactMachineRpcBoundary = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeMachineBoundary);
+  const machineRpcBoundary = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeMachineBoundary);
   resetServerFeaturesClientForTests();
-  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
-    capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })),
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+    features: { sharing: { session: { enabled: true } } },
+    capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } },
+  })),
   { status: 200, headers: { 'content-type': 'application/json' } }));
   // HTTP and authenticated machine transport are genuine process boundaries.
   // The Session handle, Action adapter/executor, admission envelope and
@@ -199,14 +226,20 @@ export async function createCliChannelsJourney(input: {
   registerPrivateSpawnSessionRpcHandlers({
     rpcHandlerManager: { registerHandler(method, handler) { privateSpawnHandlers.set(method, handler); } },
     requireSessionCreationOutcome: true,
-    spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ spawnSession: async request => {
-      if (!request.existingSessionId || !sessions.has(request.existingSessionId)) throw new Error('Expected committed Session');
-      // Native initialization may fail after process-launch acknowledgement.
-      if (input.failedBirth) return { type: 'success', sessionId: request.existingSessionId };
-      const session = sessions.get(request.existingSessionId)!;
-      sessions.set(session.id, { ...session, active: true, activeAt: Date.now() });
-      return { type: 'success', sessionId: request.existingSessionId };
-    } }),
+    spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
+      spawnSession: async request => {
+        if (!request.existingSessionId || !sessions.has(request.existingSessionId)) throw new Error('Expected committed Session');
+        // Native initialization may fail after process-launch acknowledgement.
+        if (input.failedBirth) return { type: 'success', sessionId: request.existingSessionId };
+        const session = sessions.get(request.existingSessionId)!;
+        sessions.set(session.id, { ...session, active: true, activeAt: Date.now() });
+        return { type: 'success', sessionId: request.existingSessionId };
+      },
+      awaitAgentSessionOpen: async ({ sessionId: openedSessionId }) => ({
+        status: 'opened', request: { kind: 'resume', sessionId: openedSessionId, cwd: '/repo/channels' },
+      }),
+      stopSession: async () => true,
+    }),
   });
   let attachments: ReturnType<typeof createTargetComposerAttachmentRegistry> | undefined;
   const { executor } = createCliActionExecutorHarness({ token: 'journey-token', credentials: { token: 'journey-token', encryption: null },
@@ -214,6 +247,7 @@ export async function createCliChannelsJourney(input: {
     actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}) }),
     resolveComposerAttachmentSendPreparation: () => attachments ?? null,
     sessionSpawnDirectTargetTransport: { machineId: machineId,
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
       prepare: async () => ({ ok: true, directory: '/repo/channels', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
       spawnedSession: { spawn: async raw => {
         const request = SpawnDaemonSessionRequestSchema.parse(raw);
@@ -304,6 +338,7 @@ export async function createCliChannelsJourney(input: {
     resolveCurrentProviderExecutionOrigin: () => ({ serverIdentityId: 'srv_plugin_testkit', materializationRef: providerMaterialization }),
     resolveCurrentPluginMaterializationRef: () => channelMaterialization }).catch(async error => {
       await provider.dispose(); http.mockRestore(); writes.mockRestore(); rpcBoundary.mockRestore();
+      exactMachineRpcBoundary.mockRestore(); machineRpcBoundary.mockRestore();
       vi.unstubAllGlobals(); resetServerFeaturesClientForTests();
       throw error;
     });
@@ -338,6 +373,7 @@ export async function createCliChannelsJourney(input: {
   }
   return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, validateWrites, rpcRequests,
     async dispose() { await core.dispose(); await provider.dispose(); http.mockRestore(); writes.mockRestore(); rpcBoundary.mockRestore();
+      exactMachineRpcBoundary.mockRestore(); machineRpcBoundary.mockRestore();
       activeCore = undefined;
       vi.unstubAllGlobals(); resetServerFeaturesClientForTests(); } };
 }

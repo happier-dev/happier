@@ -47,6 +47,11 @@ vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', async importOrigina
 vi.mock('@/session/transport/rpc/sessionRpc', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/rpc/sessionRpc')>(), callSessionRpc: vi.fn(),
 }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
+  callExactMachineRpc: vi.fn(),
+  callMachineRpc: vi.fn(),
+}));
 
 const pluginId = 'test.channel.journey';
 const endpoint = { kind: 'direct', audience: 'direct', id: 'mailbox' } as const;
@@ -85,9 +90,14 @@ describe('registered Channels composed journeys through real CLI Session admissi
       const checkpointBefore = [...fixture.state.rows.values()].find(row => row.value['record-kind'] === 'checkpoint');
       expect(checkpointBefore).toBeDefined();
       fixture.pending.push(second);
-      await expect(fixture.poll()).rejects.toMatchObject({ code: 'channels_thread_spawn_failed', retryable: true });
+      await expect(fixture.poll()).resolves.toEqual({ kind: 'blocked' });
+      expect(record(fixture.state.rows.get('connection-1')?.value.payload).pollFailure).toMatchObject({
+        phase: 'blocked', evidence: { kind: 'action', code: 'spawn_failed' },
+      });
       expect(fixture.creations.size).toBe(1);
       expect([...fixture.state.rows.values()].find(row => row.rowId === checkpointBefore!.rowId)).toEqual(checkpointBefore);
+      // Recovering the blocked poll via the registered Action preserves the checkpoint.
+      await fixture.invoke('connection/poll-retry-v1', { connectionId: 'connection-1' });
       // A checkpointed provider redelivers the retained batch after refusal.
       fixture.pending.push(first, second);
       await fixture.poll();
@@ -155,17 +165,17 @@ describe('registered Channels composed journeys through real CLI Session admissi
       if (scenario === 'mismatch') {
         const binding = await fixture.state.get('binding-1');
         if (!binding) throw new Error('Expected router binding');
-        await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), authorityEpoch: 2 } },
+        await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), allowedPrincipalIds: [] } },
           { expectedRevision: binding.revision });
       }
       await fixture.outward();
-      const expected = scenario === 'mismatch' ? 'suppressed' : 'outcomeUnknown';
+      const expected = scenario === 'mismatch' ? 'notSent' : 'outcomeUnknown';
       expect(await fixture.invoke('delivery/read-v1', request)).toMatchObject({ kind: 'ready', delivery: { state: expected } });
       if (scenario === 'mismatch') {
         // Restoring valid authority never reactivates historical suppression.
         const binding = await fixture.state.get('binding-1');
         if (!binding) throw new Error('Expected router binding');
-        await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), authorityEpoch: 1 } },
+        await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), allowedPrincipalIds: ['sender-1'] } },
           { expectedRevision: binding.revision });
       }
       now += 60_000;
@@ -181,7 +191,12 @@ describe('registered Channels composed journeys through real CLI Session admissi
     try {
       const observed = ConversationObservationV1Schema.parse({ ...observation('failed-birth', 'Original input', true), transport: { kind: 'socket' } });
       const entry = { observation: { kind: 'fullText' as const, observation: observed }, eventCandidate: null };
-      await fixture.ingest({ connectionId: 'connection-1', entry });
+      await expect(fixture.ingest({ connectionId: 'connection-1', entry }))
+        .rejects.toMatchObject({ code: 'channels_ingress_stale_authority' });
+      await expect(fixture.ingest({ connectionId: 'connection-1', authorityEpoch: 2, entry }))
+        .rejects.toMatchObject({ code: 'channels_ingress_stale_authority' });
+      expect(fixture.creations.size).toBe(0);
+      await fixture.ingest({ connectionId: 'connection-1', authorityEpoch: 1, entry });
       const sessionId = fixture.admissions[0]?.sessionId;
       const session = sessionId ? fixture.sessions.get(sessionId) : undefined;
       if (!session) throw new Error('The failed native start must retain its committed Session and input');
@@ -224,7 +239,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
         permissionMode: 'read-only', modelSelection: { ref: { modelId: 'recipe-model' } },
         sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ allowedTools: [], unlistedTools: 'deny' }) }),
       }]);
-      await fixture.ingest({ connectionId: 'connection-1', entry });
+      await fixture.ingest({ connectionId: 'connection-1', authorityEpoch: 1, entry });
       expect(fixture.creations.size).toBe(1);
       expect(fixture.admissions.map(request => request.sessionId)).toEqual([session.id]);
       fixture.validateWrites();
@@ -426,7 +441,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
         ...observation(id, text, true), transport: { kind: 'socket' },
       });
       const admit = (observed: ConversationObservationV1) => fixture.ingest({
-        connectionId: 'connection-1', entry: { observation: { kind: 'fullText', observation: observed }, eventCandidate: null },
+        connectionId: 'connection-1', authorityEpoch: 1, entry: { observation: { kind: 'fullText', observation: observed }, eventCandidate: null },
       });
       const first = socketObservation('thread-first', 'Furniture lead');
       await Promise.all([first, socketObservation('thread-concurrent', 'Concurrent details')].map(admit));
@@ -451,7 +466,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
       expect(fixture.admissions.map(request => request.sessionId)).toEqual([routedSessionId, routedSessionId, routedSessionId]);
       expect(fixture.sessions.get(session.id)?.archivedAt).toBeNull();
       await admit(socketObservation('thread-stop', '/stop'));
-      expect(fixture.rpcRequests).toEqual([`${session.id}:abort`]);
+      expect(fixture.rpcRequests.filter(method => method.endsWith(':abort'))).toEqual([`${session.id}:abort`]);
       const stop = [...fixture.state.rows.values()].find(row => record(row.value.payload).stopOutcome !== undefined);
       expect(stop?.value.payload).toMatchObject({ stopOutcome: 'cancelled', disposition: 'admitted' });
       expect(fixture.admissions).toHaveLength(3);
@@ -474,7 +489,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
       for (const [id, principalId] of [['unknown-drop', 'outsider'], ['unmatched-drop', 'sender-1']] as const) {
         const observed = ConversationObservationV1Schema.parse({ ...observation(id, `Private content ${id}`, true),
           transport: { kind: 'socket' }, actor: { principalId, label: 'Sender', kind: 'human', isIntegrationSelf: false } });
-        await fixture.ingest({ connectionId: 'connection-1', entry: { observation: { kind: 'fullText', observation: observed }, eventCandidate: null } });
+        await fixture.ingest({ connectionId: 'connection-1', authorityEpoch: 1, entry: { observation: { kind: 'fullText', observation: observed }, eventCandidate: null } });
       }
       expect(fixture.admissions).toEqual([]);
       expect(fixture.creations.size).toBe(0);
@@ -488,7 +503,7 @@ describe('registered Channels composed journeys through real CLI Session admissi
   it('stops child admission with its router and rejoins the immutable Session birth after child deletion', async () => {
     const fixture = await journey({ router: true, socket: true });
     try {
-      const admit = async (id: string) => fixture.ingest({ connectionId: 'connection-1', entry: {
+      const admit = async (id: string) => fixture.ingest({ connectionId: 'connection-1', authorityEpoch: 1, entry: {
         observation: { kind: 'fullText', observation: ConversationObservationV1Schema.parse({ ...observation(id, id, true), transport: { kind: 'socket' } }) },
         eventCandidate: null,
       } });
