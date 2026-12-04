@@ -109,6 +109,12 @@ export const ACCOUNT_CORE_SETTING_DEFINITIONS = defineSettingDefinitions({
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'person' },
     },
+    sessionExtendedTerminalHost: {
+        schema: z.literal('agent_manager').nullable(),
+        default: null,
+        description: 'Account terminal host for newer hosts, used with the legacy plain-session projection',
+        storageScope: 'account',
+    },
     sessionWindowsRemoteSessionLaunchMode: {
         schema: z.enum(['hidden', 'windows_terminal', 'console']),
         default: 'hidden',

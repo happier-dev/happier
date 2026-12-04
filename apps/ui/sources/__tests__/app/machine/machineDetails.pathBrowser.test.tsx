@@ -219,27 +219,29 @@ describe('MachineDetailScreen path browser', () => {
         expect(chosenMenu?.props.itemTrigger.subtitle).toBe('agent-manager');
     });
 
-    it('shows the preserved additive host choice when an older UI removed the legacy tmux override', async () => {
-        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-        mockState.settingsState = {
-            ...settingsDefaults,
-            sessionTerminalHostByMachineId: { 'machine-1': 'herdr' },
-            sessionTmuxByMachineId: {},
-        };
+    it.each([
+        { stored: { sessionTerminalHostByMachineId: { 'machine-1': 'herdr' } }, host: 'herdr' },
+        { stored: { sessionExtendedTerminalHostByMachineId: { 'machine-1': 'agent_manager' } }, host: 'agent_manager' },
+    ])('shows the explicit $host choice when an older UI removed the legacy tmux override', async ({ stored, host }) => {
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        mockState.settingsState = settingsParse(stored);
         const { default: MachineDetailScreen } = await import('@/app/(app)/machine/[id]');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const screen = await renderScreen(React.createElement(MachineDetailScreen));
-        expect(screen.findAllByType(DropdownMenu).some((menu) => menu.props.selectedId === 'herdr')).toBe(true);
+        expect(screen.findAllByType(DropdownMenu).some((menu) => menu.props.selectedId === host)).toBe(true);
     });
 
-    it('shows the effective account terminal host when no machine override exists', async () => {
-        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-        mockState.settingsState = { ...settingsDefaults, sessionTerminalHost: 'herdr' };
+    it.each([
+        { stored: { sessionTerminalHost: 'herdr' }, label: 'Herdr' },
+        { stored: { sessionTerminalHost: 'legacy', sessionExtendedTerminalHost: 'agent_manager' }, label: 'agent-manager' },
+    ])('shows the inherited $label host when no machine override exists', async ({ stored, label }) => {
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        mockState.settingsState = settingsParse(stored);
         const screen = await renderScreen(React.createElement(PreparedMachineDetailScreen));
         const row = screen.findByTestId('machine-terminal-effective-host');
         expect(row).not.toBeNull();
         if (!row) throw new Error('Expected the inherited terminal-host summary');
-        expect(row.props.subtitle).toBe('Herdr');
+        expect(row.props.subtitle).toBe(label);
         expect(row.props.mode).toBe('info');
     });
 

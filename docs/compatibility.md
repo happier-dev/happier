@@ -388,8 +388,8 @@ Released stable `ui-web-v0.2.27` at `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
 parses `sessionTerminalHost` and `sessionTerminalHostByMachineId` with closed
 enums: one unknown value resets the whole field to its default, and its machine
 editor writes the reset map back, erasing other machines' Herdr and Zellij
-choices. The agent-manager host (`agent_manager`) is therefore a machine-only
-choice kept in the additive top-level `sessionExtendedTerminalHostByMachineId`,
+choices. The per-machine agent-manager host (`agent_manager`) is kept in the
+additive top-level `sessionExtendedTerminalHostByMachineId`,
 whose values are open strings that readers act on only when they know them.
 Choosing it writes `useTmux: false` and removes the machine's
 `sessionTerminalHostByMachineId` entry in the same patch; any other choice removes
@@ -397,12 +397,18 @@ the machine's agent-manager entry. For a machine, released `useTmux: true` wins,
 then `sessionTerminalHostByMachineId`, then agent-manager, then the existing
 fallback. A released UI can replace agent-manager by choosing tmux, Herdr or
 Zellij for that machine, but its "none" and account-default choices leave the
-entry in effect for current UIs. Released UIs show the machine with no terminal
-host and start their own sessions plain. Synchronized session drafts never carry
+entry in effect for current UIs.
+
+The account default uses `sessionExtendedTerminalHost` with
+`sessionTerminalHost: 'legacy'` and `sessionUseTmux: false`. Released readers
+see a valid plain-session default and retain the additive field when updating
+unrelated settings. An explicit host in `sessionTerminalHost` or a legacy
+`sessionUseTmux: true` wins. Current writers clear the extension when choosing
+another account default. Machine overrides still take precedence over the
+account choice. Synchronized session drafts never carry
 `agent_manager`, which released draft readers reject; new-session spawns read the
-host from these settings. The key can fold back into
-`sessionTerminalHostByMachineId` only when UIs with its closed enum are no longer
-supported.
+host from these settings. The extensions can fold back into their respective
+original fields when UIs with the closed enums are no longer supported.
 
 ### Same-machine session handoff (development)
 
