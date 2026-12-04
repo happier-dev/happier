@@ -50,11 +50,18 @@ describe('DeployFlowSceneSpecimen', () => {
     const setup = await renderScreen(
       <DeployFlowSceneModal scene="f-d1" onClose={vi.fn()} setChrome={setChrome} />,
     );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(setChrome).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'card',
       header: 'question',
       screenKey: 'f-d1',
     }));
+    const setupText = setup.getTextContent();
+    expect(setupText).not.toContain('Needs an online Machine to continue');
+    expect(setupText).toContain('Railpack');
     await setup.unmount();
   });
 

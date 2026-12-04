@@ -350,6 +350,10 @@ export const DeploymentEnvironmentDraft = React.memo(
        * footer) from the published frame. The same instance walks every step, so nothing typed is lost between them.
        */
       steps?: DeploymentDraftStepsHost;
+      /** Optional already-loaded Source record (avoids redundant network fetch when the caller already holds it). */
+      source?: NonNullable<ReturnType<typeof useProjectSource>['source']>['source'] | null;
+      /** Initial step when hosted in stepped mode (defaults to `'where'`). */
+      initialStep?: 'where' | 'configure';
       /**
        * Optional slot rendered inside Setup's release section under the `Release on` connector for `SESSION6-ALWAYS-ON`
        * ("Looked after by" field/menu, token info block, and v6 billing blocks).
@@ -361,8 +365,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null) : props.sourceId;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const projectSourceRead = useProjectSource(props.lifetime, sourceId);
-    const source = projectSourceRead.source?.source ?? null;
+    const projectSourceRead = useProjectSource(props.source ? null : props.lifetime, props.source ? null : sourceId);
+    const source = props.source ?? projectSourceRead.source?.source ?? null;
     const resolveSource = projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
@@ -377,7 +381,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [name, setName] = React.useState(() => props.copyFrom
       ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
       : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
-    const [formStep, setFormStep] = React.useState<'where' | 'configure'>('where');
+    const [formStep, setFormStep] = React.useState<'where' | 'configure'>(props.initialStep ?? 'where');
     const [nameConflict, setNameConflict] = React.useState<Readonly<{
       environment: WizardEnvironmentMatch['environment'];
       place: string | null;
@@ -417,7 +421,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       setHandoff(current => !current || (current.progress?.phase === phase && current.progress.address === address)
         ? current : { ...current, progress: { phase, address } });
     }, []);
-    const [configureVisited, setConfigureVisited] = React.useState(false);
+    const [configureVisited, setConfigureVisited] = React.useState(props.initialStep === 'configure');
     const [domainHostnames, setDomainHostnames] = React.useState<Readonly<Record<string, string>>>({});
     const catalogTemplate = props.catalogApp?.template;
     const catalogDomains = catalogTemplate?.domains;

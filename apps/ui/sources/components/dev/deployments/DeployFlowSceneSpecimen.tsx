@@ -51,6 +51,8 @@ import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 export type DeployFlowSceneId =
@@ -376,6 +378,22 @@ function useSpecimenMachineSeed(online: boolean) {
     storage.setState((state) => ({
       machines: { ...state.machines, [MACHINE_ID]: machine },
     }));
+    void publishMachineInventoryForTest(
+      { serverId: SERVER_ID, accountId: ACCOUNT_ID },
+      [
+        createMachineFixture({
+          id: MACHINE_ID,
+          installationId: INSTALLATION_ID,
+          active: online,
+          activeAt: machine.activeAt,
+          metadata: {
+            ...createMachineMetadataFixture(),
+            host: 'vps-ams',
+            displayName: 'vps-ams',
+          },
+        }),
+      ],
+    );
     return () => {
       storage.setState({ machines: previous });
     };
@@ -909,10 +927,10 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
           partial: false,
           applications: [
             {
-              root: '.',
+              file: 'package.json',
               framework: 'nextjs',
               runtime: 'node',
-              startCommand: 'pnpm start',
+              start: { kind: 'script', target: 'pnpm start' },
               port: 3000,
             },
           ],
@@ -969,11 +987,39 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     });
   }, [frame, onClose, setChrome]);
 
+  const specimenSource = React.useMemo(
+    () => ({
+      id: PROJECT_SOURCE_ID,
+      revision: 1,
+      name: 'storefront',
+      owner: { kind: 'account' as const, accountId: ACCOUNT_ID },
+      audience: [],
+      createdByAccountId: ACCOUNT_ID,
+      repository: {
+        provider: {
+          id: 'github',
+          kind: 'github' as const,
+          displayName: 'GitHub',
+          baseUrl: 'https://github.com',
+        },
+        repository: {
+          nameWithOwner: 'fathom/storefront',
+          cloneUrl: 'https://github.com/fathom/storefront.git',
+        },
+        protocol: 'https' as const,
+      },
+      defaultRef: 'main',
+    }),
+    [],
+  );
+
   return (
     <CorePluginUiPresentationScope>
       <DeploymentEnvironmentDraft
         lifetime={lifetime}
         sourceId={PROJECT_SOURCE_ID}
+        source={specimenSource}
+        initialStep="configure"
         phone={phone}
         actions={null}
         initialMachineId={MACHINE_ID}
