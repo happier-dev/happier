@@ -37,3 +37,14 @@ test('competing CPU subtracts workload CPU and rejects a replaced workload', asy
   assert.equal(competingCpuCores(before, after, 100), 0.8);
   assert.equal(competingCpuCores(before, { ...after, workload: [{ ticks: 90, started: 'replacement' }] }, 100), null);
 });
+
+test('reports unguarded estimates when the host cannot sample competing CPU', async () => {
+  const report = await runPairedAB({
+    pairs: 3,
+    measure: async ({ side, control }) => ({ value: control || side === 'a' ? 10 : 13, competingCpuCores: null }),
+  });
+  assert.equal(report.comparison.cpuGuarded, false);
+  assert.deepEqual(report.comparison.ci95, [3, 3]);
+  assert.equal(report.noiseFloor, 0);
+  assert.equal(report.clearsNoise, null);
+});

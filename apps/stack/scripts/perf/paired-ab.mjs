@@ -36,9 +36,12 @@ export function summarizePairedRuns(pairs, seed = DEFAULT_PAIRED_SEED) {
     return { ...pair, delta, hostBalance: hostBalance(pair.a.competingCpuCores, pair.b.competingCpuCores) };
   });
   const balanced = rows.filter(pair => pair.hostBalance === 'balanced');
+  const cpuGuarded = rows.some(pair => pair.hostBalance !== 'unavailable');
+  const included = cpuGuarded ? balanced : rows;
   return {
-    ...pairedStatistics(balanced.map(pair => pair.delta), seed),
-    medians: balanced.length ? { a: median(balanced.map(pair => pair.a.value)), b: median(balanced.map(pair => pair.b.value)) } : null,
+    ...pairedStatistics(included.map(pair => pair.delta), seed),
+    medians: included.length ? { a: median(included.map(pair => pair.a.value)), b: median(included.map(pair => pair.b.value)) } : null,
+    cpuGuarded,
     balancedPairs: balanced.length,
     pairs: rows,
   };
@@ -61,10 +64,13 @@ export async function runPairedAB({ pairs, seed = DEFAULT_PAIRED_SEED, measure, 
   }
   const control = await collect(true);
   const comparison = await collect(false);
-  const noiseFloor = control.balancedPairs >= 2
-    ? percentile(control.pairs.filter(pair => pair.hostBalance === 'balanced').map(pair => Math.abs(pair.delta)), .95)
-    : null;
+  const controlDeltas = control.pairs
+    .filter(pair => !control.cpuGuarded || pair.hostBalance === 'balanced')
+    .map(pair => Math.abs(pair.delta));
+  const noiseFloor = controlDeltas.length >= 2 ? percentile(controlDeltas, .95) : null;
   const ci = comparison.ci95;
-  const clearsNoise = noiseFloor === null || ci === null ? null : ci[0] > noiseFloor || ci[1] < -noiseFloor;
+  const clearsNoise = control.cpuGuarded && comparison.cpuGuarded && noiseFloor !== null && ci !== null
+    ? ci[0] > noiseFloor || ci[1] < -noiseFloor
+    : null;
   return { seed, control, comparison, noiseFloor, clearsNoise };
 }

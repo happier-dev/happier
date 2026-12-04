@@ -498,7 +498,7 @@ The runner tests A against itself first, then A against B. It alternates AB/BA
 within each pass. It reports the median of B − A, a 95% bootstrap interval
 resampling whole pairs, and the 95th percentile of absolute A/A deltas as the
 noise floor. The optional unsigned `seed` defaults to 24301. An interval from
-fewer than two balanced pairs is unavailable. Use enough independent launches
+fewer than two included pairs is unavailable. Use enough independent launches
 for the tail of the interval to be meaningful.
 
 Linux samples competing CPU cores over each run. The guard subtracts runner
@@ -507,8 +507,8 @@ configuration. Supply each such process once, outside the command's child
 tree. Any other local CPU, including shared services, stays in the estimate.
 Pairs whose smaller load is below 80% of the larger one are flagged, retained
 in the evidence and excluded from the estimates. Repeat a comparison with
-insufficient balanced pairs. Hosts without CPU attribution report unavailable
-balance and retain their raw timings. CI's same-host timing bundles share
+insufficient balanced pairs. When CPU attribution is unavailable for every pair in a pass, the runner
+labels its estimate unguarded and leaves the noise verdict unavailable. CI's same-host timing bundles share
 alternation and bootstrap statistics. Historical CI baselines remain valid
 for counts, and CI reports A/A as unavailable.
 
