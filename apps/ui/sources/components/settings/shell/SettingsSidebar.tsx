@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable, HappierThemeSurfaceScope, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, HappierThemeSurfaceScope, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -21,6 +21,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { appShellColumnPlaneColor } from '@/components/navigation/shell/appRail/appShellColumnSurface';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 
 const stylesheet = StyleSheet.create(() => ({
     // The settings navigation lies on its host's plane (the app shell's column, or the settings
@@ -47,6 +48,7 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 type ParentMap = Readonly<Record<string, string | null>>;
+type RailPosition = { top: number };
 
 const NO_DISCLOSURE: ReadonlyMap<string, boolean> = new Map();
 
@@ -122,6 +124,7 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
     const renderTreeNode = React.useCallback((
         node: ResolvedSettingsPageNode,
         level: number,
+        position: RailPosition,
         options?: Readonly<{ expandable?: boolean }>,
     ): React.ReactNode => {
         // A page's search-only children (its own add or setup rows) open from inside the page, not from here.
@@ -130,6 +133,8 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
         const isSectionHeader = childCount > 0 && !node.route;
 
         if (isSectionHeader) {
+            const top = position.top;
+            const rows = navChildren.map((child) => renderTreeNode(child, level, position));
             return (
                 <React.Fragment key={node.id}>
                     <CollectionListGroupLabel
@@ -137,7 +142,10 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
                         title={readSettingsPageTitle(node)}
                     />
                     {/* The section's rows, open children included, in the order they are drawn: the one list-row rule runs between them. */}
-                    <CollectionRows>{navChildren.map((child) => renderTreeNode(child, level))}</CollectionRows>
+                    <NearViewportWindow id={node.id} testID={`settings-sidebar.window.${node.id}`}
+                        estimatedTop={top} estimatedHeight={position.top - top} pinned={activePath.has(node.id)}>
+                        <CollectionRows>{rows}</CollectionRows>
+                    </NearViewportWindow>
                 </React.Fragment>
             );
         }
@@ -150,6 +158,10 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
         // On a search-only child's page, the page it opens from stays the selected row.
         const selected = resolved.activePageId === node.id
             || (node.children?.some((child) => child.searchOnly && child.id === resolved.activePageId) ?? false);
+
+        // Labels and text scaling can only add height: this is the column owner's lower bound,
+        // before the shared window measures each section. No far section has to mount to find its place.
+        position.top += HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
 
         const iconNode = node.icon ? node.icon({ theme }) : null;
 
@@ -213,7 +225,7 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
                     }}
                 />
                 {hasChildren && expanded
-                    ? navChildren.map((child) => renderTreeNode(child, level + 1))
+                    ? navChildren.map((child) => renderTreeNode(child, level + 1, position))
                     : null}
             </React.Fragment>
         );
@@ -223,17 +235,22 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
      * The catalog root is the home row: a plain destination with no disclosure and no label
      * above it. Its group children are then rendered as peers of that row, not beneath it.
      */
-    const renderRail = React.useCallback((node: ResolvedSettingsPageNode): React.ReactNode => {
+    const renderRail = React.useCallback((node: ResolvedSettingsPageNode, position: RailPosition): React.ReactNode => {
         const groups = node.children ?? [];
-        if (!node.route || groups.length === 0) return renderTreeNode(node, 0);
+        if (!node.route || groups.length === 0) return renderTreeNode(node, 0, position);
 
         return (
             <React.Fragment key={node.id}>
-                {renderTreeNode(node, 0, { expandable: false })}
-                {groups.map((group) => renderTreeNode(group, 0))}
+                {renderTreeNode(node, 0, position, { expandable: false })}
+                {groups.map((group) => renderTreeNode(group, 0, position))}
             </React.Fragment>
         );
     }, [renderTreeNode]);
+
+    const rail = React.useMemo(() => {
+        const position: RailPosition = { top: 0 };
+        return resolved.tree.map((node) => renderRail(node, position));
+    }, [renderRail, resolved.tree]);
 
     return (
         <HappierThemeSurfaceScope enabled={false}>
@@ -270,7 +287,7 @@ export const SettingsSidebar = React.memo(function SettingsSidebar() {
                                 onMomentumScrollEnd={scrollFades.onMomentumScrollEnd}
                                 scrollEventThrottle={16}
                             >
-                                {resolved.tree.map((node) => renderRail(node))}
+                                {rail}
                             </ItemList>
                         )}
 

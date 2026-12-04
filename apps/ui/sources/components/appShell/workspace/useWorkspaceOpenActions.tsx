@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { useUnistyles } from 'react-native-unistyles';
 import { resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -93,7 +92,6 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const router = useRouter();
     const windows = useDesktopHostRoleAvailability('windows');
     const paneSubscription = React.useContext(AppPaneContext);
-    const { theme } = useUnistyles();
     const active = facts?.active === true && href !== null;
     const phone = facts?.hasPhone === true && href !== null;
     const target = React.useMemo(() => href ? resolveDestinationRefFromHref(facts?.catalog ?? [], href) : null, [facts?.catalog, href]);
@@ -108,20 +106,20 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const open = React.useCallback((mode: WorkspaceOpenMode) => (href ? openInWorkspace(factsRef.current?.read() ?? null, href, mode, undefined, onOpened) : false), [href, onOpened]);
     const items = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => (phone ? [
         { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: <Icon name="plus" size={16} color={theme.colors.text.secondary} /> },
+            icon: <Icon name="plus" size={16} /> },
     ] : active ? [
         { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: <Icon name="plus" size={16} color={theme.colors.text.secondary} /> },
+            icon: <Icon name="plus" size={16} /> },
         { id: WORKSPACE_OPEN_TO_RIGHT_ID, testID: 'workspace-open-right', title: t('workspaceBar.openToRight'),
-            icon: <Icon name="square-split-horizontal" size={16} color={theme.colors.text.secondary} /> },
+            icon: <Icon name="square-split-horizontal" size={16} /> },
         { id: WORKSPACE_OPEN_BELOW_ID, testID: 'workspace-open-below', title: t('workspaceBar.openBelow'),
-            icon: <Icon name="square-split-vertical" size={16} color={theme.colors.text.secondary} /> },
-    ] : []), [active, phone, theme.colors.text.secondary]);
+            icon: <Icon name="square-split-vertical" size={16} /> },
+    ] : []), [active, phone]);
     const presentationItems = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => [
         ...(canOpenWindow ? [{ id: WORKSPACE_OPEN_IN_WINDOW_ID, testID: 'workspace-open-window', title: t('workspaceBar.openInWindow'),
-            icon: <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} /> }] : []),
+            icon: <Icon name="arrow-square-out" size={16} /> }] : []),
         ...(presentationAction ? [presentationAction.item] : []),
-    ], [canOpenWindow, presentationAction, theme.colors.text.secondary]);
+    ], [canOpenWindow, presentationAction]);
     const allItems = React.useMemo(() => [...items, ...presentationItems], [items, presentationItems]);
     const select = React.useCallback((itemId: string) => {
         if (presentationAction?.item.id === itemId) { presentationAction.onSelect(); return true; }

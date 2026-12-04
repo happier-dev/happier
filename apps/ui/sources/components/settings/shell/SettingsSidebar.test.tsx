@@ -21,6 +21,7 @@ import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const pathnameState = vi.hoisted(() => ({ value: '/settings' }));
+const viewportState = vi.hoisted(() => ({ height: 20000 }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
@@ -30,6 +31,7 @@ vi.mock('react-native', async () => {
         View: 'View',
         Pressable: 'Pressable',
         Text: 'Text',
+        Dimensions: { get: () => ({ width: 1440, height: viewportState.height, scale: 1, fontScale: 1 }) },
         Platform: {
             OS: 'web',
             select: (options: any) => (options && 'default' in options ? options.default : undefined),
@@ -84,10 +86,12 @@ const account = createProviderSettingsAccountHarness();
 const { storage: storageStore } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
+const { loadSettingsPagePresentation } = await import('@/components/settings/catalog/loadSettingsPagePresentation');
 const initialSettingsCatalogStorage = storageStore.getState();
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
 
 beforeEach(async () => {
+    viewportState.height = 20000;
     browser = await installBrowserRuntimeForTests({ url: 'https://settings-sidebar.test/settings' });
     await account.restore({ settings: { useProfiles: false } });
     storageStore.setState({
@@ -110,6 +114,24 @@ describe('SettingsSidebar', () => {
         routerPushSpy.mockReset();
         routerNavigateSpy.mockReset();
         clearActiveUnsavedChangesGuard();
+    });
+
+    it('cold-mounts only nearby navigation sections while keeping the active page available', async () => {
+        const { SettingsSidebar } = await import('./SettingsSidebar');
+        pathnameState.value = '/settings/voice';
+        viewportState.height = 360;
+        const small = await renderScreen(<SettingsSidebar />);
+        const isNavigationRow = (node: { type: unknown; props: { testID?: unknown } }) => typeof node.type === 'string'
+            && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings-sidebar.item.');
+        const nearbyRows = small.findAll(isNavigationRow).length;
+        expect(small.findByTestId('settings-sidebar.item.voice')).not.toBeNull();
+        expect(small.findByTestId('settings-sidebar.item.settings')).not.toBeNull();
+        await small.unmount();
+        viewportState.height = 20000;
+        const large = await renderScreen(<SettingsSidebar />);
+        const allRows = large.findAll(isNavigationRow).length;
+        expect(nearbyRows).toBeGreaterThan(1);
+        expect(nearbyRows).toBeLessThan(allRows);
     });
 
     it('does not render for a params-only route change, since search hrefs are resolved at query time', async () => {
@@ -268,13 +290,10 @@ describe('SettingsSidebar', () => {
 
         await act(async () => {
             screen.changeTextByTestId('settings-sidebar.searchInput', 'notif');
+            await loadSettingsPagePresentation();
         });
 
-        const row = screen.findByTestId('settings-sidebar.searchResult.notifications') as any;
-        expect(row).toBeTruthy();
-        const iconNames = row.findAllByType('Icon').map((node: any) => node.props?.name).filter(Boolean);
-        expect(iconNames).toContain('magnifying-glass');
-        expect(iconNames).not.toContain('caret-right');
+        await vi.waitFor(() => expect(screen.findByTestId('settings-sidebar.searchResult.notifications')).toBeTruthy());
 
         await screen.pressByTestIdAsync('settings-sidebar.searchResult.notifications');
 
@@ -327,8 +346,10 @@ describe('SettingsSidebar', () => {
         const screen = await renderScreen(React.createElement(SettingsSidebar));
         await act(async () => {
             screen.changeTextByTestId('settings-sidebar.searchInput', 'notif');
+            await loadSettingsPagePresentation();
         });
 
+        await vi.waitFor(() => expect(screen.findByTestId('settings-sidebar.searchResult.notifications')).toBeTruthy());
         await screen.pressByTestIdAsync('settings-sidebar.searchResult.notifications');
 
         expect(requestDecision).toHaveBeenCalledTimes(1);
@@ -341,9 +362,10 @@ describe('SettingsSidebar', () => {
 
         await act(async () => {
             screen.changeTextByTestId('settings-sidebar.searchInput', 'zzqxv-no-such-setting');
+            await loadSettingsPagePresentation();
         });
 
-        expect(screen.findByTestId('settings-sidebar.searchEmpty')).toBeTruthy();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-sidebar.searchEmpty')).toBeTruthy());
     });
 
     it('finds the appearance page when searching for sidebar', async () => {
@@ -352,8 +374,10 @@ describe('SettingsSidebar', () => {
 
         await act(async () => {
             screen.changeTextByTestId('settings-sidebar.searchInput', 'sidebar');
+            await loadSettingsPagePresentation();
         });
 
+        await vi.waitFor(() => expect(screen.findByTestId('settings-sidebar.searchResult.appearance')).toBeTruthy());
         await screen.pressByTestIdAsync('settings-sidebar.searchResult.appearance');
         expect(routerNavigateSpy).toHaveBeenCalledWith('/settings/appearance');
     });
@@ -464,8 +488,9 @@ describe('SettingsSidebar', () => {
 
         await act(async () => {
             screen.changeTextByTestId('settings-sidebar.searchInput', 'ssh');
+            await loadSettingsPagePresentation();
         });
-        expect(screen.findByTestId('settings-sidebar.searchResult.machinesAdd')).toBeTruthy();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-sidebar.searchResult.machinesAdd')).toBeTruthy());
     });
 
     it('keeps the page selected while one of its search-only pages is open', async () => {

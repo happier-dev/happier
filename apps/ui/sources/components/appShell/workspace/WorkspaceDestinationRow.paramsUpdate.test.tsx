@@ -1,13 +1,36 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WorkspaceDestinationRow } from './WorkspaceDestinationRow';
 
-installPanelCommonModuleMocks();
+const themeBoundary = vi.hoisted(() => ({
+    version: 0,
+    listeners: new Set<() => void>(),
+}));
+
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ View: 'View', Pressable: 'Pressable' });
+});
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+vi.mock('react-native-unistyles', async () => {
+    // Unistyles is the native styling boundary. Model its subscription, keeping row logic real.
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    const runtime = await createUnistylesMock();
+    return { ...runtime, useUnistyles: () => {
+        React.useSyncExternalStore((listener) => {
+            themeBoundary.listeners.add(listener);
+            return () => { themeBoundary.listeners.delete(listener); };
+        }, () => themeBoundary.version);
+        return runtime.useUnistyles();
+    } };
+});
 vi.mock('@/utils/web/reactDomCjs', () => ({
     requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }),
 }));
@@ -16,6 +39,21 @@ const ROWS = 12;
 
 describe('workspace destination rows on a params-only target update', () => {
     afterEach(standardCleanup);
+    it('mounts closed destination menus without per-row theme subscriptions or theme-driven row renders', async () => {
+        const renders = new Map<number, number>();
+        const rows = Array.from({ length: ROWS }, (_, index) => <WorkspaceDestinationRow key={index} href={`/session/s${index}`}>
+            {() => { renders.set(index, (renders.get(index) ?? 0) + 1); return null; }}
+        </WorkspaceDestinationRow>);
+        await renderScreen(<>{rows}</>);
+        expect(renders.size).toBe(ROWS);
+        expect(themeBoundary.listeners.size).toBe(0);
+        const before = new Map(renders);
+        await act(async () => {
+            themeBoundary.version += 1;
+            for (const listener of themeBoundary.listeners) listener();
+        });
+        expect(renders).toEqual(before);
+    });
     it('does not re-render rows whose href and actions are unchanged, and keeps the new state reachable', async () => {
         const initial = createWorkspaceState({ id: 'usage', target: { kind: 'settings', params: { pageId: 'usage' } }, pinned: false, preview: false });
         const catalog: NonNullable<WorkspaceNavigationContextValue['catalog']> = [];
