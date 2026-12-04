@@ -407,4 +407,44 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
             expect(groups[0]!.count).toBe(1);
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });
+
+    it('hashes secret-bearing log.record.uid at normalization so retries deduplicate without retaining raw secrets in storage', async () => {
+        const f = await fixture();
+        f.assignments.replace([{ environmentId: 'production', tokenHash: createHash('sha256').update(token).digest('hex'),
+            capabilities: { exceptions: true } }]);
+        const receiver = await f.runtime.acquireReceiver({ port: 0, context: { partition }, admit: request => f.assignments.admit(request) });
+        const secretUid = 'Bearer secret-uid-token-999';
+        const payload = {
+            resourceLogs: [{
+                resource: { attributes: [{ key: 'service.name', value: { stringValue: 'api' } }] },
+                scopeLogs: [{
+                    logRecords: [{
+                        timeUnixNano: '1700000002000000000', severityNumber: 17, body: { stringValue: 'failed' },
+                        attributes: [
+                            { key: 'log.record.uid', value: { stringValue: secretUid } },
+                            { key: 'exception.type', value: { stringValue: 'Error' } },
+                            { key: 'exception.message', value: { stringValue: 'boom' } },
+                        ],
+                    }],
+                }],
+            }],
+        };
+        const sendLogs = () => fetch(`${receiver.endpoint}/v1/logs`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body: JSON.stringify(payload),
+        });
+        try {
+            expect((await sendLogs()).status).toBe(200);
+            expect((await sendLogs()).status).toBe(200);
+            const logs = await f.runtime.store.list({ worktree: partition, kind: 'log', limit: 10 });
+            expect(logs).toHaveLength(1);
+            const detail = await f.runtime.store.detail(partition, logs[0]!.id);
+            const groups = await f.runtime.store.exceptionGroups({ worktree: partition, limit: 10 });
+            expect(groups).toHaveLength(1);
+            expect(groups[0]!.count).toBe(1);
+            const persisted = JSON.stringify({ logs, detail, groups });
+            expect(persisted).not.toContain('secret-uid-token-999');
+        } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
+    });
 });

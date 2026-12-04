@@ -263,7 +263,8 @@ function log(value: unknown, resource: NormalizedResourceIdentity, scopeName: st
     const values = attributes(input.attributes);
     const timeUnixNano = nanos(input.timeUnixNano);
     const observedTimeUnixNano = nanos(input.observedTimeUnixNano);
-    const recordUid = attributeText(values, 'log.record.uid');
+    const rawRecordUid = attributeText(values, 'log.record.uid');
+    const recordUid = rawRecordUid ? createHash('sha256').update(rawRecordUid).digest('hex') : undefined;
     const exception = exceptionRecord(values, timeUnixNano !== '0' ? timeUnixNano : observedTimeUnixNano, scopeName);
     return {
         type: 'log', timeUnixNano, observedTimeUnixNano,

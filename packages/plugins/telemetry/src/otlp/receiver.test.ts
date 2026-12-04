@@ -247,7 +247,7 @@ describe('OTLP HTTP ingress', () => {
         }];
         const logRecords = [{
             severityText: bearer, body: { stringValue: `checkout failed with ${bearer}` },
-            attributes: stringAttributes({ ...excludedAttributes, 'exception.type': 'Error', 'exception.stacktrace': stacktrace }),
+            attributes: stringAttributes({ ...excludedAttributes, 'log.record.uid': bearer, 'exception.type': 'Error', 'exception.stacktrace': stacktrace }),
         }, { body: { stringValue: 'checkout succeeded' } }];
         const resourceMetrics = [{
             schemaUrl: `https://app:hunter2@schema.example/resource`,

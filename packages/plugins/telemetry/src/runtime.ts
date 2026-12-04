@@ -49,7 +49,7 @@ export async function createCaptureRuntime(input: {
   const fallbackCounts = new Map<string, number>();
   const logIdentities = batch.logs.map(log => {
    if (log.recordUid) {
-    return { log, id: `log:${createHash('sha256').update(log.recordUid).digest('hex')}`, exceptionId: `exception:log:${log.recordUid}` };
+    return { log, id: `log:${log.recordUid}`, exceptionId: `exception:log:${log.recordUid}` };
    }
    const base = createCanonicalJsonSigningInput(projectNormalizedLogJson(log));
    const occurrence = fallbackCounts.get(base) ?? 0;
