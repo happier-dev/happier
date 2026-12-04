@@ -4,6 +4,7 @@ import {
     defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema,
 } from "@happier-dev/protocol/voice/hostedVoice";
 import { log } from "@/utils/logging/log";
+import { AsyncLock } from "@/utils/runtime/lock";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -27,6 +28,11 @@ type VoiceDenyReason =
     | "misconfigured"
     | "upstream_error";
 
+// Both mint aliases share the global quota census. Queue local contenders before
+// they acquire a connection and take a snapshot. Serializable isolation still
+// coordinates with settlement and writers in other server processes.
+const globalPostgresMintAdmission = new AsyncLock();
+
 function createVoiceProviderBindingNonce(): string {
     return randomBytes(32).toString("base64url");
 }
@@ -43,8 +49,6 @@ function createVoiceProviderBindingNonce(): string {
  * no extra lock is required.
  */
 async function lockAccountForMint(tx: Tx, accountId: string): Promise<void> {
-    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-    if (provider !== "postgres") return;
     const raw = tx as { $executeRawUnsafe?: (query: string, ...values: unknown[]) => Promise<unknown> };
     if (typeof raw.$executeRawUnsafe !== "function") return;
     // Hash the account id into the bigint transaction-lock key. The fixed seed
@@ -136,6 +140,7 @@ export function registerVoiceMintRoute(
 
         const maxMinutesPerDay = Math.max(0, parseIntEnv(env.VOICE_MAX_MINUTES_PER_DAY, 0));
         const globalMaxMinutesPerDay = Math.max(0, parseIntEnv(process.env.VOICE_GLOBAL_MAX_MINUTES_PER_DAY, 0));
+        const isPostgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres";
 
         // Best-effort cleanup stays off the mint critical path.
         const now = new Date();
@@ -143,8 +148,8 @@ export function registerVoiceMintRoute(
         void pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now }).catch(() => {});
 
         try {
-            const result = await inTx(async (tx) => {
-                await lockAccountForMint(tx, userId);
+            const reserve = () => inTx(async (tx) => {
+                if (isPostgres) await lockAccountForMint(tx, userId);
                 const now = new Date();
                 const quota = await readHostedVoiceQuota(tx, userId, env, now);
                 if (!quota.ok) {
@@ -208,6 +213,9 @@ export function registerVoiceMintRoute(
                 if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
             }, { isolationLevel: "Serializable" });
+            const result = isPostgres && globalMaxMinutesPerDay > 0
+                ? await globalPostgresMintAdmission.inLock(reserve)
+                : await reserve();
 
             if (!result.ok) {
                 return reply.code(result.statusCode).send({ allowed: false, reason: result.reason });
