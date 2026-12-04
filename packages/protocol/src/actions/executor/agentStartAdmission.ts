@@ -610,10 +610,14 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
             ? Object.fromEntries(Object.entries(shorthandOptions.data).map(([key, value]) => [key, { value, updatedAtMs: baseline.configuration?.configOptions?.[key]?.updatedAtMs ?? 0 }]))
             : unresolved : undefined;
     const connected = input.connectedServices === undefined ? undefined : normalizeConnectedServiceSelectionInput(input.connectedServices);
+    const runMachineId = context.executionRunTargetMachineId
+        ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
     return {
         agentTarget: target,
         ...(input.cwd !== undefined ? { directory: selection(z.string().check(z.minLength(1)), input.cwd) } : {}),
-        ...(context.executionRunTargetMachineId ? { machineId: context.executionRunTargetMachineId } : {}),
+        // Reach is decided on the Machine the Run is routed to: the attached Session's
+        // Machine, else the external target the signed root addresses.
+        ...(runMachineId ? { machineId: runMachineId } : {}),
         ...(modelSelection !== undefined ? { modelSelection } : {}),
         ...(input.permissionMode !== undefined ? { permissionMode: typeof input.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(input.permissionMode) ?? unresolved : unresolved } : {}),
         ...(input.agentModeId !== undefined || input.acpSessionModeId !== undefined ? { agentModeId: selection(z.string().check(z.minLength(1)), input.agentModeId ?? input.acpSessionModeId) } : {}),

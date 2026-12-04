@@ -457,19 +457,24 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // Agent-start admission (including Machine reach) belongs to this calling
     // Machine. A start that runs elsewhere is admitted here once, before Home
     // signs: a managed acquire or preset spawn (whose controller cannot read this
-    // requester's policy) and a Session started on another Machine (whose signed
-    // root this daemon forwards to the receiver without a local admission; the
-    // same declared selector routes it there). The signed origin carries the
-    // stamp and the root signs the Role-projected input, so this executor, the
-    // receiver, the controller and the guest consume it without re-admitting.
-    const delegatedSessionStart = operation.actionId === 'session.spawn_new'
-      && (readRecord(readRecord(operation.input).sessionPlacement).kind === 'preset'
-        || readMachineSelectorIds(operation.actionId, readRecord(operation.input)).some(machineId => machineId !== params.machineId));
-    if (requiresMachineAuthorization && (operation.actionId === 'machines.managed.acquire' || delegatedSessionStart)
-      && isAgentStartActionInvocationV1(operation.actionId, readRecord(operation.input))) {
+    // requester's policy) and any Agent start that the declared Machine selector
+    // routes to another Machine (this daemon forwards that signed root to its
+    // receiver without a local admission). The admission sees that routed Machine.
+    // The signed origin carries the stamp and the root signs the Role-projected
+    // input, so this executor, the receiver, the controller and the guest
+    // consume it without re-admitting.
+    const startInput = readRecord(operation.input);
+    // Only Machine-placed Actions are routed by the selector (as the authorization preparer does).
+    const routedMachineId = executionPlacement !== 'machine' ? undefined
+      : readMachineSelectorIds(operation.actionId, startInput).find(machineId => machineId !== params.machineId);
+    if (requiresMachineAuthorization && isAgentStartActionInvocationV1(operation.actionId, startInput)
+      && (operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
+        || routedMachineId !== undefined)) {
       const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
+      const admissionContext = routedMachineId === undefined ? context
+        : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
       const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
-        () => reviewer.prepare(operation.actionId, operation.input, context, { reviewOnly: true }));
+        () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
       if (admitted.kind === 'settled') return admitted.result;
       const agentStartAdmission = admitted.operation?.agentStartAdmission;
       if (!agentStartAdmission) return refuse('external_authorization_preparation_failed');

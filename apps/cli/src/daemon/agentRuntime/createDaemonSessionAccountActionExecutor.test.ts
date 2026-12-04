@@ -688,11 +688,9 @@ describe('daemon Session Account authority', () => {
     expect(produced?.envelope).toMatchObject({ v: 1, input });
   });
 
-  it.each([
-    { machineReach: { kind: 'own_machine' }, minted: false },
-    { machineReach: { kind: 'machines', machineIds: ['alice-machine'] }, minted: false },
-    { machineReach: { kind: 'any' }, minted: true },
-  ] as const)('decides $machineReach.kind reach for a Session start on another Machine before Home signs its root', async ({ machineReach, minted }) => {
+  /** One agent start routed to another Machine through this daemon's signed-root forwarding. */
+  async function startAgentWorkOnAnotherMachine(machineReach: Readonly<Record<string, unknown>>,
+    actionId: Operation['actionId'], input: Operation['input']) {
     const caller = { kind: 'session' as const, sessionId: 'bob-session', starterDepth: 1, turnDepth: 2 };
     const target = { id: 'other-machine', kind: 'persistent', active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null,
       managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -711,7 +709,10 @@ describe('daemon Session Account authority', () => {
       prepareSessionSpawnNewInput: undefined,
       // The target Machine's directory preparation RPC is a network boundary.
       sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'not_required' as const }),
-      // The caller Session's Home reads (metadata, settings, inventory) are boundaries.
+      // The target Machine's review-engine inventory is a Machine RPC boundary.
+      reviewEnginesList: async () => ({ items: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] }),
+      // The caller Session's Home reads (status, metadata, settings, inventory) are boundaries.
+      sessionStatusGet: async () => ({ session: { machineId: 'alice-machine' } }),
       resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'alice-machine', directory: '/repo' },
         ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
     });
@@ -724,21 +725,50 @@ describe('daemon Session Account authority', () => {
         prepare: (actionId, input, context, options) => executor.prepare(actionId, input, withPolicy(context), options),
         execute: (actionId, input, context) => executor.execute(actionId, input, withPolicy(context)) }),
     });
-    const result = await execute({ ...operation, actionId: 'session.spawn_new', input: {
+    const result = await execute({ ...operation, actionId, input }, { sessionId: 'bob-session', isCurrent: async () => true });
+    return { result, mints };
+  }
+
+  function expectDecidedBeforeSigning(outcome: Awaited<ReturnType<typeof startAgentWorkOnAnotherMachine>>, minted: boolean) {
+    if (minted) {
+      // This fixture's Home refuses the mint; the receiving host would consume the stamp instead of deciding again.
+      expect(outcome.result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
+      expect(outcome.mints).toEqual([expect.objectContaining({ agentStartAdmission: expect.objectContaining({ workDepth: 3 }) })]);
+    } else {
+      // The typed refusal passes through each start's own failure projection unchanged.
+      expect(outcome.result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', error: 'machine_reach_denied' });
+      expect(JSON.stringify(outcome.result)).toContain('"machineId":"other-machine"');
+      expect(outcome.mints).toEqual([]);
+    }
+  }
+
+  it.each([
+    { machineReach: { kind: 'own_machine' }, minted: false },
+    { machineReach: { kind: 'machines', machineIds: ['alice-machine'] }, minted: false },
+    { machineReach: { kind: 'any' }, minted: true },
+  ] as const)('decides $machineReach.kind reach for a Session start on another Machine before Home signs its root', async ({ machineReach, minted }) => {
+    expectDecidedBeforeSigning(await startAgentWorkOnAnotherMachine(machineReach, 'session.spawn_new', {
       directory: { kind: 'path', path: '/home/happier' }, initialInput: { text: 'say hi' },
       executionTarget: { serverId: 'alice-home', machineId: 'other-machine' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    } }, { sessionId: 'bob-session', isCurrent: async () => true });
-    if (minted) {
-      // This fixture's Home refuses the mint; the receiving host would consume the stamp instead of deciding again.
-      expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
-      expect(mints).toEqual([expect.objectContaining({ agentStartAdmission: expect.objectContaining({ workDepth: 3 }) })]);
-    } else {
-      expect(result).toEqual({ ok: false, errorCode: 'machine_reach_denied', error: 'machine_reach_denied',
-        details: { code: 'machine_reach_denied', machineId: 'other-machine' } });
-      expect(mints).toEqual([]);
-    }
+    }), minted);
   });
+
+  const detachedRun = { sessionId: null, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    instructions: 'Task', permissionMode: 'default', runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral' };
+  it.each([
+    // Forwarded as an exact Machine RPC.
+    { actionId: 'execution.run.start', input: { ...detachedRun, machineId: 'other-machine' } },
+    // No Action RPC: relayed through Home as the original signed envelope. A detached
+    // Review is placed on its routed Machine, not on the caller's Session.
+    { actionId: 'review.start', input: { target: { kind: 'detached' }, instructions: 'Review',
+      reviewers: [{ kind: 'engine', engineId: 'agent:codex' }], machineId: 'other-machine' } },
+  ] as const)('decides reach for $actionId routed to another Machine before Home signs its root', async ({ actionId, input }) => {
+    expectDecidedBeforeSigning(await startAgentWorkOnAnotherMachine({ kind: 'own_machine' }, actionId, input), false);
+    vi.restoreAllMocks();
+    expectDecidedBeforeSigning(await startAgentWorkOnAnotherMachine({ kind: 'any' }, actionId, input), true);
+  });
+
 
   it.each([
     { surface: 'agent', selection: { kind: 'named', name: 'qa-one' }, expected: 'approval_canceled' },

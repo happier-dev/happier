@@ -3731,7 +3731,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         let attachedRunMachineId: string | undefined;
         if (!existingAdmission && !admittedWorkflowLeafStart && startContext
           && starts.requests.some(start => start.kind === 'execution_run')) {
-          const sessionId = resolveExecutionRunScope(request, ctx);
+          // The declared Machine demand owns attached versus detached placement
+          // (a detached Review or plan Run is not attached to its caller Session).
+          const declared = spec.machineRuntimeDemandForInput?.(request, ctx);
+          const sessionId = declared === undefined ? resolveExecutionRunScope(request, ctx)
+            : declared?.target.kind === 'session' ? declared.target.sessionId : null;
           if (sessionId) {
             const target = await resolveActionAgentMachineReachTargetV1(deps, ctx, startContext, { sessionId }, true);
             if (!target.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, target);
