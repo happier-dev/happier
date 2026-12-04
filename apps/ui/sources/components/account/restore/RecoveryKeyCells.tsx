@@ -54,6 +54,8 @@ export type RecoveryKeyCellsProps = Readonly<{
   onSubmitEditing?: () => void;
   invalid?: boolean;
   autoFocus?: boolean;
+  /** `center` (default): the key stands on a centred step's axis. `start`: on a choice row's text edge. */
+  align?: 'center' | 'start';
   testID?: string;
   accessibilityLabel: string;
   accessibilityLabelledBy?: string;
@@ -107,7 +109,7 @@ export const RecoveryKeyCells = React.forwardRef<
   return (
     <View ref={columnRef} style={styles.root} onLayout={onLayout}>
       <View
-        style={styles.grid}
+        style={[styles.grid, props.align === 'start' ? styles.gridStart : null]}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
@@ -195,6 +197,9 @@ const styles = StyleSheet.create((theme) => ({
   grid: {
     alignSelf: 'center',
     gap: theme.space.s10,
+  },
+  gridStart: {
+    alignSelf: 'flex-start',
   },
   row: {
     flexDirection: 'row',

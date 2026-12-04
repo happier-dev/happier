@@ -11,7 +11,7 @@ import {
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
@@ -409,6 +409,8 @@ function AddHomeSheetResult(
     profile.canonicalServerUrl ?? profile.serverUrl,
   );
   const { home, opening } = actions;
+  // The footer names the Home by its name; an unnamed Home's address stays in the title and field, not in a button.
+  const buttonHome = useHomeDisplayName(profile) ?? t('common.homeProductName');
   React.useLayoutEffect(() => {
     if (props.hadBack.current) setChrome(null);
     props.hadBack.current = false;
@@ -440,7 +442,7 @@ function AddHomeSheetResult(
           />
           <RoundButton
             testID="add-home.open-home"
-            title={t('homeAdd.openHome', { home })}
+            title={t('homeAdd.openHome', { home: buttonHome })}
             loading={opening}
             onPress={() => {
               void actionsRef.current.open();
@@ -449,7 +451,7 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [home, opening, props.hadBack, setChrome, theme]);
+  }, [buttonHome, home, opening, props.hadBack, setChrome, theme]);
   const facts = props.signedInWith
     ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
     : [];

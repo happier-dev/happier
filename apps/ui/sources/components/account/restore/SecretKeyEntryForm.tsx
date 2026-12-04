@@ -181,6 +181,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const keyCells = (
         <RecoveryKeyCells
             ref={inputRef}
+            align={onPrimaryChange ? 'start' : 'center'}
             testID="restore-manual-secret-input"
             accessibilityLabel={t('connect.secretKeyInputLabel')}
             accessibilityDescribedBy={helpLine ? DESCRIPTION_ID : undefined}
