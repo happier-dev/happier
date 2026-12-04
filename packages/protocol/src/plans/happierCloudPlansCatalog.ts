@@ -21,6 +21,7 @@ export const HAPPIER_CLOUD_FREE_LIMITS_V1: Readonly<AccountLimitsV1> = Object.fr
   includedServerMonitors: 0,
   voiceMinutesPerMonth: 0,
   voiceConcurrentSessions: 0,
+  hostedAnalyticsEventsPerMonth: 0,
   hostedHomesMax: 0,
 });
 
@@ -50,6 +51,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         includedServerMonitors: 0,
         voiceMinutesPerMonth: 0,
         voiceConcurrentSessions: 0,
+        hostedAnalyticsEventsPerMonth: 0,
         hostedHomesMax: 0,
       },
       prices: [{ interval: 'month', amountMinor: 299, currency: 'usd' }],
@@ -71,6 +73,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         includedServerMonitors: 0,
         voiceMinutesPerMonth: 0,
         voiceConcurrentSessions: 0,
+        hostedAnalyticsEventsPerMonth: 0,
         hostedHomesMax: 0,
       },
       prices: [{ interval: 'month', amountMinor: 699, currency: 'usd' }],
@@ -92,6 +95,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         includedServerMonitors: 25,
         voiceMinutesPerMonth: 60,
         voiceConcurrentSessions: 1,
+        hostedAnalyticsEventsPerMonth: 500_000,
         hostedHomesMax: 0,
       },
       prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
@@ -136,6 +140,16 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     hostedIngressEventsPerSeatPerMonth: 10_000,
     includedManagedServers: 3,
     voiceMinutesPerMemberPerMonth: 60,
+    hostedAnalyticsEventsPerMonthPooled: 1_000_000,
+    hostedAnalyticsRetentionDays: 90,
+  }),
+  analytics: Object.freeze({
+    free: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
+    lite: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
+    plus: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
+    pro: Object.freeze({ eventsPerMonth: 500_000, retentionDays: 90 }),
+    teamFree: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
+    team: Object.freeze({ eventsPerMonthPooled: 1_000_000, retentionDays: 90 }),
   }),
   voice: Object.freeze({
     dictationRateMultiplier: 0.5,

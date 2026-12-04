@@ -32,6 +32,7 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       concurrentInteractiveRuns: 30,
       hostedIngressEventsPerMonth: 1_000,
       includedManagedServers: 0,
+      hostedAnalyticsEventsPerMonth: 0,
       hostedHomesMax: 0,
     });
 
@@ -44,6 +45,7 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       includedManagedServers: 3,
       includedServerMonitors: 25,
       voiceMinutesPerMonth: 60,
+      hostedAnalyticsEventsPerMonth: 500_000,
       hostedHomesMax: 0,
     });
 
@@ -56,6 +58,16 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       hostedIngressEventsPerSeatPerMonth: 10_000,
       includedManagedServers: 3,
       voiceMinutesPerMemberPerMonth: 60,
+      hostedAnalyticsEventsPerMonthPooled: 1_000_000,
+      hostedAnalyticsRetentionDays: 90,
+    });
+    expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics).toEqual({
+      free: { eventsPerMonth: 0, retentionDays: 0 },
+      lite: { eventsPerMonth: 0, retentionDays: 0 },
+      plus: { eventsPerMonth: 0, retentionDays: 0 },
+      pro: { eventsPerMonth: 500_000, retentionDays: 90 },
+      teamFree: { eventsPerMonth: 0, retentionDays: 0 },
+      team: { eventsPerMonthPooled: 1_000_000, retentionDays: 90 },
     });
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.voice.dictationRateMultiplier).toBe(0.5);
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns).toEqual({
