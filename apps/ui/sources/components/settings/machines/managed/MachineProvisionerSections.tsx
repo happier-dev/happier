@@ -238,12 +238,12 @@ export const MachineProvisionerFlowTiles = React.memo(
           <View style={styles.flowLocal}>
             {group(local, 'local', t('managedOneOff.localTitle', { machine: props.controllerName }), t('managedOneOff.localAside'))}
             {props.onOpenIsolation ? (
-              <View style={styles.flowLine} testID={`${props.testID}.isolation`}>
-                <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationBefore', { machine: props.controllerName })}</Text>
+              <Text variant="meta" style={styles.flowNote} testID={`${props.testID}.isolation`}>
+                {t('managedOneOff.isolationBefore', { machine: props.controllerName })}{'\u00a0'}
                 <TextLinkButton presentation="inline" size="meta" label={t('managedOneOff.isolationLink')} onPress={props.onOpenIsolation}
                   testID={`${props.testID}.isolation.link`} />
-                <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationAfter')}</Text>
-              </View>
+                {' '}{t('managedOneOff.isolationAfter')}
+              </Text>
             ) : null}
           </View>
         ) : null}

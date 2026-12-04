@@ -39,3 +39,26 @@ it('pins compact choice states to the card foot and adds the inner selection edg
     expect(host.querySelector('[data-testid="choices:long:selection-ring"]')).not.toBeNull();
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+// A trailing readiness line must yield to the service name at phone widths.
+it('keeps a short choice title on one line beside a long trailing state on a phone', async () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  const render = (width: number) => <View style={{ width }}><HappierSelectionTiles
+      density="compact" footerPlacement="trailing" selectionMark="outline" maximumColumns={1}
+      value="eleven" onChange={() => {}} options={[{ id: 'eleven', title: 'ElevenLabs' }]}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null}
+      renderText={({text}) => <Text testID="service-title" style={{fontSize:14,lineHeight:20}}>{text}</Text>}
+      renderOptionFooter={() => <Text testID="service-state" style={{fontSize:12,lineHeight:18}}>Connect an account</Text>}
+    /></View>;
+  try {
+    await act(async () => root.render(render(180)));
+    const layout = await measureWebLayout(host, {viewport:{width:390,height:900},settle:replay=>act(replay)});
+    expect(layout.rect('service-title').height).toBe(20);
+    expect(layout.rect('service-state').right).toBeLessThanOrEqual(180);
+    await act(async () => root.render(render(600)));
+    const wide = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
+    expect(wide.rect('service-state').top).toBeLessThan(wide.rect('service-title').bottom);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

@@ -1639,7 +1639,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       gap: 8,
     },
     subtitleBeside: {
-      marginTop: 2,
+      marginTop: HAPPIER_SPACE_STEPS.s4,
     },
     headerRowCentered: {
       alignItems: 'center',
@@ -1700,11 +1700,15 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     // `footerPlacement="trailing"`: the choice and its operation share one line, the operation centred at the end.
     tileTrailing: {
       flexDirection: 'row',
+      flexWrap: 'wrap',
       alignItems: 'center',
     },
     tilePressableTrailing: {
-      flex: 1,
+      flexGrow: 1,
+      flexShrink: 0,
+      flexBasis: 'auto',
       minWidth: 0,
+      maxWidth: '100%',
     },
     // The mark stands at the card's top end and the trailing operation under it, at the card's foot.
     tileMarkBeside: {
