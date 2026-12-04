@@ -125,11 +125,17 @@ export function VoiceSettingsIntentIndexScreen() {
     machine,
     language: voice.dictation.language ?? null,
   });
-  // What Your own stack or External Realtime runs on, from facts this page already holds.
+  // What Your own stack or External Realtime runs on, from facts this page already holds. Your own stack always names
+  // what hears and thinks (from the pipeline below), then its machine once one is chosen, so the card never reads empty.
+  const stackEngines = (conversationsPipeline?.pipeline.steps ?? [])
+    .filter((step) => step.roles.includes('hear') || step.roles.includes('think'))
+    .map((step) => step.engine.title)
+    .join('\u0000');
   const statusFacts = React.useMemo(() => ({
-    local: executionMachine.machineLabel ? [executionMachine.machineLabel] : [],
+    local: [...(stackEngines ? stackEngines.split('\u0000') : []),
+      ...(executionMachine.machineLabel ? [executionMachine.machineLabel] : [])],
     external: serviceTitle ? [serviceTitle] : [],
-  }), [executionMachine.machineLabel, serviceTitle]);
+  }), [executionMachine.machineLabel, serviceTitle, stackEngines]);
   const advancedSummary = [
     executionMachine.machineLabel ? t('settingsVoice.pages.hub.summaryVoiceComputer', { machine: executionMachine.machineLabel }) : null,
     t(PRESENCE_LABEL_KEYS[presence]),

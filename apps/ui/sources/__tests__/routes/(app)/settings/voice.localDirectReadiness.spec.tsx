@@ -143,13 +143,13 @@ function expectCatalogFor(machineId: string) {
     ]));
     expect(catalogRequests().every(request => request.method.startsWith(`${machineId}:`))).toBe(true);
 }
-/** A ready Dictation engine (lab v12): its row's tag says Ready and its row opens no readiness facts. */
+/** A ready Dictation engine (lab v12): its row's end says Ready and its row opens no readiness facts. */
 function expectDictationEngineReady(view: Awaited<ReturnType<typeof render>>) {
     const list = view.findAll(node => node.props.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
         && Array.isArray(node.props.options))[0];
     expect(list).toBeTruthy();
     const chosen = list!.props.options.find((option: { id: string }) => option.id === list!.props.value);
-    expect(chosen?.tag).toBe(t('settingsVoice.pages.pipeline.ready'));
+    expect(chosen?.trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     expect(view.findAll(node => node.props.testID === 'settings.voice.dictation.pipeline' && Array.isArray(node.props.steps))).toHaveLength(0);
 }
 function pipeline(view: Awaited<ReturnType<typeof render>>, testID: string) {

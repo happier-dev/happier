@@ -416,8 +416,10 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       title: option.title,
       description: hosted ? hostedSubtitle : option.subtitle,
       leading: hosted ? <VoiceMarkArt pose="ready" size={16} still /> : <Icon name={option.iconName} size={16} color={theme.colors.text.secondary} />,
-      // Each engine's state in one quiet word, chosen or not; what it needs and the fix open in the chosen row.
-      tag: hostedOut ? t('settingsVoice.pages.minutes.noMinutesMeta') : resolveVoiceReadinessWord(resolveVoiceReadinessTone(option.readiness)) ?? undefined,
+      // Each engine's state in one quiet word at the row's end (lab v12), chosen or not; what it needs and the fix
+      // open in the chosen row. The end slot leaves a long title its full width.
+      trailing: hostedOut ? t('settingsVoice.pages.minutes.noMinutesMeta') : resolveVoiceReadinessWord(resolveVoiceReadinessTone(option.readiness)) ?? undefined,
+      trailingTone: 'quiet' as const,
       disabled: !option.selectable,
       testID: `settings.voice.dictation.engine.${encodeURIComponent(option.id)}`,
       detail: open ? (

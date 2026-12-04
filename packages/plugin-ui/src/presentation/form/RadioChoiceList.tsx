@@ -61,8 +61,12 @@ export type HappierRadioChoiceOption<T extends string = string> = Readonly<{
   tag?: string;
   /** Rows only: one fact at the row's end, tabular (a price, a state). */
   trailing?: string;
-  /** Rows only: the trailing fact's tone; `warning` reads it in the warning status ink ("Signed out"). */
-  trailingTone?: 'warning';
+  /**
+   * Rows only: the trailing fact's tone; `warning` reads it in the warning status ink ("Signed out"). `quiet` is a
+   * state word rather than a price ("Ready", "Needs setup"): the meta step in muted ink, on the title's line, and
+   * announced with the row, so a long title keeps its width instead of sharing it with a tag.
+   */
+  trailingTone?: 'warning' | 'quiet';
   /** Rows only: the trailing fact's quiet unit ("/mo"), the price-line style. */
   trailingUnit?: string;
 }>;
@@ -238,7 +242,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
         const testID = option.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${option.id}` : undefined);
         // A hairline between rows, gone on either side of the chosen row: its fill is the edge there.
         const ruled = index > 0 && !selected && index - 1 !== chosenIndex;
-        const hint = [option.description, option.tag].filter((part): part is string => part !== undefined && part.length > 0).join(', ');
+        const hint = [option.description, option.tag, option.trailingTone === 'quiet' ? option.trailing : undefined].filter((part): part is string => part !== undefined && part.length > 0).join(', ');
         return (
           <View
             key={option.id}
@@ -270,7 +274,8 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                   {option.leading === undefined || option.leading === null ? null : (
                     <View style={choiceRowStyles.leading} aria-hidden importantForAccessibility="no-hide-descendants">{option.leading}</View>
                   )}
-                  <HappierText numberOfLines={1} style={{ ...titleText, color: props.theme.colors.text, flexShrink: 1 }}>
+                  {/* A long title ("OpenAI-compatible endpoint") wraps beside a tag or end fact on a phone, never clipping. */}
+                  <HappierText numberOfLines={2} style={{ ...titleText, color: props.theme.colors.text, flexShrink: 1 }}>
                     {option.title}
                   </HappierText>
                   {option.tag ? (
@@ -285,7 +290,19 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                   </HappierText>
                 ) : null}
               </View>
-              {option.trailing ? (
+              {option.trailing && option.trailingTone === 'quiet' ? (
+                <HappierText
+                  numberOfLines={1}
+                  style={{
+                    ...metaText,
+                    color: props.theme.colors.mutedText,
+                    flexShrink: 0,
+                    marginTop: Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - (metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight)) / 2),
+                  }}
+                >
+                  {option.trailing}
+                </HappierText>
+              ) : option.trailing ? (
                 <HappierText
                   tabularNumbers
                   style={{

@@ -12424,7 +12424,6 @@ settingsSession: {
             localNeuralStt: {
                 modelPack: {
                     title: '模型包',
-                    subtitle: '串流 STT 模型包 ID。',
                 },
                 modelFiles: {
                     title: '模型檔案',

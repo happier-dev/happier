@@ -122,7 +122,7 @@ describe('Dictation: Happier Voice', () => {
     });
     return screen;
   }
-  /** The Speech engine choice list as rendered: its options (title, description, tag) and the chosen id. */
+  /** The Speech engine choice list as rendered: its options (title, description, end-of-row status) and the chosen id. */
   const engines = (screen: Awaited<ReturnType<typeof render>>) => {
     const list = screen.root.findAll(
       (node) =>
@@ -137,7 +137,7 @@ describe('Dictation: Happier Voice', () => {
       (candidate: { testID?: string }) => candidate.testID === `settings.voice.dictation.engine.${id}`,
     );
     if (!option) throw new Error(`missing Dictation engine row ${id}`);
-    return option as { id: string; description?: string; tag?: string };
+    return option as { id: string; description?: string; trailing?: string };
   };
   const chosen = (screen: Awaited<ReturnType<typeof render>>) => engines(screen).props.value as string | null;
   const press = async (screen: Awaited<ReturnType<typeof render>>, id: string) => {
@@ -179,7 +179,7 @@ describe('Dictation: Happier Voice', () => {
   it('stays collapsed with minutes left: Ready, and no Add minutes', async () => {
     const screen = await render(hostedDictation(), balance({}));
     expect(chosen(screen)).toBe('hosted');
-    expect(row(screen, 'hosted').tag).toBe(t('settingsVoice.pages.pipeline.ready'));
+    expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     // Collapsed: a ready chosen Happier Voice row opens nothing.
     expect((row(screen, 'hosted') as { detail?: unknown }).detail).toBeUndefined();
     expect(addMinutes(screen)).toHaveLength(0);
@@ -198,7 +198,7 @@ describe('Dictation: Happier Voice', () => {
     expect(row(out, 'hosted').description).toBe(
       t('settingsVoice.pages.minutes.noMinutesMeta'),
     );
-    expect(row(out, 'hosted').tag).toBe(t('settingsVoice.pages.minutes.noMinutesMeta'));
+    expect(row(out, 'hosted').trailing).toBe(t('settingsVoice.pages.minutes.noMinutesMeta'));
     expect(addMinutes(out)).toHaveLength(0);
     expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
     standardCleanup();

@@ -49,6 +49,7 @@ import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 
 import { resolveSegmentedTabFit, type SegmentedTabFit } from './segmentedTabFit';
 import { t } from '@/text';
+import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
 /**
  * The glyph size for an icon-only segmented bar.
@@ -1044,9 +1045,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                         {tab.summary ? (
                                             // Real values ("This device's speech") outgrow a third of the row, on phones most of all:
                                             // the value keeps two lines and the qualifier sits under it, so neither ellipsizes the other.
-                                            <Text variant="label" numberOfLines={2} ellipsizeMode="tail" style={styles.summaryValue}>
-                                                {tab.summary.value}
-                                            </Text>
+                                            <SummaryValueText value={tab.summary.value} style={styles.summaryValue} />
                                         ) : null}
                                         {tab.summary?.qualifier ? (
                                             <Text variant="micro" numberOfLines={1} ellipsizeMode="tail" style={styles.summaryQualifier}>
@@ -1384,3 +1383,20 @@ function SegmentedTabOverflowMore<T extends string>(props: Readonly<{
 }
 
 export const SegmentedTabBar = React.memo(SegmentedTabBarInner) as typeof SegmentedTabBarInner;
+
+/** A phone this narrow or narrower sets a summary value one type step smaller and lets it take a third line. */
+const SUMMARY_VALUE_NARROW_WINDOW_PX = 420;
+
+/**
+ * A summarized segment's value. On a narrow phone a third of the row is about 75 px, so the value drops one type step
+ * (`label` → `body`) and may take a third short line: a real engine name ("This device's speech") reads whole instead
+ * of clipping. Only summary bars mount it, so only they follow the window width.
+ */
+function SummaryValueText(props: Readonly<{ value: string; style: StyleProp<TextStyle> }>) {
+    const narrow = usePresentationWindowDimensions().width <= SUMMARY_VALUE_NARROW_WINDOW_PX;
+    return (
+        <Text variant={narrow ? 'body' : 'label'} numberOfLines={narrow ? 3 : 2} ellipsizeMode="tail" style={props.style}>
+            {props.value}
+        </Text>
+    );
+}

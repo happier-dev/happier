@@ -103,7 +103,6 @@ export function LocalNeuralSttSettings(props: {
         popoverBoundaryRef={props.popoverBoundaryRef}
         itemTrigger={{
           title: t('settingsVoice.local.localNeuralStt.modelPack.title'),
-          subtitle: t('settingsVoice.local.localNeuralStt.modelPack.subtitle'),
           showSelectedSubtitle: false,
           detailFormatter: () => (effectivePackId ?? t('settingsVoice.local.notSet')),
         }}

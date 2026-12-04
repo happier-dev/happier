@@ -14634,7 +14634,6 @@ settingsSession: {
       localNeuralStt: {
         modelPack: {
           title: "模型包",
-          subtitle: "流式 STT 模型包 ID。",
         },
         modelFiles: {
           title: "模型文件",

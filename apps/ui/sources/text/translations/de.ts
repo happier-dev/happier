@@ -15169,7 +15169,6 @@ settingsSession: {
             localNeuralStt: {
                 modelPack: {
                     title: 'Modellpaket',
-                    subtitle: 'ID des Modellpakets für Streaming-STT.',
                 },
                 modelFiles: {
                     title: 'Modelldateien',

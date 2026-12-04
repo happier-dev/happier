@@ -17712,7 +17712,6 @@ const enSettingsVoice = {
     localNeuralStt: {
       modelPack: {
         title: 'Model pack',
-        subtitle: 'Streaming STT model pack id.',
       },
       modelFiles: {
         title: 'Model files',

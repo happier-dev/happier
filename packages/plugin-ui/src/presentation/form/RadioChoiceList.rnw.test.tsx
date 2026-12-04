@@ -191,5 +191,32 @@ describe('radio choice list', () => {
       expect(machine.getAttribute('aria-checked')).toBe('false');
       expect(view.container.querySelector('[data-testid="target:pages"]')?.getAttribute('aria-disabled')).toBe('true');
     });
+
+    it('draws a quiet state word at the row\'s end smaller and in muted ink, where a price stays in title ink', () => {
+      const view = mountThroughReactNativeWeb(
+        <HappierRadioChoiceList
+          presentation="rows"
+          accessibilityLabel="Speech engine"
+          options={[
+            { id: 'endpoint', title: 'OpenAI-compatible endpoint', description: 'Your own server', trailing: 'Needs setup', trailingTone: 'quiet' },
+            { id: 'pack', title: 'Top-up pack', trailing: '$3' },
+          ]}
+          value="pack"
+          onChange={() => undefined}
+          theme={theme}
+          testIDPrefix="engine"
+        />,
+      );
+      onTestFinished(() => view.unmount());
+      const word = (id: string, text: string) => [...view.container.querySelectorAll<HTMLElement>(`[data-testid="engine:${id}"] *`)]
+        .find((node) => node.textContent === text && node.children.length === 0)!;
+      // The row's own drawn style (jsdom's computed font size does not follow RNW's inline text metrics).
+      const status = word('endpoint', 'Needs setup').style;
+      const price = word('pack', '$3').style;
+      expect(Number.parseFloat(status.fontSize)).toBeLessThan(Number.parseFloat(price.fontSize));
+      expect(status.color).not.toBe(price.color);
+      // The title keeps its name; the state is not folded into it.
+      expect(view.container.querySelector('[data-testid="engine:endpoint"]')?.getAttribute('aria-label')).toBe('OpenAI-compatible endpoint');
+    });
   });
 });

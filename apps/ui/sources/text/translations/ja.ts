@@ -15354,7 +15354,6 @@ settingsSession: {
       localNeuralStt: {
         modelPack: {
           title: "モデルパック",
-          subtitle: "ストリーミングSTT用モデルパックID。",
         },
         modelFiles: {
           title: "モデルファイル",

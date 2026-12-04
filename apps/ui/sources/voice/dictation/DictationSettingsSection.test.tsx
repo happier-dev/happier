@@ -176,7 +176,7 @@ await import('./DictationSettingsSection');
 
 /**
  * Dictation's readiness as the page reports it (lab v12): the chosen engine's row opens its readiness facts only while
- * the engine needs the person; a ready chosen engine says Ready in its own tag and its row stays collapsed.
+ * the engine needs the person; a ready chosen engine says Ready at its row's end and its row stays collapsed.
  */
 function dictationCardReadiness(tree: { root: { findAll: (predicate: (node: any) => boolean) => any[] } }) {
   const card = tree.root.findAll((node) => node.props?.testID === 'settings.voice.dictation.pipeline' && node.props?.pipeline)[0];
@@ -184,7 +184,7 @@ function dictationCardReadiness(tree: { root: { findAll: (predicate: (node: any)
   const list = tree.root.findAll((node) => node.props?.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
     && Array.isArray(node.props?.options))[0];
   const chosen = list?.props.options.find((option: { id: string }) => option.id === list.props.value);
-  return chosen?.tag === t('settingsVoice.pages.pipeline.ready') ? { status: 'ready' as const } : null;
+  return chosen?.trailing === t('settingsVoice.pages.pipeline.ready') ? { status: 'ready' as const } : null;
 }
 
 function dictationRecoverActions(tree: { root: { findAll: (predicate: (node: any) => boolean) => any[] } }) {
@@ -494,7 +494,7 @@ describe('DictationSettingsSection', () => {
     const { t } = await import('@/text');
     const list = tree.root.findAll((node) => node.props?.accessibilityLabel === t('settingsVoice.pages.dictation.engineTitle')
       && Array.isArray(node.props?.options))[0]!;
-    const tag = (id: string) => list.props.options.find((option: { id: string }) => option.id === id)?.tag;
+    const tag = (id: string) => list.props.options.find((option: { id: string }) => option.id === id)?.trailing;
     // The OpenAI-compatible endpoint has no address yet: the same readiness owner as the chosen row's facts says it
     // needs setup; what it needs and the fix open in its row once chosen (lab v12).
     expect(tag('happier.voice.openai-compat/stt')).toBe(t('voice.readiness.short.needsSetup'));
