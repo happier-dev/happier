@@ -23,7 +23,7 @@ import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1S
 import { createCurrentRunnerManagedProviderRunServices } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { TrackedSession } from '@/daemon/types';
 import type { AgentRuntimeDaemonServiceRoutes, startDaemonControlServer } from '@/daemon/controlServer';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
@@ -97,6 +97,7 @@ export type AttachedManagedRunFixture = Readonly<{
   authorization: ProviderSpawnAuthorizationAttempt['authorization'];
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot & Readonly<{ scopeKey: string }>;
+  projectProviderModels: ReturnType<typeof createRuntimeProviderModelManagementServices>['projectModels'];
   proof: Readonly<{ executionRunId: string; executionRunOccurrenceId: string; agentId: ManagedRunLaunchFixture['agentId']; modelId: string;
     runtimeBindingBasis: ProviderRuntimeBindingBasisV1; expectedAccountSettingsScopeKey: string }>;
   dispatch(operation: unknown): Promise<AgentRuntimeDaemonServiceResponseV1>;
@@ -120,6 +121,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
@@ -163,6 +165,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     }
   };
   try {
+    const providerConnectionsCatalog = input.providerConnectionsCatalog?.(fixture);
     if (!fixture.gateway) throw new Error('Expected canonical physical source');
     const authorization = await createRuntimeProviderSpawnAuthorizationAttempt({ selection: { v: 1, updatedAt: 1,
       ref: { agentTargetKey: fixture.agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'example' } },
@@ -174,6 +177,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     releaseAuthorization = authorization.attempt.cleanupOnFailure;
     const basis = projectProviderRuntimeBindingBasis(authorization.attempt.authorization);
     const models = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
       featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => {
         const lease = pluginReloadController.tryAcquireRuntimeRegistry();
         if (!lease) throw new Error('Expected immutable registry');
@@ -193,6 +197,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     daemon = await startDaemonSessionControlRuntime({ machineId: fixture.machineId, serverId: 'home', serverBaseUrl: 'https://home.test',
       ...input.browserStartup,
       externalActionAccountId: 'account', credentials, api: {} as never,
+      projectProviderModels: models.projectModels,
+      projectProviderModelsForAccount: models.projectModelsForAccount,
       resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
       ...(input.issuedRequester ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
         requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null,
@@ -244,6 +250,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       const ref = { service, accountId: 'upstream-account' };
       const authentication = { authenticationModeId: 'manual', revisionSemantics: 'revisioned',
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
+      const catalog = providerConnectionsCatalog ?? fixture.snapshot.providerConnectionsCatalog;
       const home = vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
         if (new URL(url).origin !== 'https://home.test') throw new Error('Unexpected requester Home');
         if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
@@ -258,8 +265,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
         if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-          status: 'present', revision: 1, content: { t: 'plain', v: fixture.snapshot.providerConnectionsCatalog?.status === 'ready'
-            ? fixture.snapshot.providerConnectionsCatalog.catalog : null },
+          status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
         } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         if (path === '/v4/connect/qualified/accounts') return { status: 200, data: {
@@ -280,7 +286,6 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: 'plain' },
           verifyMachineAdmissionCurrent: async () => machineAdmissionCurrent } });
       if (!admission) throw new Error('Expected actual requester bootstrap admission');
-      const catalog = fixture.snapshot.providerConnectionsCatalog;
       if (!input.coldProviderCatalog && (!catalog || !await admission.admitted.savedSecretOperationContext.commitProviderConnectionsCatalog({
         expectedSettingsVersion: admission.admitted.accountSettingsContext.settingsVersion, catalog,
       }))) throw new Error('Expected owned Provider catalog admission');
@@ -298,6 +303,11 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       if (!requester) throw new Error('Expected actual issued requester runtime');
       tracked.requesterSessionRuntimeContext = requester;
       tracked.requesterWorkAttributionV1 = requester.bootstrap.attribution;
+    } else if (providerConnectionsCatalog) {
+      if (!commitActiveProviderConnectionsCatalog({ scopeKey: snapshot.scopeKey,
+        lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: providerConnectionsCatalog })) {
+        throw new Error('Expected installed Account Provider catalog admission');
+      }
     }
     const service = boundary.control?.agentRuntimeDaemonServices;
     preparationPhase = 'ready';
@@ -314,6 +324,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     const proof = { executionRunId: 'run-private', executionRunOccurrenceId: 'run-occurrence', agentId: fixture.agentId, modelId: 'example',
       runtimeBindingBasis: basis, expectedAccountSettingsScopeKey: requester?.readAccountSettingsSnapshot().scopeKey ?? snapshot.scopeKey };
     return { directory, fixture, runtime: daemon, control: boundary.control, attempt: authorization.attempt, authorization: authorization.attempt.authorization, credentials, snapshot, proof,
+      projectProviderModels: models.projectModels,
       dispatch, dispatchRequest, context, tracked, spawnResourceCleanupByKey,
       initialPolicyFilesystem: {
         refuse: () => { boundary.refusedRegistryPath = resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir }).registryCurrentFilePath; },

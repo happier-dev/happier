@@ -26,6 +26,7 @@ import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { SessionAppliedModelV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { createDeferred } from '@/dev/testkit';
@@ -499,6 +500,27 @@ describe('initializeVoiceAgentHandle', () => {
         expect(failure).toMatchObject({ rpcErrorCode: run.error?.code });
         expect(presentVoiceAgentFailure(failure).failureMessage).toBe(known
             ? t('session.startFailure.modelSelectionRequired') : t('settingsVoice.local.machineErrors.provider_error'));
+    });
+
+    it('presents the Provider’s recovery and diagnostic when an acknowledged Voice Run failed to start', async () => {
+        omitIncidentalProfile();
+        const failureCause = { phase: 'provider.broker', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } as const;
+        const providerError = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'pconn_work', failureCause });
+        const run = ExecutionRunPublicStateSchema.parse({
+            runId: 'voice-agent-1', callId: 'call', sidechainId: 'sidechain', intent: 'voice_agent',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read-only',
+            retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'failed', startedAtMs: 1,
+            error: { code: providerError.code, providerError, failureCause },
+        });
+        sessionExecutionRunGet.mockResolvedValueOnce({ run });
+        const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+        const failure: unknown = await initializeVoiceAgentHandle({ sessionId: 's1',
+            getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+            setDeferredTargetSessionContext: () => {} }).then(() => null, error => error);
+        expect(failure).toMatchObject({ rpcErrorCode: providerError.code, failureCause });
+        expect(presentVoiceAgentFailure(failure)).toMatchObject({
+            failureMessage: t('settingsProviders.errors.hostNotFoundDescription'), providerError,
+        });
     });
 
     it('drops a Claude custom model when following a Codex Session at daemon admission', async () => {

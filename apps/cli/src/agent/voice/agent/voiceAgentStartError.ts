@@ -2,7 +2,7 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { VoiceAgentError } from './voiceAgentTypes';
-import { readExecutionRunErrorCode, readExecutionRunRuntimeIssue } from '@/agent/runtime/bridges/executionRun/errors';
+import { readExecutionRunErrorCode, readExecutionRunProviderRefusal, readExecutionRunRuntimeIssue } from '@/agent/runtime/bridges/executionRun/errors';
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 
@@ -23,8 +23,9 @@ export function toVoiceAgentStartError(
   if (diagnostic) {
     return new VoiceAgentError(diagnostic.code, diagnostic.code, diagnostic);
   }
+  const providerError = readExecutionRunProviderRefusal(error);
   const voiceError = new VoiceAgentError(readExecutionRunErrorCode(error) ?? fallbackCode,
-    error instanceof Error ? error.message : fallback);
+    error instanceof Error ? error.message : fallback, undefined, providerError ? { providerError } : undefined);
   return voiceError.code === CONNECTED_SERVICE_BINDING_UNSUPPORTED
     ? Object.assign(voiceError, { runtimeIssueV1: readExecutionRunRuntimeIssue(error) })
     : voiceError;

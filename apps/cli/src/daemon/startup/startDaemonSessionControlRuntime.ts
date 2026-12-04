@@ -12832,6 +12832,7 @@ export async function startDaemonSessionControlRuntime(
         () => params.resolveServerFeaturesSnapshot?.() ?? fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl }));
       const refusal = await readCurrentnessRefusal();
       if (refusal) throw account.refuse(refusal);
+      const isCurrent = async () => await readCurrentnessRefusal() === null;
       return { machineId: params.machineId, happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot,
         readAccountSettingsSnapshot: account.readCurrentAccountSettingsSnapshot,
         ...(account.savedSecretOperationContext ? { savedSecretOperationContext: account.savedSecretOperationContext } : {}),
@@ -12842,10 +12843,15 @@ export async function startDaemonSessionControlRuntime(
         ...(account.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: account.resolveManagedPurposeBindingIntentSelection } : {}),
         managedProviderAccountAuthority: account.managedProviderAccountAuthority,
         connectedAccountProviderLaunch: account.connectedAccountProviderLaunch,
-        readModelProjection: createAccountScopedProviderModelProjectionReader({ serverUrl: account.serverHttpBaseUrl,
-          readCredentials: async () => await account.isCurrent() ? account.credentials : null,
-          readAccountSettingsSnapshot: account.readAccountSettingsSnapshot,
-          isCurrent: async () => await context.isCurrent() && await account.isCurrent() }),
+        readModelProjection: account.requester ? createRequesterLaunchModelProjectionReader(account.requester, isCurrent)
+          : createAccountScopedProviderModelProjectionReader({ serverUrl: account.serverHttpBaseUrl,
+              readCredentials: async () => await account.isCurrent() ? account.credentials : null,
+              readAccountSettingsSnapshot: account.readAccountSettingsSnapshot,
+              isCurrent,
+              ...(params.projectProviderModels ? { localAdmittedProjection: {
+                machineId: params.machineId, read: params.projectProviderModels,
+              } } : {}),
+            }),
         ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: async () => {
           const team = request.teamCredentialModel!;
           if (!params.openTeamCredentialProviderBinding

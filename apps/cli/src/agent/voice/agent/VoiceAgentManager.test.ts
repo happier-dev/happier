@@ -38,7 +38,8 @@ import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/
 import { applyExecutionRunAction } from '@/agent/runtime/bridges/executionRun/executionRunApplyAction';
 import { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } from '@/agent/runtime/bridges/executionRun/voiceAgentTurnStreams';
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
-import { readExecutionRunErrorCode } from '@/agent/runtime/bridges/executionRun/errors';
+import { createExecutionRunProviderRefusal, projectExecutionRunError, readExecutionRunErrorCode } from '@/agent/runtime/bridges/executionRun/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { readSettings, updateSettings, writeSettings } from '@/persistence';
@@ -551,6 +552,22 @@ function createPromptCaptureBackend(
 }
 
 describe('VoiceAgentManager', () => {
+  it('publishes the Provider owner’s retry details when Broker provisioning refuses Voice startup', async () => {
+    const failureCause = { phase: 'provider.broker', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } as const;
+    const providerError = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'work', failureCause });
+    const backend = createDeterministicBackend('broker-refused');
+    const manager = new VoiceAgentManager({
+      createRuntime: () => ({ ...backend, provisionRuntime: async () => { throw createExecutionRunProviderRefusal(providerError); } }),
+      resolvePromptPreparation: async () => ({ systemAppendBlocks: [], memoryRecallGuidanceEnabled: false, disabledActionIds: [] }),
+    });
+    try {
+      const failure: unknown = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only', idleTtlSeconds: 60,
+        initialContext: '', bootstrapMode: 'none' }).then(() => null, error => error);
+      expect(projectExecutionRunError(failure)).toMatchObject({ code: providerError.code, providerError, failureCause });
+    } finally { await manager.dispose(); }
+  });
+
   it.each([false, true])('enters seeded instruction reads and Follow hydration concurrently (instructions changed: %s)', async changed => {
     const follow = await createAccountVoiceFollowTransportFixture({
       localId: 'parallel-follow', userMessageSeq: 19, holdHydration: true,

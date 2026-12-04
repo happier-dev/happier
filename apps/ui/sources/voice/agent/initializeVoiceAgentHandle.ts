@@ -927,13 +927,16 @@ export async function initializeVoiceAgentHandle({
                 retainedRunState = getRes.run;
                 resumeHandle = retainedRunState.resumeHandle ?? null;
                 if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {
-                    await refreshRefusedAgent(retainedRunState.error?.code);
+                    const failure = retainedRunState.error;
+                    await refreshRefusedAgent(failure?.code);
                     throw Object.assign(createRpcCallError({
-                        error: retainedRunState.error?.message ?? 'Execution Run startup failed',
-                        errorCode: retainedRunState.error?.code ?? 'execution_run_failed',
+                        error: failure?.message ?? 'Execution Run startup failed',
+                        errorCode: failure?.code ?? 'execution_run_failed',
+                        failureCause: failure?.failureCause,
                     }), {
-                        runtimeIssueV1: retainedRunState.error?.runtimeIssueV1,
-                        uxDiagnostic: retainedRunState.error?.uxDiagnostic,
+                        providerError: failure?.providerError,
+                        runtimeIssueV1: failure?.runtimeIssueV1,
+                        uxDiagnostic: failure?.uxDiagnostic,
                     });
                 }
             }
