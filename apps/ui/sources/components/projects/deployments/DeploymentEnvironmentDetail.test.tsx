@@ -282,7 +282,7 @@ async function answerDeploymentSource(detail: ReturnType<typeof environmentDetai
 }
 
 // These neighboring flows start with an existing checkout; only the fresh-deploy cases below need Open.
-async function answerExistingDeploymentCheckout(detail: ReturnType<typeof environmentDetailForHome>, respondAfter?: Promise<void>) {
+async function answerExistingDeploymentCheckout(detail: MachineBackedEnvironmentDetailFixture, respondAfter?: Promise<void>) {
   const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
   const sourceId = detail.environment.projectSourceId;
   await answerDeploymentSource(detail, respondAfter);
@@ -1493,7 +1493,7 @@ describe('Project deployments page', () => {
   it('offers Duplicate from the loaded Environment without opening another editor owner', async () => {
     const { ModalProvider } = await import('@/modal');
     const { controller, detail } = controllerFor({});
-    let selected: typeof detail | undefined;
+    let selected: EnvironmentDetailFixture | undefined;
     try {
       const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
         demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
