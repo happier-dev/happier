@@ -155,6 +155,7 @@ const recoveries = {
     credential_scope_denied: recovery('The connected account is not allowed to perform this change. Choose an account with the required access.', 'connectedAccounts', 'Choose connected account'),
     connected_account_required: recovery('This target needs a connected account. Connect the service account used for this deployment.', 'connectedAccounts', 'Connect service account'),
     unsupported_credential_role: recovery('The selected account cannot fill this deployment role. Choose an account that supports the target.', 'connectedAccounts', 'Review service account'),
+    credential_unavailable: recovery('The selected connected account is unavailable or lacks the required access. Reconnect it or update its permissions before trying again.', 'connectedAccounts', 'Reconnect service account'),
     admin_access_unavailable: recovery('The machine needs administrator access for this change. Review its administrator connection before retrying.', 'machines', 'Review administrator access'),
     machine_admin_access_required: recovery('This address change needs administrator permission on the machine. Review its administrator access before adding the address.', 'machines', 'Set up administrator access'),
     machine_network_review_required: recovery('The machine network needs review before this address can be added. Review its network access and how the address reaches the app.', 'machines', 'Review machine network'),

@@ -7,6 +7,14 @@ import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailur
 import { DeploymentTemplateInstantiationPartialV1Schema } from './deploymentTemplateInstantiationV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 
+it('routes bare credential_unavailable refusals to connectedAccounts recovery (QA-CUT74-1202 F1)', () => {
+    const recovery = readDeploymentRefusalRecoveryV1('credential_unavailable');
+    expect(recovery).toMatchObject({
+        nextAction: { destination: 'connectedAccounts', label: 'Reconnect service account' },
+    });
+    expect(recovery?.remedy).toMatch(/connected account/i);
+});
+
 it('recovers the missing Compose file from the typed cause retained on a failed deploy', () => {
     const outcome = 'deployment_source_unavailable';
     const broad = readDeploymentFailureRecoveryV1(outcome);
