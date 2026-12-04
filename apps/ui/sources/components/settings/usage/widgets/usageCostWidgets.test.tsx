@@ -5,7 +5,7 @@ import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widget
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ChartDatum, HappierDataMetric, HappierDataRows, HappierProvenanceChip, HappierDataTable, RankedRows, StackedSeriesChart, UsageAgentRiver, UsageConstellation } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, CompositionStrip, HappierDataMetric, HappierDataRows, HappierProvenanceChip, HappierDataTable, RankedRows, StackedSeriesChart, UsageAgentRiver, UsageConstellation } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui/components';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageComparisonQuery, resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -31,7 +31,7 @@ import { UsageFootprintWidget } from './UsageFootprintWidget';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { UsageCostFactsWidget } from './UsageCostFactsWidget';
 import { UsageWidgetBody } from './UsageWidgetBody';
-import { UsageSourceCoverageWidget, UsageUnpricedWidget } from './UsageSourcePanels';
+import { readUsageCoverageRows, UsageSourceCoverageWidget, UsageUnpricedWidget } from './UsageSourcePanels';
 import { UsageDailyWidget } from './UsageDailyWidget';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
@@ -611,6 +611,20 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findHostByTestId('waffle.mix-values-row-0')?.props.accessibilityLabel).toContain('94');
     expect(screen.findHostByTestId('waffle.mix-values-row-1')?.props.accessibilityLabel).toContain('6');
   });
+  it('draws the mix as the desktop bar on a phone-width view, its legend one entry a row (82C Costs #3)', async () => {
+    const props = mountedCosts();
+    const tokenValues = { input: 94, output: 6, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 100 };
+    const tokenCategories = resolveUsageTokenCategories(tokenValues, { inputIncludesCache: false });
+    if (tokenCategories === null) throw new Error('Expected categorized tokens for an explicit accounting convention');
+    const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals, tokens: tokenValues }, tokenCategories };
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 1, columnSpan: 1, rowSpan: 1, height: 'regular', width: 'full' }, geometry: { width: 340, height: 600 } }}>
+      <UsageEfficiencyWidget {...props} slice={{ ...props.slice, accounting }} id="usage_efficiency" testID="phone" />
+    </WidgetPresentationProvider>);
+    const strip = screen.findByType(CompositionStrip);
+    expect(strip.props.variant).toBe('strip');
+    expect(strip.props.appearance).toMatchObject({ layout: 'key' });
+  });
   it('keeps exact cache-hit precision in percentage units rather than the fractional numeric model', async () => {
     const props = mountedCosts();
     const tokens = { input: 2, output: 0, reasoning: 0, cacheRead: 1, cacheWrite: 0, total: 3 };
@@ -906,6 +920,27 @@ describe('one selected money basis across Usage bodies', () => {
     expect(rows[1]![1]).toBe(t('usage.board.sources.coverageUnknown'));
     expect(rows[2]![1]).toBe(usagePartialHistoryLabel());
     expect(screen.getTextContent()).not.toContain(t('usage.board.page.factIncomplete'));
+  });
+  it('on the page says the status most Agents share once and lists only the Agents whose coverage differs (82C Sources #2)', () => {
+    const props = mountedCosts();
+    type CoverageSource = NonNullable<NonNullable<typeof props.slice.accounting>['coverage']>['sources'][number];
+    const source: Omit<CoverageSource, 'source'> = { path: 'native', status: 'available', eventCount: 1, captureKind: 'measured', asOfMs: 100, historyComplete: false };
+    const sources: CoverageSource[] = [
+      { ...source, source: 'claude-sdk-result' },
+      { ...source, source: 'codex-native-accounting', machineId: 'm1' },
+      { ...source, source: 'codex-native-accounting', machineId: 'm2' },
+      { ...source, source: 'native:research-tool', historyComplete: undefined },
+      { ...source, source: 'accounting' },
+    ];
+    const page = readUsageCoverageRows(sources, true);
+    expect(page.common).toBe('partial');
+    expect(page.rows.map(row => [row.title, row.label])).toEqual([[usageAgentTitle('research-tool'), t('usage.board.sources.coverageUnknown')]]);
+    // Every Agent keeps its captures behind the disclosure, the folded ones included.
+    expect(page.captured).toHaveLength(4);
+    // Off the page nothing folds: each status stays with its row, or is said once when every row shares it.
+    expect(readUsageCoverageRows(sources).rows).toHaveLength(4);
+    // No repeated status: every row stays.
+    expect(readUsageCoverageRows([sources[0]!, sources[3]!], true).common).toBeNull();
   });
   it.each([7, 30].flatMap(days => (['auto', 'reported', 'estimated', 'api_equivalent'] as const)
     .map(costBasis => ({ days, costBasis, olderUnpriced: false }))).concat([

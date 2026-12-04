@@ -139,7 +139,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   if (nothingYet || noPriceOnce) {
     return (
       <View style={styles.body} testID={`${props.testID}.planFit`}>
-        <UsagePlanDisclosure testID={`${props.testID}.plans`}
+        <UsagePlanDisclosure testID={`${props.testID}.plans`} dependency
           title={nothingYet ? t(sharedFitReason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
             : sharedFitReason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable' : 'usage.board.plans.fitNoneEndedOnce')
             : t('usage.board.plans.planNoPriceAll')}>

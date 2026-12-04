@@ -56,7 +56,6 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useUsageDisclosureCommand } from './usageMountedControls';
-import { useUsageOpenView } from '../usageDrill';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -411,24 +410,23 @@ const MachineSources = React.memo(function MachineSources(
   const allListed = [...tracked, ...found].map(row => ({ ...row, agent: usageAgentTitle(usageSourceAgentKey(row.source)) }))
     .sort((a, b) => a.agent.localeCompare(b.agent));
   // An Agent with nothing readable here yet has nothing to act on: such Agents fold into one line, as missing ones do
-  // (82B Sources #1), and each opens with its folder on demand.
+  // (82B Sources #1, 82C B5), and each opens with its folder on demand. One whose outside sessions can be browsed folds
+  // too: its browse stays mounted under the fold, so the page's Browse still lists those sessions.
   const unreadableAgents = new Set(groupUsageSourceRows(allListed)
-    .filter(group => group.rows.every(row => row.status.kind === 'unsupported' && row.source.consent !== 'enabled'
-      && !row.source.externalSessionSource))
+    .filter(group => group.rows.every(row => row.status.kind === 'unsupported' && row.source.consent !== 'enabled'))
     .map(group => group.agentId));
   const listed = allListed.filter(row => !unreadableAgents.has(usageSourceAgentKey(row.source)));
   const unreadable = allListed.filter(row => unreadableAgents.has(usageSourceAgentKey(row.source)));
   const missing = rows.filter(row => row.status.kind === 'missing').map(row => row.source);
   const counted = scoped.filter(source => source.consent === 'enabled').length;
   const discovering = snapshot.pending.some(operation => operation.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID);
-  const quotaAutomation = useMachineField(props.machineId, 'daemonState', 'quotaAutomation', { serverId: props.serverId });
-  // Plan accounts it could not read are reviewed where plans are: the warning leads there (81 R9).
-  const openPlans = useUsageOpenView('plans');
+  const machineQuota = useMachineField(props.machineId, 'daemonState', 'quotaAutomation', { serverId: props.serverId });
+  // A plan account the daemon could not read is Limits' to say (Plans counts it as not read yet, 82C Sources #3);
+  // Sources keeps only the Machine faults no other view reports.
+  const quotaAutomation = machineQuota?.reason === 'invalid_local_usage_source' ? null : machineQuota;
   const quotaAutomationWarning = quotaAutomation ? (
     <SurfaceFreshnessLine testID={`${props.testID}.quotaAutomation`} tone="warning"
-      reason={t(quotaAutomationReasonLabels[quotaAutomation.reason])}
-      {...(quotaAutomation.reason === 'invalid_local_usage_source' ? { action: { label: t('usage.board.plans.plansAndResets'),
-        testID: `${props.testID}.quotaAutomation.plans`, onPress: openPlans } } : {})} />
+      reason={t(quotaAutomationReasonLabels[quotaAutomation.reason])} />
   ) : null;
   // One status per machine: an unreadable machine is never also "looking", and a machine with
   // nothing to show joins its group's single line instead of drawing a header of its own.
@@ -510,10 +508,18 @@ const MachineSources = React.memo(function MachineSources(
       }) : null}
       {controller && unreadable.length > 0 ? (
         <NotReadableSources agents={[...new Set(unreadable.map(row => row.agent))]} testID={`${props.testID}.notReadable`} visible={near}>
-          {unreadable.map(row => (
-            <TrackedSourceRow key={row.source.sourceId} {...rowProps(row.source)} controller={controller} importLine={null}
-              status={row.status} wide={props.wide} visible={near} outside={null} grouped={{ statusSaid: true }} />
-          ))}
+          {open => unreadable.map(row => {
+            const sourceProps = { ...rowProps(row.source), controller, importLine: null };
+            // Folded, a row draws only the outside sessions someone browsed; open, it is the source row with them under it.
+            const renderRow = (outside: React.ReactNode) => open
+              ? <TrackedSourceRow {...sourceProps} status={row.status} wide={props.wide} visible={near} outside={outside}
+                grouped={{ statusSaid: true }} />
+              : <SourceOutside>{outside}</SourceOutside>;
+            return row.source.externalSessionSource ? (
+              <UsageExternalSessionCandidates key={row.source.sourceId} source={row.source} lifetime={props.lifetime}
+                online={props.online} homeDir={props.homeDir} testID={`${sourceProps.testID}.outside`} visible={near}>{renderRow}</UsageExternalSessionCandidates>
+            ) : open ? <React.Fragment key={row.source.sourceId}>{renderRow(null)}</React.Fragment> : null;
+          })}
         </NotReadableSources>
       ) : null}
       {controller && missing.length > 0 ? (
@@ -822,7 +828,8 @@ function nameUsageSourceAgents(agents: readonly string[]): string {
 }
 
 /** Agents with nothing readable on this machine yet: one quiet line, their folders behind Show all. */
-function NotReadableSources(props: Readonly<{ agents: readonly string[]; testID: string; visible: boolean; children: React.ReactNode }>) {
+function NotReadableSources(props: Readonly<{ agents: readonly string[]; testID: string; visible: boolean;
+  children: (open: boolean) => React.ReactNode }>) {
   const text = usePlanText();
   const [open, setOpen] = React.useState(false);
   const line = t('usage.board.sources.notReadableAgents', { agents: nameUsageSourceAgents(props.agents) });
@@ -835,7 +842,7 @@ function NotReadableSources(props: Readonly<{ agents: readonly string[]; testID:
         <RoundButton size="small" display="inverted" title={t(open ? 'common.done' : 'usage.showAll')}
           onPress={toggle} testID={`${props.testID}.toggle`} />
       </View>
-      {open ? props.children : null}
+      {props.children(open)}
     </View>
   );
 }

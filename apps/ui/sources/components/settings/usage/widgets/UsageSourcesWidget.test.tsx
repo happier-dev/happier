@@ -70,9 +70,9 @@ it('shows the Machine quota automation warning without hiding healthy Sources', 
   await act(async () => apply({ ...machine, daemonStateVersion: 3, daemonState: {
     status: 'running', quotaAutomation: { status: 'partial', reason: 'invalid_local_usage_source' },
   } }));
-  expect(screen.getTextContent()).toContain('usage.board.sources.quotaAutomationPartial');
-  // A warning names its next move: the plan accounts it could not read are reviewed in Plans (81 R9).
-  expect(screen.findByTestId(`${warningId}.plans`)).toBeTruthy();
+  // A plan account it could not read is Limits' to say, never a second warning on Sources (82C Sources #3).
+  expect(screen.findByTestId(warningId)).toBeFalsy();
+  expect(screen.getTextContent()).not.toContain('usage.board.sources.quotaAutomationPartial');
 
   await act(async () => apply({ ...machine, daemonStateVersion: 4 }));
   expect(screen.findByTestId(warningId)).toBeFalsy();
@@ -765,16 +765,20 @@ describe('Usage Sources body', () => {
   it('folds Agents with nothing readable on the machine into one line, each folder one press away (82B Sources #1)', async () => {
     const unreadable = (localId: string): UsageSourceV1 => ({ ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
       consent: 'disabled', status: 'unsupported' });
-    const boundary = machineBoundary(found, [found, unreadable('cursor'), unreadable('devin'), unreadable('gemini'), unreadable('kiro')]);
+    // An Agent whose outside sessions can be browsed folds too (82C B5: nine such rows stayed on QA A).
+    const browsable: UsageSourceV1 = { ...unreadable('antigravity'), externalSessionSource: { kind: 'archive' } };
+    const boundary = machineBoundary(found, [found, browsable, unreadable('cursor'), unreadable('devin'), unreadable('gemini'), unreadable('kiro')]);
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy());
-    // The readable Agent keeps its row; the four unreadable ones are one line, never four rows of a disabled switch.
+    // The readable Agent keeps its row; the unreadable ones are one line, never rows of a disabled switch.
     expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeFalsy();
     expect(screen.getTextContent().split('usage.board.sources.notReadableAgents').length - 1).toBe(1);
     await screen.pressByTestIdAsync('sources.machine.mac.notReadable.toggle');
     expect(screen.findByTestId('sources.machine.mac.source.cursor-default')).toBeTruthy();
     expect(screen.findByTestId('sources.machine.mac.source.kiro-default')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeTruthy();
   });
 
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {

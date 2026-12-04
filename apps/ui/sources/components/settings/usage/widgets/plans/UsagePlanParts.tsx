@@ -635,6 +635,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   disclosureLabel: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s6, flexShrink: 1, minWidth: 0 },
   disclosureTitle: { flexShrink: 0 },
+  dependencyLine: { ...Typography.default(), color: theme.colors.text.secondary, flexShrink: 1 },
   disclosureRow: { alignSelf: 'stretch', flex: 1, minWidth: 0, alignItems: 'flex-start' },
   disclosureRowLabel: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   disclosureRowHead: { flexDirection: 'row-reverse', alignItems: 'flex-start', gap: theme.space.s16 },
@@ -715,6 +716,11 @@ export function UsagePlanDisclosure(
      */
     label?: React.ReactNode;
     trailing?: React.ReactNode;
+    /**
+     * A dependency line ("Appears when you set your night hours", "No plan prices reported yet"): one regular,
+     * secondary sentence that wraps on a phone, never a title cut mid-word (82C N-H).
+     */
+    dependency?: boolean;
     testID: string;
     children: React.ReactNode;
     loadExactHistory?: boolean;
@@ -759,7 +765,9 @@ export function UsagePlanDisclosure(
           />
           {/* The title never wraps beside its meta: where both do not fit (a phone) the meta moves beneath it. */}
           {props.label ? <View style={styles.disclosureRowLabel}>{props.label}</View> : <View style={styles.disclosureLabel}>
-            <Text style={[styles.sectionTitle, styles.disclosureTitle, text.title]} numberOfLines={1}>{props.title}</Text>
+            {props.dependency
+              ? <Text style={[styles.dependencyLine, text.detail]}>{props.title}</Text>
+              : <Text style={[styles.sectionTitle, styles.disclosureTitle, text.title]} numberOfLines={1}>{props.title}</Text>}
             {props.meta ? <Text style={[styles.sectionMeta, text.detail]}>{props.meta}</Text> : null}
           </View>}
         </HappierPressable>

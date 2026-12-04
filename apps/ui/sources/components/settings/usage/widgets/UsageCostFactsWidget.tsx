@@ -64,20 +64,18 @@ function costFactTokensCaption(fact: CostFact, tokens: string | null): string | 
 }
 
 /**
- * A fact's figure with its exact values a press or hover away when the ink rounds them (4.2M tokens, $0.0028): one rule
- * for the facts and for the lead that says one of them.
+ * A fact's figure with its basis a press or hover away: the exact values the ink rounds (4.2M tokens, $0.0028), the
+ * tokens the money was counted on, and whether its history is partial. At rest a fact is its label and figure; only
+ * the lead keeps its basis in view, as its chip (82C Costs #1).
  */
-function withExactBasis(figure: React.ReactElement, fact: CostFact, appCalls: boolean, testID: string): React.ReactElement {
+function withFactBasis(figure: React.ReactElement, fact: CostFact, appCalls: boolean, unpricedNote: string | null, testID: string): React.ReactElement {
   const tokens = resolveUsageMeasuredTokens(fact.tokens);
   const exactTokens = formatHappierDataValue(tokens.total, getPreferredLanguage());
   const exactAmount = fact.amountUsd === null ? null : formatHappierDataValue(fact.amountUsd, getPreferredLanguage());
-  const hiddenPrecision = !formatTokenCount(tokens.total).includes(exactTokens)
-    || exactAmount !== null && !formatUsageCost(fact.amountUsd!, fact.currency).includes(exactAmount);
-  if (!hiddenPrecision) return figure;
   return <ChartDatum testID={testID}
     datum={{ label: costFactTitle(fact.kind, appCalls),
       value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
-      subtitle: [costFactTokensCaption(fact, exactTokens),
+      subtitle: [fact.amountUsd === null ? unpricedNote : costFactTokensCaption(fact, exactTokens),
         tokens.fromParts ? t('usage.board.page.tokensFromParts') : null,
         fact.complete ? null : t('usage.board.page.factIncomplete')].filter(Boolean).join(' · ') }}>
     {figure}
@@ -197,20 +195,14 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
                   ? formatTokenCount
                   : (value) => formatUsageCost(value, fact.currency)
               }
-              // The qualifier leads, so the two-line caption never cuts it off (J-B77).
-              caption={[
-                fact.complete || partialOnce ? null : t('usage.board.page.factIncomplete'),
-                fact.amountUsd === null
-                  // Whether recorded money still covers these tokens is the basis chip's caveat (81 R10).
-                  ? (basisChip ? null : t('usage.board.page.factUnpricedOverlap'))
-                  // Money with no counted tokens (an Agent that reports cost only) has no token line, never "— tokens".
-                  : costFactTokensCaption(fact, tokens.total === null ? null : formatTokenCount(tokens.total)),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
+              // Off the page a partial fact keeps its qualifier in view, where the number would otherwise mislead; on
+              // the page the header says it once. Its token basis is read on press.
+              caption={fact.complete || partialOnce || pageHasDetail ? undefined : t('usage.board.page.factIncomplete')}
             />;
           return <View key={`${fact.kind}:${fact.currency}`} style={styles.cell}>
-            {withExactBasis(figure, fact, appCalls, `${props.testID}.fact.${fact.kind}.detail`)}
+            {/* Whether recorded money still covers unpriced tokens is the basis chip's caveat when there is one (81 R10). */}
+            {withFactBasis(figure, fact, appCalls, basisChip ? null : t('usage.board.page.factUnpricedOverlap'),
+              `${props.testID}.fact.${fact.kind}.detail`)}
           </View>;
         })}
       </View>

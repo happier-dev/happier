@@ -45,13 +45,13 @@ import {
 } from './usageBodyKit';
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 
-/** The waffle's legend: the strip's own key layout (one entry a row), never a page-local legend. */
+/** A narrow mix's legend: the strip's own key layout (one entry a row), never a page-local legend. */
 const MIX_KEY_LEGEND = { legend: 'compact', layout: 'key' } as const;
 /** A segment's colour is a height:100% fill, so its tooltip trigger fills the segment or the strip paints only its track. */
 const MIX_SEGMENT_TRIGGER_STYLE = { flex: 1 } as const;
 
-/** Below this width the mix is the dot waffle (lab `kitcharts`: "waffle on tile and phone"). */
-const WAFFLE_BELOW_PX = 360;
+/** Below this width the mix's legend is the strip's key, one entry a row. */
+const KEY_LEGEND_BELOW_PX = 360;
 /** From this width the figures share one row (a full-width band); narrower, they pair up two a row. */
 const ALL_ACROSS_FROM_PX = 720;
 
@@ -79,12 +79,14 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
   const { period, basisSaid } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
-  // The same exact legend either way; only the picture changes with the room there is.
-  const waffle =
+  // The same exact legend either way; only the picture changes with the room there is. A phone draws the bar the desktop
+  // draws, its legend one entry a row (82C Costs #3); only a tile, too small for a readable bar, keeps the dot waffle.
+  const keyLegend =
     phone ||
     presentation?.footprint.width === 'compact' ||
     (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) <
-      WAFFLE_BELOW_PX;
+      KEY_LEGEND_BELOW_PX;
+  const waffle = presentation?.size === 'small';
   const cellStyle = !phone && (presentation?.geometry?.width ?? 0) >= ALL_ACROSS_FROM_PX
     ? styles.cellInRow
     : styles.cell;
@@ -184,10 +186,10 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
           segments={segments}
           basis={t('usage.tokens')}
           size={waffle ? 'tile' : 'full'}
-          // Beside the waffle (a phone, a narrow frame) the legend is the strip's key: one entry a row, its share in one
+          // On a phone, a narrow frame or a tile the legend is the strip's key: one entry a row, its share in one
           // right-aligned column. Two columns of name, share and amount broke "Cache read" into fragments on a phone
           // (native N1); the exact amounts stay one press away in Exact values.
-          {...(waffle ? { appearance: MIX_KEY_LEGEND } : {})}
+          {...(keyLegend || waffle ? { appearance: MIX_KEY_LEGEND } : {})}
           variant={waffle ? 'waffle' : 'strip'}
           minimumVisibleFraction={0.005}
           minimumFillWidth={2}

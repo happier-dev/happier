@@ -467,6 +467,10 @@ export function UsageBodyReading(props: Readonly<{
   const narrow = bodyWidth !== undefined && bodyWidth < NARROW_BODY_PX;
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const note = useUsageReadingNote(props.waitingOn);
+  // Every shape is one indeterminate progress indicator: assistive tech and capture readiness checks hear it is
+  // loading, not an empty card (82C B6). The skeleton inside is its picture.
+  const busy = { role: 'progressbar', 'aria-busy': true, accessibilityState: { busy: true },
+    accessibilityLabel: t('common.loading') } as const;
   const noteLine = props.waitingOn ? (
     <View testID={`${props.testID}.note`} style={readingStyles.noteSlot}>
       {note ? <SurfaceFreshnessLine testID={`${props.testID}.noteLine`} busy reason={note} /> : null}
@@ -478,7 +482,7 @@ export function UsageBodyReading(props: Readonly<{
     // On the Usage page the settled chart draws no coverage note (the header says it), so its room is not held.
     const chrome = resolveUsageChartChromePx(bodyWidth, { peak: shape.peak === true, note: !pageHasDetail });
     return (
-      <View testID={props.testID} style={{ minHeight: shape.plotPx + chrome }}>
+      <View testID={props.testID} {...busy} style={{ minHeight: shape.plotPx + chrome }}>
         <View testID={`${props.testID}.plot`} style={{ height: shape.plotPx }}>
           <View style={readingStyles.chartBars}>
             {USAGE_READING_CHART_BARS.map((share, index) => (
@@ -498,7 +502,7 @@ export function UsageBodyReading(props: Readonly<{
   }
   if (shape?.kind === 'meters') {
     return (
-      <View testID={props.testID} style={readingStyles.meters}>
+      <View testID={props.testID} {...busy} style={readingStyles.meters}>
         {Array.from({ length: Math.max(1, shape.rows) }, (_, index) => (
           <View key={index} style={readingStyles.meter}>
             <HappierSkeletonBlock color={color} width="46%" height={12} radius={4} reducedMotion={reducedMotion} />
@@ -513,7 +517,7 @@ export function UsageBodyReading(props: Readonly<{
     // Each figure holds its settled rows (label, figure, captions; the cost figure also its comparison line).
     const lines = (count: number) => <View>{Array.from({ length: count }, (_, line) => <SkeletonLine key={line} color={color} width={line === 0 ? '70%' : '40%'} height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />)}</View>;
     return (
-      <View testID={props.testID} style={readingStyles.mix}>
+      <View testID={props.testID} {...busy} style={readingStyles.mix}>
         <View style={readingStyles.mixFigures}>
           {[0, 1, 2, 3].map((index) => (
             <View key={index} style={readingStyles.mixFigure}>
@@ -536,7 +540,7 @@ export function UsageBodyReading(props: Readonly<{
     // row of account cells (name, meter, figure), one pool line and, on a host without the Sources detail,
     // the freshness line's room.
     return (
-      <View testID={props.testID} style={readingStyles.capacity}>
+      <View testID={props.testID} {...busy} style={readingStyles.capacity}>
         <View style={readingStyles.capacityHero}>
           <SkeletonLine color={color} width={84} height={35} radius={8} reducedMotion={reducedMotion} slotHeight={50} />
           <SkeletonLine color={color} width="44%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={16} />
@@ -557,7 +561,7 @@ export function UsageBodyReading(props: Readonly<{
   }
   if (shape?.kind === 'strip') {
     return (
-      <View testID={props.testID} style={readingStyles.strip}>
+      <View testID={props.testID} {...busy} style={readingStyles.strip}>
         {[0, 1, 2].map((index) => (
           <View key={index} style={readingStyles.stripColumn}>
             <HappierSkeletonBlock color={color} width="34%" height={10} radius={4} reducedMotion={reducedMotion} />
@@ -573,7 +577,7 @@ export function UsageBodyReading(props: Readonly<{
     // The same rows as the settled summary: the figure's line, its comparison line, and three figures of
     // label, figure and caption (the money figure's caption takes two lines in a narrow body).
     return (
-      <View testID={props.testID} style={readingStyles.summary}>
+      <View testID={props.testID} {...busy} style={readingStyles.summary}>
         <View style={readingStyles.summaryHero}>
           <SkeletonLine color={color} width="34%" height={34} radius={8} reducedMotion={reducedMotion} slotHeight={50} />
           <SkeletonLine color={color} width="52%" height={10} radius={4} reducedMotion={reducedMotion} slotHeight={14} />
@@ -594,7 +598,7 @@ export function UsageBodyReading(props: Readonly<{
     );
   }
   return (
-    <View testID={props.testID} style={readingStyles.body}>
+    <View testID={props.testID} {...busy} style={readingStyles.body}>
       <HappierSkeletonBlock color={color} width="28%" height={28} radius={6} reducedMotion={reducedMotion} />
       <HappierSkeletonBlock color={color} width="100%" height={8} radius={4} reducedMotion={reducedMotion} />
       <HappierSkeletonBlock color={color} width="56%" height={12} radius={4} reducedMotion={reducedMotion} />

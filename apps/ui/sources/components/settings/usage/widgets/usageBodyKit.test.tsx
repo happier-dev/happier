@@ -33,6 +33,19 @@ import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, d
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
+describe('a Usage body still reading', () => {
+  it.each([undefined, { kind: 'chart' as const, plotPx: 120 }, { kind: 'meters' as const, rows: 2 }, { kind: 'mix' as const },
+    { kind: 'capacity' as const }, { kind: 'strip' as const }, { kind: 'summary' as const }])(
+    'is one busy progress indicator in every shape, so assistive tech and capture hear it is loading (82C B6): %o', async (shape) => {
+      const { UsageBodyReading } = await import('./usageBodyKit');
+      const screen = await renderScreen(<UsageBodyReading testID="body.loading" {...(shape ? { shape } : {})} />);
+      const root = screen.findHostByTestId('body.loading')!;
+      expect(root.props.role).toBe('progressbar');
+      expect(root.props['aria-busy']).toBe(true);
+      expect(root.props.accessibilityLabel).toBe(t('common.loading'));
+    });
+});
+
 describe('card captions on the Usage page (design clarity 1203 §3.4)', () => {
   const query = normalizeUsageQuery({ period: { relative: '30days' }, metric: 'tokens' });
   const onPage = (period: typeof query.period | null, metric: 'tokens' | 'cost' | null) =>

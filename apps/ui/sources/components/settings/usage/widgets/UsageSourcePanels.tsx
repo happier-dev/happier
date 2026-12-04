@@ -30,21 +30,18 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const text = usePlanText();
   const { period } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(period));
   const [expanded, setExpanded] = React.useState(false);
   const failed = !!props.slice.accounting && readUsageCoverageGaps(props.slice, ['accounting']).some(gap => gap.status === 'error');
-  // On the Usage page the header says "Partial history" once and its Details lists the reasons, so each row carries its
-  // own status as its value and no caveat line repeats it under the rows (design clarity 1203 #14–#16, V18).
+  // On the Usage page the header's Details lists the reasons, so no caveat line repeats them under the rows; the status
+  // most Agents share is said once beside the title and only the exceptions are rows (82C Sources #2).
   const onPage = useUsageWidgetPageHasCoverageDetail();
-  const { rows, shared } = React.useMemo(() => groupCoverageRows(props.slice.accounting?.coverage?.sources ?? [], onPage),
+  const { rows, shared, common, captured } = React.useMemo(() => readUsageCoverageRows(props.slice.accounting?.coverage?.sources ?? [], onPage),
     [props.slice.accounting, onPage]);
+  useWidgetFrameBodyCaption(joinUsageCaption(period, common === null ? null : coverageStatusLabel(common)));
   const sharedLabel = shared === null ? undefined : coverageStatusLabel(shared);
   const description = props.slice.accounting ? usageCoverageDescription(props.slice, ['accounting'], sharedLabel) : '';
   const summary = props.slice.accounting ? usageCoverageSummary(props.slice, ['accounting'], sharedLabel) : '';
   const led = leadingUsageRows(rows, expanded);
-  // Which captures each Agent's usage comes from is secondary detail: one disclosure under the rows, reachable by
-  // pointer, touch and keyboard and spoken, never a second line on each row (review J-B15).
-  const captured = rows.filter(row => row.captures);
   // The caveat is one compact line; its sources and reasons are one press away (detail on demand), never a paragraph.
   const [detailOpen, setDetailOpen] = React.useState(false);
   const hasMore = !!description && description !== summary;
@@ -55,14 +52,15 @@ export function UsageSourceCoverageWidget(props: UsageBodyProps) {
     columns={[t('usage.widgets.usage_sources'), t('usage.widgets.usage_source_coverage')]} rows={led.rows.map(({ title, label }) => ({ title, label }))}
     showAll={<UsageShowAllRows label={t('usage.widgets.usage_source_coverage')} testID={`${props.testID}.showAll`} total={rows.length}
       hidden={led.hidden} expanded={expanded} onToggle={() => setExpanded(value => !value)} />}
-    empty={<UsageBodyInsufficient testID={`${props.testID}.unknown`} replacesContent={false} title={t('usage.board.sources.coverageUnknown')} />}
+    empty={common !== null ? null : <UsageBodyInsufficient testID={`${props.testID}.unknown`} replacesContent={false} title={t('usage.board.sources.coverageUnknown')} />}
     detail={line || captured.length ? <View style={styles.detail}>
       {line ? <SurfaceFreshnessLine testID={`${props.testID}.detail`} reason={line}
         tone={failed ? 'warning' : 'neutral'}
         {...(failed && description ? { action: { label: t('common.retry'), onPress: retry } }
           : hasMore ? { action: { label: detailOpen ? t('usage.showLess') : t('common.details'), testID: `${props.testID}.detail.action`,
             onPress: () => setDetailOpen(open => !open) } } : {})} /> : null}
-      {/* Detail under the rows, so it reads at their caption size, never above the widget's own title (r223 #53). */}
+      {/* Detail under the rows, so it reads at their caption size, never above the widget's own title (r223 #53). Which
+          captures each Agent's usage comes from is one disclosure, never a second line on each row (review J-B15). */}
       {captured.length ? <UsagePlanDisclosure title={t('usage.board.sources.capturesTitle')} testID={`${props.testID}.captures`}
         label={<Text style={[styles.capture, text.detail]} numberOfLines={1}>{t('usage.board.sources.capturesTitle')}</Text>}>
         {captured.map(row => <Text key={row.title} style={[styles.capture, text.detail]} testID={`${props.testID}.captures.row`}>
@@ -78,8 +76,11 @@ type CoverageGroup = { agentId: string | null; title: string; captures: Set<stri
  * Coverage shows one row per Agent (its routing identity, through the source's declaration; the title is display
  * only). Captures that name no Agent are one row, last, "Agent not reported", their names behind the same disclosure
  * as every other row's. Several capture paths can share an Agent and a Machine.
+ *
+ * `exceptionsOnly` (the Usage page): the status two or more Agents share is `common`, said once by the caller, and only
+ * the Agents whose coverage differs stay rows. Every Agent keeps its captures in the disclosure.
  */
-function groupCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][number][], eachRow = false) {
+export function readUsageCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][number][], exceptionsOnly = false) {
   const groups: CoverageGroup[] = [];
   let unattributed: CoverageGroup | null = null;
   for (const source of sources) {
@@ -100,16 +101,30 @@ function groupCoverageRows(sources: readonly UsageAnalyticsCoverage['sources'][n
   }
   if (unattributed) groups.push(unattributed);
   // One status per row, the most limiting one. When every row has the same one it is said once, under the rows.
-  const shared = !eachRow && groups.length && groups.every(group => group.status === groups[0]!.status) ? groups[0]!.status : null;
+  const shared = !exceptionsOnly && groups.length && groups.every(group => group.status === groups[0]!.status) ? groups[0]!.status : null;
+  const common = exceptionsOnly ? readCommonCoverageStatus(groups) : null;
+  const row = ({ title, captures, status, machines, unbound }: CoverageGroup) => ({
+    title,
+    label: [shared ? null : coverageStatusLabel(status),
+      !unbound && machines.size > 1 ? t('usage.board.page.machinesCount', { count: machines.size }) : null].filter(Boolean).join(' · '),
+    ...(captures.size > 0 ? { captures: [...captures].join(', ') } : {}),
+  });
   return {
     shared,
-    rows: groups.map(({ title, captures, status, machines, unbound }) => ({
-      title,
-      label: [shared ? null : coverageStatusLabel(status),
-        !unbound && machines.size > 1 ? t('usage.board.page.machinesCount', { count: machines.size }) : null].filter(Boolean).join(' · '),
-      ...(captures.size > 0 ? { captures: [...captures].join(', ') } : {}),
-    })),
+    common,
+    rows: groups.filter(group => common === null || group.status !== common).map(row),
+    // The disclosure names every Agent's captures, the ones folded into the shared status included.
+    captured: groups.map(row).filter(entry => entry.captures),
   };
+}
+
+/** The status two or more Agents share and most of them have; null when no status repeats. */
+function readCommonCoverageStatus(groups: readonly CoverageGroup[]): CoverageStatus | null {
+  const counts = new Map<CoverageStatus, number>();
+  for (const group of groups) counts.set(group.status, (counts.get(group.status) ?? 0) + 1);
+  let common: CoverageStatus | null = null;
+  for (const [status, count] of counts) if (count > 1 && count > (common === null ? 0 : counts.get(common)!)) common = status;
+  return common;
 }
 
 /** A source's own title can be a mid-sentence fragment ("usage"); a row or a list line opens with a capital. */
