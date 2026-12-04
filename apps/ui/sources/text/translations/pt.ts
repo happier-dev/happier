@@ -17703,7 +17703,7 @@ settingsSession: {
             cacheHit: "Acertos de cache",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} de diferença no preço de tabela`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens lidos do cache`,
-            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Sobre ${tokens} tokens com detalhamento`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} tokens com detalhes`,
             perMillionTokens: "Por milhão de tokens",
             perMergedPr: "Por PR mesclado",
             vsBefore: "vs. antes",

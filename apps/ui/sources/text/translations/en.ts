@@ -20909,7 +20909,7 @@ const enUsage = {
       cacheHit: "Cache hit",
       cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} list-price difference`,
       cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} cache-read tokens`,
-      tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Over ${tokens} tokens with a breakdown`,
+      tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} tokens with detail`,
       perMillionTokens: "Per million tokens",
       perMergedPr: "Per merged PR",
       vsBefore: "vs before",

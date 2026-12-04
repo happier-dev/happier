@@ -17540,7 +17540,7 @@ settingsSession: {
             cacheHit: "Попадания в кэш",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} разницы по прайсу`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} токенов из кэша`,
-            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `По ${tokens} токенам с разбивкой`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} токенов с разбивкой`,
             perMillionTokens: "За миллион токенов",
             perMergedPr: "За слитый PR",
             vsBefore: "к прошлому",

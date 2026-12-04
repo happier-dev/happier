@@ -16798,7 +16798,7 @@ settingsSession: {
           cacheHit: "Encert de memòria cau",
           cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} de diferència a preu de catàleg`,
           cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens llegits de la memòria cau`,
-          tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Sobre ${tokens} tokens amb desglossament`,
+          tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} tokens desglossats`,
           perMillionTokens: "Per milió de tokens",
           perMergedPr: "Per PR fusionada",
           vsBefore: "respecte a abans",
