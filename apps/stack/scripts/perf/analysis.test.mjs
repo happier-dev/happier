@@ -67,6 +67,9 @@ test('journey captures preserve creation, send and run identity across CLI log b
     '[00:00:01.450] [NativeAgentSession] Turn phase {"phase":"first_assistant_text","sessionId":"session-1","localId":"send-1","turnId":"turn-1","durationMs":50,"text":"private body"} [session session-1]',
     '[00:00:01.460] [WORKFLOW] Run phase {"phase":"coordinator_dispatch","runId":"run-1"}',
     '[00:00:01.470] [WORKFLOW] Run phase {"phase":"session_spawn_start","runId":"run-2"}',
+    '[00:00:01.480] [NativeAgentSession] Turn phase {"phase":"send_entered","sessionId":"session-1","localId":"send-3"}',
+    '[00:00:01.485] [WORKFLOW] Run phase {"phase":"session_input_accepted","runId":"run-1","sessionId":"session-1","localId":"send-3"}',
+    '[00:00:01.490] [NativeAgentSession] Turn phase {"phase":"first_assistant_text","sessionId":"session-1","localId":"send-3"}',
   ].join('\n'), { startMs: 900, endMs: 1500, date: '1970-01-01' });
   assert.deepEqual(result.journeyPhases.map(({ kind, identity, spans }) => [kind, identity, spans.map(span => span.phase)]), [
     ['session-creation', ['op-1'], [
@@ -74,7 +77,7 @@ test('journey captures preserve creation, send and run identity across CLI log b
       'spawn_initial_input_admission', 'send_entered', 'first_assistant_text',
     ]],
     ['session-turn', ['session-1', 'send-2'], ['send_entered']],
-    ['workflow-run', ['run-1'], ['coordinator_dispatch']],
+    ['workflow-run', ['run-1'], ['coordinator_dispatch', 'send_entered', 'session_input_accepted', 'first_assistant_text']],
     ['workflow-run', ['run-2'], ['session_spawn_start']],
   ]);
   assert.equal(result.journeyPhases[0].spans[0].startedAtMs, 950);

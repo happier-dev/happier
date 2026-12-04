@@ -10,6 +10,7 @@ import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/wor
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
+import { logger } from '@/ui/logger';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
@@ -2968,6 +2969,14 @@ async function executeStepBlock(
           ...(current?.observationDeadline ? { observationDeadline: current.observationDeadline } : step.timeoutMs !== undefined && acceptedAtMs !== undefined
             ? { observationDeadline: { kind: 'at', expiresAt: new Date(acceptedAtMs + step.timeoutMs).toISOString() } } : {}),
         });
+        if (persistedCorrespondence.kind === 'session'
+          && (current?.lifecycle === 'admitting' || !sameStrictJsonValue(current?.execution, persistedCorrespondence))) {
+          logger.infoFile('[WORKFLOW] Run phase', {
+            event: 'workflow_run_phase', phase: 'session_input_accepted', runId: context.runId,
+            sessionId: persistedCorrespondence.sessionId, localId: persistedCorrespondence.localInputId,
+            timestamp: new Date().toISOString(),
+          });
+        }
         if (conversationBinding.kind === 'shared') {
           await context.deps.store.commitSharedConversation({
             scopeOwnerKey: conversationBinding.scopeOwnerKey,

@@ -250,14 +250,31 @@ function summarizeJourneyPhases(records) {
     const operationId = operationBySession.get(sessionId);
     if (operationId) operationByInitialInput.set(JSON.stringify([sessionId, localId]), operationId);
   }
+  const runByInput = new Map();
+  for (const { module, phase, sessionId, localId, runId } of records) {
+    if (module !== 'workflow-run' || phase !== 'session_input_accepted' || !sessionId || !localId || !runId) continue;
+    const input = JSON.stringify([sessionId, localId]);
+    if (!runByInput.has(input)) runByInput.set(input, runId);
+    else if (runByInput.get(input) !== runId) runByInput.set(input, null);
+  }
   const journeys = new Map();
   for (const span of records) {
     const { module, sessionId, operationId, localId, runId } = span;
     let kind, identity;
     if (module === 'session-turn' && sessionId && localId) {
-      const operation = operationByInitialInput.get(JSON.stringify([sessionId, localId]));
-      kind = operation ? 'session-creation' : 'session-turn';
-      identity = operation ? [operation] : [sessionId, localId];
+      const input = JSON.stringify([sessionId, localId]);
+      const operation = operationByInitialInput.get(input);
+      const workflow = runByInput.get(input);
+      if (workflow && !operation) {
+        kind = 'workflow-run';
+        identity = [workflow];
+      } else if (operation && !workflow) {
+        kind = 'session-creation';
+        identity = [operation];
+      } else {
+        kind = 'session-turn';
+        identity = [sessionId, localId];
+      }
     } else if (module === 'workflow-run' && runId) {
       kind = 'workflow-run';
       identity = [runId];
