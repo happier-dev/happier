@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_BUG_REPORTS_CAPABILITIES } from './capabilities/bugReportsCapabilities.js';
+import { VoiceCapabilitiesSchema } from './capabilities/voiceCapabilities.js';
 import { readServerEnabledBit } from '../serverEnabledBit.js';
 import { FeaturesResponseSchema } from './featuresResponseSchema.js';
 
@@ -418,6 +419,27 @@ describe('FeatureGatesSchema', () => {
 
     expect(readServerEnabledBit(parsed, 'sharing.pendingQueueV2')).toBe(true);
     expect(readServerEnabledBit(parsed, 'sharing.pendingDeliveryState')).toBe(false);
+  });
+
+  const voiceProviderCases = [
+    ['hosted_realtime_bridge', 'hosted_realtime_bridge'],
+    ['elevenlabs', 'elevenlabs'],
+    ['future_voice_provider', null],
+    [42, null],
+  ] as const;
+
+  it.each(voiceProviderCases)('decodes Voice capability provider %s', (provider, expected) => {
+    expect(VoiceCapabilitiesSchema.parse({ configured: true, provider }).provider).toBe(expected);
+  });
+
+  it.each(voiceProviderCases)('decodes Voice provider %s in the /v1/features response', (provider, expected) => {
+    const parsed = FeaturesResponseSchema.parse({
+      features: { voice: { enabled: true, happierVoice: { enabled: true } } },
+      capabilities: { voice: { configured: true, requested: true, provider } },
+    });
+
+    expect(parsed.capabilities.voice).toMatchObject({ configured: true, requested: true, provider: expected });
+    expect(readServerEnabledBit(parsed, 'voice.happierVoice')).toBe(true);
   });
 
   it('treats missing voice enabled bits as disabled (and does not crash parsing)', () => {
