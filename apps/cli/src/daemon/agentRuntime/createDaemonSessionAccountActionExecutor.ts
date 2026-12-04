@@ -48,6 +48,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { createExternalActionStartDiagnosticRecorder, runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
+import { readMachineSelectorIds } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { DiscussionAgentPublisherResponseV1Schema, type DiscussionAgentPublisherRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -453,14 +454,18 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     let sessionActionOrigin: SessionActionRpcOriginV1;
     try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
-    // The controller of a managed acquire or preset Session spawn holds no access
-    // to this requester's private Agent-start policy. Admit here once, before Home
-    // signs: the signed origin carries the stamp and the root signs the
-    // Role-projected input, so this executor, the controller and the guest
-    // consume it without re-admitting.
-    const presetSessionStart = operation.actionId === 'session.spawn_new'
-      && readRecord(readRecord(operation.input).sessionPlacement).kind === 'preset';
-    if (requiresMachineAuthorization && (operation.actionId === 'machines.managed.acquire' || presetSessionStart)
+    // Agent-start admission (including Machine reach) belongs to this calling
+    // Machine. A start that runs elsewhere is admitted here once, before Home
+    // signs: a managed acquire or preset spawn (whose controller cannot read this
+    // requester's policy) and a Session started on another Machine (whose signed
+    // root this daemon forwards to the receiver without a local admission; the
+    // same declared selector routes it there). The signed origin carries the
+    // stamp and the root signs the Role-projected input, so this executor, the
+    // receiver, the controller and the guest consume it without re-admitting.
+    const delegatedSessionStart = operation.actionId === 'session.spawn_new'
+      && (readRecord(readRecord(operation.input).sessionPlacement).kind === 'preset'
+        || readMachineSelectorIds(operation.actionId, readRecord(operation.input)).some(machineId => machineId !== params.machineId));
+    if (requiresMachineAuthorization && (operation.actionId === 'machines.managed.acquire' || delegatedSessionStart)
       && isAgentStartActionInvocationV1(operation.actionId, readRecord(operation.input))) {
       const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
       const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',

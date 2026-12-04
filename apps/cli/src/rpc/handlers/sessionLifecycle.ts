@@ -590,6 +590,10 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
         rpcHandlerManager: {
             registerHandler: (method, handler) => params.rpcHandlerManager.registerHandler(method, withRequesterBootstrap(handler)),
         },
+        // A source daemon forwards an admitted Session start root wrapped for
+        // this exact receiver; the local Machine transport names this daemon.
+        ...(params.machineActionDirectTargetTransport
+            ? { targetMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
         resolveActionExecutor: async request => {
             const requester = request.ingress?.requesterSessionBootstrap;
             if (!requester && params.actionExecutor) return params.actionExecutor;

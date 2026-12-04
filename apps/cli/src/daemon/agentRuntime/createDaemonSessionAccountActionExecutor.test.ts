@@ -22,7 +22,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionAppro
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
   externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { AccountProfileResponseSchema, AccountSettingsSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { AccountProfileResponseSchema, AccountSettingsSchema, projectSessionAccessCapabilitiesV1, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -48,6 +48,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { executeAdmittedClientActionChild } from '@/session/actions/admittedClientActionChildren';
@@ -685,6 +686,58 @@ describe('daemon Session Account authority', () => {
       .toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused',
         phase: 'session.authorization.preparation', requiredFact: 'session_authorization_preparation', remedy: expect.any(String) } });
     expect(produced?.envelope).toMatchObject({ v: 1, input });
+  });
+
+  it.each([
+    { machineReach: { kind: 'own_machine' }, minted: false },
+    { machineReach: { kind: 'machines', machineIds: ['alice-machine'] }, minted: false },
+    { machineReach: { kind: 'any' }, minted: true },
+  ] as const)('decides $machineReach.kind reach for a Session start on another Machine before Home signs its root', async ({ machineReach, minted }) => {
+    const caller = { kind: 'session' as const, sessionId: 'bob-session', starterDepth: 1, turnDepth: 2 };
+    const target = { id: 'other-machine', kind: 'persistent', active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null,
+      managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
+    vi.spyOn(axios, 'post').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== '/v1/machines/read-batch') throw new Error(`Unexpected Home write ${String(url)}`);
+      return { status: 200, data: { results: [{ machineId: target.id, status: 'found', machine: target }] } };
+    });
+    // The Home mint is the boundary: once signed, this daemon forwards the root
+    // to the target Machine without running Agent-start admission locally.
+    const mints: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createCliActionDeps({ token: 'alice-daemon-token', sessionId: '', mode: 'plain', ctx: null }),
+      // Managed Session defaults are a Home read; this start authors its Machine target.
+      prepareSessionSpawnNewInput: undefined,
+      // The target Machine's directory preparation RPC is a network boundary.
+      sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'not_required' as const }),
+      // The caller Session's Home reads (metadata, settings, inventory) are boundaries.
+      resolveAgentStartContext: async () => ({ caller, baseline: { machineId: 'alice-machine', directory: '/repo' },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+    });
+    const withPolicy = (context?: Parameters<typeof executor.execute>[2]) => ({ ...context,
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach }) });
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
+      serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token', machineId: 'alice-machine',
+      prepareExternalActionAuthorization: async ({ sessionActionOrigin }) => { mints.push(sessionActionOrigin); return null; },
+      createExecutor: () => ({ ...executor,
+        prepare: (actionId, input, context, options) => executor.prepare(actionId, input, withPolicy(context), options),
+        execute: (actionId, input, context) => executor.execute(actionId, input, withPolicy(context)) }),
+    });
+    const result = await execute({ ...operation, actionId: 'session.spawn_new', input: {
+      directory: { kind: 'path', path: '/home/happier' }, initialInput: { text: 'say hi' },
+      executionTarget: { serverId: 'alice-home', machineId: 'other-machine' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    } }, { sessionId: 'bob-session', isCurrent: async () => true });
+    if (minted) {
+      // This fixture's Home refuses the mint; the receiving host would consume the stamp instead of deciding again.
+      expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
+      expect(mints).toEqual([expect.objectContaining({ agentStartAdmission: expect.objectContaining({ workDepth: 3 }) })]);
+    } else {
+      expect(result).toEqual({ ok: false, errorCode: 'machine_reach_denied', error: 'machine_reach_denied',
+        details: { code: 'machine_reach_denied', machineId: 'other-machine' } });
+      expect(mints).toEqual([]);
+    }
   });
 
   it.each([

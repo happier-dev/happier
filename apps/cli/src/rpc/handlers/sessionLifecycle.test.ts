@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -18,6 +19,7 @@ import {
     createSessionLifecycleRpcActionExecutor,
     registerPrivateSpawnSessionRpcHandlers,
     registerSessionLifecycleRpcHandlers,
+    registerSessionSpawnNewRpcHandlers,
 } from './sessionLifecycle';
 
 function createRpcHarness() {
@@ -385,6 +387,33 @@ describe('session lifecycle RPC handlers', () => {
         });
         expect(actionExecutor.execute).toHaveBeenCalledTimes(1);
         expect(rawSpawnLifecycleHandler).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['this Machine', 'machine-1', true],
+        ['another Machine', 'machine-2', false],
+    ] as const)('opens an admitted Session start root targeted at %s only on its own daemon', async (_label, machineId, accepted) => {
+        const { handlers, rpcHandlerManager } = createRpcHarness();
+        const execute = vi.fn<RpcActionExecutor['execute']>(async () => ({ ok: true, result: { type: 'success' as const,
+            disposition: 'created' as const, sessionId: 'session-1', executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+            organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } }));
+        // The exact local daemon transport names this receiver; Session creation itself is not reached.
+        registerSessionSpawnNewRpcHandlers({ rpcHandlerManager, actionExecutor: { execute },
+            machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('No local Machine RPC expected'); } } });
+        const input = { creationKey: 'agent-start', executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+            directory: { kind: 'path' as const, path: '/tmp/project' }, organizationPlacement: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        // A source daemon forwards a Session-origin root wrapped for its exact receiver Machine.
+        const response = await handlers.get(RPC_METHODS.SESSION_SPAWN_NEW)!(TargetedActionRpcRequestV1Schema.parse({
+            v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId }, input }), { signal: new AbortController().signal });
+        if (accepted) {
+            expect(response).toMatchObject({ type: 'success', sessionId: 'session-1' });
+            expect(execute).toHaveBeenCalledWith('session.spawn_new', { ...input, organizationPlacement: { sectionId: null, tagIds: [] } },
+                expect.objectContaining({ externalActionTarget: { kind: 'machine', machineId: 'machine-1' } }));
+        } else {
+            expect(response).toEqual({ ok: false, errorCode: 'invalid_action_transport_input', error: 'invalid_action_transport_input' });
+            expect(execute).not.toHaveBeenCalled();
+        }
     });
 
   it('maps action dispatch failures to the legacy RPC error envelope', async () => {
