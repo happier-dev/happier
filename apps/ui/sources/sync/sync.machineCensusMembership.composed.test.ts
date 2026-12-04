@@ -425,9 +425,14 @@ describe('Machine census membership through public Sync and real stores', () => 
             expect(foot.findByTestId('local-history-leaving-foot')).toBeNull();
             expect(censusReads.filter(read => read.scope === null)).toHaveLength(0);
             await vi.waitFor(() => expect(idle.size).toBeGreaterThan(0));
+            const rosterReadsBeforeDemand = censusReads.length;
+            selections.length = 0;
             for (const callback of idle.values()) callback();
             await vi.waitFor(() => expect(foot.findByTestId('local-history-leaving-foot')).not.toBeNull());
-            expect(censusReads.filter(read => read.scope === null)).toEqual([{ scope: null, offlineBytes: 25_868 }]);
+            expect(censusReads).toHaveLength(rosterReadsBeforeDemand);
+            const machineIds = selections.flat();
+            expect(new Set(machineIds)).toEqual(new Set(fleet.filter(row => !row.active && row.daemonState).map(row => row.id)));
+            expect(machineIds).toHaveLength(new Set(machineIds).size);
         } finally {
             await foot.unmount();
             vi.unstubAllGlobals();

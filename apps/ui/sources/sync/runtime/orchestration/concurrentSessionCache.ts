@@ -17,7 +17,6 @@ import { getActionOperation } from '@/sync/ops/actionOperations';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchAndApplyMachines, type MachineDataKeyCacheEntry } from '@/sync/engine/machines/syncMachines';
-import { readMachineRosterDaemonStateScope } from '@/sync/engine/machines/offlineMachineDaemonStateDemand';
 import type { MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { fetchAndApplySessions } from '@/sync/engine/sessions/sessionSnapshot';
@@ -799,7 +798,7 @@ async function refreshServerSnapshot(
         const previousMachines = storage.getState().machineListByServerId[entry.id] ?? null;
         await fetchAndApplyMachines({
             credentials: entry.credentials,
-            daemonStateScope: readMachineRosterDaemonStateScope(createServerAccountScope(entry.id, readCredentialAccountId(entry.credentials))),
+            daemonStateScope: 'active',
             machineIds,
             exactSelection: exactMachineIds ? true : undefined,
             readAccountMode: async () => (await fetchAccountEncryptionMode(entry.credentials, { request, usage: 'identity' })).mode,
@@ -1015,12 +1014,12 @@ export async function refreshConcurrentOrdinarySessionList(serverIdRaw: string):
 }
 
 /** Manual inventory refresh uses this Home's incumbent Machine fetch/apply lifecycle. */
-export async function refreshConcurrentMachineList(serverIdRaw: string, machineIds?: readonly string[]): Promise<boolean> {
+export async function refreshConcurrentMachineList(serverIdRaw: string, machineIds?: readonly string[], signal?: AbortSignal): Promise<boolean> {
     const entry = getManagedServer(serverIdRaw);
     if (!entry?.snapshotDemanded) return false;
     if (machineIds) {
         if (entry.reachabilityState.phase !== 'online') return false;
-        await refreshServerSnapshot(entry, undefined, 'machines', machineIds);
+        await refreshServerSnapshot(entry, signal, 'machines', machineIds);
     } else {
         entry.machineRefreshIds = null;
         await runRefresh(entry, 'other', 'machines');

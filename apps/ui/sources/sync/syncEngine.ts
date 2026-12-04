@@ -521,7 +521,7 @@ import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime
 import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
+import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readStoredSessionRawRecord } from '@/sync/runtime/readStoredSessionContent';
 import {
     persistSessionTranscriptMessage as persistSessionTranscriptMessageAtOwner,
@@ -594,7 +594,7 @@ import {
     schedulePushTokenReconciliation,
 } from './engine/account/syncAccount';
 import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry } from './engine/machines/syncMachines';
-import { hasOfflineMachineDaemonStateDemand, readMachineRosterDaemonStateScope, retainOfflineMachineDaemonStateDemand } from './engine/machines/offlineMachineDaemonStateDemand';
+import { retainOfflineMachineDaemonStateDemand } from './engine/machines/offlineMachineDaemonStateDemand';
 import { createCapturedServerReadTransport } from './runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
@@ -1569,7 +1569,7 @@ class Sync {
     private settingsSync: InvalidateSync;
     private profileSync: InvalidateSync;
     private machinesSync: InvalidateSync;
-    private machineCensusValidator: { value: string; daemonStateScope: 'active' | undefined; isCurrent(): boolean } | null = null;
+    private machineCensusValidator: { value: string; isCurrent(): boolean } | null = null;
     // Selection belongs to the incumbent invalidation queue; null demands discovery.
     private machineRefreshIds: Set<string> | null = null;
     private nativeUpdateSync: ViewDemandSync;
@@ -8653,12 +8653,12 @@ class Sync {
         return resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     }
 
-    private refreshAttachedMachineInventory = async (serverId?: string, machineIds?: readonly string[]): Promise<boolean> => {
+    private refreshAttachedMachineInventory = async (serverId?: string, machineIds?: readonly string[], signal?: AbortSignal): Promise<boolean> => {
         if (serverId && !areServerProfileIdentifiersEquivalent(serverId, this.getAppliedTransportTarget()?.serverId ?? '')) {
             const { refreshConcurrentMachineList } = await import('./runtime/orchestration/concurrentSessionCache');
-            return refreshConcurrentMachineList(serverId, machineIds);
+            return refreshConcurrentMachineList(serverId, machineIds, signal);
         }
-        if (machineIds) await this.fetchMachinesOnce(machineIds, true);
+        if (machineIds) await this.fetchMachinesOnce(machineIds, true, signal);
         else await this.fetchMachines();
         return true;
     }
@@ -8671,21 +8671,53 @@ class Sync {
     }
 
     public retainOfflineMachineDaemonState = (lifetime: ServerAccountScopeLifetime): (() => void) =>
-        retainOfflineMachineDaemonStateDemand(lifetime, () => {
+        retainOfflineMachineDaemonStateDemand(lifetime, signal => {
             const { scope } = lifetime;
-            fireAndForget((async () => {
-                if (!await this.awaitBootstrapForegroundAcquisition()) return;
-                await this.fullMachinesReadInFlight;
-                if (!lifetime.isCurrent() || !hasOfflineMachineDaemonStateDemand(scope)) return;
-                const target = this.getAppliedTransportTarget();
-                if (areServerProfileIdentifiersEquivalent(scope.serverId, target?.serverId ?? '')) {
-                    if (!this.isAppliedTransportAccountScopeCurrent(scope)) return;
-                    this.selectMachineRefresh();
-                    this.machinesSync.invalidateCoalesced({ rerunIfStarted: true });
-                } else {
-                    await this.refreshAttachedMachineInventory(scope.serverId);
-                }
-            })(), { tag: 'Sync.offlineMachineDaemonState' });
+            const requestedVersions = new Map<string, number>();
+            let pending = false;
+            const refresh = () => {
+                if (pending || signal.aborted) return;
+                pending = true;
+                fireAndForget((async () => {
+                    let machines: readonly Machine[] | null | undefined;
+                    const ids: string[] = [];
+                    const readRoster = () => resolveServerScopedMachineInventory({
+                        ...storage.getState(), activeServerId: '', serverId: scope.serverId,
+                    }).machines;
+                    try {
+                        if (!await this.awaitBootstrapForegroundAcquisition()) return;
+                        await this.fullMachinesReadInFlight;
+                        if (signal.aborted) return;
+                        const target = this.getAppliedTransportTarget();
+                        if (areServerProfileIdentifiersEquivalent(scope.serverId, target?.serverId ?? '')
+                            && !this.isAppliedTransportAccountScopeCurrent(scope)) return;
+                        machines = readRoster();
+                        for (const machine of machines ?? []) {
+                            if (!machine.offlineDaemonStateOmitted || machine.revokedAt != null) continue;
+                            const version = readObservedMachineDaemonStateVersion(machine);
+                            if (requestedVersions.get(machine.id) === version) continue;
+                            requestedVersions.set(machine.id, version);
+                            ids.push(machine.id);
+                        }
+                        if (ids.length > 0 && !await this.refreshAttachedMachineInventory(scope.serverId, ids, signal)) {
+                            for (const id of ids) requestedVersions.delete(id);
+                        }
+                    } catch (error) {
+                        for (const id of ids) requestedVersions.delete(id);
+                        if (!signal.aborted) throw error;
+                    } finally {
+                        pending = false;
+                        // A newer inventory publication may have landed during the selected read.
+                        if (machines && readRoster() !== machines) refresh();
+                    }
+                })(), { tag: 'Sync.offlineMachineDaemonState' });
+            };
+            const unsubscribe = storage.subscribe(refresh, { machineListByServerId: [scope.serverId] });
+            const stopReconnect = subscribeHomeAccountChange(event => {
+                if (event.source === 'connected' || event.source === 'snapshot') refresh();
+            }, { serverIds: [scope.serverId] });
+            refresh();
+            return () => { unsubscribe(); stopReconnect(); };
         });
 
       private captureTeamEnvelopeRepairContext() {
@@ -10675,7 +10707,7 @@ class Sync {
         return read;
     };
 
-    private fetchMachinesOnce = async (machineIds?: readonly string[], exactSelection?: true) => {
+    private fetchMachinesOnce = async (machineIds?: readonly string[], exactSelection?: true, signal?: AbortSignal) => {
         if (!await this.awaitBootstrapForegroundAcquisition()) return;
         if (!this.credentials) return;
         const credentials = this.credentials;
@@ -10683,7 +10715,7 @@ class Sync {
         if (!appliedTransportTarget) return;
         const generation = this.serverScopeGeneration;
         const shouldContinue = () => (
-            this.serverScopeGeneration === generation
+            !signal?.aborted && this.serverScopeGeneration === generation
             && this.isAppliedTransportTargetCurrent(appliedTransportTarget)
         );
         const sourceServerId = appliedTransportTarget.serverId;
@@ -10693,7 +10725,6 @@ class Sync {
             ...appliedTransportTarget, endpoint: appliedTransportTarget.serverUrl,
         });
 
-        const daemonStateScope = readMachineRosterDaemonStateScope(this.embedSessionScope ? null : this.getAppliedTransportAccountScope());
         const validator = this.machineCensusValidator;
         const validatorIsCurrent = () => shouldContinue()
             && this.credentials === credentials && recipientEncryptionLifetime.isCurrent();
@@ -10701,12 +10732,13 @@ class Sync {
             credentials,
             machineIds,
             exactSelection,
-            daemonStateScope,
-            censusValidator: !machineIds && validator?.daemonStateScope === daemonStateScope && validator?.isCurrent()
+            daemonStateScope: 'active',
+            signal,
+            censusValidator: !machineIds && validator?.isCurrent()
                 ? validator.value : undefined,
             onCensusValidator: value => {
                 if (validatorIsCurrent()) this.machineCensusValidator = value
-                    ? { value, daemonStateScope, isCurrent: validatorIsCurrent } : null;
+                    ? { value, isCurrent: validatorIsCurrent } : null;
             },
             readAccountMode: async () => (await fetchAccountEncryptionMode(credentials, { request: this.createAppliedTransportRequest(appliedTransportTarget), usage: 'identity' })).mode,
             request: this.createAppliedTransportRequest(appliedTransportTarget),

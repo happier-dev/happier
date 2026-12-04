@@ -1,41 +1,38 @@
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-const consumers = new Map<string, number>();
-
-function scopeKey(scope: ServerAccountScope): string {
-    return serverAccountScopeKeySuffix({
-        ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId),
-    });
-}
-
-export function hasOfflineMachineDaemonStateDemand(scope: ServerAccountScope | null): boolean {
-    return scope !== null && consumers.has(scopeKey(scope));
-}
-
-export function readMachineRosterDaemonStateScope(scope: ServerAccountScope | null): 'active' | undefined {
-    return hasOfflineMachineDaemonStateDemand(scope) ? undefined : 'active';
-}
+const consumers = new Map<string, { count: number; controller: AbortController; stop?: () => void }>();
 
 export function retainOfflineMachineDaemonStateDemand(
     lifetime: ServerAccountScopeLifetime,
-    wake: () => void,
+    start: (signal: AbortSignal) => () => void,
 ): () => void {
     if (!lifetime.isCurrent()) return () => {};
-    const key = scopeKey(lifetime.scope);
-    const previous = consumers.get(key) ?? 0;
-    consumers.set(key, previous + 1);
+    const key = serverAccountScopeKeySuffix({
+        ...lifetime.scope, serverId: resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId),
+    });
+    let demand = consumers.get(key);
+    const first = !demand;
+    if (!demand) {
+        demand = { count: 0, controller: new AbortController() };
+        consumers.set(key, demand);
+    }
+    const held = demand;
+    held.count += 1;
     let released = false;
     let retirement: ReturnType<ServerAccountScopeLifetime['onRetire']> | undefined;
     const release = () => {
         if (released) return;
         released = true;
         retirement?.dispose();
-        const remaining = (consumers.get(key) ?? 1) - 1;
-        if (remaining > 0) consumers.set(key, remaining);
-        else consumers.delete(key);
+        held.count -= 1;
+        if (held.count === 0) {
+            consumers.delete(key);
+            held.controller.abort();
+            held.stop?.();
+        }
     };
     retirement = lifetime.onRetire(release);
-    if (!released && previous === 0) wake();
+    if (!released && first) held.stop = start(held.controller.signal);
     return release;
 }
