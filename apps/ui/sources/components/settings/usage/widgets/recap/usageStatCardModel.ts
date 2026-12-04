@@ -203,14 +203,18 @@ export function buildUsageStatCardModel(
       value: formatCount(facts.work.linkedOutcomes),
       label: t('usage.board.recap.statLinkedOutcomes'),
     });
-  if (facts.cache) {
-    stats.push({ id: 'cacheReadTokens', value: formatTokenCount(facts.cache.readTokens), label: t('usage.tokenMix.cacheRead') });
-    stats.push({ id: 'cacheWriteTokens', value: formatTokenCount(facts.cache.writeTokens), label: t('usage.tokenMix.cacheWrite') });
+  const cacheRead = facts.cache?.readTokens ?? 0;
+  const cacheWrite = facts.cache?.writeTokens ?? 0;
+  if (cacheRead > 0) {
+    stats.push({ id: 'cacheReadTokens', value: formatTokenCount(cacheRead), label: t('usage.tokenMix.cacheRead') });
   }
-  if (facts.cache && facts.cache.readTokens !== null && tokens && !tokens.fromParts && tokens.total !== null && tokens.total > 0) {
+  if (cacheWrite > 0) {
+    stats.push({ id: 'cacheWriteTokens', value: formatTokenCount(cacheWrite), label: t('usage.tokenMix.cacheWrite') });
+  }
+  if (cacheRead > 0 && tokens && !tokens.fromParts && tokens.total !== null && tokens.total > 0) {
     stats.push({
       id: 'cacheShare',
-      value: `${Math.round((facts.cache.readTokens / tokens.total) * 100)}%`,
+      value: `${Math.round((cacheRead / tokens.total) * 100)}%`,
       label: t('usage.board.recap.statCacheRead'),
     });
   }

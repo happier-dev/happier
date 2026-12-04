@@ -208,7 +208,7 @@ describe('buildUsageRecapCardModels', () => {
             costPresentation: undefined,
         }, filters);
         expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage')?.subtitle)
-            .toBe(`$0.00 · ${t('usage.board.page.kindReported')}`);
+            .toBe(`$0.00 · ${t('usage.reported')}`);
     });
 
     it('shows busiest-window evidence rather than repeating its hour label', () => {
@@ -366,4 +366,12 @@ describe('buildUsageRecapCardModels', () => {
         expect(subtitle).toContain(` · ${usageAgentTitle('codex')}`);
         expect(subtitle).not.toMatch(/ · codex$/);
     });
+    it('uses the same short selected cost basis on Recap and its story', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'estimated' } as const;
+        const viewModel = buildUsageAnalyticsViewModel(response, filters);
+        const basis = t('usage.estimated');
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage')?.subtitle).toContain(basis);
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage')?.subtitle).toContain(basis);
+    });
+
 });

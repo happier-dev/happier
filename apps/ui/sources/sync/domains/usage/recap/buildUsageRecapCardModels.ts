@@ -13,7 +13,8 @@ import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { buildUsageCurrentStreakSubtitle } from './buildUsageCurrentStreakSubtitle';
-import { usageCostKindPhrase } from '../resolveUsageCostModeLabel';
+import { usageCostBasisChipLabel } from '../resolveUsageCostModeLabel';
+import { readUsageAppCallsEnvironmentIds } from '../usageAppCallsSource';
 import { formatUsageCalendarPeriod } from '../usageCalendarPresentation';
 import { usageAgentTitle, usageDimensionLabel } from '../usageLabels';
 
@@ -201,7 +202,7 @@ export function buildUsageRecapCardModels(input: Readonly<{
     const usageSubtitle = input.shareFields?.dollars === false ? t('usage.tokens')
         : filters.metric === 'cost' ? `${tokensValue} ${t('usage.tokens')}`
         : totals.cost === null ? t('usage.board.recap.costNotPriced')
-        : costKind ? `${costValue} · ${usageCostKindPhrase(costKind)}` : costValue;
+        : costKind ? `${costValue} · ${usageCostBasisChipLabel(costKind, readUsageAppCallsEnvironmentIds(input.query?.sources) !== null)}` : costValue;
 
     return [
         {

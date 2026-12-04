@@ -108,14 +108,14 @@ describe('private stat card model', () => {
     expect(model.stats.find(stat => stat.id === 'dollars')?.value).toContain(formatTokenCount(1713));
     expect(model.stats.filter(stat => stat.id === 'cacheShare')).toEqual([]);
   });
-  it('shows unknown cache measurements without inventing their share or mix volume', async () => {
+  it('omits zero and unknown cache measurements without inventing their share or mix volume', async () => {
     const { buildUsageStatCardModel } = await import('./usageStatCardModel');
     const model = buildUsageStatCardModel(composed(['tokens', 'cache', 'agentMix'], {
-      tokens: { ...tokens, total: 100 }, cache: { readTokens: null, writeTokens: null },
+      tokens: { ...tokens, total: 100 }, cache: { readTokens: 0, writeTokens: null },
       agentMix: [{ tokens: null, events: 1, agentId: 'codex' }],
     }));
     expect(model.stats.filter(stat => stat.id === 'cacheShare')).toEqual([]);
-    expect(model.stats.filter(stat => stat.id === 'cacheReadTokens' || stat.id === 'cacheWriteTokens').map(stat => stat.value)).toEqual(['—', '—']);
+    expect(model.stats.filter(stat => stat.id === 'cacheReadTokens' || stat.id === 'cacheWriteTokens')).toEqual([]);
     expect(model.mixGroups[0]).toMatchObject({ totalTokens: null, rows: [] });
   });
   it('omits an exact cache share when a mixed population includes measured token parts', async () => {
