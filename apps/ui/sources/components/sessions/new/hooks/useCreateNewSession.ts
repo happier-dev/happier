@@ -2015,7 +2015,7 @@ export function useCreateNewSession(params: Readonly<{
                         presentedSessionHref = href;
                     }
                 };
-                let actionResult = await (async () => {
+                const execution = await (async () => {
                     try {
                         if (!current.draftScope) {
                             throw new Error('Manual Session launch custody requires an active Account scope');
@@ -2107,7 +2107,6 @@ export function useCreateNewSession(params: Readonly<{
                                     : 'This client cannot safely coordinate Session launch recovery. No Session was started.',
                             );
                         }
-                        manualActionCustody = execution.custody;
                         launchAttempt = adoptNewSessionLaunchAttemptCustody(launchAttempt, {
                             userAttemptId: execution.custody.userAttemptId,
                             spawnNonce: execution.custody.nonce,
@@ -2116,7 +2115,7 @@ export function useCreateNewSession(params: Readonly<{
                             attachmentMessageLocalId: execution.custody.attachmentMessageLocalId,
                         });
                         submittedLaunch.attempt(launchAttempt);
-                        return execution.action;
+                        return execution;
                     } catch (error) {
                         if (adoptCanonicalActionOperationSettlement()) {
                             if (mountedRef.current) {
@@ -2129,7 +2128,9 @@ export function useCreateNewSession(params: Readonly<{
                         releaseUserRequestLease();
                     }
                 })();
-                if (actionResult === null) return;
+                if (execution === null) return;
+                manualActionCustody = execution.custody;
+                let actionResult = execution.action;
                 // After presentation at commit, the launch settles on the destination the person now sees.
                 presentedFirstTurn.observe(actionResult);
                 const lateLaunchFailure = presentedFirstTurn.presented() !== null && isLaunchScopeStillCurrent()

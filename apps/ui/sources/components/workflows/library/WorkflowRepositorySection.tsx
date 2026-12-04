@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WORKFLOW_LIBRARY_MIN_WIDTH_PX } from './workflowLibraryMetrics';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
@@ -106,6 +107,7 @@ export function WorkflowRepositorySection(props: Readonly<{
                 action={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow }} /> : null}
             {project && (catalog.loading || rows.length > 0) ? <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
                 <Collection<RepositoryWorkflowRow> model={model} anatomy={anatomy}
+                    minListWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} minDetailWidth={WORKFLOW_LIBRARY_MIN_WIDTH_PX} preferredListRatio={1}
                     accessibilityLabel={t('workflows.destination.repository.title')} loading={catalog.loading && !rows.length} detail="none" scroll="page" />
             </CoreCollectionScope> : null}
             {catalog.truncated ? <Text variant="meta" style={styles.truncated}>{t('workflows.destination.repository.truncated')}</Text> : null}

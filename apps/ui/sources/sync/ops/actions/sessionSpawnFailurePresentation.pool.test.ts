@@ -5,7 +5,8 @@ import { Modal } from '@/modal/ModalManager';
 import { joinList } from '@/utils/text/joinList';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import type { ModalConfig } from '@/modal/types';
-import { resolveSessionSpawnNewResultFailureMessage, resolveSessionSpawnNewConnectedAccountFailure, presentSessionSpawnNewConnectedAccountFailure } from './sessionSpawnFailurePresentation';
+import { resolveSessionSpawnNewResultFailureMessage, resolveSessionSpawnNewConnectedAccountFailure, presentSessionSpawnNewConnectedAccountFailure, readSessionSpawnMultiProviderPoolFailure } from './sessionSpawnFailurePresentation';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -24,6 +25,18 @@ const failure = {
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 describe('connected-account pool start failure presentation', () => {
+    it('uses the canonical refusal cause projection for nested launch causes and preserves an explicit admission cause', () => {
+        const cause = { phase: 'session.multi_provider_pool', errorClass: 'Error', errorCode: 'multi_provider_pool_no_eligible_leg', httpStatus: null };
+        const nested = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code: 'spawn_failed', message: 'Launch failed',
+                failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause: cause } } });
+        if (nested.type !== 'error') throw new Error('Expected refusal');
+        expect(readSessionSpawnMultiProviderPoolFailure(nested)).toBe(cause.errorCode);
+        const explicit = SessionSpawnNewResultV1Schema.parse({ ...nested,
+            failureCause: { ...cause, errorCode: 'multi_provider_pool_mapping_unavailable' } });
+        if (explicit.type !== 'error') throw new Error('Expected refusal');
+        expect(readSessionSpawnMultiProviderPoolFailure(explicit)).toBe('multi_provider_pool_mapping_unavailable');
+    });
     it('retains the pool cause and groups the real exclusions without displaying private member ids', async () => {
         await preloadTranslations('en');
         const message = resolveSessionSpawnNewResultFailureMessage(failure);

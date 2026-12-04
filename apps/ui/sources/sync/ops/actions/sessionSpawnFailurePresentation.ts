@@ -1,6 +1,6 @@
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -31,7 +31,7 @@ export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpaw
 
 export function isSessionSpawnGuestReconnectFailure(result: Exclude<SessionSpawnNewResultV1, { type: 'success' }>): boolean {
     if (result.type !== 'error' || result.code !== 'spawn_failed' || !result.retryable) return false;
-    const cause = result.failureCause;
+    const cause = projectSessionSpawnNewRefusalFailureV1(result).failureCause;
     return cause !== undefined && !('kind' in cause)
         && cause.nativeErrorReason === SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH;
 }
@@ -170,7 +170,7 @@ export function readSessionSpawnMultiProviderPoolFailure(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
 ): string | null {
     if (result.type !== 'error') return null;
-    const cause = result.failureCause;
+    const cause = projectSessionSpawnNewRefusalFailureV1(result).failureCause;
     return cause && !('kind' in cause) && cause.phase === 'session.multi_provider_pool' ? cause.errorCode ?? null : null;
 }
 

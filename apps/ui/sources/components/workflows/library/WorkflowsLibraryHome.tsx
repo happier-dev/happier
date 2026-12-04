@@ -1,5 +1,6 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
+import { WORKFLOW_LIBRARY_MIN_WIDTH_PX as LIBRARY_MIN_WIDTH_PX } from './workflowLibraryMetrics';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -108,7 +109,6 @@ type AccountWorkflowRows = Readonly<{
 const AccountWorkflowRowsContext = React.createContext<AccountWorkflowRows | null>(null);
 
 /** The narrowest readable row at normal text size. */
-const LIBRARY_MIN_WIDTH_PX = 320;
 /** A workflow card holds its whole sentence (scene 8 D4): two cards to a row on a wide page, never three cramped ones. */
 const WORKFLOW_CARD_MIN_WIDTH_PX = 360;
 /** Cards lay out the built-ins too: the toolbar's one Table | Cards switch reaches every list on the page. */
