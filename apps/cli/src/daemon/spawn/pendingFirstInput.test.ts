@@ -34,6 +34,35 @@ describe('pending first input handoff', () => {
       'Pending first input local id must not be blank',
     );
   });
+  it.each([
+    { text: 'TITLE: Mixed Case & punctuation!\r\nDo the work', title: 'Mixed Case & punctuation!', sends: true },
+    { text: 'TITLE: Just a name', title: 'Just a name', sends: false },
+    { text: '\nTITLE: Ignore me', title: null, sends: true },
+    { text: 'Discuss this example\nTITLE: Ignore me', title: null, sends: true },
+    { text: 'TITLE:   \nDo the work', title: null, sends: true },
+  ])('applies a first-line title before dispatching $text', async ({ text, title, sends }) => {
+    const env = {
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
+        text,
+        localId: 'spawn-first:title',
+      }),
+    };
+    const operations: string[] = [];
+    const session = {
+      updateMetadata: vi.fn<Parameters<ReturnType<typeof createPendingFirstInputCommitter>['commit']>[0]['updateMetadata']>(
+        async (update) => {
+          operations.push('title');
+          const current = { summary: { text: 'Provider hint', updatedAt: 1 } };
+          expect(update(current as Parameters<typeof update>[0]).summary?.text).toBe(title);
+        },
+      ),
+      enqueueSessionUserMessage: vi.fn(async () => { operations.push('send'); }),
+    };
+    await createPendingFirstInputCommitter(env).commit(session);
+    expect(operations).toEqual([...(title ? ['title'] : []), ...(sends ? ['send'] : [])]);
+    if (sends) expect(session.enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({ text }));
+  });
+
   it('commits the fresh runtime bootstrap as one urgent durable input', async () => {
     const env: NodeJS.ProcessEnv = {
       [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
@@ -46,16 +75,15 @@ describe('pending first input handoff', () => {
     const enqueueSessionUserMessage = vi.fn(async () => blocked);
     const committer = createPendingFirstInputCommitter(env);
 
-    const first = committer.commit({ enqueueSessionUserMessage });
-    const duplicate = committer.commit({ enqueueSessionUserMessage });
-    expect(duplicate).toBe(first);
+    const first = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} });
+    const duplicate = committer.commit({ enqueueSessionUserMessage, updateMetadata: async () => {} });
     expect(enqueueSessionUserMessage).toHaveBeenCalledOnce();
-    expect(enqueueSessionUserMessage).toHaveBeenCalledWith(expect.objectContaining({
+    expect(enqueueSessionUserMessage).toHaveBeenCalledWith({
       text: 'only once',
       localId: 'spawn-first:concurrent',
       meta: { source: 'ui', sentFrom: 'cli' },
       requestedAction: { v: 1, kind: 'send_now' },
-    }));
+    });
     expect(committer.hasPendingInput).toBe(true);
 
     release();

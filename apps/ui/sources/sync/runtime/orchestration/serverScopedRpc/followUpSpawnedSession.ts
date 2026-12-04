@@ -1,6 +1,8 @@
+import { readFirstMessageTitle } from '@happier-dev/protocol';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
+import { sessionRename } from '@/sync/ops/sessions';
 import { sync } from '@/sync/sync';
 import { delay } from '@/utils/timing/time';
 
@@ -271,7 +273,13 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     enqueuePendingMessageActive: activeSync.enqueuePendingMessage,
                     getSession: getStoredSession,
                 }).sendSessionMessageWithServerScope;
-            const trimmedInitialMessage = String(params.initialMessageText ?? '').trim();
+            const initialMessage = params.initialMessageText ?? '';
+            const directive = readFirstMessageTitle(initialMessage);
+            const trimmedInitialMessage = directive && !directive.hasBody ? '' : initialMessage.trim();
+            if (directive) {
+                const renamed = await sessionRename(sessionId, directive.title, { serverId: params.targetServerId });
+                if (!renamed.success) throw new Error(renamed.message || 'Failed to set the initial session title');
+            }
 
             if (context.scope === 'active') {
                 const explicitTargetServerId = String(params.targetServerId ?? '').trim();
