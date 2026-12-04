@@ -344,7 +344,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
   });
 
   it('hydrates only the accounts the live quota path may read', async () => {
-    const resolveSource = vi.fn(async () => null);
+    const resolveSource = vi.fn<Parameters<typeof hydrateProviderAccountUsageStoreFromConnectedServiceInventory>[0]['api']['resolveSource']>(async () => null);
     const result = await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
       accounts: [{ service: qualifiedService, accountId: 'work' }],
       api: {
@@ -361,7 +361,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     expect(result.sources).toEqual([
       { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', bindingKind: 'profile' },
     ]);
-    expect(resolveSource.mock.calls.map(([input]) => (input as { source: QualifiedConnectedServiceUsageSourceV4 }).source.ref.accountId))
+    expect(resolveSource.mock.calls.map(([{ source }]) => source.ref.accountId))
       .toEqual(['work', 'work']);
   });
 

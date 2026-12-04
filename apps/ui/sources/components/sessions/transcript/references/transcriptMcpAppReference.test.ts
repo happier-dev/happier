@@ -35,7 +35,7 @@ it('projects shell and ACP MCP Apps once while preserving ordinary and foreign r
             ['shell', 'mcp__source__forecast', shellInput, { stdout: shellJson }, true],
             ['direct', 'mcp__source__forecast', { location: 'Paris', _mcp: { title: 'Forecast' } }, appResult, true],
         ] as const) {
-            const message = (suffix: string, block: Parameters<typeof reducer>[1][number]['content'][number]) => ({
+            const message = (suffix: string, block: NonNullable<Extract<Parameters<typeof reducer>[1][number], { role: 'agent' }>['content']>[number]) => ({
                 id: `${id}-${suffix}`, role: 'agent' as const, localId: null, createdAt: 1, isSidechain: false, content: [block],
             });
             reducer(state, [message('call', {

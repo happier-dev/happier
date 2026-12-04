@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { z } from 'zod/mini';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
     DEFAULT_DEVICE_SIMULATOR_PREVIEW_CAPABILITIES} from '@happier-dev/protocol/features/payload/capabilities/deviceCapabilities';
 import {
@@ -165,13 +166,13 @@ describe('Simulator preview inventory', () => {
                     acquiredAtMs: Date.now(), mode: 'exclusive' } } : {}) } };
         });
         const disabled = { disabledSurfaces: ['ui' as const] };
-        const actionsSettingsV1 = { v: 1 as const, actions: mode === 'initial-disabled' ? {
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: mode === 'initial-disabled' ? {
             'devices.simulator.list': disabled,
             'devices.simulator.lease.acquire': disabled,
         } : mode === 'later-disabled' ? {
             'devices.simulator.lease.renew': disabled,
             'devices.simulator.lease.release': disabled,
-        } : {} };
+        } : {} });
         storage.getState().applySettingsLocal({ actionsSettingsV1 });
         network.setHttpResponder(async url => {
             switch (new URL(String(url)).pathname) {

@@ -144,7 +144,7 @@ it('holds for unknown coverage and makes one inhibitor cycle across overlapping 
         inventory = { coverage: 'complete', items: categories.map(category => ({ category, ownerRef: category, attribution: { kind: 'unknown' }, state: 'active' })) };
         for (const listener of listeners) listener();
     };
-    const vitals = { latest: vi.fn(() => undefined), subscribe: vi.fn(() => () => {}) };
+    const vitals = { latest: vi.fn(() => null), subscribe: vi.fn(() => () => {}) };
     await policy.reload();
     await setMode('off');
     const keepAwake = createDaemonKeepAwake({ policy, vitals, holder });

@@ -6,6 +6,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { renderScreen } from './render/renderScreen';
+type RenderScreenOptions = NonNullable<Parameters<typeof renderScreen>[1]>;
 import { renderHook, type RenderHookOptions } from './hooks/renderHook';
 
 export function createTestSessionTranscriptSource(input: Readonly<{
@@ -47,8 +48,9 @@ export function wrapWithSessionTranscriptSource(element: React.ReactElement, sou
     return <SessionTranscriptSourceProvider source={source}>{element}</SessionTranscriptSourceProvider>;
 }
 
-export async function renderWithSessionTranscriptSource(element: React.ReactElement, source: SessionTranscriptSource = createTestSessionTranscriptSource()) {
-    const screen = await renderScreen(wrapWithSessionTranscriptSource(element, source));
+export async function renderWithSessionTranscriptSource(element: React.ReactElement, source: SessionTranscriptSource = createTestSessionTranscriptSource(),
+    options?: RenderScreenOptions) {
+    const screen = await renderScreen(wrapWithSessionTranscriptSource(element, source), options);
     const update = screen.update;
     // Keep the same real renderer/provider lifetime when a fixture updates its child.
     Object.assign(screen, { update: (nextElement: React.ReactElement) => update(wrapWithSessionTranscriptSource(nextElement, source)) });

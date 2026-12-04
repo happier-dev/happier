@@ -81,6 +81,7 @@ export function MultiProviderPoolFrames(props: Readonly<{ frame: string | null }
                     pools={[POOL]}
                     defaultId={POOL.id}
                     ready
+                    registryReadFailure={null}
                     setSetting={settle as never}
                     openPool={noop}
                     createGroup={noop}

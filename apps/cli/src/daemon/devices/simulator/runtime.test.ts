@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import {
     DEFAULT_SIMULATOR_STREAM_CONTROLS_V1,
@@ -66,7 +67,7 @@ const androidStreamResource = {
 describe('daemon simulator preview runtime', () => {
     it('does not republish capture when inventory finishes after the Devices role stops', async () => {
         const { createSimulatorPreviewDaemonRuntime } = await import('./runtime');
-        const inventory = Promise.withResolvers<readonly SimulatorDeviceResourceV1[]>();
+        const inventory = createDeferred<readonly SimulatorDeviceResourceV1[]>();
         const registry = createMachineLiveStreamCaptureRegistry();
         const runtime = createSimulatorPreviewDaemonRuntime({
             machineId: 'machine_1', listResources: () => inventory.promise,

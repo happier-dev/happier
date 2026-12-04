@@ -1,6 +1,7 @@
 import { createServer, type RequestListener } from 'node:http';
 import { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/speechText';
 
@@ -84,12 +85,13 @@ describe('Broker streaming generation', () => {
     it.each(fixtures)('streams $protocol and continues with the correlated tool result', async fixture => {
         const requests: Array<{ path: string | undefined; credential: string | undefined }> = [];
         const bodies: unknown[] = [];
-        const reply = Promise.withResolvers<void>();
+        const reply = createDeferred<void>();
         const speech: string[] = [];
         const chunks = createStreamingSpeechTextChunker();
         await withUpstream(async (req, res) => {
             requests.push({ path: req.url, credential: req.headers.authorization });
-            const bytes = await Array.fromAsync(req);
+            const bytes: Buffer[] = [];
+            for await (const chunk of req) bytes.push(chunk);
             bodies.push(JSON.parse(Buffer.concat(bytes).toString()));
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             if (bodies.length === 1) {
@@ -145,7 +147,7 @@ describe('Broker streaming generation', () => {
     });
 
     it.each(['direct', 'runner'] as const)('closes the upstream body when barge-in aborts a pending %s SSE read', async placement => {
-        const disconnected = Promise.withResolvers<void>();
+        const disconnected = createDeferred<void>();
         await withUpstream((_req, res) => {
             res.on('close', () => disconnected.resolve());
             res.writeHead(200, { 'content-type': 'text/event-stream' });

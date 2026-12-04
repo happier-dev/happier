@@ -240,7 +240,7 @@ describe('PermissionPromptCard (preview)', () => {
                 canApprovePermissions={true} />);
             const textOf = (node: { children: readonly unknown[] }): string => node.children
                 .map(child => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('');
-            const text = screen.tree.root.findAll(node => node.type === 'Text' && node.props.selectable
+            const text = screen.tree.root.findAll(node => String(node.type) === 'Text' && node.props.selectable
                 && textOf(node).startsWith('git push'));
             return text.map(node => node.props.numberOfLines ?? null);
         };

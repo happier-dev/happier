@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { parsePdfWebViewMessage, type PdfWebViewMessage } from './pdfNativeBridge';
 import { transferPdfToWebView } from './pdfNativeTransfer';
 
@@ -18,7 +19,7 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
                 render: () => ({ promise: Promise.resolve(), cancel: () => {} }),
             }),
         };
-        const result = Promise.withResolvers<typeof document>();
+        const result = createDeferred<typeof document>();
         const task = { promise: result.promise, onPassword: undefined as ((answer: (password: string) => void, code: number) => void) | undefined,
             destroy: async () => { boundary.destroyed++; result.reject(new Error('Document closed')); } };
         const reply = (password: string) => {

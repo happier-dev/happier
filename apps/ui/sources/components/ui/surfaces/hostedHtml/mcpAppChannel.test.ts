@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createMcpAppChannel, MCP_APP_PROTOCOL_VERSION } from './mcpAppChannel';
@@ -51,7 +52,7 @@ describe('MCP Apps 2026-01-26 document profile', () => {
     });
 
     it('uses the admitted result and ignores server selection, then retires a late reply with the old channel', async () => {
-        const { promise, resolve } = Promise.withResolvers<{ ok: true; result: { content: [] } }>();
+        const { promise, resolve } = createDeferred<{ ok: true; result: { content: [] } }>();
         const { channel, callTool, send, detach } = openApp(vi.fn<CallTool>(() => promise));
         channel.receive(initialize);
         channel.receive(notification('ui/notifications/initialized'));

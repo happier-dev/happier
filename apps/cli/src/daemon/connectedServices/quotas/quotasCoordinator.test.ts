@@ -454,12 +454,12 @@ describe('provider account status consent', () => {
   const consent = { service, consent: { notice: 'Reads usage from the provider account service.', learnMoreUrl: 'https://provider.test/faq' }, agents: [agent] };
   // A default-on usage reader: no consent declaration, only the per-service switch.
   const usageReader = { service, consent: null, agents: [agent] };
-  const profile: QualifiedConnectedAccountProfileV4 = {
+  const profile = {
     ref: { service, accountId: 'quota-account' },
     status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
     credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
     providerIdentity: { accountId: providerAccountId }, scopes: [],
-  };
+  } satisfies QualifiedConnectedAccountProfileV4;
   const pool = (accountIds: readonly string[]) => buildQualifiedConnectedAccountGroupV4Fixture({
     service, groupId: 'pool', activeProfileId: accountIds[0], memberProfileIds: accountIds });
 

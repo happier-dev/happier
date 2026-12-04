@@ -371,7 +371,7 @@ describe('sessionAuthoringDraftAdapters', () => {
             sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
         const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
         const spawn = buildSessionServerStartSpawnDraftV1FromAuthoringDraft({ draft: reopened,
-            creationKey: 'pool-choice-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 });
+            permissionMode: 'default', configurationUpdatedAtMs: 1 });
         expect(spawn).toMatchObject(selection);
     });
     it('keeps an inherited Agent omitted at Action admission and through draft hydration', () => {

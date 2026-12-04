@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { AgentState } from "@happier-dev/session-core/state";
+import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { collectHostText, makeToolCall, makeToolViewProps, standardCleanup } from '@/dev/testkit';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit';
 import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
@@ -182,10 +183,10 @@ describe('ExitPlanToolView', () => {
     });
 
     it('uses the mounted composer for native change guidance without opening a second editor', async () => {
-        const nativeChoices = { requirementId: 'plan-7', source: 'native-test', choices: [
+        const nativeChoices = NativePermissionChoicesV1Schema.parse({ requirementId: 'plan-7', source: 'native-test', choices: [
             { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
                 response: { approved: false } },
-        ] } as const;
+        ] });
         liveRequests = { perm1: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'plan' }, turnId: 'turn-7', createdAt: 1, nativeChoices } };
         const choice = resolveSessionPermissionChoices({ toolName: 'ExitPlanMode', nativeChoices })[0]!;
         const target = { requestId: 'perm1', turnId: 'turn-7', label: 'Plan', choice };

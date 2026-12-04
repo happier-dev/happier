@@ -16,7 +16,7 @@ describe('Session triage', () => {
         const target = { sessionId: 'session', serverId: 'home', agentStateVersion: 4 };
         const calls: unknown[] = [];
         const refusal = { ok: false, errorCode: 'SESSION_ATTENTION_CHANGED', error: 'Attention changed' } as const;
-        const execute = async (id: string, input: unknown, scoped: typeof target) => {
+        const execute: Parameters<typeof executeSessionTriage>[0]['execute'] = async (id, input, scoped) => {
             calls.push([id, input, scoped]);
             return refusal;
         };

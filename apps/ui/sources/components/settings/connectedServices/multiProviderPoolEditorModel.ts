@@ -5,7 +5,7 @@ import { formatProviderReasoningEffortLevelLabel, ProviderReasoningEffortLevelV1
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 import { isConnectedAccountSignedOut } from './account/connectedAccountCredentialStatusLabel';
 import { projectIndexMeters } from './index/projectIndexMeters';
-import { projectPoolUsage } from './pools/derivePoolUsage';
+import { projectPoolUsage, type PoolQuotaSnapshot } from './pools/derivePoolUsage';
 import type { PoolMemberUsage } from './pools/PoolMemberRow';
 import type { PoolMemberQuota } from './pools/QualifiedPoolDetailView';
 
@@ -34,7 +34,7 @@ export type MultiProviderPoolLegMemberInput = Readonly<{
     identityLabel: string | null;
     enabled: boolean;
     credentialStatus: unknown;
-    quota: PoolMemberQuota | undefined;
+    quota: (Pick<PoolMemberQuota, 'loading' | 'failed'> & Readonly<{ snapshot: PoolQuotaSnapshot | null }>) | undefined;
 }>;
 
 export type MultiProviderPoolLegUsage = Readonly<{

@@ -167,10 +167,10 @@ describe('simulator preview composed adapter', () => {
     });
 
     it('routes same-OS device and capture-source actions to the adapter that listed the device', async () => {
-        const pooledResource: SimulatorDeviceResourceV1 = { ...androidResource,
+        const pooledResource = { ...androidResource,
             simulatorId: 'pooled_android', deviceId: 'pooled_device',
             capture: { ...androidResource.capture, sourceId: 'pooled_source' },
-        };
+        } satisfies SimulatorDeviceResourceV1;
         const localDispatch = vi.fn();
         const pooledDispatch = vi.fn(({ event }: Parameters<SimulatorPlatformPreviewAdapter['dispatchAction']>[0]) => ({
             v: 1 as const, eventType: event.type, status: 'accepted' as const, diagnostics: [],
