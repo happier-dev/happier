@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { createDeferred, createMachineFixture, countStoreNotifications, flushHookEffects, renderScreen } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { configureConnectedServerSocketBoundary, createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -331,13 +331,15 @@ describe('Machine census membership through public Sync and real stores', () => 
         }
     });
 
-    it('boots with zero offline daemon bytes, opens an exact Machine, and preserves only its current offline revision', async () => {
+    it('shows projected Kept deadlines on Home without hydrating offline Machines and preserves legacy exact reads', async () => {
         const accountId = 'machine-detail-cost-account';
         const keptDueAtMs = 1234;
         const fleet = Array.from({ length: 515 }, (_, index) => {
             const id = `machine-${index}`;
             return createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({
                 id, active: index < 18, daemonState: { status: 'running', ...(index === 514 ? { keptDueAtMs } : {}) },
+                ...(index === 513 ? { metadata: createMachineMetadataFixture({ keptDueAtMs, displayName: 'Projected deadline' }) } : {}),
+                ...(index === 514 ? { metadata: createMachineMetadataFixture({ displayName: 'Legacy deadline' }) } : {}),
             }) });
         });
         const target = fleet[514]!;
@@ -412,33 +414,24 @@ describe('Machine census membership through public Sync and real stores', () => 
             return nextIdleId;
         });
         vi.stubGlobal('cancelIdleCallback', (id: number) => idle.delete(id));
-        const passiveFoot = await renderScreen(createElement(LeavingFoot, { discoverOfflineDepartures: false }));
-        try {
-            await flushHookEffects();
-            expect(idle.size).toBe(0);
-            expect(censusReads.filter(read => read.scope === null)).toHaveLength(0);
-        } finally {
-            await passiveFoot.unmount();
-        }
+        const rosterReadsBeforeHome = censusReads.length;
+        selections.length = 0;
         const foot = await renderScreen(createElement(LeavingFoot));
         try {
-            expect(foot.findByTestId('local-history-leaving-foot')).toBeNull();
-            expect(censusReads.filter(read => read.scope === null)).toHaveLength(0);
-            await vi.waitFor(() => expect(idle.size).toBeGreaterThan(0));
-            const rosterReadsBeforeDemand = censusReads.length;
-            selections.length = 0;
             for (const callback of idle.values()) callback();
+            await flushHookEffects();
+            expect(selections).toEqual([]);
             await vi.waitFor(() => expect(foot.findByTestId('local-history-leaving-foot')).not.toBeNull());
-            expect(censusReads).toHaveLength(rosterReadsBeforeDemand);
-            const machineIds = selections.flat();
-            expect(new Set(machineIds)).toEqual(new Set(fleet.filter(row => !row.active && row.daemonState).map(row => row.id)));
-            expect(machineIds).toHaveLength(new Set(machineIds).size);
+            expect(foot.getTextContent()).toContain('Projected deadline');
+            expect(foot.getTextContent()).not.toContain('Legacy deadline');
+            expect(censusReads).toHaveLength(rosterReadsBeforeHome);
+            expect(selections).toEqual([]);
         } finally {
             await foot.unmount();
             vi.unstubAllGlobals();
         }
 
-        // Clear the fleet body by advancing its revision before the exact view opens.
+        // The exact Machine still has its legacy deadline after an omitted-state revision.
         fleet[514] = { ...target, daemonStateVersion: 2 };
         await sync.refreshMachines();
         const { readMachineInventoryRowReadiness } = await import('@/sync/domains/machines/resolveServerScopedMachines');

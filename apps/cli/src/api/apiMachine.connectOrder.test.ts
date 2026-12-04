@@ -107,6 +107,7 @@ vi.mock('@/configuration', () => ({
     socketIoTransports: ['polling', 'websocket'],
     activeServerDir: '/private/tmp/happier-api-machine-connect-order',
     happyHomeDir: '/private/tmp/happier-api-machine-connect-order-home',
+    installationIdentityFile: '/private/tmp/happier-api-machine-connect-order-home/installation-identity.json',
     organizationPolicy: { status: 'absent' },
   },
 }));
@@ -130,6 +131,55 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 describe('ApiMachineClient connect ordering', () => {
+  it('republishes a legacy Kept deadline in encrypted Machine metadata on a ready connection', async () => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+    const machine = {
+      id: 'kept-review-machine', encryptionKey: new Uint8Array(32).fill(28), encryptionVariant: 'legacy' as const,
+      metadata: { host: 'worker', platform: 'linux', happyCliVersion: 'test', homeDir: '/worker', happyHomeDir: '/worker/.happier' },
+      metadataVersion: 4, daemonState: { status: 'offline' as const, keptDueAtMs: 1000 }, daemonStateVersion: 3,
+    };
+    const codec = createMachineContentCodec(machine);
+    const metadataWrites: string[] = [];
+    const makeSocket = () => createApiSessionSocketStub({ disconnectReason: 'transport close', emitWithAck: (event, payload) => {
+      if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { v: 1, result: 'success', revision: 1 };
+      if (event === 'machine-update-state') {
+        const write = payload as { daemonState: string; expectedVersion: number }; // Socket boundary.
+        return { result: 'success', version: write.expectedVersion + 1, daemonState: write.daemonState };
+      }
+      if (event === 'machine-update-metadata') {
+        const write = payload as { metadata: string; expectedVersion: number }; // Socket boundary.
+        metadataWrites.push(write.metadata);
+        return { result: 'success', version: write.expectedVersion + 1, metadata: write.metadata };
+      }
+      return { result: 'success', version: 1 };
+    } });
+    const first = makeSocket(), second = makeSocket();
+    const acknowledgeLegacyRelay = async (socket: typeof first) => {
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTER, expect.anything()), { timeout: 10_000 });
+      acknowledgeSocketRegistrations(socket); // The legacy receipt unlocks the rest of the offer.
+      acknowledgeSocketRegistrations(socket);
+      await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true));
+    };
+    bindApiSessionSocketSequenceMock(ioMock, [first, second]);
+    const client = new ApiMachineClient('test-token', machine, { runtimeId: 'kept-review-daemon' });
+    registerRequiredMachineControlHandlers(Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager);
+    try {
+      client.connect();
+      await acknowledgeLegacyRelay(first);
+      await vi.waitFor(() => expect(metadataWrites).toHaveLength(1));
+      expect(codec.decodeStored(metadataWrites[0]!)).toEqual({ ...machine.metadata, keptDueAtMs: 1000 });
+      expect(metadataWrites[0]).not.toContain('keptDueAtMs');
+      first.disconnect();
+      await acknowledgeLegacyRelay(second);
+      expect(metadataWrites).toHaveLength(1);
+    } finally {
+      await client.shutdown();
+      vi.unstubAllGlobals();
+    }
+  });
+
+
   it.each([
     { mode: 'plain', policy: undefined, late: false },
     { mode: 'e2ee', policy: undefined, late: true },

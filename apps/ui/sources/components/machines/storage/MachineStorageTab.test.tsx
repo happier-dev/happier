@@ -1202,6 +1202,22 @@ describe('MachineStorageTab', () => {
         expect(setParams).toHaveBeenCalledWith({ id: 'storage' });
     });
 
+    it.each([{ id: 'storage' }, { id: 'storage', page: 'agentSessions' }] as const)(
+        'shows the retained Kept review date on the offline Machine’s Storage $page',
+        async params => {
+            const keptDueAtMs = Date.UTC(2026, 11, 12, 12);
+            const { screen } = await mount(params, {
+                active: false, activeAt: Date.now(),
+                daemonState: { ...machine().daemonState, keptDueAtMs },
+            });
+            const { formatStorageDay } = await import('./storageCategoryText');
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-kept-review-date')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(formatStorageDay(keptDueAtMs));
+            expect(screen.findByTestId('local-history-due-review')).toBeNull();
+            expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.due)).toBe(false);
+        },
+    );
+
     it('says a pushed page’s machine is offline once it goes away after a failed read, without a Retry that cannot send', async () => {
         const { screen, serverId } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, (rpc) =>
             rpc.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST ? Promise.reject(new Error('no answer')) : undefined);

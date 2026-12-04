@@ -10,6 +10,8 @@ import {
     type LocalHistoryStatusInputV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { canManageMachine } from '../canManageMachine';
 import { requestMachineStorageAction, type MachineStorageReadInput, type MachineStorageResult } from './machineRpc';
 import { useMachineStorageTarget, type MachineStorageHookInput } from './useMachineStorage';
 
@@ -27,6 +29,14 @@ function readLocalHistoryPage(target: MachineStorageReadInput, query: LocalHisto
 
 export function readLocalHistoryDue(target: MachineStorageReadInput) {
     return requestMachineStorageAction(target, LOCAL_HISTORY_ACTION.due, {}, LocalHistoryDueListResultV1Schema);
+}
+
+export function useMachineKeptReviewDate(target: MachineStorageHookInput): number | null {
+    return useServerScopedMachine(target.serverId, target.machineId, machine => {
+        if (!canManageMachine(machine)) return null;
+        const projected = machine?.metadata?.keptDueAtMs;
+        return projected === undefined ? machine?.daemonState?.keptDueAtMs ?? null : projected;
+    });
 }
 
 export function useMachineLocalHistory(target: MachineStorageHookInput) {

@@ -19,11 +19,11 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
-import { useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryPage, useLocalHistoryTotals, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
-import { useMachineField } from '@/sync/store/hooks';
+import { useMachineKeptReviewDate, useMachineLocalHistory, useLocalHistoryDue, useLocalHistoryPage, useLocalHistoryTotals, type LocalHistoryQuery } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { t } from '@/text';
 
 import { AgentRetentionRow } from './AgentRetentionRow';
+import { StorageKeptReviewDate } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
 import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
@@ -42,8 +42,8 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
     const layout = useMachineTabCompactLayout();
     const revision = storage.summary?.itemsRevision ?? storage.summary?.revision ?? null;
     const totals = useLocalHistoryTotals(target, revision);
-    const dueAt = useMachineField(props.machineId, 'daemonState', 'keptDueAtMs', { serverId: props.serverId });
-    const due = useLocalHistoryDue(target, dueAt ?? null);
+    const dueAt = useMachineKeptReviewDate(props);
+    const due = useLocalHistoryDue(target, dueAt);
     const dueRows = due.value?.rows;
     const [searchDraft, setSearchDraft] = React.useState('');
     const [projectDraft, setProjectDraft] = React.useState('');
@@ -84,10 +84,13 @@ export function StorageAgentSessionsPage(props: Target & Readonly<{ onBack: () =
                     text={totals.value?.leavingSoonCount ? t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount }) : ''} /> : null}
             </StoragePageHead>
             {target.offline ? (
-                <ItemGroup>
-                    <SurfaceStateCard kind="unavailable" title={t('machineStorage.states.offlineTitle', { machine: props.machineName })}
-                        reason={t('machineStorage.localHistory.offline', { machine: props.machineName })} />
-                </ItemGroup>
+                <>
+                    <ItemGroup>
+                        <SurfaceStateCard kind="unavailable" title={t('machineStorage.states.offlineTitle', { machine: props.machineName })}
+                            reason={t('machineStorage.localHistory.offline', { machine: props.machineName })} />
+                    </ItemGroup>
+                    <StorageKeptReviewDate dueAt={dueAt} />
+                </>
             ) : unsupported ? (
                 <ItemGroup>
                     <SurfaceStateCard kind="unavailable" title={t('machineStorage.localHistory.failed')}

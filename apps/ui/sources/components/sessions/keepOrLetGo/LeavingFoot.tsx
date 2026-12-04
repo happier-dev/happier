@@ -9,7 +9,6 @@ import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/r
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
@@ -74,16 +73,12 @@ const MachineLeavingFoot = React.lazy(() => import('./MachineLeavingFoot'));
 
 function selectKeptDeparturePublications(machines: readonly Machine[]): string {
     return JSON.stringify(machines.flatMap(machine => {
-        const dueAt = machine.daemonState?.keptDueAtMs;
+        const dueAt = machine.metadata?.keptDueAtMs;
         return canManageMachine(machine) && typeof dueAt === 'number' ? [[machine.id, dueAt]] : [];
     }));
 }
 
-function LocalHistoryLeavingFoot({ serverId, discoverOfflineDepartures }: Readonly<{
-    serverId: string;
-    discoverOfflineDepartures: boolean;
-}>) {
-    useOfflineMachineDaemonStateDemand(discoverOfflineDepartures ? serverId : null);
+function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
     const publications = useMachineListForServerSelection(serverId, selectKeptDeparturePublications);
     const machines: [string, number][] = JSON.parse(publications);
     if (!machines.length) return null;
@@ -91,14 +86,12 @@ function LocalHistoryLeavingFoot({ serverId, discoverOfflineDepartures }: Readon
     return (
         <React.Suspense fallback={null}>
             {machines.map(([machineId, dueAt]) => dueAt <= now && <MachineLeavingFoot key={machineId}
-                machineId={machineId} serverId={serverId} render={renderMachineFoot} />)}
+                machineId={machineId} serverId={serverId} dueAt={dueAt} render={renderMachineFoot} />)}
         </React.Suspense>
     );
 }
 
-export const LeavingFoot = React.memo(function LeavingFoot({ discoverOfflineDepartures = true }: Readonly<{
-    discoverOfflineDepartures?: boolean;
-}>) {
+export const LeavingFoot = React.memo(function LeavingFoot() {
     const styles = stylesheet;
     const view = useLeavingSessionsView();
     const activeServer = useActiveServerSnapshot();
@@ -142,7 +135,7 @@ export const LeavingFoot = React.memo(function LeavingFoot({ discoverOfflineDepa
         );
     }
 
-    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} discoverOfflineDepartures={discoverOfflineDepartures} />;
+    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} />;
 });
 
 function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void) {

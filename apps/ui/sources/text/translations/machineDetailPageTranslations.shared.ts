@@ -34,6 +34,7 @@ export const localHistory = {
     leavingSoonCount: ({ count }: { count: number }) => `${count.toLocaleString()} leaving soon`,
     dueCount: ({ count }: { count: number }) => `${count.toLocaleString()} kept ${count === 1 ? 'session leaves' : 'sessions leave'} soon`,
     dueOfflineTitle: 'Kept sessions are due for review',
+    keptReviewFrom: ({ date }: { date: string }) => `Review kept sessions from ${date}`,
     keptUntil: ({ date }: { date: string }) => `Kept until ${date}`,
     leavesOn: ({ date }: { date: string }) => `Leaves ${date}`,
     stays: 'Stays',

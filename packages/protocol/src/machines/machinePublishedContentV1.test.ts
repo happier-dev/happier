@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../zodRuntimePolicy.js';
 import { mutateMachineServiceWatchesV1 } from './machineServiceWatchesV1.js';
 import type { MachineMetadataFieldPortV1 } from './machineMetadataFieldV1.js';
 import { MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS, MACHINE_DAEMON_STARTUP_SOURCE_VALUES } from './ownership/daemonOwnership.js';
@@ -291,6 +292,20 @@ describe('whole Machine publication', () => {
     expect(StoredMachinePublishedDaemonStateV1Schema.parse(facts)).toEqual(facts);
     expect(StoredMachinePublishedDaemonStateV1Schema.parse({ ...facts, managedServices: { running: -1, failing: 0 } })).toEqual(facts);
     expect(() => parseMachinePublishedDaemonStateV1({ ...facts, managedServices: { running: -1, failing: 0 } })).toThrow();
+  });
+
+  it('allows the previous stored metadata reader to ignore the Kept review date', () => {
+    const written = parseMachinePublishedMetadataV1({ ...metadata, keptDueAtMs: 1000 });
+    // Before the field was added the persisted reader used this same tolerant schema.
+    const previousReader = z.omit(StoredMachinePublishedMetadataV1Schema, { keptDueAtMs: true });
+    expect(previousReader.parse(written)).toEqual(metadata);
+  });
+
+  it('reads legacy Machine metadata without a Kept review date and retains the old daemon-state date', () => {
+    expect(StoredMachinePublishedMetadataV1Schema.parse(metadata)).toEqual(metadata);
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ status: 'running', keptDueAtMs: 1000 })).toEqual({
+      status: 'running', keptDueAtMs: 1000,
+    });
   });
 
   it('retains the Local History notice date and drops malformed retained dates', () => {

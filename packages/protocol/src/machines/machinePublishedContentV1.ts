@@ -108,6 +108,7 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   shutdownSource: z.optional(z.enum(['happy-app', 'happy-cli', 'os-signal', 'unknown'])),
   cliUpdate: z.optional(CliUpdateFactsSchema),
   agentInventory: z.optional(MachinePublishedAgentInventoryV1Schema),
+  keptDueAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
 }));
 
 /** Closed presentation facts only; each client owns localized recovery copy. */
@@ -205,6 +206,7 @@ export const StoredMachinePublishedMetadataV1Schema = lazyZodSchema(() => z.exte
   // The released UI treats a malformed optional update projection as absent.
   cliUpdate: z.catch(z.optional(createStoredReadSchema(CliUpdateFactsSchema)), undefined),
   agentInventory: z.catch(z.optional(createStoredReadSchema(MachinePublishedAgentInventoryV1Schema)), undefined),
+  keptDueAtMs: z.catch(MachinePublishedMetadataV1Schema.shape.keptDueAtMs, undefined),
   organizationPolicySummaryV1: z.catch(z.optional(OrganizationPolicyMachineSummaryV1Schema), undefined),
 }));
 export const StoredMachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.extend(createStoredReadSchema(MachinePublishedDaemonStateV1Schema), {

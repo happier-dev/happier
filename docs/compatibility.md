@@ -1416,6 +1416,19 @@ Protocol, SDK facades, finite producers and checkpoint readers consume the same
 schema in the coordinated development reload; there is no second JSON-in-text
 decoder or independent probe runner.
 
+## Machine Kept review date (unreleased 0.3)
+
+The daemon writes the optional `keptDueAtMs` through the existing Machine metadata
+codec. It promotes a retained daemon-state deadline on the next ready connection
+only while metadata has no value. A stored `null` clears an earlier date. Older
+stored-content readers ignore the additive metadata field. New readers accept
+its absence and exact Machine Storage reads the retained daemon-state date.
+Plain-mode publication uses the Home's strict metadata validation, so carry the
+expanded schema on the Home before the new daemon publishes there.
+Home shows a legacy offline Machine's notice after it reconnects and publishes
+its date. Machine Storage shows the retained date while the Machine is offline
+and offers Review once its history is reachable. No route or permission changes.
+
 ## Machine managed-service summary (unreleased 0.3)
 
 Machine daemon state optionally publishes `managedServices: { running, failing }`

@@ -5311,6 +5311,13 @@ The frontier does not infer Account mode from keys or create encryption material
   daemon start). No installation history is retained: a later explicit, valid
   same-Account registration can rebind again. Missing/invalid legacy socket proof
   remains unverified and cannot authorize installation-bound RPCs.
+- The Kept local-history review date travels in the existing Machine metadata
+  content. The daemon writes it through the Account-mode Machine codec and the
+  same share-wide content admission as the former daemon-state date. Only
+  the already-authorized Machine content audience receives it. Home uses the
+  date to demand history individually when due, and Machine Storage can read
+  the retained daemon-state date for a legacy row. There is no separate clear
+  index, history record, or route.
 - In unreleased 0.3 source, the existing Machine census and exact-row projection
   carry `recipientWorkPending` and `recipientWorkCursor` for current encrypted
   Manage holders. The access owner derives pending work through the same

@@ -1672,6 +1672,12 @@ export class ApiMachineClient {
                 this.lifecycleDependencies.onMachineControlReadinessChange?.(true);
                 this.observeStartupMachineAdminAccess();
                 this.qualifyStartupAgentIsolation();
+                const legacyKeptDueAtMs = this.machine.daemonState?.keptDueAtMs;
+                if (typeof legacyKeptDueAtMs === 'number' && this.machine.metadata && this.machine.metadata.keptDueAtMs === undefined) {
+                    void this.publishKeptReviewDate(legacyKeptDueAtMs, { onlyIfMissing: true }).catch(() => {
+                        logger.warn('[API MACHINE] Could not publish the retained Kept review date');
+                    });
+                }
                 // Connect precedes server-side asynchronous admission. Existing
                 // registration readiness proves its Machine listeners are mounted.
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration, null, true);
@@ -6077,6 +6083,15 @@ export class ApiMachineClient {
         });
         if (outcome === 'published') logger.debug('[API MACHINE] Metadata updated successfully');
         return outcome;
+    }
+
+    async publishKeptReviewDate(keptDueAtMs: number | null, options?: Readonly<{ onlyIfMissing?: boolean }>): Promise<MachinePublicationOutcome> {
+        return this.updateMachineMetadata(metadata => {
+            if (!metadata) throw new Error('Machine metadata is unavailable');
+            // A live Keep or Let Go can settle while the retained date is being promoted.
+            if (options?.onlyIfMissing && metadata.keptDueAtMs !== undefined) return metadata;
+            return { ...metadata, keptDueAtMs };
+        });
     }
 
     getMachineMetadataSnapshot(): MachineMetadataFieldReadV1 {

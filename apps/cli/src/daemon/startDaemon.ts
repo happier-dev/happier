@@ -3499,7 +3499,7 @@ export async function startDaemon(
                 || current.custodianAccountId !== target.custodianAccountId) {
                 throw Object.assign(new Error('Machine publication is unavailable'), { code: 'machine_unavailable' });
               }
-              const outcome = await apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), keptDueAtMs }));
+              const outcome = await apiMachine.publishKeptReviewDate(keptDueAtMs);
               if (outcome === 'suppressed') throw Object.assign(new Error('Machine publication is unavailable'), { code: 'machine_unavailable' });
             },
           }));

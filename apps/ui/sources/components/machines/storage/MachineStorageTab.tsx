@@ -32,6 +32,7 @@ import { useMachineStorageItems } from '@/sync/domains/machines/storage/useMachi
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useAgentSessionsStorageDemand } from '@/sync/domains/machines/storage/useMachineStorage';
+import { useMachineKeptReviewDate } from '@/sync/domains/machines/storage/useMachineLocalHistory';
 import { useMachineField, useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -39,7 +40,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getVersionSupportState } from '@/utils/system/versionUtils';
 
 import { StorageBreakdown } from './StorageBreakdown';
-import { StorageAgentSessionsBlock } from './StorageAgentSessionsBlock';
+import { StorageAgentSessionsBlock, StorageKeptReviewDate } from './StorageAgentSessionsBlock';
 import { StorageAgentSessionsPage } from './StorageAgentSessionsPage';
 import { StorageCategoryPage } from './StorageCategoryPage';
 import { StorageDockerCleanup } from './StorageDockerCleanup';
@@ -307,10 +308,16 @@ function StorageMainView(
   });
   const layout = useMachineTabCompactLayout();
   const { retry } = storage;
+  const keptReviewDate = useMachineKeptReviewDate(props);
 
   // The page header says it is offline; with nothing read yet, the tab says what that means here (one notice per tab).
   if (view.kind === 'offline_empty') {
-    return <MachineOfflineNotice testID="machine-storage-offline_empty" title={t('machineStorage.states.offlineReason')} />;
+    return (
+      <>
+        <MachineOfflineNotice testID="machine-storage-offline_empty" title={t('machineStorage.states.offlineReason')} />
+        <StorageKeptReviewDate dueAt={keptReviewDate} />
+      </>
+    );
   }
   if (view.kind === 'not_reported' || view.kind === 'waiting') {
     return (
@@ -367,6 +374,7 @@ function StorageMainView(
           />
         </ItemGroup>
       ) : null}
+      {storage.offline && !disk ? <StorageKeptReviewDate dueAt={keptReviewDate} /> : null}
       {view.kind === 'ready' && !disk ? <StorageReadNotice issues={view.summary.incomplete} onRetry={retry} onOpenRemedy={props.onOpenAdminAccess} /> : null}
       {view.kind === 'loading' ? (
         <StorageLoading serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} setParams={props.setParams} />
