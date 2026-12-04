@@ -39,6 +39,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     selectedMachineId: string | null;
     capabilityServerId: string;
     cwd: string | null;
+    includeConfiguredDefaultModel?: boolean;
     connectedServicesBindingsPayload?: ConnectedServiceBindingsV2 | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     connectedServicesModelProbeCacheIdentity?: string | null;
@@ -55,6 +56,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     connectedAccountSelected: boolean;
     preflightModels: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModels'];
     preflightModelsTargetKey: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModelsTargetKey'];
+    unavailableConfiguredDefaultModel: ReturnType<typeof useNewSessionPreflightModelsState>['unavailableConfiguredDefaultModel'];
     modelOptions: ReturnType<typeof useNewSessionPreflightModelsState>['modelOptions'];
     modelOptionsProbeState: ModelOptionsProbeState;
     preflightSessionModes: ReturnType<typeof useNewSessionPreflightSessionModesState>['preflightModes'];
@@ -109,12 +111,16 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         });
     }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.modelId, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
 
-    const { usesNativeCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey, modelOptions, probe: modelOptionsProbe } = useNewSessionPreflightModelsState({
+    const {
+        usesNativeCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel, modelOptions, probe: modelOptionsProbe,
+    } = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: params.runtimeCarrierAgentId,
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
+        includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
         probeContext: withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
@@ -143,6 +149,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         connectedAccountSelected,
         preflightModels,
         preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState: modelOptionsProbe,
         preflightSessionModes,

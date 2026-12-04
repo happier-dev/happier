@@ -23,7 +23,7 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-acc
 import { isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { configuration } from '@/configuration';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -777,7 +777,10 @@ export async function invokeCliPreflightMethod(
             }
         }
           return { ok: true, result: await probeAgentModelsBestEffort({ ...commonProbeArgs,
-            bypassCache: params?.bypassCache === true, currentOnly: params?.currentOnly === true }) };
+            bypassCache: params?.bypassCache === true, currentOnly: params?.currentOnly === true,
+            includeConfiguredDefaultModel: params?.includeConfiguredDefaultModel === true
+                && typeof params.cwd === 'string' && params.cwd.trim().length > 0 && isAbsolute(cwd),
+          }) };
       }
       if (method === 'probeModes') {
           return { ok: true, result: await probeAgentModesBestEffort(commonProbeArgs) };

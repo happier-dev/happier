@@ -5,7 +5,7 @@ import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/pr
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { discoverMachineModels } from '@/sync/ops/modelDiscovery';
+import { discoverMachineModels, type UnavailableConfiguredDefaultModel } from '@/sync/ops/modelDiscovery';
 import {
     getModelOptionsForAgentTypeOrPreflight,
     type PreflightModelList,
@@ -42,6 +42,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     selectedMachineId: string | null;
     capabilityServerId: string;
     cwd?: string | null;
+    includeConfiguredDefaultModel?: boolean;
     probeContext?: NewSessionCapabilityProbeContext | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     enabled?: boolean;
@@ -51,6 +52,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     connectedAccountSelected: boolean;
     preflightModels: PreflightModelList | null;
     preflightModelsTargetKey: string | null;
+    unavailableConfiguredDefaultModel: UnavailableConfiguredDefaultModel | null;
     modelOptions: ReturnType<typeof getModelOptionsForAgentTypeOrPreflight>;
     probe: Readonly<{
         phase: 'idle' | 'loading' | 'refreshing';
@@ -83,6 +85,13 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const [refreshNonce, setRefreshNonce] = React.useState(0);
     const [retryNonce, setRetryNonce] = React.useState(0);
     const lastHandledRefreshNonceRef = React.useRef(0);
+    const [configuredModel, setConfiguredModel] = React.useState<Readonly<{
+        key: string;
+        model: UnavailableConfiguredDefaultModel;
+        observedAt: number;
+    }> | null>(null);
+    const includeConfiguredDefaultModelRef = React.useRef(params.includeConfiguredDefaultModel);
+    includeConfiguredDefaultModelRef.current = params.includeConfiguredDefaultModel;
     const preflightModelsRef = React.useRef<PreflightModelList | null>(null);
     const lastCacheKeyRef = React.useRef<string | null>(null);
 
@@ -169,6 +178,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
 
     React.useEffect(() => {
+        // Closing the picker ends probing. The launch still uses an observed default
+        // for this exact catalog until its identity or observation changes.
+        if (enabled) setConfiguredModel(null);
         const core = agentType ? getAgentCore(agentType) : null;
         if (!preflightModelsKey || !agentType || core?.model?.dynamicProbe === 'static-only' || core?.model?.supportsSelection === false) {
             setPreflightModels(null);
@@ -228,7 +240,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         };
         if (!enabled) return;
         return followSignal(presentation, (presented) => {
-            if (!presented) return;
+            if (!presented) {
+                setConfiguredModel(null);
+                return;
+            }
             let cancelled = false;
             const controller = new AbortController();
             let firstObserver = false;
@@ -269,7 +284,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                         ...probeContextCapabilityParams,
                         ...(cwd ? { cwd } : {}),
                     },
-                }).then((entry) => {
+                }, includeConfiguredDefaultModelRef.current && cwd ? (model, observedAt) => {
+                    if (!cancelled) setConfiguredModel({ key: preflightModelsKey, model, observedAt });
+                } : undefined).then((entry) => {
                     if (cancelled) return;
                     applyEntry(entry);
                     setProbePhase('idle');
@@ -329,5 +346,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         }) } : {}),
         ...(dynamicProbeEnabled && preflightModelsKey && enabled ? { onRefresh } : {}),
     }), [namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
-    return { usesNativeCatalog: !teamCatalogSelected, connectedAccountSelected, preflightModels: currentModels, preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null, modelOptions, probe };
+    const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
+        && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
+    return { usesNativeCatalog: !teamCatalogSelected, connectedAccountSelected, preflightModels: currentModels,
+        preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null,
+        unavailableConfiguredDefaultModel, modelOptions, probe };
+
 }

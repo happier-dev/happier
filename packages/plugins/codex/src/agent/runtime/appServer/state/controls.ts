@@ -48,6 +48,7 @@ export type CodexAppServerSessionControlsSnapshot = Readonly<{
     currentModeId: string | null;
     availableModels: SessionModelOption[];
     modelsObserved: boolean;
+    configuredModelId?: string;
     modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | ReturnType<typeof SessionRuntimeFailureCauseV1Schema.parse>;
     currentModelId: string | null;
     configOptions: SessionConfigOption[];
@@ -86,14 +87,16 @@ function asRecord(value: unknown): MetadataRecord | null {
     return value as MetadataRecord;
 }
 
-function readListEntries(value: unknown): unknown[] | null {
+function readList(value: unknown): Readonly<{ entries: unknown[]; hasNextPage: boolean }> | null {
     let current: unknown = value;
+    let hasNextPage = false;
     for (let depth = 0; depth < 3; depth += 1) {
-        if (Array.isArray(current)) return current;
+        if (Array.isArray(current)) return { entries: current, hasNextPage };
         const record = asRecord(current);
         if (!record) return null;
-        if (Array.isArray(record.items)) return record.items;
-        if (Array.isArray(record.data)) return record.data;
+        hasNextPage ||= record.nextCursor != null;
+        if (Array.isArray(record.items)) return { entries: record.items, hasNextPage };
+        if (Array.isArray(record.data)) return { entries: record.data, hasNextPage };
         if (record.result === undefined) return null;
         current = record.result;
     }
@@ -261,7 +264,7 @@ function normalizeSessionModelMasks(params: Readonly<{
     currentServiceTier?: string | null;
 }>): ModelMask[] {
     const out: ModelMask[] = [];
-    for (const entry of readListEntries(params.value) ?? []) {
+    for (const entry of readList(params.value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug);
@@ -303,7 +306,7 @@ function normalizeSessionModelMasks(params: Readonly<{
 
 function normalizeCollaborationModeMasks(value: unknown): CollaborationModeMask[] {
     const out: CollaborationModeMask[] = [];
-    for (const entry of readListEntries(value) ?? []) {
+    for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug) ?? normalizeString(record.mode);
@@ -335,7 +338,7 @@ function resolveCurrentId(
     options: readonly SessionControlOption[],
     params?: Readonly<{ fallbackToFirst?: boolean }>,
 ): string | null {
-    for (const entry of readListEntries(value) ?? []) {
+    for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
         if (!record) continue;
         const id = normalizeString(record.id) ?? normalizeString(record.slug);
@@ -395,14 +398,17 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
 export async function readCodexAppServerSessionControls(params: Readonly<{
     client: JsonRpcClient;
     authMethod?: string | null;
+    configuredModelCwd?: string;
     currentModeId?: string | null;
     currentModelId?: string | null;
     currentReasoningEffort?: string | null;
     currentServiceTier?: string | null;
 }>): Promise<CodexAppServerSessionControlsSnapshot> {
-    const [modesSettled, modelsSettled] = await Promise.allSettled([
+    const [modesSettled, modelsSettled, configSettled] = await Promise.allSettled([
         params.client.request('collaborationMode/list', {}),
         params.client.request('model/list', {}),
+        params.configuredModelCwd === undefined ? undefined
+            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
     ]);
     const modesResponse = modesSettled.status === 'fulfilled' ? modesSettled.value : null;
     const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
@@ -426,8 +432,11 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
         ? params.currentModelId ?? null
         : resolveCurrentId(modelsResponse, availableModels, { fallbackToFirst: true });
 
-    const modelEntries = readListEntries(modelsResponse);
-    const modelsObserved = modelEntries !== null && (modelEntries.length === 0 || availableModels.length > 0);
+    const modelList = readList(modelsResponse);
+    const modelsObserved = modelList !== null && (modelList.entries.length === 0 || availableModels.length > 0);
+    const configResponse = configSettled.status === 'fulfilled' ? asRecord(configSettled.value) : null;
+    const configuredModelId = modelsObserved && !modelList.hasNextPage
+        ? normalizeString(asRecord(configResponse?.config)?.model) : null;
     const modelError = modelsSettled.status === 'rejected' ? modelsSettled.reason : undefined;
     let modelFailureCause: CodexAppServerSessionControlsSnapshot['modelFailureCause'];
     if (!modelsObserved) {
@@ -443,6 +452,7 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
         currentModeId,
         availableModels,
         modelsObserved,
+        ...(configuredModelId ? { configuredModelId } : {}),
         ...(modelFailureCause ? { modelFailureCause } : {}),
         currentModelId,
         configOptions: [],

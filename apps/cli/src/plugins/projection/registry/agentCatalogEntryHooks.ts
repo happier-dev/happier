@@ -1370,6 +1370,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             ...(probeParams.configOptionOverrides ? { configOptionOverrides: probeParams.configOptionOverrides } : {}),
             cwd: probeParams.cwd,
             bypassCache: probeParams.bypassCache,
+            includeConfiguredDefaultModel: probeParams.includeConfiguredDefaultModel,
             signal,
             runDeclaredSystemToolCommand,
             probeDeclaredAcpCatalogs,
@@ -1511,6 +1512,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             }
             : {}),
         getPreflightSessionControlsProbeAdapter: async () => Object.freeze({
+            ...(contribution.observesConfiguredDefaultModel ? { observesConfiguredDefaultModel: true as const } : {}),
             ...(acpDeclaration || (contribution.jsonRpcCommands?.length ?? 0) > 0 ? { withNativeInspection } : {}),
             // JSON-RPC preflight is the existing retryable probe form; static
             // command parsing uses the incumbent one-shot/cooldown behavior.

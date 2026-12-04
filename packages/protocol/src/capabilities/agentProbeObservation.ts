@@ -31,6 +31,11 @@ const AgentProbeObservationFields = {
 export const AgentModelsProbeObservationSchema = lazyZodSchema(() => z.strictObject({
   ...AgentProbeObservationFields,
   availableModels: z.readonly(z.array(AgentProbeModelSchema)),
+  /** Requested, uncached native default observed alongside a complete model catalog. */
+  configuredDefaultModel: z.optional(z.strictObject({
+    cwd: z.string().check(z.trim(), z.minLength(1)),
+    modelId: NonBlankOpaqueIdentifierSchema,
+  })),
   supportsFreeform: z.boolean(),
   observedAt: z.optional(z.number().check(z.nonnegative())),
   refreshError: z.optional(z.boolean()),

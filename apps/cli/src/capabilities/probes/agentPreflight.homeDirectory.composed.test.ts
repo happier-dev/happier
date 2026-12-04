@@ -43,7 +43,9 @@ describe('native Agent preflight home directory intent', () => {
                     const error = method === 'model/list' && existsSync(new URL('./signed-out', import.meta.url))
                         ? { code: -32000, message: 'Private native detail', data: { code: 'authentication_required' } }
                         : undefined;
-                    const result = method === 'model/list' ? { data: [{ id: 'fixture-model', displayName: 'Fixture model' }] } : { data: [] };
+                    const result = method === 'model/list' ? { data: [{ id: 'fixture-model', displayName: 'Fixture model' }] }
+                        : method === 'config/read' ? { config: { model: 'configured-model', privateSetting: 'Private configuration' } }
+                            : { data: [] };
                     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, ...(error ? { error } : { result }) }) + '\\n');
                 }
             `);
@@ -63,13 +65,23 @@ describe('native Agent preflight home directory intent', () => {
             });
             const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
             if (!adapter) throw new Error('Missing Codex preflight adapter');
-            const probe = async (cwd: string) => await invokeCliPreflightMethod('codex', 'probeModels', { cwd, bypassCache: true }, {
+            const probe = async (cwd: string, params: Record<string, unknown> = { bypassCache: true }) =>
+                await invokeCliPreflightMethod('codex', 'probeModels', { cwd, ...params }, {
                 agentCatalogEntry: preflightCatalogEntryFixture('codex', adapter),
                 accountContext: { credentials: null, accountSettings: null },
             }, {});
             expect(await probe(root)).toMatchObject({ ok: true, result: { source: 'dynamic',
                 availableModels: expect.arrayContaining([expect.objectContaining({ id: 'fixture-model' })]),
             } });
+            // The ordinary cache above knows the catalog, but it has no project configuration observation.
+            const inspected = await probe(root, { includeConfiguredDefaultModel: true });
+            expect(inspected).toMatchObject({ ok: true, result: { source: 'dynamic',
+                configuredDefaultModel: { cwd: root, modelId: 'configured-model' },
+            } });
+            expect(JSON.stringify(inspected)).not.toContain('Private configuration');
+            expect(await probe(root, {})).not.toHaveProperty('result.configuredDefaultModel');
+            expect(await probe(join(root, 'missing-folder'), { includeConfiguredDefaultModel: true }))
+                .not.toHaveProperty('result.configuredDefaultModel');
             await writeFile(join(root, 'signed-out'), '');
             const coldWorkspace = join(root, 'cold-workspace');
             await mkdir(coldWorkspace);

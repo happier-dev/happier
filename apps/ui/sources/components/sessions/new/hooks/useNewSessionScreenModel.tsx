@@ -2176,6 +2176,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineId,
         capabilityServerId,
         cwd: selectedPath,
+        includeConfiguredDefaultModel: executionTarget?.kind === 'machine' && directoryKind === 'path'
+            && !checkoutCreationDraft && !managedMachineSelection && !managedPlacementPreset && !managedWake
+            && !projectFilesSource && !ownIsolation.launchPreparable
+            && selectedMachine?.isShared !== true && !selectedMachine?.managedMachineRef
+            && !hostSpawnExecutor && !creationProfile && !modelIsManagedDefault && modelMode === 'default'
+            && !modelSelectionForAuthoring && !resumeSessionId.trim() && !selectedProfileId,
         connectedServicesBindingsPayload,
         connectedServicesModelProbeCacheIdentity,
         selectedTeamCredentialModel,
@@ -4390,6 +4396,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sessionConfigOptionOverrides,
         preflightModels,
         preflightModelsTargetKey,
+        unavailableConfiguredDefaultModel,
         promptStore,
         getSessionName: sessionNameStore.getPrompt,
         setSessionPrompt,

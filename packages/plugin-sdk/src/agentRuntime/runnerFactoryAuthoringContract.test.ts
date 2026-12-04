@@ -175,6 +175,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<keyof AgentPreflightSessionControlsContributionV1>().toEqualTypeOf<
       | 'resolveMaxInputUnicodeCharacters'
       | 'resolveProbeVariant'
+      | 'observesConfiguredDefaultModel'
       | 'models'
       | 'catalogs'
       | 'prepareLaunchEnvironment'

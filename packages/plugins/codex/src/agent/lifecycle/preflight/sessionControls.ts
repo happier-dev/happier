@@ -102,6 +102,7 @@ async function readCodexAcpPreflightSessionControls(context: AgentPreflightSessi
 
 async function readCodexPreflightSessionControls(
   context: AgentPreflightSessionControlsProbeContextV1,
+  configuredModelCwd?: string,
 ): Promise<CodexAppServerSessionControlsSnapshot | null> {
   if (!usesCodexAppServer(context)) return null;
   return await context.withDeclaredJsonRpcClient(
@@ -115,6 +116,7 @@ async function readCodexPreflightSessionControls(
       return await readCodexAppServerSessionControls({
         client,
         authMethod: readCodexPreflightAuthMethod(context),
+        configuredModelCwd,
       });
     },
   );
@@ -189,6 +191,7 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     const backendMode = resolveCodexSessionBackendMode({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) ?? 'appServer';
     return `codex:${backendMode}`;
   },
+  observesConfiguredDefaultModel: true,
   probeModels: async (context) => {
     if (!usesCodexAppServer(context)) {
       const controls = await readCodexAcpPreflightSessionControls(context);
@@ -199,12 +202,16 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
           ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) }
         : controls?.models ?? null;
     }
-    const controls = await readCodexPreflightSessionControls(context);
+    const controls = await readCodexPreflightSessionControls(context,
+      context.includeConfiguredDefaultModel ? context.cwd : undefined);
     if (!controls?.modelsObserved) return controls?.modelFailureCause
       ? { availableModels: [], source: 'unavailable', refreshError: true, failureCause: controls.modelFailureCause }
       : null;
-    if (!controls.availableModels.length) return [];
-    return [{ id: 'default', name: 'Default' }, ...controls.availableModels.filter(model => model.id !== 'default')];
+    const availableModels = controls.availableModels.length === 0 ? []
+      : [{ id: 'default', name: 'Default' }, ...controls.availableModels.filter(model => model.id !== 'default')];
+    return controls.configuredModelId
+      ? { availableModels, configuredDefaultModel: { cwd: context.cwd, modelId: controls.configuredModelId } }
+      : availableModels;
   },
   probeModes: async (context) => usesCodexAppServer(context)
     ? (await readCodexPreflightSessionControls(context))?.availableModes ?? null

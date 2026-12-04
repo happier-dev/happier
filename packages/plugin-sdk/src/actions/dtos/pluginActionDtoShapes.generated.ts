@@ -2832,9 +2832,6 @@ export type ActionDtoShape_0d71b710806f4e11 = [
         'win32-arm64'?: ActionDtoShape_0de1cc5a4bb0a76a;
     }
 ][0];
-export type ActionDtoShape_0d76ba9e50b00a81 = [
-    undefined | ActionDtoShape_2610425d54818f07
-][0];
 export type ActionDtoShape_0d7ec7165fda1726 = [
     {
         version: 1;
@@ -7757,19 +7754,6 @@ export type ActionDtoShape_26039b8645829289 = [
         number,
         number
     ] | string
-][0];
-export type ActionDtoShape_2610425d54818f07 = [
-    {
-        cwd?: string | undefined;
-        modelId?: string | undefined;
-        timeoutMs?: number | undefined;
-        transportTimeoutMs?: number | undefined;
-        bypassCache?: boolean | undefined;
-        profileId?: string | undefined;
-        runtimeDescriptorV1?: unknown;
-        connectedServices?: ActionDtoShape_e29cc244f1469c58;
-        configOptionOverrides?: Record<string, boolean | null | number | string> | undefined;
-    }
 ][0];
 export type ActionDtoShape_2611811e34a3d432 = [
     undefined | ActionDtoShape_e6be68a39829219d | ActionDtoShape_eee1f70674ef48d8
@@ -29164,6 +29148,9 @@ export type ActionDtoShape_9746ff7bc400a325 = [
         sourceLocation?: ActionDtoShape_eea0fd46233b21fb;
     }
 ][0];
+export type ActionDtoShape_9747e63663e97197 = [
+    undefined | ActionDtoShape_bb87ef66423f3fb6
+][0];
 export type ActionDtoShape_97666b9047b6bdee = [
     {
         localId: string;
@@ -35987,6 +35974,20 @@ export type ActionDtoShape_bb84b2609574a290 = [
         sessionId?: string | undefined;
         previewId?: string | undefined;
         temporaryOffers?: ActionDtoShape_f77811a762fa58a2;
+    }
+][0];
+export type ActionDtoShape_bb87ef66423f3fb6 = [
+    {
+        cwd?: string | undefined;
+        modelId?: string | undefined;
+        timeoutMs?: number | undefined;
+        transportTimeoutMs?: number | undefined;
+        bypassCache?: boolean | undefined;
+        includeConfiguredDefaultModel?: boolean | undefined;
+        profileId?: string | undefined;
+        runtimeDescriptorV1?: unknown;
+        connectedServices?: ActionDtoShape_e29cc244f1469c58;
+        configOptionOverrides?: Record<string, boolean | null | number | string> | undefined;
     }
 ][0];
 export type ActionDtoShape_bb8a67e30842466a = [

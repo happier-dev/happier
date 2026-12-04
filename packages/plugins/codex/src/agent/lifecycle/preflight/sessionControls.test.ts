@@ -85,6 +85,33 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
     for (const model of models!) expect(AgentProbeModelSchema.parse(model)).not.toHaveProperty('maxInputUnicodeCharacters');
     expect(models![0]).toMatchObject({ id: 'default' });
   });
+  it.each([
+    { catalog: { data: [] }, expectedModel: 'configured-model' },
+    { catalog: { data: [], nextCursor: 'remaining-models' }, expectedModel: undefined },
+  ])('reports the configured model only alongside a complete native catalog $catalog', async ({ catalog, expectedModel }) => {
+    const fixture = createPreflightContext({
+      request: async method => method === 'initialize' ? {}
+        : method === 'model/list' ? catalog
+          : method === 'config/read' ? { config: { model: 'configured-model', privateSetting: 'private' } } : [],
+    });
+    const result = await CODEX_PREFLIGHT_SESSION_CONTROLS.probeModels({
+      ...fixture.context,
+      includeConfiguredDefaultModel: true,
+    });
+
+    expect(fixture.requests).toContainEqual({
+      method: 'config/read', params: { cwd: process.cwd(), includeLayers: false },
+    });
+    if (expectedModel) {
+      expect(result).toEqual({
+        availableModels: [],
+        configuredDefaultModel: { cwd: process.cwd(), modelId: expectedModel },
+      });
+    } else {
+      expect(result).toEqual([]);
+    }
+  });
+
   it('reads native skills before a first turn through the declared app-server scope', async () => {
     const fixture = createPreflightContext({
       request: async (method) => {

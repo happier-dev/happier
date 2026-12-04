@@ -639,6 +639,8 @@ export type AgentPreflightSessionControlsProbeContextV1 =
     /** Host-selected working directory used by the declared preflight process. */
     cwd: string;
     bypassCache?: boolean;
+    /** Also read a native configured default, for this explicitly selected working directory. */
+    includeConfiguredDefaultModel?: boolean;
     signal: AbortSignal;
     runDeclaredSystemToolCommand(input: Readonly<{
       toolId: string;
@@ -779,6 +781,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
   jsonRpcCommands?: readonly AgentPreflightSessionControlsCommandV1[];
   /** Static tool, argv, and private launch-environment policy for managed preflight servers. */
   managedServiceCommands?: readonly Extract<AgentPreflightSessionControlsCommandV1, { toolId: string }>[];
+  /** The Agent can read its effective configured default with its live model catalog. */
+  observesConfiguredDefaultModel?: true;
   probeModels?: (
     context: AgentPreflightSessionControlsProbeContextV1,
   ) => Promise<unknown | null> | unknown | null;

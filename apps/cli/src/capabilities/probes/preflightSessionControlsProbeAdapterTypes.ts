@@ -13,6 +13,7 @@ export type PreflightSessionControlsProbeParams = Readonly<{
   runtimeKindOverride?: string;
   probeKind?: PreflightSessionControlsProbeKind;
   bypassCache?: boolean;
+  includeConfiguredDefaultModel?: boolean;
   cwd: string;
   timeoutMs: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -42,6 +43,7 @@ export type PreflightSessionControlsProbeAdapter = Readonly<{
     inspect: (context: NonNullable<AgentConnectedAccountResumeReachabilityInputV1['nativeInspection']>) => Promise<T>,
   ): Promise<T>;
   failureCacheStrategy?: PreflightSessionControlsProbeFailureCacheStrategy;
+  observesConfiguredDefaultModel?: true;
   probeCatalogsRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown>;
   probeModelsRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown | null>;
   probeModesRaw?: (params: PreflightSessionControlsProbeParams) => Promise<unknown | null>;

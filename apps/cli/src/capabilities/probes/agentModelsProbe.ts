@@ -4,7 +4,7 @@ import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
-import type { AgentProbeModel, AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
+import { AgentModelsProbeObservationSchema, type AgentProbeModel, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
@@ -69,6 +69,7 @@ const agentModelsProbeCache = new AsyncTtlCache<ProbedAgentModelsResult>({
 
 const ProbeModelsObservationSchema = lazyZodSchema(() => z.object({
   availableModels: z.array(z.unknown()),
+  configuredDefaultModel: AgentModelsProbeObservationSchema.shape.configuredDefaultModel,
   observedAt: z.optional(z.number().check(z.nonnegative())),
   refreshError: z.optional(z.boolean()),
   refreshErrorMessage: z.optional(z.string()),
@@ -408,6 +409,7 @@ export async function probeModelsFromAcpBackend(params: {
 
 async function probeAgentModels(params: {
   bypassCache?: boolean;
+  includeConfiguredDefaultModel?: boolean;
   /** Admission reads the existing observation without starting native work. */
   currentOnly?: boolean;
   agentId: CatalogAgentLookupId;
@@ -474,16 +476,22 @@ async function probeAgentModels(params: {
     configOptionOverrides: params.configOptionOverrides,
   });
 
+  const configuredDefaultModelAdapter = params.includeConfiguredDefaultModel && !params.currentOnly
+    ? await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry) : null;
+  const includeConfiguredDefaultModel = configuredDefaultModelAdapter?.observesConfiguredDefaultModel === true;
+  const needsNativeRead = params.bypassCache || includeConfiguredDefaultModel;
   const cached = agentModelsProbeCache.get(cacheKey);
-  if (!params.bypassCache && cached?.kind === 'success' && agentModelsProbeCache.isFresh(cached, nowMs)) return cached.value;
+  if (!needsNativeRead && cached?.kind === 'success' && agentModelsProbeCache.isFresh(cached, nowMs)) return cached.value;
   if (params.currentOnly) return cached?.kind === 'success'
     ? { ...cached.value, refreshError: true, cacheable: false }
     : buildUnavailable(params.agentId);
 
-  return await agentModelsProbeCache.runDedupe(cacheKey, async () => {
+  // The catalog can share storage, but an opt-in observation needs a different native read.
+  const inFlightKey = includeConfiguredDefaultModel ? `configured-default:${cacheKey}` : cacheKey;
+  return agentModelsProbeCache.runDedupe(inFlightKey, async () => {
     const cached2 = agentModelsProbeCache.get(cacheKey);
     const nowMs2 = Date.now();
-    if (!params.bypassCache && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
+    if (!needsNativeRead && cached2?.kind === 'success' && agentModelsProbeCache.isFresh(cached2, nowMs2)) return cached2.value;
 
     const fallback = configuredAcp
       ? buildUnavailable(params.agentId)
@@ -566,14 +574,17 @@ async function probeAgentModels(params: {
         return fallback;
       }
 
-      const preflightModelsAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry);
+      const preflightModelsAdapter = configuredDefaultModelAdapter
+        ?? await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry);
       const probeModelsRaw = preflightModelsAdapter?.probeModelsRaw;
       if (probeModelsRaw) {
         let catalogObserved = false;
+        let configuredDefaultModel: ProbedAgentModelsResult['configuredDefaultModel'];
         let provenance: Partial<Pick<ProbedAgentModelsResult, 'observedAt' | 'refreshError' | 'refreshErrorMessage' | 'failureCause' | 'source' | 'spawnFailure'>> = {};
         const probePreflightModelsOnce = async (): Promise<ProbedAgentModel[] | null> => {
           provenance = {};
           catalogObserved = false;
+          configuredDefaultModel = undefined;
           const modelsRaw = await withPreflightSessionControlsProbeEnvironment({
             modelConfig,
             registrySnapshot: params.registrySnapshot ?? readCurrentContributionRegistry(),
@@ -590,6 +601,7 @@ async function probeAgentModels(params: {
             runtimeKindOverride: params.runtimeKindOverride,
             probeKind: 'models',
             bypassCache: params.bypassCache,
+            includeConfiguredDefaultModel,
             cwd,
             timeoutMs,
             accountSettings: params.accountSettings ?? null,
@@ -604,6 +616,7 @@ async function probeAgentModels(params: {
             ? Object.assign({}, modelsRaw, { failureCause: declaredCause }) : modelsRaw);
           if (envelope.success) {
             catalogObserved = envelope.data.catalogObserved === true;
+            configuredDefaultModel = envelope.data.configuredDefaultModel;
             spawnFailure = envelope.data.spawnFailure;
             failureCause = envelope.data.failureCause;
             provenance = {
@@ -639,7 +652,8 @@ async function probeAgentModels(params: {
           agentModelsProbeCache.setSuccess(cacheKey, res, {
             nowMs: nowMs2, ttlMs: PROBE_MODELS_SUCCESS_TTL_MS,
           });
-          return res;
+          return includeConfiguredDefaultModel && res.source === 'dynamic' && configuredDefaultModel?.cwd === cwd
+            ? { ...res, configuredDefaultModel } : res;
         }
         const res = buildUnavailable(params.agentId);
         return failedResult(res, preflightModelsAdapter.failureCacheStrategy === 'retry' ? 0 : PROBE_MODELS_FAILURE_TTL_MS);

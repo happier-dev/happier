@@ -73,6 +73,44 @@ it('returns retained models on the first render without waiting for an effect or
     } finally { await hook.unmount(); }
 });
 
+it('uses fresh configured-default evidence for its exact folder and preserves rows from a daemon without that evidence', async () => {
+    const catalog = { source: 'dynamic', observedAt: Date.now(), availableModels: [{ id: 'advertised', name: 'Advertised' }], supportsFreeform: false };
+    capabilityRpc.mockReset().mockResolvedValue({ ok: true, result: catalog });
+    capabilityRpc.mockResolvedValueOnce({ ok: true, result: { ...catalog,
+        configuredDefaultModel: { cwd: '/repo', modelId: 'configured-model' },
+    } });
+    const hook = await renderHook(({ cwd, include, enabled = true }: { cwd: string; include: boolean; enabled?: boolean }) => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'warning-machine',
+        capabilityServerId: preflight.serverId, cwd, includeConfiguredDefaultModel: include, enabled,
+    }), { initialProps: { cwd: '/repo', include: true } });
+    try {
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(hook.getCurrent().unavailableConfiguredDefaultModel).toEqual({ cwd: '/repo', modelId: 'configured-model' });
+        });
+        await hook.rerender({ cwd: '/repo', include: true, enabled: false });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toEqual({ cwd: '/repo', modelId: 'configured-model' });
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await hook.rerender({ cwd: '/repo', include: false, enabled: false });
+        await flushHookEffects();
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await hook.rerender({ cwd: '/repo', include: true });
+        const key = buildDynamicModelProbeCacheKey({ machineId: 'warning-machine', targetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), providerConnectionId: null, serverId: preflight.serverId, cwd: '/repo' })!;
+        await act(async () => cache.writeDynamicModelProbeCacheSuccess(key, {
+            ...catalog, source: 'dynamic', availableModels: [{ id: 'configured-model', name: 'Now advertised' }],
+        }, catalog.observedAt + 1));
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        await hook.rerender({ cwd: '/another-repo', include: true });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(hook.getCurrent().preflightModels?.availableModels).toEqual(catalog.availableModels);
+        });
+        expect(hook.getCurrent().unavailableConfiguredDefaultModel).toBeNull();
+    } finally { await hook.unmount(); }
+});
+
 it('shares one fresh-cache revalidation across demanded siblings and revalidates again after their observer gap', async () => {
     cache.resetDynamicModelProbeCacheForTests();
     capabilityRpc.mockReset();

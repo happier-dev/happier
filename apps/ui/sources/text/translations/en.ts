@@ -9187,6 +9187,8 @@ const enNewSession = {
   terminalHostUnavailableTitle: 'Terminal host unavailable',
   terminalHostUnavailableBody: ({ host }: { host: string }) =>
     `Install or update ${host} and restart its server on this machine, or choose another terminal host. Your draft is kept.`,
+  modelMissingFromCatalogTitle: "Configured model missing from the Codex list",
+  modelMissingFromCatalogMessage: ({ model }: { model: string }) => `The Codex model list does not include ${model}, the model set in your CLI settings. Go back to choose a listed model or update Codex on the selected machine.`,
   folder: folderlessSessionTranslations.en.composer,
   ...newSessionMcpTranslationExtension,
   ...acpCatalogTranslationExtension.newSession,

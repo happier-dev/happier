@@ -111,6 +111,35 @@ it('refreshes a contributed Agent catalog once, retaining its last observation a
   expect(recovered).not.toHaveProperty('spawnFailure');
 });
 
+it('reads the configured default while an ordinary catalog refresh is in flight', async () => {
+  const cwd = process.cwd();
+  const ordinaryStarted = Promise.withResolvers<void>();
+  const ordinaryRelease = Promise.withResolvers<void>();
+  const models = [{ id: 'listed', name: 'Listed' }];
+  const catalogEntry = {
+    id: 'example.configured-default/agent', cliSubcommand: 'example.configured-default/agent', vendorResumeSupport: 'unsupported',
+    getPreflightSessionControlsProbeAdapter: async () => ({
+      observesConfiguredDefaultModel: true,
+      probeModelsRaw: async ({ includeConfiguredDefaultModel }) => {
+        if (includeConfiguredDefaultModel) {
+          return { availableModels: models, configuredDefaultModel: { cwd, modelId: 'configured' } };
+        }
+        ordinaryStarted.resolve();
+        await ordinaryRelease.promise;
+        return { availableModels: models };
+      },
+    }),
+  } satisfies AgentCatalogEntry;
+  const params = { agentId: catalogEntry.id, catalogEntry, cwd, bypassCache: true };
+  const ordinary = probeAgentModelsBestEffort(params);
+  await ordinaryStarted.promise;
+  const configured = probeAgentModelsBestEffort({ ...params, includeConfiguredDefaultModel: true });
+  setImmediate(() => ordinaryRelease.resolve());
+
+  expect(await ordinary).not.toHaveProperty('configuredDefaultModel');
+  expect(await configured).toMatchObject({ configuredDefaultModel: { cwd, modelId: 'configured' } });
+});
+
 it('preserves observation provenance and keeps last good dynamic rows over a degraded local catalog', async () => {
   let observation: unknown = { availableModels: [{ id: 'local', name: 'Local model' }], source: 'static', refreshError: true };
   const catalogEntry = {
