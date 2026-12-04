@@ -436,7 +436,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       localInputId: 'workflow-input-1',
       workflowObservationSink,
-    }));
+    }), undefined);
   });
 
   it('returns a protocol-valid refusal when a private detached send lost its original authority', async () => {
@@ -669,7 +669,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       defaultSessionId: 'sess_1',
       sessionInputSource: launchOrigin,
     })).resolves.toMatchObject({ ok: true });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }), undefined);
   });
 
   it.each([undefined, 'builtin:apply-safe', null])('preserves Team approval profile provenance only for a retained selection (%s)', async approvalProfileId => {
@@ -685,7 +685,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       approvalProfileId: approvalProfileId === undefined ? 'builtin:apply-safe' : approvalProfileId,
       approvalProfileTeamOrGroupDerived: approvalProfileId === undefined,
-    }));
+    }), undefined);
   });
 
   it('accepts the canonical Agent target and lowers it at daemon admission', async () => {
@@ -705,7 +705,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc', agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-    }));
+    }), undefined);
   });
 
   it.each(['execution.run.start', 'execution.run.ensure_or_start'] as const)('carries the trusted Workflow identity through %s instead of caller input', async actionId => {
@@ -760,8 +760,8 @@ describe('createExecutionRunRpcActionExecutor', () => {
       sessionId: 'sess_1',
       initialInput: { kind: 'deferred_session_pending' },
       actionRequestId: 'workflow-input-v2:stable:execution-run-start',
-    }));
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }));
+    }), undefined);
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin }), undefined);
   });
 
   it('rejects deferred Session Pending input in the detached Run host', async () => {
@@ -852,7 +852,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       acpSessionModeId: 'plan',
       runtimeDescriptorV1,
-    }));
+    }), undefined);
   });
 
   it('normalizes partial explicit review intent input before creating a run', async () => {
@@ -879,7 +879,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         changeType: 'committed',
         base: { kind: 'none' },
       }),
-    }));
+    }), undefined);
   });
 
   it.each([
@@ -1061,7 +1061,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       callId: 'call_scoped_1', sidechainId: 'sidechain_scoped_1' });
 
     expect(isExecutionRunsEnabled).toHaveBeenCalledOnce();
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1' }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1' }), undefined);
   });
 
   it('carries the selection owner correction in the Run start response', async () => {
@@ -1240,7 +1240,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       teamCredentialModel: selection,
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true, result: { runId: 'run_team_own' } });
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1', teamCredentialModel: selection }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess_1', teamCredentialModel: selection }), undefined);
   });
 
   it('grants the consented Team visibility through the Session access owner before opening the Run', async () => {
@@ -1411,7 +1411,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc' })).resolves.toMatchObject({ ok: true, result: { runId: 'run_detached_team' } });
 
     expect(grantAttachedRunTeamVisibility).not.toHaveBeenCalled();
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null, teamCredentialModel: selection }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null, teamCredentialModel: selection }), undefined);
   });
 
   it('rejects escalation above the active turn ceiling after the session mode widens', async () => {
@@ -1475,7 +1475,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({
       permissionMode: 'yolo',
       causalPermissionAuthority: laterTurnAuthority,
-    }));
+    }), undefined);
   });
 
   it('does not start an agent execution run when its active-turn authority is missing or malformed', async () => {
@@ -1604,7 +1604,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     });
 
     expect(start).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }), undefined);
     expect(getPublic).toHaveBeenCalledWith('run_detached_1');
   });
 
