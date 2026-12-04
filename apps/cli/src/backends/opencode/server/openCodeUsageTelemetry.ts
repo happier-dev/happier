@@ -12,7 +12,7 @@ function readContextWindowTokens(value: unknown): number | null {
 function readProviderModelId(info: Record<string, unknown>): string | null {
   const nestedModel = asRecord(info.model);
   const providerID = normalizeString(info.providerID ?? nestedModel?.providerID);
-  const modelID = normalizeString(info.modelID ?? nestedModel?.modelID);
+  const modelID = normalizeString(info.modelID ?? nestedModel?.modelID ?? nestedModel?.id);
   if (!providerID || !modelID) return null;
   return `${providerID}/${modelID}`;
 }

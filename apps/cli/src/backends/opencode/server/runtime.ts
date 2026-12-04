@@ -339,6 +339,7 @@ export function createOpenCodeServerRuntime(params: {
   let serverConnectedDeferred = createDeferred<void>();
   let serverConnectedGenerationKey: string | null = null;
   let currentContextWindowTokens: number | null = null;
+  let currentStepModel: Record<string, unknown> | null = null;
   const observedCompactionLifecycleIds = new Set<string>();
   let manualCompactionSequence = 0;
   let activeManualCompaction: { lifecycleId: string; terminalObserved: boolean } | null = null;
@@ -3517,6 +3518,24 @@ export function createOpenCodeServerRuntime(params: {
       });
   };
 
+  const publishUsageTelemetry = (info: unknown, remoteSessionId: string): void => {
+    const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
+      info,
+      fallbackContextWindowTokens: currentContextWindowTokens,
+    });
+    if (!usageTelemetry) return;
+
+    params.session.sendAgentMessage(provider, {
+      type: 'token_count',
+      id: randomUUID(),
+      key: `opencode-session:${remoteSessionId}`,
+      used: usageTelemetry.used,
+      size: usageTelemetry.size,
+      ...(usageTelemetry.model ? { model: usageTelemetry.model } : {}),
+      ...(usageTelemetry.cost ? { cost: usageTelemetry.cost } : {}),
+    });
+  };
+
   const handleSessionNextGuardEvent = (type: string, identity: OpenCodeEventIdentity | null): boolean => {
     if (!type.startsWith('session.next.')) return false;
     if (!identity) return false;
@@ -3525,6 +3544,14 @@ export function createOpenCodeServerRuntime(params: {
     const nativeChildSidechainId = sidechainIdByRemoteSessionId.get(eventSessionId)?.sidechainId;
     if (!eventSessionId || (eventSessionId !== sessionId && !nativeChildSidechainId)) return true;
     if (eventSessionId !== sessionId && !type.startsWith('session.next.tool.')) return true;
+
+    if (type === 'session.next.step.started') {
+      currentStepModel = asRecord(rec.model);
+    }
+    if (type === 'session.next.step.ended' || type === 'session.next.step.failed') {
+      publishUsageTelemetry({ ...rec, role: 'assistant', model: currentStepModel }, eventSessionId);
+      currentStepModel = null;
+    }
 
     if (type === 'session.next.retried') {
       const errorRecord = asRecord(rec.error);
@@ -3762,21 +3789,7 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      const usageTelemetry = readOpenCodeUsageTelemetryFromMessageInfo({
-        info,
-        fallbackContextWindowTokens: currentContextWindowTokens,
-      });
-      if (!usageTelemetry) return;
-
-      params.session.sendAgentMessage(provider, {
-        type: 'token_count',
-        id: randomUUID(),
-        key: `opencode-session:${infoSessionId}`,
-        used: usageTelemetry.used,
-        size: usageTelemetry.size,
-        ...(usageTelemetry.model ? { model: usageTelemetry.model } : {}),
-        ...(usageTelemetry.cost ? { cost: usageTelemetry.cost } : {}),
-      });
+      publishUsageTelemetry(info, infoSessionId);
       return;
     }
 
@@ -4891,6 +4904,7 @@ export function createOpenCodeServerRuntime(params: {
         selectedModel = null;
         selectedModelWasQualifiedOverride = false;
         currentContextWindowTokens = null;
+        currentStepModel = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;
         for (const key of Object.keys(configOverrides)) delete configOverrides[key];
