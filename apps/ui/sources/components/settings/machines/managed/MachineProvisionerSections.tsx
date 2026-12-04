@@ -236,7 +236,7 @@ export const MachineProvisionerFlowTiles = React.memo(
             {props.onOpenIsolation ? (
               <View style={styles.flowLine} testID={`${props.testID}.isolation`}>
                 <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationBefore', { machine: props.controllerName })}</Text>
-                <TextLinkButton size="meta" label={t('managedOneOff.isolationLink')} onPress={props.onOpenIsolation}
+                <TextLinkButton presentation="inline" size="meta" label={t('managedOneOff.isolationLink')} onPress={props.onOpenIsolation}
                   testID={`${props.testID}.isolation.link`} />
                 <Text variant="meta" style={styles.flowNote}>{t('managedOneOff.isolationAfter')}</Text>
               </View>
@@ -283,7 +283,7 @@ function FlowInstallLine(props: Readonly<{ card: ManagedProvisionerCard; testID:
   return (
     <View style={styles.flowLine}>
       <Text variant="meta" style={styles.flowInstall}>{`${props.card.status.label} \u00b7`}</Text>
-      <TextLinkButton size="meta" label={t('managedOneOff.guide')} onPress={props.card.action.onPress} testID={props.testID} />
+      <TextLinkButton presentation="inline" size="meta" label={t('managedOneOff.guide')} onPress={props.card.action.onPress} testID={props.testID} />
     </View>
   );
 }

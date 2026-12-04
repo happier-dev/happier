@@ -151,6 +151,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     // `normal` and `small` draw at the page control heights (see `DRAWN_HEIGHT_PX`); their label is centred
     // in that height, and a wrapped label still grows the pill.
     contentContainerNormal: {
+        paddingHorizontal: theme.space.s14,
+        paddingEnd: theme.space.s14 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s4,
     },
     contentContainerSmall: {
@@ -307,6 +309,9 @@ export const RoundButton = React.memo((props: {
     const { theme } = useUnistyles();
     const scopedSizing = React.useContext(RoundButtonDefaultSizeContext);
     const styles = stylesheet;
+    // The primary's fill reaches through its transparent border: clipping to padding loses
+    // a pixel on each edge (30/42 ink in a 32/44 box, machine-pick and Deploy labs).
+    const clipToPaddingBox = !theme.dark && (props.display ?? 'default') !== 'default';
     /**
      * `onPress` wins and stays synchronous, exactly as before: only the `action`
      * prop opts into the pending lifecycle. Returning the action's promise is
@@ -451,9 +456,9 @@ export const RoundButton = React.memo((props: {
                         Platform.OS === 'web' && display.gradient ? combinedWebGradientStyle(
                             happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl')),
                             resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
-                            !theme.dark,
+                            clipToPaddingBox,
                         ) : null,
-                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), !theme.dark) : null,
+                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), clipToPaddingBox) : null,
                         ownFillOnPicture && Platform.OS === 'web' ? glassThemeInkWebStyle(theme.colors.text) as ViewStyle : null,
                         pressFeedback.animatedStyle,
                         rootSurfaceStyle,
@@ -469,7 +474,7 @@ export const RoundButton = React.memo((props: {
                             fallbackColor={paintColor(display.backgroundColor, undefined, 'solidControl')}
                             gradient={happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl'))}
                             overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })}
-                            clipToPaddingBox={!theme.dark}
+                            clipToPaddingBox={clipToPaddingBox}
                             borderRadius={theme.borderRadius.md}
                             style={StyleSheet.absoluteFillObject}
                         />

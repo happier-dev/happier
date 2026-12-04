@@ -331,7 +331,8 @@ describe('SelectionTiles', () => {
       return width;
     };
     expect(await tileWidth()).toBeLessThan(220);
-    expect(await tileWidth(220)).toBe(400);
+    // Full rows fill their frame, so resizing does not wait on a new layout measurement.
+    expect(await tileWidth(220)).toBe('100%');
   });
 
   it('lets the option a choice leads with span its row, and sets descriptions under the title row when asked (journey-deploy where)', async () => {
@@ -354,7 +355,7 @@ describe('SelectionTiles', () => {
       const resolved = pressable.props.style({ pressed: false });
       return Object.assign({}, ...(Array.isArray(resolved) ? resolved.filter(Boolean) : [resolved])).width;
     };
-    expect(widthOf('machine'), 'the spanning tile takes the row').toBe(600);
+    expect(widthOf('machine'), 'the spanning tile follows the full row').toBe('100%');
     expect(widthOf('more'), 'the rest keep the grid').toBe((600 - 10) / 2);
     // The description is the card's body under the title row, not the title column beside the icon.
     const description = screen.tree.findAll((node) => node.props?.testID === 'where:machine:description');
@@ -457,7 +458,7 @@ describe('SelectionTiles', () => {
       true,
     ]);
     const narrow = await cells(358);
-    expect(narrow.map((cell) => cell.width)).toEqual([358, 358, 358]);
+    expect(narrow.map((cell) => cell.width)).toEqual(['100%', '100%', '100%']);
     expect(narrow.map((cell) => Boolean(cell.frame.borderLeftWidth))).toEqual([
       false,
       false,

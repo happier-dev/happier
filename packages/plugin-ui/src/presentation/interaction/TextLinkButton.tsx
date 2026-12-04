@@ -9,6 +9,8 @@ import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 
 export type HappierTextLinkButtonProps = Readonly<{
   label: string;
+  /** Links within prose retain its ink and stay underlined at rest. */
+  presentation?: 'standalone' | 'inline';
   onPress: () => unknown;
   accessibilityLabel?: string;
   expanded?: boolean;
@@ -33,6 +35,8 @@ export type HappierTextLinkButtonProps = Readonly<{
   controlRef?: (instance: HappierFocusable | null) => void;
   /** The host's glyph before the words, in their ink (a quiet link on its own line: "Compare plans"). */
   leading?: ReactNode;
+  /** A destination's leaving-the-app glyph, after its words. */
+  trailing?: ReactNode;
 }>;
 
 /** One inline operation owner for host links and Find notes, with host-bound text and theme. */
@@ -41,7 +45,7 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
     <HappierPressable
       testID={props.testID}
       controlRef={props.controlRef}
-      accessibilityRole="button"
+      accessibilityRole={props.presentation === 'inline' ? 'link' : 'button'}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       expanded={props.expanded}
       disabled={props.disabled}
@@ -62,16 +66,19 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
       {(state) => (
         <View style={{
           borderRadius: 4,
-          ...(props.leading ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4, marginLeft: -3 } : null),
+          ...(props.leading || props.trailing ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4,
+            ...(props.leading ? { marginLeft: -3 } : null) } : null),
           ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),
         }}>
           {props.leading}
           <props.Text style={{
             ...props.labelStyle,
-            ...(state.hovered ? { color: props.hoverColor, textDecorationLine: 'underline' as const } : null),
+            ...(props.presentation === 'inline' ? { textDecorationLine: 'underline' as const } : null),
+            ...(state.hovered ? { ...(props.presentation === 'inline' ? null : { color: props.hoverColor }), textDecorationLine: 'underline' as const } : null),
           }}>
             {props.label}
           </props.Text>
+          {props.trailing}
         </View>
       )}
     </HappierPressable>

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -27,13 +28,11 @@ function stripConsoleMarks(text: string): string {
 /** The step that opens the console: only the destination is the link, inline, with the leaving-the-app glyph. */
 function ConsoleStep(props: Readonly<{ step: string; wholeLine: boolean; linkLabel: string; onOpen: () => void }>) {
     const styles = stylesheet;
-    const { theme } = useUnistyles();
     // The mark wins wherever it is: a one-line title links only its destination too.
     const marked = splitConsoleStep(props.step);
     const link = (label: string) => (
-        <Text testID="connected-account-manual:open-console" accessibilityRole="link" style={styles.link} onPress={props.onOpen}>
-            {label}{'\u00a0'}<Icon name="arrow-square-out" size={12} color={theme.colors.text.secondary} />
-        </Text>
+        <TextLinkButton presentation="inline" label={label} trailingIcon="arrow-square-out"
+            testID="connected-account-manual:open-console" onPress={props.onOpen} />
     );
     if (marked) return <Text style={styles.stepText}>{marked.before}{link(marked.label)}{marked.after}</Text>;
     if (props.wholeLine) return <Text style={styles.stepText}>{link(props.step)}</Text>;
@@ -112,7 +111,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     // Steps read at the sheet's body size, like the rows under them (owner 2026-11-11).
     stepNumber: { ...Typography.variant('body'), color: theme.colors.text.tertiary, minWidth: theme.space.s12, fontVariant: ['tabular-nums'] },
     stepText: { ...Typography.variant('body'), color: theme.colors.text.secondary, flex: 1, minWidth: 0 },
-    link: { color: theme.colors.text.primary, textDecorationLine: 'underline' },
     permissions: { gap: theme.space.s6 },
     permissionsTitle: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.primary },
     permissionGlyph: { minWidth: theme.space.s12, paddingTop: theme.space.s2 },

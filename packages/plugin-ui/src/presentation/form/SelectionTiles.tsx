@@ -18,6 +18,7 @@ import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { resolveHappierTabKeySelection } from '../navigation/Tabs.js';
 import { HAPPIER_FIELD_BOX_METRICS } from './FieldBox.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HAPPIER_RADIO_MARK_METRICS, HappierRadioMarkShape, resolveHappierRadioMarkStyle } from './RadioMark.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { HappierMaterialSurface, useContainingHappierMaterialRole, useHappierMaterialColorResolver, type HappierMaterialSurfaceRender } from '../layout/Surface.js';
@@ -146,7 +147,7 @@ export type HappierSelectionTileTextStep = Readonly<{
  * adapter adds its own face per weight through {@link resolveHappierSelectionTileText}.
  */
 export const HAPPIER_SELECTION_TILE_TEXT: Readonly<Record<HappierSelectionTileTextRole, HappierSelectionTileTextStep>> = Object.freeze({
-  cardTitle: { role: 'label', compactRole: 'body', emphasis: 'medium' },
+  cardTitle: { role: 'label', emphasis: 'medium' },
   cardSubtitle: { role: 'body', compactRole: 'meta' },
   badge: { role: 'meta' },
   visualLabel: { role: 'meta', selectedEmphasis: 'medium' },
@@ -1223,6 +1224,10 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
             ]}
           >
             {(hover) => (<>
+            {compact && selected && !sheet ? <View
+              testID={tileTestID ? `${tileTestID}:selection-ring` : undefined}
+              pointerEvents="none" aria-hidden
+              style={[styles.selectionRing, { borderColor }]} /> : null}
             <SelectionTilePressable
               {...tileKeyboardProps(index)}
               {...hover}
@@ -1253,6 +1258,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 fittedColumns === 1 && !sheet ? styles.tileSingleColumn : null,
                 compact && !subtitleLine ? styles.tileCompactWithoutSubtitle : null,
                 below ? styles.tilePressableBelow : null,
+                below && compact ? styles.tilePressableBelowCompact : null,
                 sheet ? styles.sheetCellPressable : null,
                 // The frame above owns the column's share before measurement; the press target fills it
                 // (a second percentage here would take a share of the share).
@@ -1266,7 +1272,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
-                <View style={[styles.titleRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
+                <View style={[styles.titleRow, compact ? styles.titleRowCompact : null, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact || below ? styles.iconSlotCompact : null]}>
                     {option.mark ? (
                       <HappierSelectionTileMarkSizeContext.Provider value={compact || below ? CARD_ICON_BOX_PX.compact : CARD_MARK_GLYPH_PX}>
@@ -1298,9 +1304,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 {markBeside || accessoryOnTitleLine ? null : selectionAccessory}
               </View>
               {below && (hasSubtitle || option.status) ? (
-                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={styles.bodyBelow}>
+                <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={[styles.bodyBelow, compact ? styles.bodyBelowCompact : null]}>
                   {hasSubtitle ? subtitleText('cardSubtitle') : null}
-                  {option.status ? <View aria-hidden>{props.renderText({ role: 'badge', text: option.status, selected, compact, numberOfLines: 1 })}</View> : null}
+                  {option.status ? <View aria-hidden style={compact ? styles.stateBelowCompact : null}>{props.renderText({ role: 'badge', text: option.status, selected, compact, numberOfLines: 1 })}</View> : null}
                 </View>
               ) : null}
             </SelectionTilePressable>
@@ -1393,8 +1399,8 @@ function SelectionTilePressable({ hitReach, style, children, ...rest }: Omit<Com
   );
 }
 
-/** A described compact card's inset on every side (the lab's option F choices). */
-const CARD_COMPACT_DESCRIBED_PADDING_PX = 14;
+/** A described compact card's inset on every side (owner-approved machine-pick o-1). */
+const CARD_COMPACT_DESCRIBED_PADDING_PX = HAPPIER_SPACE_STEPS.s12;
 
 /**
  * One line that gives up its middle in the tiles' own text renderer. The web draws only a tail ellipsis, so it is two
@@ -1583,6 +1589,11 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       borderRadius: HAPPIER_FIELD_BOX_METRICS.radiusPx,
       borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
     },
+    selectionRing: {
+      ...StyleSheet.absoluteFillObject,
+      borderRadius: HAPPIER_FIELD_BOX_METRICS.radiusPx - HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+      borderWidth: HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+    },
     // Tiles of one row share its height; the press target takes the slack so a footer (readiness) sits
     // on the same line in every tile of the row however long the descriptions above it run.
     // One 12 inset on every side (lab deploy-target-step-1129 dt11/dt12); no height floor: a card is as tall as what it
@@ -1655,14 +1666,25 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       minWidth: 0,
       marginTop: 6,
     },
+    bodyBelowCompact: {
+      marginTop: HAPPIER_SPACE_STEPS.s4,
+      flexGrow: 1,
+    },
+    stateBelowCompact: {
+      marginTop: 'auto',
+      paddingTop: HAPPIER_SPACE_STEPS.s4,
+    },
     // Its height is its content: the body and footer follow the title row instead of a card's reserved height, and a
     // shorter card in a row keeps its body at the top, the row's slack under it (journey-deploy stWhere).
     tilePressableBelow: {
       minHeight: 0,
       flexGrow: 0,
     },
+    tilePressableBelowCompact: {
+      flexGrow: 1,
+    },
     footerCompactDescribed: {
-      paddingLeft: CARD_COMPACT_DESCRIBED_PADDING_PX + CARD_ICON_BOX_PX.compact + 10,
+      paddingLeft: CARD_COMPACT_DESCRIBED_PADDING_PX + CARD_ICON_BOX_PX.compact + HAPPIER_SPACE_STEPS.s8,
       paddingRight: CARD_COMPACT_DESCRIBED_PADDING_PX,
     },
     footerBelow: {
@@ -1711,6 +1733,9 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       flex: 1,
       minWidth: 0,
       gap: 10,
+    },
+    titleRowCompact: {
+      gap: HAPPIER_SPACE_STEPS.s8,
     },
     titleRowCentered: {
       alignItems: 'center',

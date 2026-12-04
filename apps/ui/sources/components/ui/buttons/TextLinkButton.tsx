@@ -36,6 +36,8 @@ function TextLinkButtonText(props: React.ComponentProps<HappierTextLinkButtonPro
 export const TextLinkButton = React.memo(function TextLinkButton(
   props: Readonly<{
     label: string;
+    /** A regular, permanently underlined link in the surrounding sentence's ink. */
+    presentation?: 'standalone' | 'inline';
     onPress: () => unknown;
     /**
      * `quiet` reads as part of the sentence; `strong` is the sentence's one recovery; `accent` is the
@@ -49,6 +51,8 @@ export const TextLinkButton = React.memo(function TextLinkButton(
     size?: 'row' | 'meta' | 'body';
     /** A glyph before the words, drawn at 14 px in their ink. */
     icon?: IconName;
+    /** A destination's leaving-the-app glyph follows its words. */
+    trailingIcon?: IconName;
     accessibilityLabel?: string;
     /** A disclosure says whether what it controls is open. */
     expanded?: boolean;
@@ -64,16 +68,17 @@ export const TextLinkButton = React.memo(function TextLinkButton(
   const strong = props.tone === 'strong';
   const accent = props.tone === 'accent' ? theme.colors.text.primary : undefined;
   const ink = accent ?? (strong ? theme.colors.text.primary : theme.colors.text.secondary);
-  const { icon, ...rest } = props;
+  const { icon, trailingIcon, ...rest } = props;
   return (
     <HappierTextLinkButton
       {...rest}
       {...(icon ? { leading: <Icon name={icon} size={LINK_GLYPH_PX} color={ink} /> } : {})}
+      {...(trailingIcon ? { trailing: <Icon name={trailingIcon} size={LINK_GLYPH_PX} color={ink} /> } : {})}
       // A short word ("Reset") is still a full target for a mouse, not only for a finger.
       minimumTargetSize={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
       Text={TextLinkButtonText}
       labelStyle={{
-        ...Typography.default(props.size === 'body' ? 'regular' : 'semiBold'),
+        ...Typography.default(props.presentation === 'inline' || props.size === 'body' ? 'regular' : 'semiBold'),
         ...(props.size === 'meta' ? resolveMetaMetrics() : happierPageTextMetrics('rowDescription')),
         color: ink,
       }}

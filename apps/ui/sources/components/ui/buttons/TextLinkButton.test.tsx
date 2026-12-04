@@ -34,6 +34,10 @@ function flattenStyle(styleProp: unknown): Record<string, unknown> {
 }
 
 describe('TextLinkButton', () => {
+  it('exposes an in-sentence destination as a named link', async () => {
+    const screen = await renderScreen(<TextLinkButton presentation="inline" label="Guide" testID="guide" onPress={() => {}} />);
+    expect(screen.findByTestId('guide')!.props.accessibilityRole).toBe('link');
+  });
   it('reaches the touch floor through the shared hit area: above and below its line, never sideways, never in flow', async () => {
     const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
     const screen = await renderScreen(
