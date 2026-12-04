@@ -1521,6 +1521,14 @@ describe('canonical Session creation admission', () => {
     });
   });
 
+  it('reads an already visible committed Session without opening another socket', async () => {
+    await expect(createSpawnedSession(params)).resolves.toMatchObject({
+      sessionId: 'session-created', disposition: 'created',
+    });
+    expect(fetchSessionById).toHaveBeenCalledTimes(1);
+    expect(socketBoundary.create).not.toHaveBeenCalled();
+  });
+
   it('still refuses an unauthenticated rejoined Session after spawn settlement', async () => {
     spawn.mockResolvedValue({
       success: true, sessionId: 'session-created',

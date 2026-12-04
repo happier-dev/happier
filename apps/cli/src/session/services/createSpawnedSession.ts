@@ -328,33 +328,34 @@ async function waitForSpawnedSessionVisibility(params: Readonly<{
 }>): Promise<SpawnedSessionVisibility> {
   const deadlineMs = Date.now() + params.timeoutMs;
   const correlation = { sessionId: params.sessionId };
-  // The account stream is available before the newly created Session is visible.
-  const events = openSessionEventSource({ ...params, scope: 'user' });
+  const readSession = () => measureSessionLaunchPhase('spawn_session_visibility_fetch', correlation, () => fetchSessionById({
+    reason: 'session-control',
+    token: params.token,
+    sessionId: params.sessionId,
+    ...(params.signal ? { signal: params.signal } : {}),
+  }));
   try {
-    while (true) {
-      const revision = events.currentRevision();
-      if (params.signal?.aborted) return { type: 'cancelled' };
-      let session: Awaited<ReturnType<typeof fetchSessionById>>;
-      try {
-        session = await measureSessionLaunchPhase('spawn_session_visibility_fetch', correlation, () => fetchSessionById({
-          reason: 'session-control',
-          token: params.token,
-          sessionId: params.sessionId,
-          ...(params.signal ? { signal: params.signal } : {}),
-        }));
-      } catch {
-        return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
+    if (params.signal?.aborted) return { type: 'cancelled' };
+    const visible = await readSession();
+    if (visible) return { type: 'visible', session: visible };
+    if (params.signal?.aborted) return { type: 'cancelled' };
+    // Only an absent row needs a subscription. Read again after subscribing to
+    // cover a visibility change between the first read and listener setup.
+    const events = openSessionEventSource({ ...params, scope: 'user' });
+    try {
+      while (!params.signal?.aborted) {
+        const revision = events.currentRevision();
+        const session = await readSession();
+        if (session) return { type: 'visible', session };
+        if (!(await measureSessionLaunchPhase('spawn_session_visibility_socket_wait', correlation,
+          () => events.waitForChange(revision, { deadlineMs, signal: params.signal })))) break;
       }
-      if (session) return { type: 'visible', session };
-      if (!(await measureSessionLaunchPhase('spawn_session_visibility_socket_wait', correlation,
-        () => events.waitForChange(revision, { deadlineMs, signal: params.signal })))) {
-        return { type: params.signal?.aborted ? 'cancelled' : 'unavailable' };
-      }
+      return { type: params.signal?.aborted ? 'cancelled' : 'unavailable' };
+    } finally {
+      await measureSessionLaunchPhase('spawn_session_visibility_socket_dispose', correlation, () => events.close());
     }
   } catch {
     return { type: params.signal?.aborted ? 'cancelled' : 'failed' };
-  } finally {
-    await measureSessionLaunchPhase('spawn_session_visibility_socket_dispose', correlation, () => events.close());
   }
 }
 
