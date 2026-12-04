@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -31,14 +31,17 @@ it.each(['runner', 'custom'])('materializes each concurrent Session %s MCP profi
       environment: { ...process.env, HAPPIER_MCP_SCOPE_TEST: scope }, workingDirectory: directory, end: () => undefined,
     }, async () => {
       if (resolver === 'runner') {
+        const privateDirectory = join(directory, scope);
+        await mkdir(privateDirectory, { mode: 0o700 });
         const result = await resolveRunnerMcpServers({ session: createMutableApiSessionClientFixture({ sessionId: scope }),
           credentials, accountSettings: settings, accountSettingsSnapshot: snapshot, machineId: 'machine', directory,
-          includeHappierMcpServer: false, localWorkflow: true, tmpDir: directory });
+          includeHappierMcpServer: false, localWorkflow: true, tmpDir: privateDirectory });
         try {
-          const configPath = result.mcpServers.scoped?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-          expect(configPath).toBeTypeOf('string');
-          if (!configPath) throw new Error('Missing private MCP launcher configuration');
-          expect(JSON.parse(await readFile(configPath, 'utf8'))).toMatchObject({ env: { SCOPE: scope } });
+          expect(result.mcpServers.scoped?.args).toEqual(['mcp-relay']);
+          expect(result.mcpServers.scoped?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+          const configs = (await readdir(privateDirectory)).filter(filename => filename.startsWith('happier-mcp-stdio-launcher.'));
+          expect(configs).toHaveLength(1);
+          expect(JSON.parse(await readFile(join(privateDirectory, configs[0]!), 'utf8'))).toMatchObject({ env: { SCOPE: scope } });
         } finally { await result.happierMcpServer.stop(); }
         return;
       }

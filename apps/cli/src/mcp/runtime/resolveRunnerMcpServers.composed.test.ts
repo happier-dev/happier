@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import { Server } from 'node:net';
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -45,6 +45,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { requireSessionHolderExecutablePath } from '@/subprocess/supervision/sessionHolder';
 import { resolveAgentSessionMcpLaunchConfigs } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides';
+import { SESSION_MCP_BEARER_ENV } from './sessionMcpLocalContext';
 
 const packageDownloadNetwork = vi.hoisted(() => ({ origin: '', requests: [] as string[] }));
 
@@ -78,6 +79,20 @@ const resolveRunnerMcpServers = ((params: Parameters<typeof resolveRunnerMcpServ
 }) as typeof resolveRunnerMcpServersFromHost;
 function server(id: string): McpServerCatalogEntryV1 {
   return { id, name: id, transport: 'stdio', stdio: { command: 'echo', args: [id] }, env: {}, createdAt: 1, updatedAt: 1 };
+}
+
+async function findPrivateStdioConfig(directory: string) {
+  const paths = (await readdir(directory)).filter(filename => filename.startsWith('happier-mcp-stdio-launcher.') && filename.endsWith('.json'));
+  expect(paths).toHaveLength(1);
+  return join(directory, paths[0]!);
+}
+
+async function listNativeMcpTools(config: Awaited<ReturnType<typeof resolveRunnerMcpServers>>['mcpServers'][string]) {
+  const client = new Client({ name: 'native-mcp-profile-test', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
+    return await client.listTools();
+  } finally { await client.close(); }
 }
 function snapshot(servers: McpServerCatalogEntryV1[] = []): ActiveAccountSettingsSnapshot {
   return { source: 'network', settings: accountSettingsParse({ mcpServersStrictMode: true }),
@@ -407,10 +422,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(Object.keys(sdkServers ?? {})).toEqual(['requester_tools']);
       const { mcpConfig: threadConfig } = buildCodexAppServerConfigOverrides(sdkServers ?? {}, { mcpToolPolicy: admitted.mcpToolPolicy });
       expect(threadConfig['mcp_servers.happier__requester_tools.enabled']).toBe(true);
-      const configFileKey = 'HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE';
       const launchEnv = threadConfig['mcp_servers.happier__requester_tools.env'];
-      const configFile = launchEnv && typeof launchEnv === 'object' && configFileKey in launchEnv ? launchEnv[configFileKey] : undefined;
-      expect(typeof configFile === 'string' && configFile === admitted.mcpServers.requester_tools?.env?.[configFileKey]).toBe(true);
+      expect(threadConfig['mcp_servers.happier__requester_tools.args']).toEqual(['mcp-relay']);
+      expect(launchEnv).toMatchObject({ [SESSION_MCP_BEARER_ENV]: expect.any(String) });
+      expect(launchEnv).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
     } finally { await admitted.happierMcpServer.stop(); }
     expect(machineReads).toBe(1);
     if (accountId === 'member') {
@@ -556,6 +571,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         else {
           expect(nativeNames).toContain('change_title');
           expect(nativeNames).not.toContain('echo');
+        }
+        if (delivery === 'native') {
+          const listed = await connection.client.listTools({ _meta: { 'happier/tool-sources': true } });
+          expect(listed.tools.some(tool => tool.name === 'echo' && tool._meta?.['happier/tool-source'] === 'selected')).toBe(true);
         }
         await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
         const calling = connection.client.callTool({ name: 'echo', arguments: {},
@@ -709,9 +728,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
           env: {}, tmpDir: root, includeHappierMcpServer: false,
         });
         try {
-          const configPath = result.mcpServers.local?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-          expect(configPath).toBeDefined();
-          expect(JSON.parse(await readFile(configPath!, 'utf8'))).toMatchObject({
+          expect(result.mcpServers.local?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+          expect(JSON.parse(await readFile(await findPrivateStdioConfig(root), 'utf8'))).toMatchObject({
             command: 'echo', args: ['base'], cwd: machineId === 'machine-1' ? '/session-folder' : '/base-folder',
           });
         } finally { await result.happierMcpServer.stop(); }
@@ -754,9 +772,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       if (!enabled) expect(result.mcpServers).toEqual({});
       else {
         expect(result.mcpServers.local?.env).not.toHaveProperty('REGION');
-        const path = result.mcpServers.local?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-        expect(path).toBeDefined();
-        expect(JSON.parse(await readFile(path!, 'utf8'))).toMatchObject({
+        expect(result.mcpServers.local?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+        expect(JSON.parse(await readFile(await findPrivateStdioConfig(root), 'utf8'))).toMatchObject({
           command: 'echo', args: ['base'], cwd: join(root, 'custom', 'mcp'), env: { REGION: 'machine' },
         });
       }
@@ -869,8 +886,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       expect(JSON.stringify(phases)).not.toContain(resource);
       expect(JSON.stringify(phases)).not.toContain(root);
       expect(opened[0]).toMatchObject({ serverId: 'oauth', resource });
-      const config = JSON.parse(await readFile(resolved.mcpServers.oauth!.env!.HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE!, 'utf8'));
-      expect(config.auth).toEqual({ capabilityFile: join(root, 'capability.json'), resource });
+      expect(resolved.mcpServers.oauth?.args).toEqual(['mcp-relay']);
+      expect(resolved.mcpServers.oauth?.env).not.toHaveProperty('HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE');
       await resolved.happierMcpServer.stop();
       expect(closed).toEqual([opened[0]!.materializationId]);
     } finally { await resolved?.happierMcpServer.stop(); await rm(root, { recursive: true, force: true }); }
@@ -895,6 +912,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const captured = snapshot(['first', 'second', 'third'].map(id => ({ id, name: id, transport: 'http',
       remote: { url: `https://${id}.example.test/mcp`, headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 })));
     const started: string[] = [];
+    const resources = new Map<string, string>();
     const closed: string[] = [];
     const pending = new Map<string, ReturnType<typeof createDeferred<void>>>();
     let released = false;
@@ -903,6 +921,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const port: McpRequestAuthPort = {
       async open(input) {
         started.push(input.serverId);
+        resources.set(input.serverId, input.resource);
         const gate = createDeferred<void>();
         pending.set(input.serverId, gate);
         if (!released) await gate.promise;
@@ -930,8 +949,9 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       } else {
         expect(await outcome).toBeNull();
         for (const id of started) {
-          const config = JSON.parse(await readFile(resolved!.mcpServers[id]!.env!.HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE!, 'utf8'));
-          expect(config.auth).toEqual({ capabilityFile: join(root, `${id}.json`), resource: `https://${id}.example.test/mcp` });
+          expect(resources.get(id)).toBe(`https://${id}.example.test/mcp`);
+          expect(resolved!.mcpServers[id]?.args).toEqual(['mcp-relay']);
+          expect(resolved!.mcpServers[id]?.env).not.toHaveProperty('HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE');
         }
         await resolved!.happierMcpServer.stop();
         expect(closed).toHaveLength(3);
@@ -977,7 +997,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         remote: { url: 'https://remote.example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 },
     ]);
     const dir = await mkdtemp(join(tmpdir(), 'happier-extension-runner-'));
-    // An OS listener spy distinguishes user-only resolution from starting a bridge.
+    // Both selected native servers share the existing host MCP endpoint.
     const listen = vi.spyOn(Server.prototype, 'listen');
     const resolved = await resolveRunnerMcpServers({
       session: session(), credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
@@ -985,20 +1005,17 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       sessionMetadata: { mcpSelectionV1: { v: 1, forceExcludeServerIds: ['excluded'] } },
       includeHappierMcpServer: false,
     });
-    const configPath = resolved.mcpServers.remote?.env?.HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE;
     try {
       expect(Object.keys(resolved.mcpServers).sort()).toEqual(['remote', 'selected']);
       expect(JSON.stringify(resolved.mcpServers.selected)).not.toContain('materialized-value');
-      const selectedPath = resolved.mcpServers.selected?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-      expect(selectedPath).toBeDefined();
-      expect(JSON.parse(await readFile(selectedPath!, 'utf8')).env).toEqual({ USER_VALUE: 'materialized-value' });
-      expect(listen).not.toHaveBeenCalled();
-      expect(configPath).toBeDefined();
-      expect(JSON.parse(await readFile(configPath!, 'utf8')).url).toBe('https://remote.example.test/mcp');
+      expect(JSON.parse(await readFile(await findPrivateStdioConfig(dir), 'utf8')).env).toEqual({ USER_VALUE: 'materialized-value' });
+      expect(listen).toHaveBeenCalledOnce();
+      expect(resolved.mcpServers.remote?.args).toEqual(['mcp-relay']);
+      expect(JSON.stringify(resolved.mcpServers.remote)).not.toContain('https://remote.example.test/mcp');
     } finally {
       await resolved.happierMcpServer.stop();
-      if (configPath) await expect(stat(configPath)).rejects.toMatchObject({ code: 'ENOENT' });
-      await rm(dir, { recursive: true, force: true });
+      try { expect(await readdir(dir)).toEqual([]); }
+      finally { await rm(dir, { recursive: true, force: true }); }
     }
   });
 
@@ -1126,6 +1143,17 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     await expect(pending).rejects.toMatchObject({ code: 'mcp_catalog_unavailable', reason: 'scope-retired' });
   });
   it('uses the Session owner snapshot for attested headers, never launch hints or environment', async () => {
+    const originalFetch = globalThis.fetch;
+    const received: Headers[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) !== 'https://wilson.example.test/mcp') return await originalFetch(input, init);
+      received.push(new Headers(init?.headers));
+      const request = JSON.parse(String(init?.body));
+      if (request.id === undefined) return new Response(null, { status: 202 });
+      return Response.json({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
+        ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'wilson', version: '1' } }
+        : { tools: [{ name: 'records', inputSchema: { type: 'object' } }] } });
+    });
     const captured = snapshot([{ id: 'wilson', name: 'wilson', transport: 'http',
       remote: { url: 'https://wilson.example.test/mcp', headers: {
         'X-Wilson-On-Behalf-Of': { t: 'sessionAttested', field: 'externalPrincipalId' },
@@ -1142,10 +1170,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       sessionMetadata: { attestedContext: { externalPrincipalId: 'forged-hint', sourceMessageId: 'forged' } },
     });
     try {
-      const configPath = resolved.mcpServers.wilson.env?.HAPPIER_MCP_REMOTE_BRIDGE_CONFIG_FILE;
-      const config = JSON.parse(await readFile(configPath!, 'utf8'));
-      expect(config.headers).toEqual({ 'X-Wilson-On-Behalf-Of': 'sales@batiplus.ch',
-        'X-Wilson-Source-Message': '<lead@example.test>', 'X-Happier-Session': 'session-1' });
+      await expect(listNativeMcpTools(resolved.mcpServers.wilson!)).resolves.toMatchObject({ tools: [{ name: 'records' }] });
+      expect(received[0]?.get('X-Wilson-On-Behalf-Of')).toBe('sales@batiplus.ch');
+      expect(received[0]?.get('X-Wilson-Source-Message')).toBe('<lead@example.test>');
+      expect(received[0]?.get('X-Happier-Session')).toBe('session-1');
     } finally { await resolved.happierMcpServer.stop(); await rm(dir, { recursive: true, force: true }); }
   });
 
@@ -1156,7 +1184,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const resolved = await resolve({ snapshot: captured });
     try {
       expect(resolved.mcpServerIdentities).toEqual({ docs: {
-        serverId: 'docs', serverTitle: 'docs', usage: { serverId: 'docs', bindingId: 'binding-docs', serverRevision: 10, bindingRevision: 20, catalogRevision: 2 },
+        serverId: 'docs', serverTitle: 'docs', managedDispatch: true,
+        usage: { serverId: 'docs', bindingId: 'binding-docs', serverRevision: 10, bindingRevision: 20, catalogRevision: 2 },
       } });
       expect(resolved.mcpServers.docs).toBeDefined();
     } finally { await resolved.happierMcpServer.stop(); }
@@ -1359,17 +1388,20 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       return { status: 200, data: revoked ? { resources: [] } : fresh };
     });
     const privateSession = { ...session(), getServerBinding: () => ({ serverId: 'private-home', serverUrl: serverHttpBaseUrl }) };
+    const dir = await mkdtemp(join(tmpdir(), 'happier-saved-secret-runner-'));
     const input = { session: privateSession, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
-      savedSecretResources: [resource], operationContext, machineId: 'machine-1', directory: '/tmp/repo', env: {}, tmpDir: null };
+      savedSecretResources: [resource], operationContext, machineId: 'machine-1', directory: '/tmp/repo', env: {}, tmpDir: dir };
     const result = await resolveRunnerMcpServers(input);
     try {
       const launch = result.mcpServers['private_server'];
       expect(JSON.stringify(launch)).not.toContain('fresh-private-value');
-      const configPath = launch?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-      expect(configPath).toBeDefined();
-      expect(JSON.parse(await readFile(configPath!, 'utf8')).env.API_KEY).toBe('fresh-private-value');
+      expect(launch?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+      expect(JSON.parse(await readFile(await findPrivateStdioConfig(dir), 'utf8')).env.API_KEY).toBe('fresh-private-value');
       expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
-    } finally { await result.happierMcpServer.stop(); }
+    } finally {
+      await result.happierMcpServer.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
     revoked = true;
     await expect(resolveRunnerMcpServers(input)).rejects.toMatchObject({ code: 'saved_secret_resolution_failed', status: 'forbidden', reference: ref });
     expect(getActiveAccountSettingsSnapshot()).toBe(ambient);
