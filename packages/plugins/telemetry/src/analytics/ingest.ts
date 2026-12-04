@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits, AnalyticsIngestBatchV1Schema } from '@happier-dev/plugin-sdk/database';
+import { ANALYTICS_CAMPAIGN_KEYS as campaignKeys, sanitizeAnalyticsCampaignLabel as campaignLabel } from './campaign.js';
 import { createDailyAnalyticsVisitorHash, parseAnalyticsUserAgent, resolveAnalyticsDimensions } from './uaAndPrivacy.js';
 import type { AnalyticsEventV1 } from './types.js';
 import { pageview, referrerHost } from './attribution.js';
@@ -30,19 +31,6 @@ function queryParameters(path: string | null | undefined) {
     return queryStart < 0 ? undefined : new URLSearchParams(beforeFragment.slice(queryStart + 1));
 }
 
-const campaignKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
-
-function campaignLabel(value: unknown): string | undefined {
-    if (typeof value !== 'string' || value.length > 128) return undefined;
-    const label = value.trim();
-    // Keep public labels. URL and email delimiters, bearer/JWT syntax and opaque key shapes are excluded.
-    if (!/^[\p{L}\p{M}\p{N} ._-]+$/u.test(label)
-        || /\bbearer(?:[ ._-]|$)/iu.test(label)
-        || /\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\./u.test(label)
-        || /(?:^|[ .])[A-Za-z0-9_-]{32,}(?=$|[ .])/u.test(label)) return undefined;
-    return label;
-}
-
 function campaignValue(explicit: unknown, query: URLSearchParams | undefined, key: typeof campaignKeys[number]) {
     return campaignLabel(explicit) ?? campaignLabel(query?.get(key));
 }
@@ -62,8 +50,8 @@ function campaignProperties(properties: AnalyticsEventV1['properties'], query: U
     return updated ?? properties;
 }
 
-export function createAnalyticsEventNormalizer() {
-    const visitorHash = createDailyAnalyticsVisitorHash();
+export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltSecret?: string }>) {
+    const visitorHash = createDailyAnalyticsVisitorHash(options);
     return (
         events: ReturnType<typeof AnalyticsIngestBatchV1Schema.parse>['events'],
         context: Readonly<{ now: number; partition: string; browser: boolean; ip?: string; ua?: string; batchId?: string }>,

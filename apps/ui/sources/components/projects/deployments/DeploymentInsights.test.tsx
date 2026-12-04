@@ -110,15 +110,19 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     }
   });
 
-  it('builds non-blocking, crash-proof browser and Node analytics snippets', () => {
+  it('builds canonical @happier-dev/analytics snippets for HTML script tag, Next.js, Vite, Node, and Hosted Analytics', () => {
     const endpoint = { origin: 'https://t.acme.dev', publicKey: 'pub_live', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN' };
     const html = buildProductEventsSnippet('html', endpoint).code;
+    const next = buildProductEventsSnippet('next', endpoint).code;
     const node = buildProductEventsSnippet('node', endpoint).code;
-    expect(html).toContain('try { navigator.sendBeacon?.(');
-    expect(html).toContain('catch {}');
-    expect(node).toContain('void fetch(');
-    expect(node).toContain('AbortSignal.timeout(3000)');
-    expect(node).toContain('.catch(() => {})');
+    const hostedHtml = buildProductEventsSnippet('html', { ...endpoint, origin: 'https://api.happier.dev', hosted: true }).code;
+    expect(html).toBe('<script defer src="https://t.acme.dev/v1/analytics/script.js" data-key="pub_live"></script>');
+    expect(html).not.toContain('navigator.sendBeacon');
+    expect(next).toContain("from '@happier-dev/analytics'");
+    expect(next).toContain('analytics.pageview(pathname)');
+    expect(node).toContain("from '@happier-dev/analytics'");
+    expect(node).toContain('HAPPIER_TELEMETRY_TOKEN');
+    expect(hostedHtml).toBe('<script defer src="https://api.happier.dev/v1/hosted/analytics/script.js" data-key="pub_live"></script>');
   });
 
   it('lets React Native apps copy an events-only example from setup', async () => {
@@ -128,8 +132,9 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     try {
       await screen.pressByTestIdAsync('product-events.kind:react-native');
       const { code } = screen.findByType(CodeBlockView).props;
+      expect(code).toContain("from '@happier-dev/analytics'");
       expect(code).toContain('https://t.acme.dev/v1/analytics/events');
-      expect(code).toContain('Bearer pub_live');
+      expect(code).toContain('pub_live');
       expect(code).not.toContain(endpoint.serverTokenVariable);
     } finally {
       await screen.unmount();

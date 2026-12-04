@@ -3,6 +3,7 @@ import type { DeploymentEnvironmentReadDetailV1, DeploymentReceiptReadDetailV1, 
     DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { DeploymentTelemetryPanel } from './DeploymentTelemetryPanel';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
@@ -34,8 +35,25 @@ export function DeploymentEnvironmentTelemetry({ servingReceipt, controller, dem
     }) : undefined;
     const collectorHostname = readDeploymentDomainHostnameV1(collectorDomain?.content.hostname);
     const collectorOrigin = collectorHostname ? `https://${collectorHostname}` : undefined;
-    const eventsEndpoint = React.useMemo(() => collectorOrigin ? { ...boundEndpoint, origin: collectorOrigin } : boundEndpoint,
-        [boundEndpoint, collectorOrigin]);
+    const hostedServerOrigin = React.useMemo(() => {
+        if (collectorId || boundEndpoint.origin || !detail.content?.telemetry?.events || !props.lifetime) return undefined;
+        const serverUrl = getServerProfileById(props.lifetime.scope.serverId)?.serverUrl;
+        if (!serverUrl) return undefined;
+        try {
+            const url = new URL(serverUrl);
+            return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : undefined;
+        } catch {
+            return undefined;
+        }
+    }, [boundEndpoint.origin, collectorId, detail.content?.telemetry?.events, props.lifetime]);
+    const eventsEndpoint = React.useMemo(
+        () => collectorOrigin
+            ? { ...boundEndpoint, origin: collectorOrigin }
+            : hostedServerOrigin
+                ? { ...boundEndpoint, origin: hostedServerOrigin, hosted: true }
+                : boundEndpoint,
+        [boundEndpoint, collectorOrigin, hostedServerOrigin],
+    );
     const runtime = detail.runtimeTargetLink;
     const activeId = runtime?.activeDeploymentId ?? null;
     const hosted = runtime?.source.kind === 'plugin';

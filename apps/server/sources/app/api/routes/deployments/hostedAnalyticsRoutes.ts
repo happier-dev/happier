@@ -1,11 +1,12 @@
 import { z } from 'zod/mini';
 import type { FastifyReply } from 'fastify';
-import { ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugins-telemetry/analytics';
+import { ANALYTICS_BROWSER_SCRIPT_JS, ANALYTICS_INGEST_LIMITS_V1 } from '@happier-dev/plugins-telemetry/analytics';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import type { Fastify } from '../../types';
 
 const eventPath = '/v1/hosted/analytics/events';
+const scriptPath = '/v1/hosted/analytics/script.js';
 const eventQuery = z.object({ key: z.optional(z.string()) });
 
 function send(reply: FastifyReply, response: {
@@ -20,6 +21,12 @@ export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessE
     const analytics = createHostedAnalyticsService(env);
     // The global API CORS policy is permissive. Ingest's CORS is tied to the verified Environment.
     const publicOptions = { config: { cors: false as const }, schema: { querystring: eventQuery } };
+
+    app.get(scriptPath, { config: { cors: false as const } }, async (_request, reply) => {
+        reply.header('content-type', 'application/javascript; charset=utf-8');
+        reply.header('cache-control', 'public, max-age=3600');
+        return reply.code(200).send(ANALYTICS_BROWSER_SCRIPT_JS);
+    });
 
     app.options(eventPath, publicOptions, async (request, reply) => {
         reply.header('vary', 'Origin');

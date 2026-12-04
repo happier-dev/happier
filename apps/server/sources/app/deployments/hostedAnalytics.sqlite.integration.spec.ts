@@ -485,4 +485,39 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toBeNull();
         expect(writes).toHaveLength(0);
     });
+
+    it('serves the canonical browser analytics script at GET /v1/hosted/analytics/script.js and keeps visitor hashes stable across replicas', async () => {
+        await start();
+        const script = await app.inject({ method: 'GET', url: '/v1/hosted/analytics/script.js' });
+        expect(script.statusCode).toBe(200);
+        expect(script.headers['content-type']).toContain('application/javascript');
+        expect(script.body).toContain('happierAnalytics');
+
+        const { createHostedAnalyticsService } = await import('./hostedAnalyticsService');
+        const envWithSecret = { ...process.env, HANDY_MASTER_SECRET: 'shared-cloud-visitor-secret' };
+        const replicaA = createHostedAnalyticsService(envWithSecret);
+        const replicaB = createHostedAnalyticsService(envWithSecret);
+        const f = await fixture();
+        const r1 = await replicaA.ingestHostedAnalyticsEvents({
+            key: f.key,
+            origin,
+            ip: '198.51.100.42',
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/125.0.0.0 Safari/537.36',
+            body: { events: [{ name: '$pageview', path: '/' }] },
+            privacyOptOut: false,
+        });
+        const r2 = await replicaB.ingestHostedAnalyticsEvents({
+            key: f.key,
+            origin,
+            ip: '198.51.100.42',
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/125.0.0.0 Safari/537.36',
+            body: { events: [{ name: '$pageview', path: '/pricing' }] },
+            privacyOptOut: false,
+        });
+        expect(r1.status).toBe(200);
+        expect(r2.status).toBe(200);
+        expect(writes).toHaveLength(2);
+        expect(writes[0]?.[0]?.actor_id).toBeTruthy();
+        expect(writes[1]?.[0]?.actor_id).toBe(writes[0]?.[0]?.actor_id);
+    });
 });

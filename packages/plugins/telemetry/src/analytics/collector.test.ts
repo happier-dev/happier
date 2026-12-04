@@ -451,3 +451,37 @@ it('returns a clear typed error when an Environment has no verified origins', as
         });
     });
 });
+
+it('serves the canonical bundled analytics browser script at GET /v1/analytics/script.js', async () => {
+    await withCollector(async ({ endpoint }) => {
+        const response = await fetch(`${endpoint}/v1/analytics/script.js`);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toContain('application/javascript');
+        const body = await response.text();
+        expect(body.length).toBeGreaterThan(500);
+        expect(body).toContain('happierAnalytics');
+    });
+});
+
+it('derives deterministic daily rotating visitor hashes from a shared secret across restarts and rotates on UTC date change', async () => {
+    const { createDailyAnalyticsVisitorHash } = await import('./uaAndPrivacy.js');
+    const day1 = Date.UTC(2026, 11, 4, 12, 0, 0);
+    const day1Later = Date.UTC(2026, 11, 4, 23, 59, 0);
+    const day2 = Date.UTC(2026, 11, 5, 0, 0, 1);
+
+    const replicaA = createDailyAnalyticsVisitorHash({ visitorSaltSecret: 'shared-cluster-secret' });
+    const replicaB = createDailyAnalyticsVisitorHash({ visitorSaltSecret: 'shared-cluster-secret' });
+    const otherSecret = createDailyAnalyticsVisitorHash({ visitorSaltSecret: 'different-secret' });
+    const localFallback = createDailyAnalyticsVisitorHash();
+
+    const hashA = replicaA(day1, 'hosted:acct:env', '203.0.113.10', 'Mozilla/5.0 Chrome/125.0');
+    const hashB = replicaB(day1Later, 'hosted:acct:env', '203.0.113.10', 'Mozilla/5.0 Chrome/125.0');
+    const hashNextDay = replicaA(day2, 'hosted:acct:env', '203.0.113.10', 'Mozilla/5.0 Chrome/125.0');
+    const hashOtherSecret = otherSecret(day1, 'hosted:acct:env', '203.0.113.10', 'Mozilla/5.0 Chrome/125.0');
+    const hashFallback = localFallback(day1, 'hosted:acct:env', '203.0.113.10', 'Mozilla/5.0 Chrome/125.0');
+
+    expect(hashA).toBe(hashB);
+    expect(hashNextDay).not.toBe(hashA);
+    expect(hashOtherSecret).not.toBe(hashA);
+    expect(hashFallback).toMatch(/^[a-f0-9]{64}$/u);
+});

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/database';
+import { ANALYTICS_BROWSER_SCRIPT_JS } from '../analytics/browserScript.generated.js';
 import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../analytics/ingest.js';
 import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
 import { createGunzip } from 'node:zlib';
@@ -68,7 +69,10 @@ function analyticsFailure(response: ServerResponse, status: number, code: string
 }
 
 function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxBytes: number) {
-    const normalizeEvents = createAnalyticsEventNormalizer();
+    const visitorSaltSecret = process.env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim()
+        || process.env.HANDY_MASTER_SECRET?.trim()
+        || undefined;
+    const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
     const budget = createAnalyticsIngressBudget(process.env);
     // Product events have their own store. A slow analytics body or write cannot hold up OTLP.
     const enqueue = createPayloadQueue();
@@ -161,6 +165,18 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
     const analytics = options.analytics && createAnalyticsRequestHandler(options.analytics,
         Math.min(options.maximumRequestBytes ?? limits.bodyBytes, limits.bodyBytes));
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+        if (analytics && (request.url === '/v1/analytics/script.js' || request.url?.startsWith('/v1/analytics/script.js?'))) {
+            if (request.method !== 'GET' && request.method !== 'HEAD') {
+                response.setHeader('allow', 'GET, HEAD');
+                failure(response, 405, 'Analytics script requires GET', true);
+                return;
+            }
+            response.setHeader('content-type', 'application/javascript; charset=utf-8');
+            response.setHeader('cache-control', 'public, max-age=3600');
+            response.writeHead(200);
+            response.end(request.method === 'HEAD' ? undefined : ANALYTICS_BROWSER_SCRIPT_JS);
+            return;
+        }
         if (analytics && (request.url === '/v1/analytics/events' || request.url?.startsWith('/v1/analytics/events?'))) {
             await analytics(request, response, new URL(request.url, 'http://localhost'));
             return;

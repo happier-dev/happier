@@ -15,12 +15,14 @@ export type ProductSnippetKind = 'html' | 'next' | 'vite' | 'node' | 'react-nati
  * Node snippet reads the collector credential from the Environment's variables and never the browser key.
  */
 export type ProductEventsEndpoint = Readonly<{
-  /** Canonical HTTPS origin of the configured public collector. */
+  /** Canonical HTTPS origin of the configured public collector or Hosted Analytics server. */
   origin: string | null;
   /** `pub_…`; null until the Environment's events key exists. */
   publicKey: string | null;
   /** The Environment variable that holds the collector credential for server-side events. */
   serverTokenVariable: string;
+  /** True when events ingest through Happier Cloud Hosted Analytics (`/v1/hosted/analytics/*`). */
+  hosted?: boolean;
 }>;
 
 export function readProductEventsEndpoint(content: DeploymentEnvironmentContentV1 | null): ProductEventsEndpoint {
@@ -41,36 +43,30 @@ export function buildProductEventsSnippet(
   kind: ProductSnippetKind,
   endpoint: Omit<ProductEventsEndpoint, 'origin'> & Readonly<{ origin: string }>,
 ): Readonly<{ code: string; language: string }> {
-  const url = `${endpoint.origin}/v1/analytics/events`;
+  const basePath = endpoint.hosted ? '/v1/hosted/analytics' : '/v1/analytics';
+  const url = `${endpoint.origin}${basePath}/events`;
+  const scriptUrl = `${endpoint.origin}${basePath}/script.js`;
   const key = endpoint.publicKey;
-  const browser = [
-    `const send = (name, properties) => { try { navigator.sendBeacon?.('${url}?key=${key}',`,
-    `  JSON.stringify({ events: [{ name, path: location.pathname, referrer: document.referrer, properties }] })); } catch {} };`,
-  ];
   switch (kind) {
     case 'html':
       return {
         language: 'html',
-        code: [
-          '<script>',
-          ...browser.map((line) => `  ${line}`),
-          "  send('$pageview');",
-          '</script>',
-        ].join('\n'),
+        code: `<script defer src="${scriptUrl}" data-key="${key}"></script>`,
       };
     case 'next':
       return {
         language: 'tsx',
         code: [
           "'use client';",
+          "import { createAnalyticsClient } from '@happier-dev/analytics';",
           "import { usePathname } from 'next/navigation';",
           "import { useEffect } from 'react';",
           '',
-          ...browser,
+          `const analytics = createAnalyticsClient({ url: '${url}', key: '${key}' });`,
           '',
           'export function ProductEvents() {',
           '  const pathname = usePathname();',
-          "  useEffect(() => send('$pageview'), [pathname]);",
+          '  useEffect(() => analytics.pageview(pathname), [pathname]);',
           '  return null;',
           '}',
         ].join('\n'),
@@ -79,43 +75,39 @@ export function buildProductEventsSnippet(
       return {
         language: 'ts',
         code: [
-          ...browser,
+          "import { createAnalyticsClient } from '@happier-dev/analytics';",
           '',
-          "send('$pageview');",
-          "addEventListener('popstate', () => send('$pageview'));",
+          `const analytics = createAnalyticsClient({ url: '${url}', key: '${key}' });`,
+          '',
+          'analytics.pageview();',
+          "addEventListener('popstate', () => analytics.pageview());",
         ].join('\n'),
       };
     case 'node':
       return {
         language: 'ts',
         code: [
-          `void fetch('${url}', {`,
-          "  method: 'POST',",
-          '  signal: AbortSignal.timeout(3000),',
-          `  headers: { authorization: \`Bearer \${process.env.${endpoint.serverTokenVariable}}\`, 'content-type': 'application/json' },`,
-          "  body: JSON.stringify({ events: [{ name: 'signup_completed', actorId: user.id }] }),",
-          '}).catch(() => {});',
+          "import { createAnalyticsClient } from '@happier-dev/analytics';",
+          '',
+          `const analytics = createAnalyticsClient({ url: '${url}', key: process.env.${endpoint.serverTokenVariable} ?? '' });`,
+          '',
+          "analytics.capture('signup_completed', { actorId: user.id });",
         ].join('\n'),
       };
     case 'react-native':
       return {
         language: 'ts',
         code: [
+          "import { createAnalyticsClient } from '@happier-dev/analytics';",
           "import { Platform } from 'react-native';",
           '',
-          'async function capture(name: string) {',
-          '  const controller = new AbortController();',
-          '  const timeout = setTimeout(() => controller.abort(), 3000);',
-          '  try {',
-          `    await fetch(${JSON.stringify(url)}, {`,
-          "      method: 'POST', signal: controller.signal, credentials: 'omit',",
-          `      headers: { authorization: ${JSON.stringify(`Bearer ${key}`)}, 'content-type': 'application/json' },`,
-          '      body: JSON.stringify({ events: [{ name, properties: { platform: Platform.OS } }] }),',
-          '    });',
-          '  } catch {} finally { clearTimeout(timeout); }',
-          '}',
+          'const analytics = createAnalyticsClient({',
+          `  url: ${JSON.stringify(url)},`,
+          `  key: ${JSON.stringify(key)},`,
+          '  metadata: { platform: Platform.OS },',
+          '});',
           '',
-          "void capture('signup_completed');",
+          "analytics.capture('signup_completed');",
         ].join('\n'),
       };
   }

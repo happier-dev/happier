@@ -1,3 +1,5 @@
+export { ANALYTICS_BROWSER_SCRIPT_JS } from './analytics/browserScript.generated.js';
+export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalyticsCampaignLabel } from './analytics/campaign.js';
 export { createClickHouseAnalyticsStore } from './analytics/clickhouseStore.js';
 export { createAnalyticsIngressBudget } from './analytics/ingressBudget.js';
 export { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from './analytics/ingest.js';

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 
 const botTokens = [
     ['googlebot', 'traditional_search'], ['bingbot', 'traditional_search'], ['duckduckbot', 'traditional_search'],
@@ -85,11 +85,17 @@ export function resolveAnalyticsDimensions(
     };
 }
 
-export function createDailyAnalyticsVisitorHash() {
-    let daily: { day: number; salt: Buffer } | undefined;
+export function createDailyAnalyticsVisitorHash(options?: Readonly<{ visitorSaltSecret?: string }>) {
+    const secret = options?.visitorSaltSecret?.trim() || undefined;
+    let daily: { utcDate: string; salt: Buffer } | undefined;
     return (receivedAt: number, partition: string, ip: string, userAgent: string) => {
-        const day = Math.floor(receivedAt / 86_400_000);
-        if (daily?.day !== day) daily = { day, salt: randomBytes(32) };
+        const utcDate = new Date(receivedAt).toISOString().slice(0, 10);
+        if (daily?.utcDate !== utcDate) {
+            const salt = secret
+                ? createHmac('sha256', secret).update(`happier:analytics:visitor-salt:v1:${utcDate}`).digest()
+                : randomBytes(32);
+            daily = { utcDate, salt };
+        }
         return createHash('sha256').update(daily.salt).update(JSON.stringify([partition, ip, userAgent])).digest('hex');
     };
 }

@@ -68,6 +68,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
 import {
   TelemetryCaptureTransportContext,
+  createHostedAnalyticsReads,
   createTelemetryCaptureReads,
   createTelemetryCaptureTransport,
   readTelemetryCaptureListSnapshot,
@@ -137,6 +138,18 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     if (setupRequested) openSetupOnRoute();
   }, [setupRequested, openSetupOnRoute]);
   if (!collectorId) {
+    if (detail.content?.telemetry?.events === true && lifetime) {
+      return (
+        <HostedProductAnalyticsPanel
+          detail={detail}
+          lifetime={lifetime}
+          active={props.active ?? true}
+          environmentName={props.environmentName}
+          hostedServingDeploymentId={props.hostedServingDeploymentId}
+          eventsEndpoint={eventsEndpoint}
+        />
+      );
+    }
     return (
       <EmptyState
         testID="project-deployments.telemetry.off"
@@ -179,6 +192,73 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
 
 type WindowId = 'hour' | 'day' | 'week';
 const WINDOW_MS: Readonly<Record<WindowId, number>> = { hour: 3_600_000, day: 86_400_000, week: 604_800_000 };
+
+function HostedProductAnalyticsPanel(
+  props: Readonly<{
+    detail: DeploymentEnvironmentDetailV1;
+    lifetime: ServerAccountScopeLifetime;
+    active: boolean;
+    environmentName: string;
+    hostedServingDeploymentId?: string | null;
+    eventsEndpoint: ProductEventsEndpoint;
+  }>,
+) {
+  const { detail, lifetime, active } = props;
+  const environment = detail.environment;
+  const transportOverride = React.useContext(TelemetryCaptureTransportContext);
+  const [windowId, setWindowId] = React.useState<WindowId>('day');
+  const windowTabs = React.useMemo(
+    () => [
+      { id: 'hour' as const, label: t('deploymentTelemetry.window.hour') },
+      { id: 'day' as const, label: t('deploymentTelemetry.window.day') },
+      { id: 'week' as const, label: t('deploymentTelemetry.window.week') },
+    ],
+    [],
+  );
+  const reads = React.useMemo(
+    () => createHostedAnalyticsReads(
+      {
+        scope: lifetime.scope,
+        serverIdentityId: environment.serverIdentityId ?? lifetime.scope.serverId,
+        environmentId: environment.id,
+      },
+      {
+        queryHostedAnalytics: transportOverride.queryHostedAnalytics,
+        readReceipts: transportOverride.readReceipts,
+      },
+    ),
+    [environment.id, environment.serverIdentityId, lifetime.scope, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
+  );
+  return (
+    <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
+      <View style={styles.panel}>
+        <SegmentedTabBar<WindowId>
+          compact
+          segmentSizing="content"
+          testIDPrefix="project-deployments.telemetry.hosted.window"
+          accessibilityLabel={t('deploymentTelemetry.window.label')}
+          activeTabId={windowId}
+          tabs={windowTabs}
+          onSelectTab={setWindowId}
+        />
+        <ProductAnalyticsTab
+          key={JSON.stringify([lifetime.scope, environment.id, 'hosted'])}
+          reads={reads}
+          active={active}
+          environmentName={props.environmentName}
+          collectorName="Happier Cloud"
+          window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+          refreshKey={null}
+          lifetime={lifetime}
+          servingDeploymentId={props.hostedServingDeploymentId}
+          collectorReadiness={null}
+          endpoint={props.eventsEndpoint}
+          canEditFunnel={false}
+        />
+      </View>
+    </PageContentColumn>
+  );
+}
 /** The capture lists, then a view per enabled capability (P7 J4 LLM calls, J5 Metrics; lab p7Cost-env, p7Flows-metrics). */
 export type TelemetryTab = TelemetryCaptureList | 'llmCalls' | 'metrics' | 'product';
 const CAPTURE_TAB_IDS: readonly TelemetryCaptureList[] = ['endpoints', 'traces', 'logs', 'queries'];

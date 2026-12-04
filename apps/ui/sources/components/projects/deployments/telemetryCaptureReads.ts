@@ -54,6 +54,7 @@ import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionI
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
@@ -133,12 +134,22 @@ export function createTelemetryCaptureTransport(execute: ReturnType<typeof creat
   };
 }
 
+export type HostedAnalyticsQuery = (
+  request: Readonly<{
+    scope: ServerAccountScope;
+    operation: string;
+    input: unknown;
+    signal?: AbortSignal;
+  }>,
+) => Promise<unknown>;
+
 /** Dev specimens and tests supply fixture collector answers (and the Home's price catalog) here. */
 export const TelemetryCaptureTransportContext = React.createContext<Readonly<{
   invoke?: TelemetryCaptureInvoke;
   createResourceClient?: MachineResourceClientFactory;
   readPrices?: TelemetryUsagePricesRead;
   readReceipts?: TelemetryReceiptsRead;
+  queryHostedAnalytics?: HostedAnalyticsQuery;
 }>>({});
 
 /** The costs read's bucket: hours for a day or less, so a day's chart has bars; days for longer windows. */
@@ -536,3 +547,104 @@ export function createTelemetryCaptureReads(
 export type TelemetryCaptureReads = ReturnType<
   typeof createTelemetryCaptureReads
 >;
+
+const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRead, string>>> = {
+  names: 'names',
+  properties: 'properties',
+  trend: 'trend',
+  breakdown: 'breakdown',
+  retention: 'retention',
+  live: 'live',
+  funnelRead: 'funnel',
+};
+
+async function defaultQueryHostedAnalytics(
+  request: Parameters<HostedAnalyticsQuery>[0],
+): Promise<unknown> {
+  return runWithServerRequestAuthorityForServerAccountScope(
+    {
+      scope: request.scope,
+      activeRequest: async () => {
+        throw new Error('Hosted analytics queries require an explicit Home target');
+      },
+    },
+    async (authority) => {
+      const response = await authority.request('/v1/hosted/analytics/query', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ operation: request.operation, input: request.input }),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+      const payload = await response.json().catch(() => null) as { ok?: boolean; result?: unknown; code?: string } | null;
+      if (!response.ok || !payload?.ok) {
+        const code = typeof payload?.code === 'string' ? payload.code : 'telemetry_unavailable';
+        throw new HappyError(code, response.status >= 500, { code });
+      }
+      return payload.result;
+    },
+  );
+}
+
+/**
+ * Product Analytics reader for Environments backed by Happier Cloud Hosted Analytics (`/v1/hosted/analytics/query`)
+ * without a self-hosted collector Machine. Reuses the exact same `ProductAnalyticsTab` contract.
+ */
+export function createHostedAnalyticsReads(
+  environment: Readonly<{
+    scope: ServerAccountScope;
+    serverIdentityId: string;
+    environmentId: string;
+  }>,
+  options?: Readonly<{
+    queryHostedAnalytics?: HostedAnalyticsQuery;
+    readReceipts?: TelemetryReceiptsRead;
+  }>,
+): TelemetryCaptureReads {
+  const query = options?.queryHostedAnalytics ?? defaultQueryHostedAnalytics;
+  const unsupported = () => Promise.reject(new HappyError('hosted_analytics_only', false, { code: 'hosted_analytics_only' }));
+  return {
+    targetMachineId: '',
+    statusReference: () => null,
+    listReference: () => null,
+    costsReference: () => null,
+    metricsReference: () => null,
+    analyticsLiveReference: () => null,
+    status: unsupported,
+    configure: unsupported,
+    clear: unsupported,
+    list: unsupported,
+    costs: unsupported,
+    metrics: unsupported,
+    receipts: async (signal?: AbortSignal) => {
+      if (!options?.readReceipts) return [];
+      const raw = await options.readReceipts(
+        { serverId: environment.serverIdentityId, environmentId: environment.environmentId, state: 'succeeded' },
+        signal,
+      );
+      const parsed = decodeDeploymentReceiptHistoryPageV1(raw);
+      return parsed.ok ? parsed.receipts : [];
+    },
+    appLlmCalls: unsupported,
+    readFindingDismissal: unsupported,
+    dismissFinding: unsupported,
+    trace: unsupported,
+    logBody: unsupported,
+    async analytics<K extends TelemetryAnalyticsRead>(
+      kind: K,
+      input: TelemetryAnalyticsInput<K>,
+      signal?: AbortSignal,
+    ): Promise<TelemetryAnalyticsResult<K>> {
+      const operation = HOSTED_ANALYTICS_OPERATIONS[kind];
+      if (!operation) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      const raw = await query({
+        scope: environment.scope,
+        operation,
+        input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+        signal,
+      });
+      const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1[kind].result.safeParse(raw);
+      if (!parsed.success) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
+      return parsed.data as TelemetryAnalyticsResult<K>;
+    },
+  };
+}

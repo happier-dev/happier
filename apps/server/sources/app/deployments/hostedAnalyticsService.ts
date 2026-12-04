@@ -90,7 +90,10 @@ export function createHostedAnalyticsService(
         url, retentionDays: resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS),
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
-    const normalizeEvents = createAnalyticsEventNormalizer();
+    const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim()
+        || env.HANDY_MASTER_SECRET?.trim()
+        || undefined;
+    const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
     const inFlightEvents = new Map<string, Promise<void>>();
     const redisLockClient: HostedAnalyticsRedisLockClient | undefined = options?.redis
         ?? (env.REDIS_URL?.trim() ? getRedisClient() : undefined);
