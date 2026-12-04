@@ -1156,6 +1156,10 @@ async function drainPendingMessages(
     }
 
     if ((await (opts.session.shouldAttemptPendingMaterialization?.() ?? true)) !== true) {
+      const currentPending = opts.session.getCurrentPendingQueueStateForLiveWork?.();
+      if (currentPending?.known && currentPending.pendingCount === 0) {
+        return { materialized: 0, stoppedReason: 'materialization_blocked' };
+      }
       await opts.session.reconcilePendingQueueState?.({ force: true });
       if (opts.abortSignal?.aborted) {
         return { materialized: 0, stoppedReason: 'aborted' };

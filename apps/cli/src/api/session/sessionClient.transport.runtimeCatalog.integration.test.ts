@@ -109,6 +109,53 @@ describe('ApiSessionClient injected transport', () => {
         } finally { lifetime.abort(); }
     });
 
+    it('does not refetch an empty Pending queue already observed on the live Session socket', async () => {
+        const sessionId = 'pending-drain';
+        const token = 'pending-drain-token';
+        const metadata = createTestMetadata({ startedBy: 'daemon' });
+        const fields = buildSessionMetadataEnvelopeFields({ credentials: { token, encryption: null },
+            accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain' });
+        const socket = createApiSessionSocketStub();
+        const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
+            capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 3 },
+                publisherAuthority: { protocolVersion: 1 } } } });
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
+        vi.mocked(axios.get).mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+                id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1,
+            }) } };
+            return path === `/v1/sessions/${sessionId}/messages`
+                ? { status: 200, data: { messages: [] } }
+                : { status: 404, data: {} };
+        });
+        client = new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'plain', metadata,
+            metadataLayoutVersion: 1, pendingCount: 0, pendingVersion: 0 }), {
+            metadataAuthority: { kind: 'shared_editor' }, localMachineId: 'pending-drain-machine',
+            durableMutationDeliveryInitiallyActive: false,
+            transport: { serverId: 'pending-drain-home', serverUrl: 'https://pending-drain.example.test',
+                createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+        const session = client;
+        await vi.waitFor(() => expect(socket.getHandler('update')).toBeTypeOf('function'));
+        await vi.waitFor(() => expect(session.getEphemeralStreamConnectionEpoch()).toBeGreaterThan(0));
+        await session.refreshSessionSnapshotFromServerRequired({ reason: 'startup-drain', afterCurrentRead: true });
+        expect(session.getPendingQueueState()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 1 });
+        expect(session.getCurrentPendingQueueStateForLiveWork()).toMatchObject({ known: true, pendingCount: 0, pendingVersion: 1 });
+        const snapshotReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+            new URL(String(url)).pathname === `/v2/sessions/${sessionId}`).length;
+        const readsBeforeDrain = snapshotReads();
+        const consumer = createSessionProviderInputConsumer({
+            messageQueue: new MessageQueue2<string>(() => 'startup'),
+            session: createSessionProviderInputConsumerSessionAdapter(session),
+        });
+        await expect(consumer.drainPending({ reason: 'permission-mode-eager-start' })).resolves.toEqual({
+            materialized: 0, stoppedReason: 'materialization_blocked',
+        });
+        expect(snapshotReads(), 'the uninterrupted Session socket already keeps Pending current').toBe(readsBeforeDrain);
+    });
+
     it('delivers a late committed prompt by push after an empty startup catch-up', async () => {
         const sessionId = 'late-startup-input';
         const activity = createSessionRuntimeActivityHomeStub({ machineId: 'late-input-machine' });
