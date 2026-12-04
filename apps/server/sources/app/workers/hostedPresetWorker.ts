@@ -1,3 +1,6 @@
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     admitHostedPresetSandbox,
@@ -17,13 +20,47 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
 
+export function createHostedPresetSandboxProvisioner(options: Readonly<{
+    env?: NodeJS.ProcessEnv;
+    fetch?: typeof fetch;
+}> = {}): HostedPresetSandboxProvisioner {
+    const env = options.env ?? process.env;
+    const request = options.fetch ?? fetch;
+    return async ({ job, managed, signal }) => {
+        const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
+        if (!baseUrl) throw new ManagedMachineError('provider_unavailable');
+        const keypair = tweetnacl.sign.keyPair();
+        const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
+        const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
+            method: 'POST', signal,
+            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({ homeId: job.homeId, requestId: job.requestId, presetId: job.presetId,
+                managedId: managed.id, installationPublicKey: encodeBase64(keypair.publicKey, 'base64url') }),
+        });
+        if (!response.ok) throw new ManagedMachineError('provider_unavailable');
+        let body: unknown;
+        try { body = await response.json(); } catch { throw new ManagedMachineError('provider_unavailable'); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+            || !('nativeResource' in body) || !body.nativeResource
+            || typeof body.nativeResource !== 'object' || Array.isArray(body.nativeResource)
+            || ('metadata' in body && (body.metadata === null || typeof body.metadata !== 'object' || Array.isArray(body.metadata)))) {
+            throw new ManagedMachineError('provider_unavailable');
+        }
+        return { nativeResource: body.nativeResource, installationPublicKey: keypair.publicKey,
+            ...('metadata' in body ? { metadata: body.metadata as Record<string, unknown> } : {}) };
+    };
+}
+
 /** Drains committed Home-owned preset Runs on startup and on durable-change wakes. */
 export function startHostedPresetWorker(options: Readonly<{
     redisEnabled?: boolean;
+    serverRole?: 'all' | 'api' | 'worker';
+    fallbackPollMs?: number;
     provisionSandbox?: HostedPresetSandboxProvisioner;
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
+    const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env });
     const inFlight = new Set<string>();
     let active: Promise<void> | null = null;
     let dirty = false;
@@ -46,8 +83,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 }));
                 if (controller.signal.aborted) return;
                 const admitted = await admitHostedPresetSandbox({ job });
-                if (!options.provisionSandbox || controller.signal.aborted) continue;
-                const provisioned = await options.provisionSandbox({ job, managed: admitted.machine,
+                if (controller.signal.aborted) return;
+                const provisioned = await provisionSandbox({ job, managed: admitted.machine,
                     signal: controller.signal });
                 if (controller.signal.aborted) return;
                 const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
@@ -79,13 +116,17 @@ export function startHostedPresetWorker(options: Readonly<{
         });
     }
 
-    const unsubscribe = subscribeHostedPresetWake(wake);
+    const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false });
+    const fallbackPoll = options.serverRole === 'worker' && !options.redisEnabled
+        ? setInterval(wake, options.fallbackPollMs ?? 5_000) : null;
+    fallbackPoll?.unref();
     wake();
     return {
         wake,
         settled: async () => { while (active) await active; },
         stop: async () => {
             controller.abort();
+            if (fallbackPoll) clearInterval(fallbackPoll);
             unsubscribe();
             await active;
         },

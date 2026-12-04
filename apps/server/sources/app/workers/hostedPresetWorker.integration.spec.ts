@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -9,7 +10,9 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { startHostedPresetWorker } from './hostedPresetWorker';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
+import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -51,8 +54,20 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
     const automation = await db.automation.create({ data: { accountId: account.id, name: 'Hosted Run',
         enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
     expect(await db.machine.count()).toBe(0);
-    const provisionSandbox = vi.fn(async () => ({ nativeResource: { vmId: randomUUID() },
-        installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+    const requests: unknown[] = [];
+    const server = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        requests.push({ path: request.url, method: request.method, body: JSON.parse(Buffer.concat(chunks).toString()) });
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ nativeResource: { vmId: randomUUID() } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    const provisionSandbox = createHostedPresetSandboxProvisioner({ env: {
+        HAPPIER_HOSTED_PRESET_PROVISIONER_URL: `http://127.0.0.1:${address.port}`,
+    } });
     const worker = startHostedPresetWorker({ redisEnabled: false, provisionSandbox });
     try {
         await worker.settled();
@@ -73,6 +88,78 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
         worker.wake();
         worker.wake();
         await worker.settled();
-        expect(provisionSandbox).toHaveBeenCalledTimes(1);
-    } finally { await worker.stop(); }
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({ method: 'POST', path: '/v1/hosted-presets/provision',
+            body: { homeId, presetId, requestId: admitted.run.id } });
+        const fallbackWorker = startHostedPresetWorker({ serverRole: 'worker', redisEnabled: false,
+            fallbackPollMs: 25, provisionSandbox });
+        try {
+            await fallbackWorker.settled();
+            const queued = await db.automationRun.create({ data: {
+                accountId: account.id, automationId: automation.id, state: 'queued',
+                causeKind: 'manual', causeOccurredAt: new Date(),
+                causeKind: 'manual', causeOccurredAt: new Date(),
+                scheduledAt: new Date(), dueAt: new Date(),
+            } });
+            await vi.waitFor(async () => {
+                const run = await db.automationRun.findUniqueOrThrow({ where: { id: queued.id },
+                    include: { assignments: true } });
+                expect(run.assignments).toHaveLength(1);
+                expect(await db.machine.count()).toBe(2);
+            });
+            expect(requests).toHaveLength(2);
+        } finally { await fallbackWorker.stop(); }
+        const unavailableRun = await db.automationRun.create({ data: {
+            accountId: account.id, automationId: automation.id, state: 'queued',
+            causeKind: 'manual', causeOccurredAt: new Date(),
+            causeKind: 'manual', causeOccurredAt: new Date(),
+            scheduledAt: new Date(), dueAt: new Date(),
+        } });
+        const onError = vi.fn();
+        const unavailableWorker = startHostedPresetWorker({ redisEnabled: false,
+            provisionSandbox: createHostedPresetSandboxProvisioner({ env: {} }), onError });
+        try {
+            await unavailableWorker.settled();
+            expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
+            expect(await db.machine.count()).toBe(2);
+            expect((await db.automationRun.findUniqueOrThrow({ where: { id: unavailableRun.id },
+                include: { assignments: true } })).assignments).toHaveLength(0);
+            expect(requests).toHaveLength(2);
+        } finally { await unavailableWorker.stop(); }
+    } finally {
+        await worker.stop();
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+});
+
+it('fails closed without a configured provisioner', async () => {
+    const provision = createHostedPresetSandboxProvisioner({ env: {} });
+    await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
+        requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
+        managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
+        signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' } satisfies Partial<ManagedMachineError>);
+});
+
+it('delivers remote Redis wakes once and ignores this process publisher', async () => {
+    const connection = Object.assign(new EventEmitter(), {
+        status: 'ready', subscribe: vi.fn(async () => 1), disconnect: vi.fn(),
+    });
+    const publish = vi.fn(async (_channel: string, _message: string) => 1);
+    const redisClient = { publish, duplicate: () => connection } as unknown as
+        NonNullable<NonNullable<Parameters<typeof subscribeHostedPresetWake>[1]>['redisClient']>;
+    const wake = vi.fn();
+    const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: true, redisClient });
+    try {
+        await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+        wake.mockClear();
+        emitHostedPresetWake();
+        expect(wake).toHaveBeenCalledTimes(1);
+        const origin = publish.mock.calls[0]?.[1];
+        if (!origin) throw new Error('Expected published origin');
+        connection.emit('message', 'happier:hosted-preset:wake', origin);
+        expect(wake).toHaveBeenCalledTimes(1);
+        connection.emit('message', 'happier:hosted-preset:wake', randomUUID());
+        expect(wake).toHaveBeenCalledTimes(2);
+    } finally { unsubscribe(); }
+    expect(connection.disconnect).toHaveBeenCalledTimes(1);
 });
