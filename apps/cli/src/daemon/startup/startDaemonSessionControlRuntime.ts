@@ -1,3 +1,4 @@
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
@@ -620,6 +621,7 @@ import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connected
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import { readConnectedServiceProviderAdoptedAuthGroupGenerationsFromMetadata } from '../connectedServices/accountGroups/generation/pendingGenerationMetadata';
 import {
+  hasConnectedServiceAuthGroupGenerationScope,
   reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget,
   reconcileConnectedServiceDirectCredentialRevisions,
 } from '../connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
@@ -11295,13 +11297,16 @@ export async function startDaemonSessionControlRuntime(
         )
           return;
         let effectiveSessionMetadata = sessionMetadata;
-        if (!effectiveSessionMetadata) {
+        if (!effectiveSessionMetadata && hasConnectedServiceAuthGroupGenerationScope(
+          runtimeGenerationTarget(target), projectionSnapshot.projectsService,
+        )) {
           const [rawSession, accountEncryptionCurrentness] = await Promise.all([
             fetchSessionByIdCompat({ reason: 'session-control',
               token:
                 accountContext?.bootstrap.credentials.token ??
                 params.credentials.token,
               sessionId,
+              projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
             }),
             fetchAccountEncryptionCurrentness({
               token:

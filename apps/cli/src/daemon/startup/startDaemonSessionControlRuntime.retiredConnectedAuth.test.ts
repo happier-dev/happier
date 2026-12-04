@@ -174,8 +174,8 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
             connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
         }).catch(error => error);
         expect(accountReads.mock.calls.some(([url]) => new URL(String(url)).pathname === `/v2/sessions/${activeSessionId}`),
-            'the affected service still performs its fresh Session admission').toBe(true);
-        expect(matchingChange).toBeInstanceOf(Error);
+            'a direct credential projection does not need group adoption metadata').toBe(false);
+        expect(matchingChange).toEqual(new Error('connected_service_credential_deletion_not_settled:incomplete'));
         expect(diagnostics.mock.calls.some(([message, detail]) => (
             message === '[DAEMON RUN] Failed to reconcile session startup follow-up'
             && typeof detail === 'object' && detail !== null && Reflect.get(detail, 'sessionId') === retiredSessionId

@@ -116,6 +116,44 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
   return { acknowledgeable: true, pendingSessionCount: 0, appliedBindingCount: liveBindings.size };
 }
 
+function readRuntimeTargetGroupScopes(
+  target: ConnectedServiceGenerationRuntimeTarget,
+  projectsService: ((serviceId: ConnectedAccountServiceKey) => boolean) | undefined,
+) {
+  const scopes = new Map<string, Readonly<{
+    serviceId: ConnectedAccountServiceKey;
+    groupId: string;
+    fromProfileId: string | null;
+  }>>();
+  for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
+    if (selection.kind !== 'group') continue;
+    if (projectsService?.(selection.serviceId) === false) continue;
+    scopes.set(groupScopeKey(selection), {
+      serviceId: selection.serviceId,
+      groupId: selection.groupId,
+      fromProfileId: selection.fallbackProfileId ?? null,
+    });
+  }
+  for (const binding of target.activeBindings) {
+    const groupId = readNonEmptyString(binding.groupId);
+    if (!groupId) continue;
+    if (projectsService?.(binding.serviceId) === false) continue;
+    scopes.set(groupScopeKey({ serviceId: binding.serviceId, groupId }), {
+      serviceId: binding.serviceId,
+      groupId,
+      fromProfileId: binding.profileId,
+    });
+  }
+  return scopes;
+}
+
+export function hasConnectedServiceAuthGroupGenerationScope(
+  target: ConnectedServiceGenerationRuntimeTarget,
+  projectsService: (serviceId: ConnectedAccountServiceKey) => boolean,
+): boolean {
+  return readRuntimeTargetGroupScopes(target, projectsService).size > 0;
+}
+
 export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget(params: Readonly<{
   target: ConnectedServiceGenerationRuntimeTarget;
   projectsService?: (serviceId: ConnectedAccountServiceKey) => boolean;
@@ -133,30 +171,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   if (!sessionId) {
     return { acknowledgeable: true, reconciledGroupCount: 0, sessionDispositionCount: 0 } as const;
   }
-  const scopes = new Map<string, Readonly<{
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    fromProfileId: string | null;
-  }>>();
-  for (const selection of parseConnectedServiceBindingSelections(params.target.connectedServicesBindingsRaw)) {
-    if (selection.kind !== 'group') continue;
-    if (params.projectsService?.(selection.serviceId) === false) continue;
-    scopes.set(groupScopeKey(selection), {
-      serviceId: selection.serviceId,
-      groupId: selection.groupId,
-      fromProfileId: selection.fallbackProfileId ?? null,
-    });
-  }
-  for (const binding of params.target.activeBindings) {
-    const groupId = readNonEmptyString(binding.groupId);
-    if (!groupId) continue;
-    if (params.projectsService?.(binding.serviceId) === false) continue;
-    scopes.set(groupScopeKey({ serviceId: binding.serviceId, groupId }), {
-      serviceId: binding.serviceId,
-      groupId,
-      fromProfileId: binding.profileId,
-    });
-  }
+  const scopes = readRuntimeTargetGroupScopes(params.target, params.projectsService);
   const adoptedByScope = new Map((params.providerAdoptedTargets ?? []).map((target) => [
     groupScopeKey(target),
     target,
