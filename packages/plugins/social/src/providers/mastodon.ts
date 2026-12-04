@@ -1,11 +1,8 @@
+import { mastodonConstraints } from '../providerRegistry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { asObject, field, json, jsonBody, list, publication, request, type Adapter, type Grant, type Part, type Transport } from './contract.js';
 
-export const mastodonConstraints = {
-    maxLength: 500, lengthUnit: 'chars', threadSupported: true, replyReadSupported: true,
-    maxImages: 4, maxImageSizeBytes: null, maxVideoSizeBytes: null,
-} as const;
 
 export async function mastodonIdentity(io: Transport, origin: string, token: string) {
     const profile = jsonBody(await request(io, { url: origin + '/api/v1/accounts/verify_credentials' }, { token }));

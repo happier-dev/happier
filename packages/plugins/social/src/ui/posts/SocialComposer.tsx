@@ -25,16 +25,22 @@ import {
   type SocialAccountFacts,
   type SocialCampaign,
   type SocialDraftTarget,
+  type SocialNetworkOverride,
   type SocialOptionalPlugin,
 } from '../model.js';
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
-import { ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import { nativeProvider } from '../../providerRegistry.js';
+import type { StoredAttachment } from '../../postRecords.js';
+import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import {
   accountTitle,
   networkName,
   type SocialClock,
   type SocialTranslate,
 } from './postWords.js';
+
+/** A project the page can schedule from: an Automation already runs there (`post-schedule`'s `project`). */
+export type SocialScheduleProject = Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
 
 /** What the Composer hands its owner: one draft, the accounts it goes to, its campaign and when. */
 export type SocialComposerDraft = Readonly<{
@@ -44,9 +50,20 @@ export type SocialComposerDraft = Readonly<{
   keywordListIds?: readonly string[];
   /** `null`: post now. */
   scheduledAt: number | null;
+  /** The project whose Machine sends a scheduled post; absent, scheduling needs a Session in a project. */
+  project?: SocialScheduleProject;
+  /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
+  media?: readonly StoredAttachment[];
+  /** Per network (service local id), the one part's own copy, as `post-publish` and `post-schedule` take it. */
+  overridesByNetwork?: Readonly<Record<string, readonly [SocialNetworkOverride]>>;
 }>;
 
-type TargetSettlement = 'published' | 'approvalRequested' | 'unconfirmed';
+/** The one part the publish Action receives for a Composer draft, its attached media included. */
+export function socialComposerParts(draft: SocialComposerDraft) {
+  return [{ text: draft.text, ...(draft.media?.length ? { media: draft.media } : {}) }];
+}
+
+type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed';
 export type SocialComposerSubmission = Readonly<{
   complete: boolean;
   settled: ReadonlyMap<string, TargetSettlement>;
@@ -59,6 +76,10 @@ export type SocialComposerIntents = Readonly<{
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
   /** Start a Session that renders a branded graphic or carousel through Happier Design for this draft. */
   designVisual: (draft: SocialComposerDraft) => void;
+  /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
+  attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
+  /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
+  prepareMedia?: (source: Readonly<{ path: string }> | Readonly<{ artifactId: string }>) => Promise<StoredAttachment | null>;
   close: () => void;
 }>;
 
@@ -72,7 +93,42 @@ export type SocialComposerProps = Readonly<{
   design: SocialOptionalPlugin;
   seo: SocialOptionalPlugin;
   intents: SocialComposerIntents;
+  /** Images handed over with the new post (Happier Design's Send to Social). */
+  initialMedia?: readonly StoredAttachment[];
+  /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
+  projects?: readonly SocialScheduleProject[];
 }>;
+
+function mediaKind(attachment: StoredAttachment): string {
+  const type = attachment.mimeType ?? attachment.path.slice(attachment.path.lastIndexOf('.') + 1);
+  return (type.includes('/') ? type.slice(type.indexOf('/') + 1) : type).toUpperCase();
+}
+
+/** Alt text and the public link are optional in the stored part, never empty. */
+function sentMedia(attachment: StoredAttachment): StoredAttachment {
+  const { altText, mediaDeliveryUrl, ...rest } = attachment;
+  const alt = altText?.trim();
+  const link = mediaDeliveryUrl?.trim();
+  return { ...rest, ...(alt ? { altText: alt } : {}), ...(link ? { mediaDeliveryUrl: link } : {}) };
+}
+
+type OverrideDraft = Readonly<{ text: string; title: string }>;
+
+/** The typed per-network copy: an empty field means the shared text, so it is left out. */
+function networkOverrides(drafts: Readonly<Record<string, OverrideDraft>>, networks: readonly string[]) {
+  const overrides: Record<string, SocialNetworkOverride> = {};
+  for (const network of networks) {
+    const draft = drafts[network];
+    const text = draft?.text.trim();
+    const title = draft?.title.trim();
+    if (text || title) overrides[network] = { ...(text ? { text } : {}), ...(title ? { article: { title } } : {}) };
+  }
+  return overrides;
+}
+
+function projectKey(project: SocialScheduleProject) {
+  return JSON.stringify([project.machineId, project.directory]);
+}
 
 function targetAccount(account: SocialAccountFacts): QualifiedConnectedAccountRef {
   return { accountId: account.id, service: account.service ?? { pluginId: SOCIAL_PLUGIN_ID, localId: account.network } };
@@ -85,6 +141,7 @@ function targetKey(account: SocialAccountFacts) {
 
 function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: TargetSettlement): string {
   if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
+  if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
   if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
   if (settlement === 'unconfirmed')
     return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
@@ -96,7 +153,11 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: 
   if (target.requirement === 'media_required')
     return t('plugins.social.compose.mediaRequired', 'Instagram requires an image or video.');
   if (target.requirement === 'article_title_required')
-    return t('plugins.social.compose.articleTitleRequired', 'DEV requires an article title.');
+    return t('plugins.social.compose.articleTitleRequired', 'DEV requires an article title. Add one under Per-network copy.');
+  if (target.needsPublicMediaLink)
+    return t('plugins.social.compose.publicLink', '{network} needs a public image link to publish this image.', {
+      network: networkName(target.account.network),
+    });
   if (target.count === null || target.max === null)
     return networkName(target.account.network);
   const count = `${target.count.toLocaleString()}/${target.max.toLocaleString()}`;
@@ -131,21 +192,39 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
+  const [media, setMedia] = useState<readonly StoredAttachment[]>(() => props.initialMedia ?? []);
+  const [source, setSource] = useState<'path' | 'artifact'>('path');
+  const [sourceValue, setSourceValue] = useState('');
+  const [preparing, setPreparing] = useState(false);
+  const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>({});
+  const projects = props.projects ?? [];
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
+  const overrides = useMemo(
+    () => networkOverrides(overrideDrafts, Object.keys(overrideDrafts)),
+    [overrideDrafts],
+  );
   const all = useMemo(
     () =>
       socialDraftTargets({
         text,
         accounts: props.accounts,
         selected: props.accounts.map((account) => account.id),
+        media,
+        overrides,
       }),
-    [props.accounts, text],
+    [props.accounts, text, media, overrides],
   );
   const chosen = all.filter(
     (target) =>
       selected.includes(targetKey(target.account)) && !settled.has(targetKey(target.account)) && !target.account.reconnectRequired,
   );
+  const networks = [...new Set(chosen.map((target) => target.account.network))];
+  const sentOverrides = networkOverrides(overrideDrafts, networks);
+  const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
   const over = chosen.filter((target) => target.state === 'over');
   const missingRequirement = chosen.some((target) => target.requirement !== null);
+  const unlinked = chosen.filter((target) => target.needsPublicMediaLink);
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const tag = campaign.trim();
@@ -162,12 +241,37 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       ? { keywordListIds: known.keywordListIds }
       : {}),
     scheduledAt,
+    ...(scheduledAt !== null && project ? { project } : {}),
+    ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
+    ...(Object.keys(sentOverrides).length > 0
+      ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
+      : {}),
   };
+  const attach = async () => {
+    const value = sourceValue.trim();
+    if (!value || !props.intents.prepareMedia) return;
+    setPreparing(true);
+    try {
+      const prepared = await props.intents.prepareMedia(source === 'path' ? { path: value } : { artifactId: value });
+      if (prepared) {
+        setMedia((current) => [...current, prepared]);
+        setSourceValue('');
+      }
+    } finally {
+      setPreparing(false);
+    }
+  };
+  const setOverride = (network: string, field: keyof OverrideDraft, value: string) =>
+    setOverrideDrafts((current) => ({
+      ...current,
+      [network]: { text: current[network]?.text ?? '', title: current[network]?.title ?? '', [field]: value },
+    }));
   const ready =
     draft.text !== '' &&
     chosen.length > 0 &&
     over.length === 0 &&
     !missingRequirement &&
+    unlinked.length === 0 &&
     (when === 'now' || scheduledAt !== null);
   const hint =
     chosen.length === 0
@@ -183,7 +287,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 network: networkName(over[0]!.account.network),
               },
             )
-          : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
+          : unlinked.length > 0
+            ? t(
+                'plugins.social.compose.hint.publicLink',
+                '{network} needs a public image link. Deselect it to post to the others.',
+                { network: networkName(unlinked[0]!.account.network) },
+              )
+            : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
   const primary =
     when === 'now'
       ? settled.size > 0
@@ -202,38 +312,142 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         multiline
         testID="social.compose.text"
       />
-      {props.design === 'available' ? (
-        <Row gap="small" align="center" testID="social.compose.design">
-          <Button
-            title={t('plugins.social.compose.designVisual', 'Design visual')}
-            variant="secondary"
-            size="small"
-            disabled={draft.text === ''}
-            onPress={() => props.intents.designVisual(draft)}
-            testID="social.compose.designVisual"
-          />
-          <Stack grow>
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={t(
-                'plugins.social.compose.designVisual.description',
-                'An agent renders a branded graphic or carousel from your project\u2019s DESIGN.md and attaches it here.',
-              )}
+      <Stack gap="small" testID="social.compose.visuals">
+        <Heading level={3}>{t('plugins.social.compose.visuals', 'Visuals')}</Heading>
+        {media.map((attachment, index) => {
+          const file = fileName(attachment.path);
+          return (
+            <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-end" testID={`social.compose.media.${index}`}>
+              <Stack grow gap="xsmall" style={{ flexBasis: 0, minWidth: 0 }}>
+                <Row gap="xsmall" align="center">
+                  <Text variant="body" value={file} />
+                  <Badge>{mediaKind(attachment)}</Badge>
+                </Row>
+                <TextField
+                  label={t('plugins.social.compose.altText', 'Alt text for {file}', { file })}
+                  value={attachment.altText ?? ''}
+                  onChange={(altText) =>
+                    setMedia((current) => current.map((entry, slot) => (slot === index ? { ...entry, altText } : entry)))
+                  }
+                  testID={`social.compose.media.${index}.altText`}
+                />
+                {linkNeeded || attachment.mediaDeliveryUrl !== undefined ? (
+                  <TextField
+                    label={t('plugins.social.compose.publicLink.field', 'Public link for {file}', { file })}
+                    value={attachment.mediaDeliveryUrl ?? ''}
+                    onChange={(link) =>
+                      setMedia((current) => current.map((entry, slot) => {
+                        if (slot !== index) return entry;
+                        const { mediaDeliveryUrl: _previous, ...rest } = entry;
+                        return link.trim() ? { ...rest, mediaDeliveryUrl: link } : rest;
+                      }))
+                    }
+                    keyboardType="url"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    testID={`social.compose.media.${index}.publicLink`}
+                  />
+                ) : null}
+              </Stack>
+              <Button
+                title={'\u00D7'}
+                accessibilityLabel={t('plugins.social.compose.removeMedia', 'Remove {file}', { file })}
+                variant="plain"
+                size="small"
+                disabled={busy}
+                onPress={() => setMedia((current) => current.filter((_, slot) => slot !== index))}
+                testID={`social.compose.media.${index}.remove`}
+              />
+            </Row>
+          );
+        })}
+        {props.design === 'available' || props.intents.attachArtifact ? (
+          <Row gap="small" align="center" testID="social.compose.design">
+            {props.design === 'available' ? (
+              <Button
+                title={t('plugins.social.compose.designVisual', 'Design visual')}
+                variant="secondary"
+                size="small"
+                disabled={draft.text === ''}
+                onPress={() => props.intents.designVisual(draft)}
+                testID="social.compose.designVisual"
+              />
+            ) : null}
+            {props.intents.attachArtifact ? (
+              <Button
+                title={t('plugins.social.compose.attachArtifact', 'Attach image Artifact')}
+                variant="secondary"
+                size="small"
+                disabled={busy}
+                onPress={async () => {
+                  const picked = await props.intents.attachArtifact?.();
+                  if (picked?.length) setMedia((current) => [...current, ...picked]);
+                }}
+                testID="social.compose.attachArtifact"
+              />
+            ) : null}
+          </Row>
+        ) : null}
+        {props.intents.prepareMedia ? (
+          <Stack gap="small" testID="social.compose.attach">
+            <Select
+              label={t('plugins.social.compose.attach.source', 'Attach from')}
+              presentation="segmented"
+              options={[
+                { value: 'path', label: t('plugins.social.compose.attach.path', 'Project file') },
+                { value: 'artifact', label: t('plugins.social.compose.attach.artifact', 'Artifact') },
+              ]}
+              value={source}
+              onChange={(value) => {
+                if (value === 'path' || value === 'artifact') setSource(value);
+              }}
+              testID="social.compose.attach.source"
             />
+            <Row gap="small" align="flex-end">
+              <Stack grow style={{ flexBasis: 0, minWidth: 0 }}>
+                <TextField
+                  label={source === 'path'
+                    ? t('plugins.social.compose.attach.pathField', 'File path in the project')
+                    : t('plugins.social.compose.attach.artifactField', 'Artifact ID')}
+                  value={sourceValue}
+                  onChange={setSourceValue}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  testID="social.compose.attach.value"
+                />
+              </Stack>
+              <Button
+                title={t('plugins.social.compose.attach.add', 'Attach')}
+                variant="secondary"
+                size="small"
+                disabled={busy || preparing || sourceValue.trim() === ''}
+                onPress={attach}
+                testID="social.compose.attach.add"
+              />
+            </Row>
           </Stack>
-        </Row>
-      ) : (
-        <Text
-          variant="meta"
-          tone="secondary"
-          testID="social.compose.designMissing"
-          value={t(
-            'plugins.social.compose.designMissing',
-            'Happier Design isn\u2019t installed, so Design visual isn\u2019t available. Attach an image or Happier Artifact instead.',
-          )}
-        />
-      )}
+        ) : null}
+        {media.length > 0 ? null : props.design === 'available' ? (
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={t(
+              'plugins.social.compose.designVisual.description',
+              'An agent renders a branded graphic or carousel from your project\u2019s DESIGN.md in a Session.',
+            )}
+          />
+        ) : (
+          <Text
+            variant="meta"
+            tone="secondary"
+            testID="social.compose.designMissing"
+            value={t(
+              'plugins.social.compose.designMissing',
+              'Happier Design isn\u2019t installed, so Design visual isn\u2019t available.',
+            )}
+          />
+        )}
+      </Stack>
       <Stack gap="small">
         <TextField
           label={t('plugins.social.compose.campaign', 'Campaign tag')}
@@ -294,7 +508,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               subtitle={targetLine(t, target, settlement)}
               {...((target.state === 'over' || target.requirement !== null) && on
                 ? { tone: 'danger' as const }
-                : settlement === 'unconfirmed' || target.state === 'near' && on
+                : settlement === 'unconfirmed' || (target.state === 'near' || target.needsPublicMediaLink) && on
                   ? { tone: 'warning' as const }
                   : {})}
               onPress={() => setPreviewId(key)}
@@ -322,6 +536,38 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           );
         })}
       </ItemGroup>
+      {networks.length > 0 ? (
+        <Stack gap="small" testID="social.compose.overrides">
+          <Heading level={3}>{t('plugins.social.compose.overrides', 'Per-network copy')}</Heading>
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={t(
+              'plugins.social.compose.overrides.description',
+              'Leave a field empty to post the shared text there.',
+            )}
+          />
+          {networks.map((network) => (
+            <Stack key={network} gap="small" testID={`social.compose.override.${network}`}>
+              {nativeProvider(network)?.requiresArticleTitle ? (
+                <TextField
+                  label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: networkName(network) })}
+                  value={overrideDrafts[network]?.title ?? ''}
+                  onChange={(value) => setOverride(network, 'title', value)}
+                  testID={`social.compose.override.${network}.title`}
+                />
+              ) : null}
+              <TextField
+                label={t('plugins.social.compose.override.text', 'Text for {network}', { network: networkName(network) })}
+                value={overrideDrafts[network]?.text ?? ''}
+                onChange={(value) => setOverride(network, 'text', value)}
+                multiline
+                testID={`social.compose.override.${network}.text`}
+              />
+            </Stack>
+          ))}
+        </Stack>
+      ) : null}
       <Stack gap="small">
         <Select
           label={t('plugins.social.compose.when', 'When')}
@@ -357,6 +603,28 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               ),
             }}
           />
+        ) : null}
+        {when === 'schedule' && project ? (
+          <Stack gap="xsmall" testID="social.compose.project">
+            <Select
+              label={t('plugins.social.compose.project', 'Send from')}
+              presentation="menu"
+              options={projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }))}
+              value={projectKey(project)}
+              onChange={(value) => {
+                if (typeof value === 'string') setProjectId(value);
+              }}
+              testID="social.compose.project.select"
+            />
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={t(
+                'plugins.social.compose.project.description',
+                'That project\u2019s Machine sends the post, so it needs to be online at that time.',
+              )}
+            />
+          </Stack>
         ) : null}
       </Stack>
     </Stack>
@@ -406,12 +674,14 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             parts={[
               {
                 text:
-                  text === ''
+                  (overrides[preview.account.network]?.text ?? text) === ''
                     ? t(
                         'plugins.social.compose.preview.empty',
                         'Your post appears here as it will go out.',
                       )
-                    : text,
+                    : overrides[preview.account.network]?.text ?? text,
+                ...(overrides[preview.account.network]?.article ? { article: overrides[preview.account.network]!.article! } : {}),
+                ...(draft.media ? { media: draft.media } : {}),
               },
             ]}
             mark={props.networkMark}
@@ -470,14 +740,14 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           /> : null}
           {hint === null ? null : <Text
             variant="meta"
-            tone={over.length > 0 || missingRequirement ? 'danger' : 'secondary'}
+            tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 ? 'warning' : 'secondary'}
             value={hint}
             testID="social.compose.hint"
           />}
         </Stack>
         <Button
           title={primary}
-          disabled={!ready || busy}
+          disabled={!ready || busy || preparing}
           onPress={async () => {
             setBusy(true);
             try {

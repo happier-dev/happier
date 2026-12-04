@@ -6,6 +6,8 @@ import { facebookProvider, instagramProvider, threadsProvider } from './provider
 import { publishThread } from './providers.js';
 import { tagGrowthLinks } from './utm.js';
 import { manifest } from './manifest.js';
+import { publishHostedSocial } from './hosted.js';
+import { nativeProviders } from './providerRegistry.js';
 
 const identity = { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://social.example/alice' };
 const grant = { identity, token: 'test-token' };
@@ -55,6 +57,31 @@ describe('Social provider publication', () => {
     };
     const limits = { data: [{ quota_usage: 1, config: { quota_total: 100 } }] };
 
+    it('publishes an Instagram carousel through the hosted delivery hook', async () => {
+        const io = fakeHttp([limits, { id: 'first' }, { id: 'second' }, { status_code: 'FINISHED' }, { id: 'carousel' }, { status_code: 'FINISHED' },
+            { id: 'post' }, { permalink: 'https://social.example/post' }]);
+        const { type, name } = media;
+        const growthMediaDelivery = vi.fn(async () => 'https://delivery.example/signed');
+        await expect(publishHostedSocial({
+            ...io, provider: 'instagram', grant: JSON.stringify(grant), growthMediaDelivery,
+            parts: [{ text: 'Carousel', media: [{ type, name, bytes: Uint8Array.of(1) },
+                { type: 'video/mp4', name: 'clip.mp4', bytes: Uint8Array.of(2) }] }],
+        })).resolves.toMatchObject({ status: 'published' });
+        expect(new URLSearchParams(String(io.calls[1]?.body)).get('image_url')).toBe('https://delivery.example/signed');
+        expect(new URLSearchParams(String(io.calls[2]?.body)).get('media_type')).toBe('VIDEO');
+        expect(new URL(io.calls[3]!.url).pathname).toMatch(/\/second$/);
+        expect(new URLSearchParams(String(io.calls[4]?.body)).get('children')).toBe('first,second');
+    });
+
+    it('describes native publish requirements and hosted secret eligibility', () => {
+        expect(nativeProviders).toHaveLength(8);
+        expect(nativeProviders).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'instagram', requiresMedia: true, cloudEligible: true, secretPurpose: expect.any(String), connectGuide: expect.any(String) }),
+            expect.objectContaining({ id: 'devto', requiresArticleTitle: true, cloudEligible: true }),
+            expect.objectContaining({ id: 'mastodon', cloudEligible: false, supportsMetrics: true }),
+        ]));
+    });
+
     it('checks the Instagram quota before creating a container and polls until it can publish', async () => {
         const io = fakeHttp([limits, { id: 'container' }, { status_code: 'IN_PROGRESS' },
             { status_code: 'FINISHED' }, { id: 'post' }, { permalink: 'https://social.example/post' }]);
@@ -84,13 +111,15 @@ describe('Social provider publication', () => {
     });
 
     it('uses the Page feed for text and a link and the media edges for photos and videos', async () => {
-        const io = fakeHttp([{ id: 'page_post' }, { post_id: 'page_photo' }, { id: 'page_video' }]);
+        const io = fakeHttp([{ id: 'page_post' }, { post_id: 'page_photo' }, { id: 'page_video' },
+            { status: { video_status: 'processing' } }, { status: { video_status: 'ready' }, permalink_url: '/videos/page_video' }]);
         const adapter = facebookProvider(io, grant);
         for (const part of [{ text: 'Link https://growth.example/post' }, { text: 'Photo', media: [media] },
             { text: 'Video', media: [{ ...media, type: 'video/mp4' as const }] }]) {
-            await expect(publishThread(async () => adapter, [part])).resolves.toMatchObject({ status: 'published' });
+            await expect(publishThread(async () => adapter, [part], [], { sleep: async () => {} })).resolves.toMatchObject({ status: 'published' });
         }
-        expect(io.calls.map(call => new URL(call.url).pathname.split('/').at(-1))).toEqual(['feed', 'photos', 'videos']);
+        expect(io.calls.map(call => new URL(call.url).pathname.split('/').at(-1)))
+            .toEqual(['feed', 'photos', 'videos', 'page_video', 'page_video']);
         expect(new URLSearchParams(String(io.calls[0]?.body)).get('link')).toBe('https://growth.example/post');
     });
 
@@ -100,6 +129,16 @@ describe('Social provider publication', () => {
             .resolves.toMatchObject({ status: 'published', posts: [{ id: 'post' }] });
         expect(io.calls.map(call => new URL(call.url).pathname.split('/').at(-1))).toEqual(['threads_publishing_limit', 'threads', 'container', 'threads_publish', 'post']);
         expect(String(io.calls[1]?.body)).not.toContain('scheduled');
+    });
+
+    it('refuses missing or non-HTTPS delivery for Meta media before provider requests', async () => {
+        const io = fakeHttp([]);
+        for (const create of [instagramProvider, facebookProvider, threadsProvider]) {
+            await expect(publishThread(async () => create(io, grant), [{
+                text: 'Photo', media: [{ ...media, deliveryUrl: 'http://delivery.example/photo' }],
+            }])).rejects.toMatchObject({ code: 'media_delivery_unavailable' });
+        }
+        expect(io.calls).toHaveLength(0);
     });
 });
 

@@ -23,6 +23,9 @@ import {
   socialPublishedMatches,
   socialQueueMatches,
   socialReplyMatches,
+  socialSiteFromVisits,
+  socialTelemetrySource,
+  projectSocialProviders,
   type SocialCondition,
 } from './model.js';
 
@@ -312,5 +315,101 @@ describe('a draft adapted per network', () => {
     ]);
     expect(socialDraftTargets({ text: 'Hello', accounts: ACCOUNTS, selected: [ACCOUNTS[0]!.id] })
       .map((target) => target.state)).toEqual(['ok']);
+  });
+
+  it('clears Instagram’s image requirement once an image is attached, and names the Meta networks that need a public link for it', () => {
+    const meta = (network: string) => ({
+      id: network, network, handle: '@lumen.studio', displayName: 'Lumen', profileUrl: 'https://example.com/lumen', reconnectRequired: false,
+    });
+    const accounts = [ACCOUNTS[0]!, ACCOUNTS[1]!, meta('instagram'), meta('threads'), meta('facebook-pages')];
+    const selected = accounts.map((account) => account.id);
+    const facts = (media?: Parameters<typeof socialDraftTargets>[0]['media']) =>
+      socialDraftTargets({ text: 'Lumen 1.43', accounts, selected, ...(media ? { media } : {}) })
+        .map((target) => [target.account.network, target.requirement, target.needsPublicMediaLink]);
+    expect(facts()).toEqual([
+      ['x', null, false], ['bluesky', null, false], ['instagram', 'media_required', false], ['threads', null, false], ['facebook-pages', null, false],
+    ]);
+    const image = {
+      artifactId: 'artifact-card', artifactRevision: { bodyVersion: 3 }, sha256: 'a'.repeat(64), path: 'launch-card.png', altText: 'Launch card',
+    };
+    expect(facts([image])).toEqual([
+      ['x', null, false], ['bluesky', null, false], ['instagram', null, true], ['threads', null, true], ['facebook-pages', null, true],
+    ]);
+    expect(facts([{ ...image, mediaDeliveryUrl: 'https://cdn.example.com/launch-card.png' }]).map(([, , link]) => link))
+      .toEqual([false, false, false, false, false]);
+  });
+});
+
+describe('a draft tailored per network', () => {
+  it('measures and checks each network against its own override, so DEV gets an article title of its own', () => {
+    const devto = { id: 'devto-lumen', network: 'devto', handle: 'lumen', displayName: 'Lumen', reconnectRequired: false,
+      constraints: { maxLength: Number.MAX_SAFE_INTEGER, lengthUnit: 'chars' as const } };
+    const accounts = [ACCOUNTS[0]!, devto];
+    const selected = accounts.map((account) => account.id);
+    const plain = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected });
+    expect(plain.map((target) => [target.account.network, target.state, target.requirement])).toEqual([
+      ['x', 'over', null], ['devto', 'ok', 'article_title_required'],
+    ]);
+    const tailored = socialDraftTargets({ text: 'x'.repeat(290), accounts, selected, overrides: {
+      x: { text: 'Lumen 1.43 ships today.' },
+      devto: { article: { title: 'What shipped in Lumen 1.43' } },
+    } });
+    expect(tailored.map((target) => [target.account.network, target.state, target.requirement, target.count])).toEqual([
+      ['x', 'ok', null, 23], ['devto', 'ok', null, 290],
+    ]);
+  });
+});
+
+describe('replies gathered from the inbox', () => {
+  it('files each available reply under its published post and never claims one is unanswered', () => {
+    const [post] = PUBLISHED;
+    const record = { id: post!.recordId, account: { accountId: post!.account.id, service: { localId: post!.account.network } },
+      parts: post!.parts, scheduledAt: post!.publishedAt, outcome: { status: 'published' as const, posts: [{ id: post!.id, url: post!.url }] } };
+    const [published] = projectSocialPublished({ posts: [record], accounts: ACCOUNTS, replies: [
+      { scheduledPostId: post!.recordId, postId: post!.id, status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Looks good' }] },
+      { scheduledPostId: post!.recordId, postId: post!.id, status: 'unavailable', code: 'unsupported_by_provider' },
+      { scheduledPostId: 'other', postId: 'elsewhere', status: 'available', replies: [{ id: 'c2', author: 'Kai', text: 'Not this one' }] },
+    ] });
+    expect(published!.replies.map((reply) => [reply.id, reply.postId, reply.author.name, reply.text, reply.answered])).toEqual([
+      ['c1', post!.id, 'Morgan', 'Looks good', undefined],
+    ]);
+    expect(countUnansweredReplies([published!])).toBe(0);
+  });
+});
+
+describe('site visits a post brought', () => {
+  it('reads a measured count from published-metrics and keeps not measured otherwise, never 0', () => {
+    const fallback = { status: 'notMeasured', reason: 'noAttribution' } as const;
+    expect(socialSiteFromVisits({ status: 'available', count: 42 }, fallback, NOW)).toEqual({ status: 'measured', siteClicks: 42, asOf: NOW });
+    expect(socialSiteFromVisits({ status: 'unavailable', code: 'plugin_action_unavailable' }, fallback, NOW)).toBe(fallback);
+    expect(socialSiteFromVisits(undefined, fallback, NOW)).toBe(fallback);
+  });
+
+  it('finds the Analytics environment of the site a post links to', () => {
+    const sites = [
+      { baseUrl: 'https://docs.lumen.dev', serverId: 'server-1', environmentId: 'docs' },
+      { baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' },
+      { baseUrl: 'https://blog.example.com', serverId: 'server-1', environmentId: null },
+    ];
+    expect(socialTelemetrySource([{ text: 'Read it: https://lumen.dev/pricing?ref=1' }], sites))
+      .toEqual({ serverId: 'server-1', environmentId: 'marketing' });
+    expect(socialTelemetrySource([{ text: 'See https://blog.example.com/post' }], sites)).toBeUndefined();
+    expect(socialTelemetrySource([{ text: 'No link here' }], sites)).toBeUndefined();
+  });
+});
+
+describe('the Social provider catalog', () => {
+  it('lists every provider with its connected accounts and whether one needs reconnecting', () => {
+    const rows = projectSocialProviders({ providers: [
+      { id: 'x', displayName: 'X', service: { pluginId: 'happier.social', localId: 'x' }, cloudEligible: true, supportsThreads: true,
+        supportsVideo: true, supportsReplies: true, supportsMetrics: false, maxLength: 280, lengthUnit: 'weighted' },
+      { id: 'linkedin', displayName: 'LinkedIn', service: { pluginId: 'happier.social', localId: 'linkedin' }, cloudEligible: true,
+        supportsThreads: false, supportsVideo: true, supportsReplies: true, supportsMetrics: false, maxLength: 3000, lengthUnit: 'chars' },
+      { id: 'mastodon', displayName: 'Mastodon', service: { pluginId: 'happier.social', localId: 'mastodon' }, cloudEligible: false,
+        supportsThreads: true, supportsVideo: true, supportsReplies: true, supportsMetrics: true, maxLength: 500, lengthUnit: 'chars' },
+    ], accounts: ACCOUNTS });
+    expect(rows.map((row) => [row.provider.id, row.accounts.length, row.reconnectRequired])).toEqual([
+      ['x', 1, false], ['linkedin', 1, true], ['mastodon', 0, false],
+    ]);
   });
 });

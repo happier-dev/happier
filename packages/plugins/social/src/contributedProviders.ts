@@ -2,6 +2,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { plugin } from './manifest.js';
+import type { ProviderDescriptor } from './providerProtocol.js';
 import { refusal, type Adapter, type Part } from './providers/contract.js';
 import { finishContainer } from './providers.js';
 
@@ -22,7 +23,9 @@ async function admittedProviders({ services, signal }: PluginInvocationContext) 
     }
 }
 
-export async function contributedDescriptors(context: PluginInvocationContext) {
+export async function contributedDescriptors(
+    context: PluginInvocationContext,
+): Promise<(ProviderDescriptor & { service: QualifiedConnectedAccountRef['service'] })[]> {
     return (await admittedProviders(context)).map(entry => ({
         ...entry.descriptor, service: { pluginId: entry.contributor.pluginId, localId: entry.descriptor.id },
     }));

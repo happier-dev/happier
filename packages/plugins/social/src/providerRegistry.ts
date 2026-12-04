@@ -1,60 +1,71 @@
-import { BSKY_DEFAULT_SERVICE, blueskyAdapter, blueskyConstraints } from './providers/bluesky.js';
-import { linkedinAdapter, linkedinConstraints } from './providers/linkedin.js';
-import { xAdapter, xConstraints } from './providers/x.js';
-import { mastodonProvider, mastodonConstraints } from './providers/mastodon.js';
-import { devtoProvider, devtoConstraints } from './providers/devto.js';
-import { facebookProvider, facebookConstraints, instagramProvider, instagramConstraints, threadsProvider, threadsConstraints } from './providers/meta.js';
-import { asObject, field, refusal, type Adapter, type Constraints, type Transport } from './providers/contract.js';
-import type { ProviderDescriptor } from './providerProtocol.js';
+import type { Constraints } from './providers/contract.js';
+import { SOCIAL_PURPOSE } from './actionIds.js';
 
-type Open = (io: Transport, grant: Record<string, unknown>) => Adapter;
-const required = (value: unknown) => field(value, 'reconnect_required');
-function tokenGrant(grant: Record<string, unknown>) {
-    const identity = asObject(grant.identity);
-    return { token: required(grant.token), identity: {
-        id: required(identity.id), handle: required(identity.handle), displayName: required(identity.displayName),
-        profileUrl: typeof identity.profileUrl === 'string' ? identity.profileUrl : '',
-    }, scopes: Array.isArray(grant.scopes) ? grant.scopes.filter(value => typeof value === 'string') : [] };
-}
-function entry(id: string, displayName: string, constraints: Constraints, open: Open,
-    { cloudEligible = true, supportsMetrics = false, eligible = () => cloudEligible }: {
-        cloudEligible?: boolean; supportsMetrics?: boolean; eligible?: (grant: Record<string, unknown>) => boolean;
-    } = {}) {
-    const descriptor: ProviderDescriptor = { id, displayName, cloudEligible, supportsMetrics,
+export const xConstraints = { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,
+            replyReadSupported: true, maxImages: 4, maxImageSizeBytes: 5_000_000, maxVideoSizeBytes: 8_000_000_000 } as const;
+export const linkedinConstraints = { maxLength: 3000, lengthUnit: 'chars', threadSupported: false,
+            replyReadSupported: true, maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } as const;
+export const BSKY_DEFAULT_SERVICE = 'https://bsky.social';
+export const blueskyConstraints = { maxLength: 300, lengthUnit: 'graphemes', threadSupported: true, replyReadSupported: true,
+                maxImages: 4, maxImageSizeBytes: 1_000_000, maxVideoSizeBytes: 100_000_000 } as const;
+export const mastodonConstraints = {
+    maxLength: 500, lengthUnit: 'chars', threadSupported: true, replyReadSupported: true,
+    maxImages: 4, maxImageSizeBytes: null, maxVideoSizeBytes: null,
+} as const;
+export const devtoConstraints = {
+    maxLength: Number.MAX_SAFE_INTEGER, lengthUnit: 'chars', threadSupported: false, replyReadSupported: false,
+    maxImages: 0, maxImageSizeBytes: null, maxVideoSizeBytes: 0,
+} as const;
+const metaConstraints = { lengthUnit: 'chars', threadSupported: false, replyReadSupported: false,
+    maxImageSizeBytes: null, maxVideoSizeBytes: null, maxImages: 1 } as const;
+export const facebookConstraints = { ...metaConstraints, maxLength: 63_206 } as const;
+export const threadsConstraints = { ...metaConstraints, maxLength: 500 } as const;
+// Instagram Graph API v24.0 supports carousel media containers.
+export const instagramConstraints = { ...metaConstraints, maxLength: 2200, maxImages: 10, mixedMediaSupported: true } as const;
+
+type Auth = 'oauth' | 'token' | 'app-password';
+
+function entry<const Id extends string, const Mode extends Auth, const Cloud extends boolean>(
+    id: Id, displayName: string, auth: Mode, cloudEligible: Cloud, constraints: Constraints, connectGuide: string,
+    options: { requiresMedia?: boolean; requiresArticleTitle?: boolean; supportsMetrics?: boolean;
+        hostedGrantEligible?: (grant: Record<string, unknown>) => boolean } = {},
+) {
+    return {
+        id, auth, displayName, cloudEligible, secretPurpose: cloudEligible ? SOCIAL_PURPOSE : null, connectGuide,
+        requiresMedia: options.requiresMedia ?? false, requiresArticleTitle: options.requiresArticleTitle ?? false,
+        supportsMetrics: options.supportsMetrics ?? false,
         supportsThreads: constraints.threadSupported, supportsVideo: constraints.maxVideoSizeBytes !== 0,
-        supportsReplies: constraints.replyReadSupported, maxLength: constraints.maxLength, lengthUnit: constraints.lengthUnit };
-    return { descriptor, open, eligible };
+        supportsReplies: constraints.replyReadSupported, maxLength: constraints.maxLength, lengthUnit: constraints.lengthUnit,
+        hostedGrantEligible: options.hostedGrantEligible,
+    };
 }
 
-const builtIns = [
-    entry('x', 'X', xConstraints, (io, grant) => xAdapter(io, tokenGrant(grant))),
-    entry('linkedin', 'LinkedIn', linkedinConstraints, (io, grant) => linkedinAdapter(io, tokenGrant(grant))),
-    entry('bluesky', 'Bluesky', blueskyConstraints, (io, grant) => {
-        const session = asObject(grant.session);
-        return blueskyAdapter(io, required(grant.serviceUrl), {
-            did: required(session.did), handle: required(session.handle),
-            accessJwt: required(session.accessJwt), refreshJwt: required(session.refreshJwt),
-            ...(typeof session.pdsHost === 'string' ? { pdsHost: session.pdsHost } : {}),
-        });
-    }, { eligible: grant => grant.serviceUrl === BSKY_DEFAULT_SERVICE }),
-    entry('mastodon', 'Mastodon', mastodonConstraints, (io, grant) => mastodonProvider(io, {
-        ...tokenGrant(grant), origin: required(grant.origin), configuration: asObject(grant.configuration),
-    }), { cloudEligible: false, supportsMetrics: true }),
-    entry('devto', 'Dev.to', devtoConstraints, (io, grant) => devtoProvider(io, tokenGrant(grant))),
-    entry('instagram', 'Instagram Business or Creator', instagramConstraints, (io, grant) => instagramProvider(io, tokenGrant(grant))),
-    entry('facebook-pages', 'Facebook Pages', facebookConstraints, (io, grant) => facebookProvider(io, tokenGrant(grant))),
-    entry('threads', 'Threads', threadsConstraints, (io, grant) => threadsProvider(io, tokenGrant(grant))),
-];
+const catalog = [
+    entry('x', 'X', 'oauth', true, xConstraints, 'Connect an OAuth application with post and media permissions.'),
+    entry('linkedin', 'LinkedIn', 'oauth', true, linkedinConstraints, 'Connect an OAuth application with member publishing permission.'),
+    entry('bluesky', 'Bluesky', 'app-password', true, blueskyConstraints, 'Create an app password and enter it with your handle.', {
+        hostedGrantEligible: grant => grant.serviceUrl === BSKY_DEFAULT_SERVICE,
+    }),
+    entry('instagram', 'Instagram Business or Creator', 'oauth', true, instagramConstraints, 'Connect a professional account with content publishing permission.', { requiresMedia: true }),
+    entry('facebook-pages', 'Facebook Pages', 'oauth', true, facebookConstraints, 'Connect the account that manages the Page and enter the Page ID.'),
+    entry('threads', 'Threads', 'oauth', true, threadsConstraints, 'Connect an OAuth application with content publishing permission.'),
+    entry('mastodon', 'Mastodon', 'token', false, mastodonConstraints, 'Enter your instance URL and an access token with read and write permissions.', { supportsMetrics: true }),
+    entry('devto', 'Dev.to', 'token', true, devtoConstraints, 'Create a personal API key and enter it to publish articles.', { requiresArticleTitle: true }),
+] as const;
+type CatalogEntry = typeof catalog[number];
 
-const providers = new Map(builtIns.map(provider => [provider.descriptor.id, provider]));
-export const nativeProviders = builtIns.map(provider => provider.descriptor);
+export type NativeSocialProvider = CatalogEntry['id'];
+export type HostedSocialProvider = Extract<CatalogEntry, { cloudEligible: true }>['id'];
 
-export function openNativeProvider(id: string, material: string, io: Transport, hosted = false) {
-    const provider = providers.get(id);
-    if (!provider) throw refusal('unsupported_by_provider');
-    let grant: Record<string, unknown>;
-    try { grant = asObject(JSON.parse(material)); }
-    catch { throw refusal('reconnect_required'); }
-    if (hosted && !provider.eligible(grant)) throw refusal('unsupported_by_provider');
-    return provider.open(io, grant);
+export const nativeProviders = catalog.map(({ hostedGrantEligible: _eligible, ...descriptor }) => descriptor);
+const byId = new Map<string, CatalogEntry>(catalog.map(provider => [provider.id, provider]));
+
+export function nativeProvider(id: string) {
+    return byId.get(id);
+}
+
+export function hostedSecretPurpose(id: string, material?: Record<string, unknown>) {
+    const provider = nativeProvider(id);
+    if (!provider || (material && provider.hostedGrantEligible && !provider.hostedGrantEligible(material))) return null;
+    return provider.secretPurpose;
 }

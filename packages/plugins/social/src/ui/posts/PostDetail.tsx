@@ -26,6 +26,7 @@ import {
 import { findUnboundMedia } from '../../postDraft.js';
 import type {
   SocialAccountFacts,
+  SocialMediaFacts,
   SocialNetwork,
   SocialPartFacts,
   SocialPostMetrics,
@@ -113,6 +114,12 @@ function OutcomeForm({ post, reconcile }: {
   </ItemGroup>;
 }
 
+/** A moved file keeps its approved digest, so the publisher still checks the bytes; its old Artifact copy no longer applies. */
+function relinked(media: SocialMediaFacts, path: string): SocialMediaFacts {
+  const { artifactId: _artifactId, artifactRevision: _artifactRevision, ...rest } = media;
+  return { ...rest, path };
+}
+
 function ScheduledEditForm({ post, mode, onSave }: {
   post: SocialQueuedPost; mode: 'parts' | 'time';
   onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
@@ -136,7 +143,7 @@ function ScheduledEditForm({ post, mode, onSave }: {
             <Stack grow><TextField label={t('plugins.social.edit.path', 'Attachment {file} workspace path', { file: at + 1 })}
               value={media.path} autoCapitalize="none" autoCorrect={false}
               onChange={path => change({ ...part, media: part.media?.map((media, slot) =>
-                slot === at ? { ...media, path, artifactId: undefined, artifactRevision: undefined } : media) })} /></Stack>
+                slot === at ? relinked(media, path) : media) })} /></Stack>
             <Button title={t('plugins.social.edit.remove', 'Remove')} variant="plain"
               onPress={() => change({ ...part, media: part.media?.filter((_, slot) => slot !== at) })} />
           </Row>)}
@@ -155,7 +162,7 @@ function ScheduledEditForm({ post, mode, onSave }: {
   </ItemGroup>;
 }
 
-function fileName(path: string): string {
+export function fileName(path: string): string {
   return path.slice(
     Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,
   );
@@ -388,7 +395,7 @@ export function ReplyRow(
   return (
     <Item
       icon={<Avatar name={reply.author.name} />}
-      title={`${reply.author.name} ${reply.author.handle}`}
+      title={reply.author.handle ? `${reply.author.name} ${reply.author.handle}` : reply.author.name}
       subtitle={reply.text}
       subtitleNumberOfLines={4}
       {...(reply.answered ? { tone: 'secondary' as const } : {})}
@@ -429,7 +436,8 @@ export function PublishedPostDetail(
 ): ReactElement {
   const t = usePluginTranslation();
   const { post, clock } = props;
-  const waiting = post.replies.filter((reply) => !reply.answered).length;
+  const waiting = post.replies.filter((reply) => reply.answered === false).length;
+  const allAnswered = post.replies.every((reply) => reply.answered === true);
   return (
     <Stack gap="large" testID={`social.published.detail.${post.id}`}>
       {props.intents.renderPublishedMetrics ? props.intents.renderPublishedMetrics(post, props.narrow) : (
@@ -459,12 +467,14 @@ export function PublishedPostDetail(
         description={
           post.replies.length === 0
             ? t('plugins.social.detail.replies.none', 'No replies yet.')
-            : waiting === 0
+            : allAnswered
               ? t(
                   'plugins.social.detail.replies.allAnswered',
                   'You answered every reply.',
                 )
-              : t(
+              : waiting === 0
+                ? undefined
+                : t(
                   'plugins.social.detail.replies.waiting',
                   '{count} you haven\u2019t answered.',
                   { count: waiting },

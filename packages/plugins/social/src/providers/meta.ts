@@ -1,8 +1,9 @@
-import { finishContainer } from '../providers.js';
+import { instagramConstraints, facebookConstraints, threadsConstraints } from '../providerRegistry.js';
+import { finishContainer, waitForContainer } from '../providers.js';
 import { missingPostRequirement } from './partRequirements.js';
 import {
     asObject, field, jsonBody, list, publication, refusal, request,
-    type Adapter, type Container, type Grant, type Inspection, type Part, type Transport,
+    type Adapter, type Container, type Grant, type Inspection, type Media, type Transport,
 } from './contract.js';
 
 export const INSTAGRAM_GRAPH = 'https://graph.instagram.com';
@@ -11,11 +12,11 @@ export const FACEBOOK_VIDEO = 'https://graph-video.facebook.com';
 export const THREADS_GRAPH = 'https://graph.threads.net';
 export const META_GRAPH_VERSION = '/v24.0';
 const containerLifetime = 24 * 60 * 60 * 1000;
-const metaConstraints = { lengthUnit: 'chars', threadSupported: false, replyReadSupported: false,
-    maxImageSizeBytes: null, maxVideoSizeBytes: null, maxImages: 1 } as const;
-export const instagramConstraints = { ...metaConstraints, maxLength: 2200 } as const;
-export const facebookConstraints = { ...metaConstraints, maxLength: 63_206 } as const;
-export const threadsConstraints = { ...metaConstraints, maxLength: 500 } as const;
+
+function newContainer(id: unknown): Container {
+    const createdAt = Date.now();
+    return { id: field(id), createdAt, expiresAt: createdAt + containerLifetime };
+}
 
 function graph(io: Transport, token: string) {
     return async (url: string, values?: Record<string, string>, effect = false) => {
@@ -27,11 +28,19 @@ function graph(io: Transport, token: string) {
     };
 }
 
-function mediaUrl(part: Part) {
-    const media = part.media?.[0];
-    const url = media?.deliveryUrl && URL.parse(media.deliveryUrl);
-    if (!media || !url || url.protocol !== 'https:' || url.username || url.password) throw refusal('media_delivery_unavailable');
-    return { url: url.href, video: media.type === 'video/mp4' };
+async function mediaUrl(media: Media) {
+    const delivery = media.deliveryUrl ?? await media.resolveDeliveryUrl?.();
+    const url = delivery && URL.parse(delivery);
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash) throw refusal('media_delivery_unavailable');
+    return url.href;
+}
+
+function mediaFields(media: Media, url: string, ig: boolean, carousel: boolean): Record<string, string> {
+    if (media.type === 'video/mp4') return { media_type: ig && !carousel ? 'REELS' : 'VIDEO', video_url: url };
+    return {
+        ...(ig ? {} : { media_type: 'IMAGE' }), image_url: url,
+        ...(media.altText ? { alt_text: media.altText } : {}),
+    };
 }
 
 function containerProvider(io: Transport, { identity, token }: Grant, network: 'instagram' | 'threads'): Adapter {
@@ -61,21 +70,37 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
     });
     const createPublication: Adapter['createPublication'] = async (part, _reply, options = {}) => {
         if (options.resume) return finishContainer(io, options.resume, options, inspectPublication, finalizePublication);
-        const media = part.media?.length ? mediaUrl(part) : undefined;
+        const media = part.media ?? [];
+        const urls = await Promise.all(media.map(mediaUrl));
         const quotaPath = ig ? '/content_publishing_limit' : '/threads_publishing_limit';
         const quota = list((await requestGraph(owner + quotaPath + '?fields=quota_usage,config')).data)[0];
         const limit = asObject(quota?.config).quota_total;
         if (typeof quota?.quota_usage !== 'number' || typeof limit !== 'number') throw refusal('provider_unavailable');
         if (quota.quota_usage >= limit) throw refusal('rate_limited');
-        const result = await requestGraph(owner + (ig ? '/media' : '/threads'), {
+        const edge = owner + (ig ? '/media' : '/threads');
+        const first = media[0];
+        let fields: Record<string, string>;
+        if (ig && media.length > 1) {
+            const children: string[] = [];
+            for (const [index, attachment] of media.entries()) {
+                const child = newContainer((await requestGraph(edge, {
+                    ...mediaFields(attachment, urls[index]!, ig, true), is_carousel_item: 'true',
+                })).id);
+                if (attachment.type === 'video/mp4') {
+                    const inspection = await waitForContainer(io, child, options, inspectPublication);
+                    if (inspection.status !== 'ready') return inspection;
+                }
+                children.push(child.id);
+            }
+            fields = { media_type: 'CAROUSEL', children: children.join(',') };
+        } else {
+            fields = first ? mediaFields(first, urls[0]!, ig, false) : { media_type: 'TEXT' };
+        }
+        const result = await requestGraph(edge, {
             ...(ig ? { caption: part.text } : { text: part.text }),
-            ...(!media ? { media_type: 'TEXT' } : media.video
-                ? { media_type: ig ? 'REELS' : 'VIDEO', video_url: media.url }
-                : { ...(ig ? {} : { media_type: 'IMAGE' }), image_url: media.url }),
-            ...(!media?.video && part.media?.[0]?.altText ? { alt_text: part.media[0].altText } : {}),
+            ...fields,
         });
-        const createdAt = Date.now();
-        const container = { id: field(result.id), createdAt, expiresAt: createdAt + containerLifetime };
+        const container = newContainer(result.id);
         await options.checkpoint?.(container);
         return finishContainer(io, container, options, inspectPublication, finalizePublication);
     };
@@ -85,6 +110,7 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
         validatePart: part => {
             const missing = missingPostRequirement(network, part);
             if (missing) throw refusal(missing);
+            if (ig && part.media?.some(media => media.type === 'image/png')) throw refusal('media_invalid');
         },
         createPublication, inspectPublication, finalizePublication,
     };
@@ -96,20 +122,51 @@ export function threadsProvider(io: Transport, grant: Grant) { return containerP
 export function facebookProvider(io: Transport, { identity, token }: Grant): Adapter {
     const owner = META_GRAPH_VERSION + '/' + encodeURIComponent(identity.id);
     const call = graph(io, token);
+    const inspectPublication = async ({ id }: Container): Promise<Inspection> => {
+        const video = await call(FACEBOOK_GRAPH + META_GRAPH_VERSION + '/' + encodeURIComponent(id) + '?fields=status,permalink_url');
+        switch (asObject(video.status).video_status) {
+            case 'ready': return { status: 'completed', post: { id, url: typeof video.permalink_url === 'string'
+                ? new URL(video.permalink_url, 'https://www.facebook.com').href : 'https://www.facebook.com/' + encodeURIComponent(id) } };
+            case 'processing': return { status: 'processing', retryAfterMs: 60_000 };
+            case 'error': return { status: 'failed', cause: { code: 'media_invalid' } };
+            default: return { status: 'outcome_unknown' };
+        }
+    };
+    const watchVideo = async (container: Container, options: Parameters<Adapter['createPublication']>[2] = {}) => {
+        try {
+            const result = await waitForContainer(io, container, options, inspectPublication);
+            return result.status === 'ready' ? { status: 'outcome_unknown' } as const : result;
+        } catch {
+            // The upload already requested publication, so a failed observation cannot authorize a retry.
+            io.signal.throwIfAborted();
+            return { status: 'outcome_unknown' } as const;
+        }
+    };
     return {
         info: { ...identity, provider: 'facebook-pages', constraints: facebookConstraints },
         countLength: text => [...text].length,
-        createPublication: part => publication(async () => {
-            const media = part.media?.length ? mediaUrl(part) : undefined;
-            const link = part.text.match(/https?:\/\/[^\s<>()]+/u)?.[0];
-            const result = media?.video
-                ? await call(FACEBOOK_VIDEO + owner + '/videos', { file_url: media.url, description: part.text }, true)
-                : media
-                    ? await call(FACEBOOK_GRAPH + owner + '/photos', { url: media.url, caption: part.text,
-                        ...(part.media?.[0]?.altText ? { alt_text_custom: part.media[0].altText } : {}) }, true)
+        inspectPublication,
+        async createPublication(part, _reply, options = {}) {
+            if (options.resume) return watchVideo(options.resume, options);
+            const media = part.media?.[0];
+            const url = media ? await mediaUrl(media) : undefined;
+            if (media?.type === 'video/mp4' && url) {
+                // The video upload also requests publication. Wait for the provider's encoding result.
+                const result = await call(FACEBOOK_VIDEO + owner + '/videos', { file_url: url, description: part.text, published: 'true' }, true);
+                const container = { id: field(result.id, 'outcome_unknown'), createdAt: Date.now() };
+                try { await options.checkpoint?.(container); }
+                catch { return { status: 'outcome_unknown' }; }
+                return watchVideo(container, options);
+            }
+            return publication(async () => {
+                const link = part.text.match(/https?:\/\/[^\s<>()]+/u)?.[0];
+                const result = url
+                    ? await call(FACEBOOK_GRAPH + owner + '/photos', { url, caption: part.text,
+                        ...(media?.altText ? { alt_text_custom: media.altText } : {}) }, true)
                     : await call(FACEBOOK_GRAPH + owner + '/feed', { message: part.text, ...(link ? { link } : {}) }, true);
-            const id = field(result.post_id ?? result.id, 'outcome_unknown');
-            return { id, url: 'https://www.facebook.com/' + encodeURIComponent(id) };
-        }),
+                const id = field(result.post_id ?? result.id, 'outcome_unknown');
+                return { id, url: 'https://www.facebook.com/' + encodeURIComponent(id) };
+            });
+        },
     };
 }

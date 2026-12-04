@@ -3,7 +3,9 @@ import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
-import { accountInfo, listProviders, prepareContentHash, publishedMetrics, replies, reply } from './posting.js';
+import { accountInfo, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
+import { prepareMedia, prepareMediaInput } from './media.js';
+import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
 import { X_API } from './providers/x.js';
@@ -32,6 +34,10 @@ const posting = { ...effect, ...selected, hostAccess: [...selected.hostAccess, w
 const accountField = { path: 'account', title: 'Connected Account' };
 const contributedAccountField = { path: 'contributedAccount', title: 'Provider account' };
 const postsField = { path: 'parts', title: 'Posts', preview: { kind: 'postThread' as const } };
+const overrideFields = [
+    { path: 'overridesByNetwork', title: 'Network overrides' },
+    { path: 'overridesByAccount', title: 'Account overrides' },
+];
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
 const needsScheduledPost = { op: 'not', predicate: { op: 'truthy', path: 'scheduledPostId' } } as const;
 const closed = { policy: 'closed' } as const;
@@ -56,13 +62,17 @@ export const actions = {
         ] },
     },
     [ids.metrics]: {
-        ...safe, ...selected, title: 'Read published post metrics',
-        inputSchema: defineProtocolObject({ ...providerOperand, postId: text }, closed), run: publishedMetrics,
+        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read published post metrics',
+        inputSchema: defineProtocolObject({
+            ...providerOperand, postId: text, scheduledPostId: text.optional(),
+            telemetry: defineProtocolObject({ serverId: text, environmentId: text }, closed).optional(),
+        }, closed), run: publishedMetrics,
     },
     [ids.evergreen]: {
         ...effect, hostAccess: [storage], title: 'Review an evergreen publication', inputSchema: evergreenInput, run: queueEvergreen,
         confirmation: { title: 'Review this evergreen publication?', inputFields: [
             { path: 'scheduledPostId', title: 'Original post' }, { path: 'revisedParts', title: 'Revised posts', preview: { kind: 'postThread' as const } },
+            ...overrideFields,
         ] },
     },
     [ids.weeklyLearning]: {
@@ -75,18 +85,22 @@ export const actions = {
         inputSchema: defineProtocolObject({ ...providerOperand }, closed), run: accountInfo,
     },
     [ids.contentHash]: {
-        ...safe, hostAccess: [workspace], title: 'Read social post content digest',
-        inputSchema: defineProtocolObject({ parts }, closed), run: prepareContentHash,
+        ...safe, ...selected, hostAccess: [SOCIAL_PURPOSE, workspace], title: 'Read social post content digest',
+        inputSchema: defineProtocolObject({ ...providerOperand, parts, ...draftOverrideFields }, closed), run: prepareContentHash,
+    },
+    [ids.mediaPrepare]: {
+        ...safe, hostAccess: [workspace], title: 'Prepare a social media attachment',
+        inputSchema: prepareMediaInput, run: prepareMedia,
     },
     [ids.publish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Publish a social post',
         inputSchema: publishInput,
-        confirmation: { title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField] }, run: publish,
+        confirmation: { title: 'Publish these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields] }, run: publish,
     },
     [ids.schedule]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Schedule a social post',
         inputSchema: scheduleInput, run: schedule,
-        confirmation: { title: 'Schedule these posts?', inputFields: [accountField, contributedAccountField, postsField,
+        confirmation: { title: 'Schedule these posts?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
             { path: 'scheduledAt', title: 'Scheduled time' }, { path: 'project', title: 'Project' }] },
     },
     [ids.scheduledPublish]: {
@@ -97,6 +111,10 @@ export const actions = {
     [ids.repliesList]: {
         ...safe, ...selected, title: 'List replies to a social post',
         inputSchema: defineProtocolObject({ ...providerOperand, postId: text, cursor: text.optional() }, closed), run: replies,
+    },
+    [ids.repliesInbox]: {
+        ...safe, ...selected, hostAccess: [...selected.hostAccess, storage], title: 'Read recent replies to published posts',
+        inputSchema: defineProtocolObject({ ...providerOperand, cursor: text.optional() }, closed), run: repliesInbox,
     },
     [ids.reply]: {
         ...posting, title: 'Reply to a social post',
@@ -118,7 +136,7 @@ export const actions = {
     [ids.scheduledUpdate]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Update a scheduled social post',
         inputSchema: updateInput, run: updateScheduled,
-        confirmation: { title: 'Update this scheduled post?', inputFields: [accountField, contributedAccountField, postsField,
+        confirmation: { title: 'Update this scheduled post?', inputFields: [accountField, contributedAccountField, postsField, ...overrideFields,
             { path: 'scheduledAt', title: 'Scheduled time' }] },
     },
     [ids.scheduledCancel]: {

@@ -50,7 +50,7 @@ import {
 } from './PostDetail.js';
 import { SocialCalendar } from './SocialCalendar.js';
 import { SocialCampaigns, type SocialCampaignIntents } from './SocialCampaigns.js';
-import { SocialComposer, type SocialComposerIntents } from './SocialComposer.js';
+import { SocialComposer, type SocialComposerIntents, type SocialComposerProps, type SocialScheduleProject } from './SocialComposer.js';
 import {
   accountTitle,
   attentionWords,
@@ -91,6 +91,10 @@ export type SocialPostsPageProps = Readonly<{
   campaignIntents?: SocialCampaignIntents;
   /** Open the composer first (a Session journey that asks for a new post). */
   initialCompose?: boolean;
+  /** Images the opened composer starts with (Happier Design's Send to Social). */
+  initialComposeMedia?: SocialComposerProps['initialMedia'];
+  /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
+  scheduleProjects?: readonly SocialScheduleProject[];
 }>;
 
 /** What every tab reads besides the page's props: the one search and filter, and whether the page is a phone's width. */
@@ -556,7 +560,7 @@ function dayKey(at: number, clock: SocialClock): string {
 
 /** A published post's quiet facts: its two headline numbers and its replies, with the new ones said. */
 function publishedFacts(t: SocialTranslate, post: SocialPublishedPost, locale: string): string {
-  const waiting = post.replies.filter((reply) => !reply.answered).length;
+  const waiting = post.replies.filter((reply) => reply.answered === false).length;
   const { views, likes } = post.metrics?.counts ?? {};
   const metrics = views === undefined || likes === undefined ? null
     : t('plugins.social.published.metrics', '{views} views · {likes} likes', {
@@ -814,7 +818,7 @@ function RepliesTab(props: TabProps): ReactElement {
     keyOf: (entry) => entry.reply.id,
     filter: matches,
     order: (left, right) =>
-      Number(left.reply.answered) - Number(right.reply.answered) ||
+      Number(left.reply.answered === true) - Number(right.reply.answered === true) ||
       right.reply.at - left.reply.at,
     selection: 'single',
     openKey,
@@ -833,14 +837,14 @@ function RepliesTab(props: TabProps): ReactElement {
         />
       ),
       byline: (entry) =>
-        entry.reply.answered
+        entry.reply.answered === true
           ? t('plugins.social.reply.answered', 'You replied')
           : t('plugins.social.reply.on', 'On \u201C{post}\u201D', {
               post: entry.post.parts[0]?.text ?? '',
             }),
       description: (entry) => entry.reply.text,
       action: (entry) =>
-        entry.reply.answered ? null : (
+        entry.reply.answered === true ? null : (
           <Button
             title={t(
               'plugins.social.action.replyWithAgent',
@@ -1029,6 +1033,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           design={plugins.design}
           seo={plugins.seo}
           intents={{ ...composer, close: () => setComposing(false) }}
+          {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
+          {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
         />
       </Screen>
     );
@@ -1086,11 +1092,11 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           value="published"
           title={t('plugins.social.tab.published', 'Published')}
         />
-        {props.intents.renderPublishedReplies ? null : <Tabs.Item
+        <Tabs.Item
           value="replies"
           title={t('plugins.social.tab.replies', 'Replies')}
           {...(unanswered === 0 ? {} : { badge: String(unanswered) })}
-        />}
+        />
       </Tabs>
     </Screen>
   );

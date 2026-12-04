@@ -5,7 +5,10 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { projectSocialQueue, type SocialAccountFacts, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts } from './model.js';
+import {
+  projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
+} from './model.js';
+import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
 export function providerOperand(account: HistoryRow['account']) {
   return { [account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount']: account };
@@ -14,7 +17,7 @@ export function providerOperand(account: HistoryRow['account']) {
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
 
 type Automation = PluginActionResultById['workflow.trigger.list']['sets'][number];
-type HistoryRow = Readonly<{
+export type HistoryRow = Readonly<{
   id: string;
   account: Readonly<{ service: ReturnType<typeof socialRef>; accountId: string }>;
   scheduledAt: number;
@@ -156,4 +159,47 @@ export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
     return { accounts, rows, queue, now, timeZone };
   }, [accountsRead, historyRead]);
   return { ...data, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory };
+}
+
+/** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */
+export function rowProject(row: HistoryRow): SocialScheduleProject | undefined {
+  const project = row.automation?.project;
+  if (!project) return undefined;
+  return { machineId: project.machineId, directory: project.directory,
+    ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
+}
+
+/** The projects the queue already schedules from, most recently used first, each once. */
+export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
+  const seen = new Map<string, SocialScheduleProject>();
+  for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
+    const project = rowProject(row);
+    const key = project && JSON.stringify([project.machineId, project.directory]);
+    if (project && key && !seen.has(key)) seen.set(key, project);
+  }
+  return [...seen.values()];
+}
+
+/** The first page of `replies/inbox`: the most recent published posts and what their networks returned. */
+export async function readRepliesInbox(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialInboxEntry[]> {
+  const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.repliesInbox), {}, { signal, machineAvailability: 'current' });
+  if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) {
+    throw new PluginError({ code: 'social_replies_unavailable' });
+  }
+  // The plugin's own Action result (`posting.ts` `repliesInbox`).
+  return result.items as unknown as readonly SocialInboxEntry[];
+}
+
+const SEO_SITES_LIST = { pluginId: 'happier.seo', localId: 'sites/list' } as const;
+export type SocialSeoSite = Readonly<{ baseUrl: string; serverId: string; environmentId?: string | null }>;
+
+/** Happier SEO's sites, which say which Analytics environment measures each site; read only when both plugins are present. */
+export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialSeoSite[]> {
+  const result: JsonValue = await host.executeAction(SEO_SITES_LIST, {}, { signal, machineAvailability: 'current' });
+  if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) return [];
+  return result.items.flatMap(item => item && typeof item === 'object' && !Array.isArray(item)
+    && typeof item.baseUrl === 'string' && typeof item.serverId === 'string'
+    ? [{ baseUrl: item.baseUrl, serverId: item.serverId,
+        environmentId: typeof item.environmentId === 'string' ? item.environmentId : null }]
+    : []);
 }

@@ -8,18 +8,19 @@ import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
 import { closed, collection, part, parts, recordedPosts, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
-import { draftInput } from './postDraft.js';
-import { savedPost } from './scheduled.js';
+import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
+import { requireMediaDigest } from './media.js';
+import { assertScheduledProject, savedPost, scheduledProject } from './scheduled.js';
 
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
 export const autoPlugInput = defineProtocolObject({
     scheduledPostId: text, part, delayMinutes: defineProtocolNumber({ minimum: 1, integer: true }).optional(),
-    project: defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed),
+    project: scheduledProject,
 }, closed);
 export const evergreenInput = defineProtocolObject({
-    scheduledPostId: text, revisedParts: parts.optional(),
+    scheduledPostId: text, revisedParts: parts.optional(), ...draftOverrideFields, publicToken: text.optional(),
 }, closed);
 export const learningInput = defineProtocolObject({
     campaign: text.optional(),
@@ -54,13 +55,14 @@ export const creatorWorkflows = {
 
 export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.parse>, context: PluginInvocationContext) {
     const { invokedAtMs, signal, services } = context;
-    if (context.chosenMachine?.machineId !== request.project.machineId) throw refusal('scheduled_project_mismatch');
+    assertScheduledProject(request.project, context);
     const { value } = await savedPost(request.scheduledPostId, context);
     const outcome = asObject(value.outcome);
     const [post] = recordedPosts(outcome);
     if (!post || typeof outcome.publishedAt !== 'number') throw refusal('published_post_required');
     const scheduledAt = outcome.publishedAt + (request.delayMinutes ?? 30) * minute;
     if (scheduledAt <= invokedAtMs) throw refusal('follow_up_time_elapsed');
+    requireMediaDigest([request.part]);
     const accountInput = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
     const workflow = plugReply(accountInput);
     const added = await services.actions.execute('workflow.trigger.add', {
@@ -77,10 +79,14 @@ export async function queueEvergreen(request: ReturnType<typeof evergreenInput.p
     const { value } = await savedPost(request.scheduledPostId, context);
     if (asObject(value.outcome).status !== 'published') return { status: 'skipped', reason: 'publication_unavailable' } as const;
     const accountInput = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+    const draft = resolveDraft(request.revisedParts ?? draftInput(value.parts), request, value.account);
+    const unchanged = request.revisedParts === undefined && request.overridesByAccount === undefined && request.overridesByNetwork === undefined &&
+        !value.parts.some(part => part.media?.some(media => media.mediaDeliveryUrl !== undefined));
     return context.services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish }, {
         [accountInput]: value.account,
-        parts: request.revisedParts ?? draftInput(value.parts),
-        ...(request.revisedParts === undefined && value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),
+        parts: draft,
+        ...(unchanged && value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),
+        ...(request.publicToken === undefined ? {} : { publicToken: request.publicToken }),
         ...(value.campaign ? { campaign: value.campaign } : {}),
         ...(value.keywordListIds ? { keywordListIds: value.keywordListIds } : {}),
     }, { signal: context.signal });
@@ -118,7 +124,7 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
             for (const post of recordedPosts(outcome)) {
                 const metrics = outcome.publishedAt >= earliestFeedback ? await feedbackMetrics(value.account, post.id, context) : [];
-                entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
+                entries.push(`- ${post.url} \u00b7 ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
             }
         }
         cursor = page.nextCursor ?? undefined;

@@ -1,3 +1,4 @@
+import { xConstraints } from '../providerRegistry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
 import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type ReplyTarget, type Transport } from './contract.js';
@@ -46,8 +47,6 @@ async function upload(transport: Transport, token: string, media: Media) {
     return id;
 }
 
-export const xConstraints = { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,
-            replyReadSupported: true, maxImages: 4, maxImageSizeBytes: 5_000_000, maxVideoSizeBytes: 8_000_000_000 } as const;
 
 export function xAdapter(transport: Transport, { token, identity }: Grant) {
     const postUrl = (id: string) => 'https://x.com/i/web/status/' + encodeURIComponent(id);

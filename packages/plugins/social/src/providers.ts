@@ -1,3 +1,11 @@
+import { blueskyAdapter } from './providers/bluesky.js';
+import { linkedinAdapter } from './providers/linkedin.js';
+import { xAdapter } from './providers/x.js';
+import { mastodonProvider } from './providers/mastodon.js';
+import { devtoProvider } from './providers/devto.js';
+import { facebookProvider, instagramProvider, threadsProvider } from './providers/meta.js';
+import { hostedSecretPurpose, nativeProvider, type NativeSocialProvider } from './providerRegistry.js';
+import { asObject, field, type Transport } from './providers/contract.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -26,7 +34,8 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
             const video = attachment.type === 'video/mp4';
             const limit = video ? constraints.maxVideoSizeBytes : constraints.maxImageSizeBytes;
             if (video && limit === 0) throw refusal('unsupported_by_provider');
-            if (attachment.size <= 0 || (limit !== null && attachment.size > limit) || (video && media.length > 1)) {
+            if (attachment.size <= 0 || (limit !== null && attachment.size > limit) ||
+                (video && media.length > 1 && !constraints.mixedMediaSupported)) {
                 throw refusal('media_invalid');
             }
         }
@@ -59,9 +68,9 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
     return { status: 'published', posts };
 }
 
-export async function finishContainer(
+export async function waitForContainer(
     { signal }: { signal: AbortSignal }, container: Container, options: PublicationAttempt,
-    inspect: NonNullable<Adapter['inspectPublication']>, finalize: NonNullable<Adapter['finalizePublication']>,
+    inspect: NonNullable<Adapter['inspectPublication']>,
 ) {
     const sleep = options.sleep ?? ((ms: number) => delay(ms, undefined, { signal }));
     for (;;) {
@@ -72,10 +81,56 @@ export async function finishContainer(
         if (container.expiresAt !== undefined && Date.now() >= container.expiresAt) {
             return { status: 'failed', cause: { code: 'provider_container_expired' } } as const;
         }
-        if (result.status === 'ready') {
-            await options.checkpoint?.({ ...container, finalizing: true });
-            return finalize(container);
-        }
+        if (result.status === 'ready') return result;
         await sleep(result.retryAfterMs);
     }
+}
+
+export async function finishContainer(
+    io: { signal: AbortSignal }, container: Container, options: PublicationAttempt,
+    inspect: NonNullable<Adapter['inspectPublication']>, finalize: NonNullable<Adapter['finalizePublication']>,
+) {
+    const result = await waitForContainer(io, container, options, inspect);
+    if (result.status !== 'ready') return result;
+    await options.checkpoint?.({ ...container, finalizing: true });
+    return finalize(container);
+}
+
+const required = (value: unknown) => field(value, 'reconnect_required');
+function tokenGrant(grant: Record<string, unknown>) {
+    const identity = asObject(grant.identity);
+    return { token: required(grant.token), identity: {
+        id: required(identity.id), handle: required(identity.handle), displayName: required(identity.displayName),
+        profileUrl: typeof identity.profileUrl === 'string' ? identity.profileUrl : '',
+    }, scopes: Array.isArray(grant.scopes) ? grant.scopes.filter(value => typeof value === 'string') : [] };
+}
+type Open = (io: Transport, grant: Record<string, unknown>) => Adapter;
+const open = {
+    x: (io, grant) => xAdapter(io, tokenGrant(grant)),
+    linkedin: (io, grant) => linkedinAdapter(io, tokenGrant(grant)),
+    bluesky: (io, grant) => {
+        const session = asObject(grant.session);
+        return blueskyAdapter(io, required(grant.serviceUrl), {
+            did: required(session.did), handle: required(session.handle),
+            accessJwt: required(session.accessJwt), refreshJwt: required(session.refreshJwt),
+            ...(typeof session.pdsHost === 'string' ? { pdsHost: session.pdsHost } : {}),
+        });
+    },
+    mastodon: (io, grant) => mastodonProvider(io, {
+        ...tokenGrant(grant), origin: required(grant.origin), configuration: asObject(grant.configuration),
+    }),
+    devto: (io, grant) => devtoProvider(io, tokenGrant(grant)),
+    instagram: (io, grant) => instagramProvider(io, tokenGrant(grant)),
+    'facebook-pages': (io, grant) => facebookProvider(io, tokenGrant(grant)),
+    threads: (io, grant) => threadsProvider(io, tokenGrant(grant)),
+} satisfies Record<NativeSocialProvider, Open>;
+
+export function openNativeProvider(id: string, material: string, io: Transport, hosted = false) {
+    const descriptor = nativeProvider(id);
+    if (!descriptor) throw refusal('unsupported_by_provider');
+    let grant: Record<string, unknown>;
+    try { grant = asObject(JSON.parse(material)); }
+    catch { throw refusal('reconnect_required'); }
+    if (hosted && !hostedSecretPurpose(id, grant)) throw refusal('unsupported_by_provider');
+    return open[descriptor.id](io, grant);
 }

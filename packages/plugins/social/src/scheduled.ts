@@ -7,26 +7,29 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connec
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { draftInput } from './postDraft.js';
+import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import {
     campaignFields, closed, collection, hashContent, historyError, jsonValue, parts, postRefs, recordedPosts,
     recordPublication, scheduledPublicationClaim, providerOperand, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
-import { hashParts, localParts, provider, publish as publishImmediate, requireMediaDigest, selectedAccount, snapshotParts } from './posting.js';
+import { provider, publish as publishImmediate, selectedAccount } from './posting.js';
+import { hashParts, localParts, requireMediaDigest, snapshotParts } from './media.js';
 import { publishThread, validateParts } from './providers.js';
 import { asObject, refusal, type Post } from './providers/contract.js';
 
+export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 export const scheduleInput = defineProtocolObject({
-    ...providerOperand, parts, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
-    project: defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed),
+    ...providerOperand, parts, ...draftOverrideFields, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
+    project: scheduledProject,
 }, closed);
 export const fireInput = defineProtocolObject({ scheduledPostId: text, ...providerOperand }, closed);
 export const updateInput = defineProtocolObject({
-    scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(),
+    scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...draftOverrideFields,
+    ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(),
 }, closed);
 export const publishInput = defineProtocolObject({
-    ...providerOperand, parts, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
+    ...providerOperand, parts, ...draftOverrideFields, ...campaignFields, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
 }, closed);
 export const reconcileInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand,
@@ -69,14 +72,15 @@ function withSecondaryFailure(error: unknown, code: string, details: { code: str
 }
 
 export async function schedule(request: ReturnType<typeof scheduleInput.parse>, context: PluginInvocationContext) {
-    const { scheduledAt, project, parts: draft, campaign, keywordListIds } = request;
+    const { scheduledAt, project, campaign, keywordListIds, publicToken } = request;
     const { signal, invokedAtMs, services } = context;
     if (scheduledAt <= invokedAtMs) throw refusal('invalid_input');
-    if (context.chosenMachine?.machineId !== project.machineId) throw refusal('scheduled_project_mismatch');
+    assertScheduledProject(project, context);
     const account = await selectedAccount(context, request);
+    const draft = resolveDraft(request.parts, request, account);
     requireMediaDigest(draft, request.contentHash);
     const adapter = await provider(context, account);
-    const prepared = await localParts(draft, context);
+    const prepared = await localParts(draft, context, false, project);
     validateParts(adapter, prepared);
     const hashed = await hashParts(draft, prepared);
     const contentHash = hashContent(hashed);
@@ -87,6 +91,7 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
     const saved = await store.put({
         id: scheduledPostId, account, parts: frozen, contentHash, scheduledAt, automationId: null, outcome: null,
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
+        ...(publicToken === undefined ? {} : { publicToken }),
     }, { expectedRevision: 'absent', signal });
     const inputName = account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
     const result = await services.actions.execute('workflow.trigger.add', {
@@ -125,6 +130,12 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
         throw error;
     }
     return { scheduledPostId, automationId };
+}
+
+export function assertScheduledProject(
+    project: ReturnType<typeof scheduledProject.parse>, context: PluginInvocationContext,
+) {
+    if (context.chosenMachine?.machineId !== project.machineId) throw refusal('scheduled_project_mismatch');
 }
 
 async function selectedRowAccount(row: Awaited<ReturnType<typeof savedPost>>['value'], context: PluginInvocationContext, request: ProviderOperand) {
@@ -220,8 +231,10 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
     }
     const previous = recordedPosts(outcome);
     const remaining = row.parts.slice(startIndex);
-    if (startIndex !== previous.length || (!pluginJsonValuesEqual(request.parts, draftInput(remaining)) &&
-        !pluginJsonValuesEqual(request.parts, draftInput(remaining, { includeMediaIdentity: false })))) {
+    const requestedDraft = resolveDraft(request.parts, request, row.account);
+    if (startIndex !== previous.length || (!pluginJsonValuesEqual(requestedDraft, draftInput(remaining, { includeDelivery: true })) &&
+        !pluginJsonValuesEqual(requestedDraft, draftInput(remaining)) &&
+        !pluginJsonValuesEqual(requestedDraft, draftInput(remaining, { includeMediaIdentity: false })))) {
         throw refusal('scheduled_parts_mismatch');
     }
     if (contentHash !== undefined && row.contentHash !== undefined && contentHash !== row.contentHash &&
@@ -272,7 +285,7 @@ export async function listScheduled({ cursor, campaign }: { cursor?: string; cam
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
     const items = rows.map(({ value }) => ({
-        ...value, automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
+        ...value, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
     }));
     return jsonValue.parse({ items, nextCursor: nextCursor ?? null });
 }
@@ -290,15 +303,16 @@ async function disableAutomation(automationId: string, context: PluginInvocation
 }
 
 export async function updateScheduled(request: ReturnType<typeof updateInput.parse>, context: PluginInvocationContext) {
-    const { scheduledPostId, scheduledAt, parts: edited, contentHash, campaign, keywordListIds } = request;
+    const { scheduledPostId, scheduledAt, contentHash, campaign, keywordListIds, publicToken } = request;
     const { invokedAtMs, signal, services } = context;
-    if ((!edited && scheduledAt === undefined && campaign === undefined && keywordListIds === undefined) ||
+    const editsCopy = request.parts !== undefined || request.overridesByAccount !== undefined || request.overridesByNetwork !== undefined;
+    if ((!editsCopy && scheduledAt === undefined && campaign === undefined && keywordListIds === undefined && publicToken === undefined) ||
         (scheduledAt !== undefined && scheduledAt <= invokedAtMs)) throw refusal('invalid_input');
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     const failure = asObject(row.outcome);
     if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
-    if (row.outcome !== null && !(edited && failure.status === 'failed' && recordedPosts(failure).length === 0 &&
+    if (row.outcome !== null && !(editsCopy && failure.status === 'failed' && recordedPosts(failure).length === 0 &&
         (failure.code === 'media_file_missing' || failure.code === 'media_changed' || failure.code === 'media_digest_required'))) throw refusal('already_settled');
     const account = await selectedRowAccount(row, context, request);
     if (!row.automationId) throw refusal('scheduled_automation_required');
@@ -310,9 +324,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
 
     let updatedParts = row.parts;
     let updatedHash = row.contentHash;
-    if (edited) {
+    if (editsCopy) {
         const adapter = await provider(context, account);
         const attachments = row.parts.flatMap(part => part.media ?? []);
+        const edited = resolveDraft(request.parts ?? row.parts, request, account);
         const draft = edited.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
             const retained = attachments.find(saved => saved.path === media.path);
             return retained && (media.sha256 === undefined || media.sha256 === retained.sha256)
@@ -330,6 +345,7 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     const updated = await store.put({ ...row, parts: updatedParts, contentHash: updatedHash,
         scheduledAt: scheduledAt ?? row.scheduledAt, outcome: null,
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
+        ...(publicToken === undefined ? {} : { publicToken }),
     }, { expectedRevision: saved.revision, signal });
     if (scheduledAt !== undefined) {
         try {

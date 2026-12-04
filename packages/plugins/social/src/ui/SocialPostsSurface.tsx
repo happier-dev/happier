@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   defineUiSurface, ErrorState, LoadingState, Text,
@@ -6,13 +6,21 @@ import {
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia } from '../postDraft.js';
-import { accountKey, projectSocialPublished, type SocialQueuedPost } from './model.js';
+import { accountKey, projectSocialPublished, socialTelemetrySource, type SocialInboxEntry, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
-import type { SocialComposerDraft, SocialComposerSubmission } from './posts/SocialComposer.js';
+import { socialComposerParts, type SocialComposerDraft, type SocialComposerSubmission } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SocialPostsPage } from './posts/SocialPostsPage.js';
-import { providerOperand, socialRef, useOptionalPlugins, useSocialData } from './surfaceData.js';
+import type { StoredAttachment } from '../postRecords.js';
+import {
+  providerOperand, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useOptionalPlugins, useSocialData, useSocialRead,
+  type SocialSeoSite,
+} from './surfaceData.js';
+
+/** Stand-ins while there is nothing to read: no published post for the inbox, or no SEO site to name an environment. */
+const NO_REPLIES = async (): Promise<readonly SocialInboxEntry[]> => [];
+const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
 
 export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi }) {
   const t = usePluginTranslation();
@@ -20,9 +28,20 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } = useSocialData(hostApi, true);
   const plugins = useOptionalPlugins(hostApi);
   const analytics = plugins?.analytics ?? 'unavailable';
-  const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics }), [rows, accounts, analytics]);
+  const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
+  const [inboxRead, reloadInbox] = useSocialRead(hostApi, hasPublished ? readRepliesInbox : NO_REPLIES);
+  const measured = analytics === 'available' && plugins?.seo === 'available';
+  const [sitesRead] = useSocialRead(hostApi, measured ? readSeoSites : NO_SITES);
+  const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
+  const replies = inboxRead?.status === 'fulfilled' ? inboxRead.value : undefined;
+  const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
+    [rows, accounts, analytics, replies]);
+  const projects = useMemo(() => scheduleProjects(rows), [rows]);
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
+  const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
+  const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
+  const autoPlug = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.autoPlug));
   const cancel = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledCancel));
   const reconcile = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledReconcile));
   const update = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledUpdate));
@@ -67,14 +86,17 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     accounts: draft.accounts,
     ...(draft.campaign ? { campaign: draft.campaign } : {}),
     ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
+    ...(draft.media?.length ? { media: draft.media } : {}),
+    ...(draft.overridesByNetwork ? { overridesByNetwork: draft.overridesByNetwork } : {}),
     ...(draft.scheduledAt === null ? {} : { scheduledAt: new Date(draft.scheduledAt).toISOString() }),
   });
 
   const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
-    const settled = new Map<string, 'published' | 'approvalRequested' | 'unconfirmed'>();
-    if (draft.scheduledAt !== null) {
-      // post-schedule needs a project on the chosen Machine, which a page does not have. The Session schedules it;
-      // until then nothing is queued, so the composer stays open and says so.
+    const settled = new Map<string, 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed'>();
+    const { scheduledAt, project } = draft;
+    if (scheduledAt !== null && !project) {
+      // post-schedule needs a project on the chosen Machine, and no Automation here names one yet. The Session
+      // schedules it; until then nothing is queued, so the composer stays open and says so.
       await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
       return { complete: false, settled, handoff: 'session' };
     }
@@ -82,12 +104,19 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     for (const account of draft.accounts) {
       const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
       if (settled.has(key)) continue;
-      const result = await composerPublish.execute({
+      const network = account.service.localId;
+      const override = draft.overridesByNetwork?.[network];
+      const common = {
         ...providerOperand(account),
-        parts: [{ text: draft.text }],
+        parts: socialComposerParts(draft),
+        // Each account's request carries only its own network's copy, so its approval shows what it sends.
+        ...(override ? { overridesByNetwork: { [network]: override } } : {}),
         ...(draft.campaign ? { campaign: draft.campaign } : {}),
         ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
-      });
+      };
+      const result = scheduledAt !== null && project
+        ? await composerSchedule.execute({ ...common, scheduledAt, project })
+        : await composerPublish.execute(common);
       if (result.status === 'outcomeUnknown') {
         settled.set(key, 'unconfirmed');
       } else if (result.status !== 'success') {
@@ -95,6 +124,9 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
         break;
       } else if (isPluginActionApprovalRequestCreated(result.result)) {
         settled.set(key, 'approvalRequested');
+      } else if (scheduledAt !== null) {
+        // post-schedule returns only after the row and its Automation are saved.
+        settled.set(key, 'scheduled');
       } else {
         const receipt = result.result;
         const published = receipt && typeof receipt === 'object' && 'status' in receipt && receipt.status === 'published';
@@ -104,6 +136,16 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     reloadHistory();
     return { complete, settled };
   };
+
+  const prepareMedia = async (source: Readonly<{ path: string }> | Readonly<{ artifactId: string }>): Promise<StoredAttachment | null> => {
+    const result = await prepare.execute(source);
+    // The plugin's own Action result: a verified attachment (`media.ts` `prepareMedia`).
+    return result.status === 'success' && result.result && typeof result.result === 'object' && 'sha256' in result.result
+      ? result.result as unknown as StoredAttachment : null;
+  };
+
+  const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
+    socialTelemetrySource(post.parts, sites), [sites]);
 
   if (!historyRead || !accountsRead) return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   if (historyRead.status === 'rejected' || accountsRead.status === 'rejected') {
@@ -119,20 +161,25 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     published={published}
     clock={{ now, timeZone, locale }}
     networkMark={renderNetworkMark}
+    scheduleProjects={projects}
     {...(plugins ? { plugins } : {})}
     composer={{
       submit: submitDraft,
+      prepareMedia,
       designVisual: draft => openAgent(`Render a branded social visual for this draft with Happier Design (social frame presets from the Design guide), capture it as a Happier Artifact, and attach it to the post for my review: ${draftFacts(draft)}`),
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
     }}
     feedback={<>
-      {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution].map((execution, index) =>
+      {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution, autoPlug.execution,
+        composerSchedule.execution].map((execution, index) =>
         execution.status === 'error' || execution.status === 'outcomeUnknown'
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
-      {composerPublish.execution.status === 'error'
-        ? <ErrorState layout="line" title={composerPublish.execution.message} details={composerPublish.execution.code} /> : null}
+      {[composerPublish.execution, prepare.execution].map((execution, index) => execution.status === 'error'
+        ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {inboxRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={reloadInbox} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
     </>}
@@ -173,13 +220,20 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
       renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
         host={hostApi} post={post} clock={{ now, timeZone, locale }} narrow={narrow}
+        {...(telemetryFor(post) ? { telemetry: telemetryFor(post)! } : {})}
         {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
       scheduleAutoPlug: async (post, plug) => {
-        // The follow-up is an Automation on the post's project, so a Session there schedules it; the page claims
-        // nothing until that Session does.
-        await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
-        return false;
+        // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.
+        const row = rows.find(row => row.id === post.recordId);
+        const project = (row && rowProject(row)) ?? projects[0];
+        if (!project) {
+          // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
+          await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });
+          return false;
+        }
+        const result = await autoPlug.execute({ scheduledPostId: post.recordId, part: { text: plug.text }, delayMinutes: plug.delayMinutes, project });
+        return result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result);
       },
       repostEvergreen: async post => {
         const result = await evergreen.execute({ scheduledPostId: post.recordId });

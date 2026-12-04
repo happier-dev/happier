@@ -6,12 +6,14 @@ export type Provider = string;
 export type Identity = { id: string; handle: string; displayName: string; profileUrl: string };
 export type Grant = { token: string; identity: Identity };
 export type Transport = { http: Pick<HttpService, 'request'>; signal: AbortSignal };
+export type MediaType = 'image/png' | 'image/jpeg' | 'video/mp4';
 export type Media = {
-    type: 'image/png' | 'image/jpeg' | 'video/mp4';
+    type: MediaType;
     name: string;
     size: number;
     altText?: string;
     deliveryUrl?: string;
+    resolveDeliveryUrl?(): Promise<string | undefined>;
     artifact?: { artifactId: string; revision: { bodyVersion: number; headerVersion?: number } };
     read(start: number, end: number): Promise<Uint8Array>;
 };
@@ -29,6 +31,7 @@ export type Constraints = {
     maxImages: number;
     maxImageSizeBytes: number | null;
     maxVideoSizeBytes: number | null;
+    mixedMediaSupported?: boolean;
 };
 export type PublicationFailure = { code: string; details?: JsonValue };
 export type PublicationResult =

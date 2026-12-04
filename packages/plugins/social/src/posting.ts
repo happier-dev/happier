@@ -1,19 +1,23 @@
 import { randomUUID } from 'node:crypto';
-import { posix } from 'node:path';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
-import { SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
-import { findUnboundMedia } from './postDraft.js';
-import { collection, hashBytes, hashContent, parts as partsSchema, recordPublication, type StoredAttachment, type StoredPart } from './postRecords.js';
-import { publishThread, validateParts } from './providers.js';
-import { openNativeProvider, nativeProviders } from './providerRegistry.js';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
+import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';
+import { hashParts, localParts, requireMediaDigest } from './media.js';
+import { collection, hashContent, recordedPosts, recordPublication, type StoredPart } from './postRecords.js';
+import { openNativeProvider, publishThread, validateParts } from './providers.js';
+import { nativeProviders } from './providerRegistry.js';
+import { replyPage } from './providerProtocol.js';
 import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
-import { refusal, type Adapter, type Media } from './providers/contract.js';
+import { asObject, refusal, type Adapter, type Replies } from './providers/contract.js';
 
-type DraftPart = ReturnType<typeof partsSchema.parse>[number];
+type DraftPart = StoredPart;
 
 export type ProviderOperand = { contributedAccount?: QualifiedConnectedAccountRef; account?: unknown };
 export async function selectedAccount(context: PluginInvocationContext, input: ProviderOperand = {}): Promise<QualifiedConnectedAccountRef> {
@@ -37,143 +41,6 @@ export async function provider(context: PluginInvocationContext, account: Awaite
     return openNativeProvider(account.service.localId, material.env[SOCIAL_GRANT_KEY], { http, signal });
 }
 
-const mediaTypes = new Map<string, Media['type']>([
-    ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.mp4', 'video/mp4'],
-]);
-
-async function artifactBytes(attachment: StoredAttachment, context: PluginInvocationContext) {
-    const { artifactId, artifactRevision, path } = attachment;
-    if (!artifactId) throw refusal('media_file_missing', { path });
-    let bytes: Uint8Array | undefined;
-    const result = await context.services.actions.execute('artifact.get', { artifactId, revision: artifactRevision }, {
-        signal: context.signal,
-        artifactBinaryTransfer: { opened: (id, data) => { if (id === artifactId) bytes = data; } },
-    });
-    if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
-    if (!result.artifact || !bytes) throw refusal('media_file_missing', { path });
-    return bytes;
-}
-
-type MediaProject = { machineId: string; directory: string };
-
-async function publishArtifact(path: string, type: Media['type'], project: MediaProject, context: PluginInvocationContext) {
-    return context.services.actions.execute('artifact.publish_from_file', {
-        path: path.replaceAll('\\', '/'), mime: type,
-        workspace: { machineId: project.machineId, rootPath: project.directory },
-    }, { signal: context.signal });
-}
-
-export async function localParts(drafts: readonly StoredPart[], context: PluginInvocationContext, scheduled = false, project?: MediaProject) {
-    const { fs } = context.services;
-    const { signal } = context;
-    return Promise.all(drafts.map(async part => ({
-        text: part.text,
-        article: part.article,
-        media: await Promise.all((part.media ?? []).map(async attachment => {
-            const { path, sha256: expectedHash } = attachment;
-            const relativePath = path.replaceAll('\\', '/');
-            const type = mediaTypes.get(posix.extname(relativePath).toLowerCase());
-            if (!type) throw refusal('media_invalid');
-            const file = { root: 'workspace' as const, relativePath };
-            const missing = () => refusal(scheduled ? 'media_file_missing' : 'media_invalid', { path });
-            let snapshot: Pick<StoredAttachment, 'artifactId' | 'artifactRevision'> | undefined;
-            const fallback = async (error: unknown) => {
-                if (isPluginError(error) && (error.code === 'plugin_fs_not_found' || error.code === 'plugin_fs_root_unavailable')) {
-                    if (attachment.artifactId) return artifactBytes(attachment, context);
-                    // App Pages can publish a file through the saved Automation's admitted workspace.
-                    if (project && error.code === 'plugin_fs_root_unavailable') {
-                        const saved = await publishArtifact(path, type, project, context);
-                        if (isPluginActionApprovalRequestCreated(saved)) throw refusal('approval_required');
-                        snapshot = { artifactId: saved.artifactId, artifactRevision: saved.revision };
-                        return artifactBytes({ ...attachment, ...snapshot }, context);
-                    }
-                    throw missing();
-                }
-                throw error;
-            };
-            const stat = attachment.artifactId && attachment.artifactRevision
-                ? await artifactBytes(attachment, context)
-                : await fs.stat(file, { signal }).catch(fallback);
-            if (!(stat instanceof Uint8Array) && stat.kind !== 'file') throw missing();
-            const size = stat instanceof Uint8Array ? stat.byteLength : stat.size;
-            let bytes = stat instanceof Uint8Array ? Promise.resolve(stat) : undefined;
-            return {
-                name: posix.basename(relativePath), type, size, altText: attachment.altText, snapshot,
-                ...(attachment.artifactId && attachment.artifactRevision ? { artifact: {
-                    artifactId: attachment.artifactId, revision: attachment.artifactRevision,
-                } } : {}),
-                async read(start: number, end: number) {
-                    bytes ??= fs.readFile(file, { signal, maxBytes: size }).catch(error => {
-                        if (expectedHash && isPluginError(error) && error.code === 'plugin_fs_too_large') {
-                            throw refusal('media_changed', { path });
-                        }
-                        return fallback(error);
-                    });
-                    const data = await bytes;
-                    if (data.byteLength !== size) throw expectedHash ? refusal('media_changed', { path }) : missing();
-                    return data.subarray(start, end);
-                },
-            } satisfies Media & { snapshot?: typeof snapshot };
-        })),
-    })));
-}
-
-export async function hashParts(drafts: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>) {
-    return Promise.all(drafts.map(async (part, index) => part.media?.length ? ({
-        ...part,
-        media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
-            const media = prepared[index]!.media[mediaIndex]!;
-            const sha256 = hashBytes(await media.read(0, media.size));
-            if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
-            return { ...attachment, sha256 };
-        })),
-    }) : part));
-}
-
-export function requireMediaDigest(drafts: readonly StoredPart[], contentHash?: string) {
-    if (contentHash !== undefined) return;
-    const unbound = findUnboundMedia(drafts);
-    if (unbound) throw refusal('media_digest_required', { path: unbound.path });
-}
-
-export async function prepareContentHash({ parts }: { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
-    return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
-}
-
-function artifactUnavailable(error: unknown) {
-    return isPluginError(error) && (error.code === 'action_unavailable' || error.code === 'plugin_action_unavailable' ||
-        error.code === 'unsupported_action' || error.code === 'artifact_source_unavailable');
-}
-
-export async function snapshotParts(
-    draft: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>,
-    project: MediaProject, context: PluginInvocationContext,
-) {
-    const { actions } = context.services;
-    const { signal } = context;
-    return Promise.all(draft.map(async (part, index) => ({
-        ...part,
-        ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
-            const { path } = attachment;
-            const media = prepared[index]!.media[mediaIndex]!;
-            if (media.snapshot) return { ...attachment, ...media.snapshot };
-            if (attachment.artifactId) return attachment;
-            try {
-                const saved = await publishArtifact(path, media.type, project, context);
-                if (isPluginActionApprovalRequestCreated(saved)) return attachment;
-                const opened = await actions.execute('artifact.get', { artifactId: saved.artifactId, revision: saved.revision }, { signal });
-                if (isPluginActionApprovalRequestCreated(opened) || !opened.artifact) return attachment;
-                const body = opened.artifact.body;
-                if (!body || typeof body !== 'object' || body.sha256 !== attachment.sha256) throw refusal('media_changed', { path });
-                return { ...attachment, artifactId: saved.artifactId, artifactRevision: saved.revision };
-            } catch (error) {
-                if (artifactUnavailable(error)) return attachment;
-                throw error;
-            }
-        })) } : {}),
-    })));
-}
-
 export async function listProviders(_input: unknown, context: PluginInvocationContext) {
     return { providers: [
         ...nativeProviders.map(descriptor => ({ ...descriptor, service: { pluginId: SOCIAL_PLUGIN_ID, localId: descriptor.id } })),
@@ -187,11 +54,18 @@ export async function accountInfo(input: ProviderOperand, context: PluginInvocat
     return { provider: name, handle, displayName, profileUrl, constraints };
 }
 
-export async function publish(input: ProviderOperand & {
-    parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[];
+export async function prepareContentHash(input: ProviderOperand & DraftOverrides & { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
+    const parts = input.overridesByAccount || input.overridesByNetwork
+        ? resolveDraft(input.parts, input, await selectedAccount(context, input)) : input.parts;
+    return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
+}
+
+export async function publish(input: ProviderOperand & DraftOverrides & {
+    parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[]; publicToken?: string;
 }, context: PluginInvocationContext) {
-    const { parts, contentHash, campaign, keywordListIds } = input;
+    const { contentHash, campaign, keywordListIds, publicToken } = input;
     const account = await selectedAccount(context, input);
+    const parts = resolveDraft(input.parts, input, account);
     requireMediaDigest(parts, contentHash);
     const id = randomUUID();
     const store = collection(context);
@@ -202,17 +76,64 @@ export async function publish(input: ProviderOperand & {
         throw refusal('content_hash_mismatch');
     }
     const outcome = await publishThread(() => provider(context, account), draft, [], { key: context.invocationId ?? id });
+    const retainedParts = draftInput(storedParts);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
-        id, account, parts: storedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        id, account, parts: retainedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
-        ...(contentHash === undefined ? {} : { contentHash }),
+        ...(publicToken === undefined ? {} : { publicToken }),
+        ...(contentHash === undefined ? {} : { contentHash: hashContent(retainedParts) }),
     }, { expectedRevision: 'absent', signal }));
 }
 
 export async function replies(input: ProviderOperand & { postId: string; cursor?: string }, context: PluginInvocationContext) {
     const adapter = await provider(context, await selectedAccount(context, input));
+    return readReplies(adapter, input.postId, input.cursor);
+}
+
+function readReplies(adapter: Adapter, postId: string, cursor?: string) {
     if (!adapter.listReplies || !adapter.info.constraints.replyReadSupported) throw refusal('unsupported_by_provider');
-    return adapter.listReplies(input.postId, input.cursor);
+    return adapter.listReplies(postId, cursor);
+}
+
+type InboxItem = { scheduledPostId: string; account: QualifiedConnectedAccountRef; postId: string; postUrl: string } & (
+    | { status: 'available'; replies: Replies['items']; nextCursor: Replies['nextCursor'] }
+    | { status: 'unavailable'; code: string }
+);
+
+export async function repliesInbox(input: ProviderOperand & { cursor?: string }, context: PluginInvocationContext) {
+    const { services, signal } = context;
+    const account = input.account !== undefined || input.contributedAccount ? await selectedAccount(context, input) : undefined;
+    const page = await collection(context).query({
+        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
+    }, { signal });
+    let adapter: Promise<Adapter> | undefined;
+    const items: InboxItem[] = [];
+    for (const { value } of page.rows) {
+        if (account && !sameQualifiedConnectedAccountRef(account, value.account)) continue;
+        const outcome = asObject(value.outcome);
+        for (const post of recordedPosts(outcome)) {
+            const source = { scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url };
+            try {
+                let result: Replies;
+                if (account) {
+                    adapter ??= provider(context, account);
+                    result = await readReplies(await adapter, post.id);
+                } else {
+                    const operand = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+                    const read = await services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.repliesList },
+                        { [operand]: value.account, postId: post.id }, { signal });
+                    if (isPluginActionApprovalRequestCreated(read)) throw refusal('approval_required');
+                    result = replyPage.parse(read);
+                }
+                items.push({ ...source, status: 'available' as const, replies: result.items, nextCursor: result.nextCursor });
+            } catch (error) {
+                signal.throwIfAborted();
+                if (!isPluginError(error)) throw error;
+                items.push({ ...source, status: 'unavailable' as const, code: error.code });
+            }
+        }
+    }
+    return { items, nextCursor: page.nextCursor ?? null };
 }
 
 export async function reply(input: ProviderOperand & {
@@ -231,8 +152,50 @@ export async function reply(input: ProviderOperand & {
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
 }
 
-export async function publishedMetrics(input: ProviderOperand & { postId: string }, context: PluginInvocationContext) {
-    const adapter = await provider(context, await selectedAccount(context, input));
-    if (!adapter.readPostMetrics) return { status: 'unsupported' as const };
-    return { status: 'available' as const, ...await adapter.readPostMetrics(input.postId) };
+type TelemetrySource = { serverId: string; environmentId: string };
+type SiteVisits = { status: 'available'; count: number } | { status: 'unavailable'; code?: string };
+type PublishedMetrics = { siteVisits: SiteVisits } & (
+    | { status: 'unsupported' }
+    | { status: 'available'; asOf: number; counts: Record<string, number> }
+);
+const trendAction = parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!;
+const unavailableVisits = { status: 'unavailable' } as const;
+
+async function siteVisits(
+    input: { postId: string; scheduledPostId?: string; telemetry?: TelemetrySource },
+    context: PluginInvocationContext, account: QualifiedConnectedAccountRef,
+): Promise<SiteVisits> {
+    const { scheduledPostId, telemetry, postId } = input;
+    const { services, signal, invokedAtMs } = context;
+    if (!scheduledPostId || !telemetry || !services.actions?.execute) return unavailableVisits;
+    const row = (await collection(context).get(scheduledPostId, { signal }))?.value;
+    if (!row?.publicToken || !sameQualifiedConnectedAccountRef(account, row.account)) return unavailableVisits;
+    const receipt = asObject(row.outcome);
+    const { publishedAt } = receipt;
+    if (typeof publishedAt !== 'number' || publishedAt > invokedAtMs ||
+        !recordedPosts(receipt).some(post => post.id === postId)) return unavailableVisits;
+    const until = invokedAtMs + 1;
+    try {
+        // Referral channels groups every pageview in the environment. The trend
+        // Action accepts the campaign filter needed to attribute this post.
+        const read = await services.actions.execute(trendAction, {
+            ...telemetry, since: publishedAt, until, bucketMs: until - publishedAt,
+            event: '$pageview', filters: [{ kind: 'utm_campaign', operator: 'is', value: row.publicToken }],
+        }, { signal });
+        const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(read);
+        return parsed.success ? { status: 'available' as const, count: parsed.data.totalEvents } : unavailableVisits;
+    } catch (error) {
+        signal.throwIfAborted();
+        if (!isPluginError(error)) throw error;
+        return { ...unavailableVisits, code: error.code };
+    }
+}
+
+export async function publishedMetrics(
+    input: ProviderOperand & { postId: string; scheduledPostId?: string; telemetry?: TelemetrySource }, context: PluginInvocationContext,
+): Promise<PublishedMetrics> {
+    const account = await selectedAccount(context, input);
+    const [adapter, visits] = await Promise.all([provider(context, account), siteVisits(input, context, account)]);
+    if (!adapter.readPostMetrics) return { status: 'unsupported' as const, siteVisits: visits };
+    return { status: 'available' as const, ...await adapter.readPostMetrics(input.postId), siteVisits: visits };
 }

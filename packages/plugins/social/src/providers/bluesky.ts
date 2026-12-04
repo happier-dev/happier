@@ -1,9 +1,9 @@
+import { blueskyConstraints } from '../providerRegistry.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
 import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Media, type Part, type Post, type ReplyTarget, type Transport } from './contract.js';
 
-export const BSKY_DEFAULT_SERVICE = 'https://bsky.social';
 export const BSKY_VIDEO_SERVICE = 'https://video.bsky.app';
 export type BlueskyLogin = { serviceUrl: string; handle: string; appPassword: string };
 export type BlueskySession = { did: string; handle: string; accessJwt: string; refreshJwt: string; pdsHost?: string };
@@ -108,8 +108,6 @@ async function videoBlob(transport: Transport, origin: string, session: BlueskyS
     return job.blob;
 }
 
-export const blueskyConstraints = { maxLength: 300, lengthUnit: 'graphemes', threadSupported: true, replyReadSupported: true,
-                maxImages: 4, maxImageSizeBytes: 1_000_000, maxVideoSizeBytes: 100_000_000 } as const;
 
 export function blueskyAdapter(transport: Transport, origin: string, session: BlueskySession) {
     const { did, handle, accessJwt: token } = session;
@@ -176,3 +174,5 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
         },
     } satisfies Adapter & { publish: typeof publish };
 }
+
+export { BSKY_DEFAULT_SERVICE } from '../providerRegistry.js';

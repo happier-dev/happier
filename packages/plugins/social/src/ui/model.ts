@@ -131,8 +131,15 @@ export type SocialReply = Readonly<{
   author: Readonly<{ name: string; handle: string }>;
   text: string;
   at: number;
-  answered: boolean;
+  /** Absent when the network does not say whether the person answered (the reply inbox reads replies only). */
+  answered?: boolean;
 }>;
+
+/** One `replies/inbox` entry: a recorded post and the replies its network returned, or why it could not read them. */
+export type SocialInboxEntry = Readonly<{ scheduledPostId: string; postId: string }> & (
+  | Readonly<{ status: 'available'; replies: readonly Readonly<{ id: string; text: string; author: string }>[] }>
+  | Readonly<{ status: 'unavailable'; code: string }>
+);
 
 /** What the network itself reports for a post (`published-metrics`): only the counts it has, with when it read them. */
 export type SocialPostMetrics = Readonly<{
@@ -269,18 +276,28 @@ export function projectSocialPublished(input: Readonly<{
   accounts: readonly SocialAccountFacts[];
   /** Whether Happier Analytics is installed; absent, the post's site numbers read as not measured by Analytics. */
   analytics?: SocialOptionalPlugin;
+  /** The reply inbox's entries; absent, published posts carry no replies. */
+  replies?: readonly SocialInboxEntry[];
 }>): readonly SocialPublishedPost[] {
   const accounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
   const site: SocialSiteAttribution = { status: 'notMeasured',
     reason: input.analytics === 'available' ? 'noAttribution' : 'analyticsMissing' };
+  const replies = new Map<string, SocialInboxEntry[]>();
+  for (const entry of input.replies ?? []) {
+    replies.set(entry.scheduledPostId, [...(replies.get(entry.scheduledPostId) ?? []), entry]);
+  }
   return input.posts.flatMap(post => {
     const account = accounts.get(accountKey(post.account.accountId, post.account.service.localId, post.account.service.pluginId));
     const outcome = post.outcome;
     if (!account || !outcome || !('posts' in outcome) || !outcome.posts?.[0]) return [];
     const { id, url } = outcome.posts[0];
-    return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length),
-      publishedAt: ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt, url,
-      metrics: null, site, replies: [],
+    const publishedAt = ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt;
+    return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
+      metrics: null, site,
+      replies: (replies.get(post.id) ?? []).flatMap(entry => entry.status === 'available'
+        ? entry.replies.map(reply => ({ id: reply.id, postId: entry.postId, author: { name: reply.author, handle: '' },
+            text: reply.text, at: publishedAt }))
+        : []),
       ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
       ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }) }];
   }).sort((left, right) => right.publishedAt - left.publishedAt);
@@ -386,7 +403,7 @@ export function countUnansweredReplies(
 ): number {
   return posts.reduce(
     (count, post) =>
-      count + post.replies.filter((reply) => !reply.answered).length,
+      count + post.replies.filter((reply) => reply.answered === false).length,
     0,
   );
 }
@@ -480,12 +497,13 @@ export function socialPublishedMatches(
   query: string,
   conditions: readonly SocialCondition[],
 ): boolean {
-  const waiting = post.replies.some((reply) => !reply.answered);
+  const waiting = post.replies.some((reply) => reply.answered === false);
+  const answered = post.replies.length > 0 && post.replies.every((reply) => reply.answered === true);
   return (
     matchesText(query, post.account, post.parts) &&
     holds(conditions, 'account', (id) => id === post.account.id) &&
     holds(conditions, 'replies', (state) =>
-      state === 'unanswered' ? waiting : post.replies.length > 0 && !waiting,
+      state === 'unanswered' ? waiting : answered,
     )
   );
 }
@@ -508,7 +526,7 @@ export function socialReplyMatches(
     holds(
       conditions,
       'replies',
-      (state) => (state === 'unanswered') === !reply.answered,
+      (state) => reply.answered === (state === 'answered'),
     )
   );
 }
@@ -765,26 +783,110 @@ export type SocialDraftTarget = Readonly<{
   max: number | null;
   /** `near` within 10% of the limit, `over` past it (the publisher refuses `too_long`). */
   state: 'ok' | 'near' | 'over' | 'unknown';
+  /** The network fetches media from a public link, and an attachment has none (the publisher refuses `media_delivery_unavailable`). */
+  needsPublicMediaLink: boolean;
 }>;
 
 /** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
 const NEAR_LIMIT = 0.9;
 
+/**
+ * Networks whose publisher hands the Graph API an `https:` media URL instead of uploading bytes (`providers/meta.ts`
+ * `mediaUrl`). An attachment without `mediaDeliveryUrl` cannot go to these from a page.
+ */
+const MEDIA_BY_PUBLIC_LINK: ReadonlySet<string> = new Set(['instagram', 'threads', 'facebook-pages']);
+
+/** A network's own copy for the draft's one part, as `post-publish`'s `overridesByNetwork` carries it. */
+export type SocialNetworkOverride = Readonly<{ text?: string; article?: Article }>;
+
 export function socialDraftTargets(input: Readonly<{
   text: string;
   accounts: readonly SocialAccountFacts[];
   selected: readonly string[];
+  media?: readonly StoredAttachment[];
+  /** Per network (service local id), the copy that replaces the shared text or adds an article. */
+  overrides?: Readonly<Record<string, SocialNetworkOverride>>;
 }>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
+  const media = input.media ?? [];
+  const unlinked = media.some((attachment) => attachment.mediaDeliveryUrl === undefined);
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
-    const requirement = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID
-      ? missingPostRequirement(account.network, {})
-      : null;
+    const override = input.overrides && Object.hasOwn(input.overrides, account.network) ? input.overrides[account.network] : undefined;
+    const text = override?.text ?? input.text;
+    const native = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID;
+    const requirement = native ? missingPostRequirement(account.network, { media, ...(override?.article ? { article: override.article } : {}) }) : null;
+    const needsPublicMediaLink = native && unlinked && MEDIA_BY_PUBLIC_LINK.has(account.network);
     const constraints = account.constraints;
-    if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const };
-    const count = measureApprovalPostLength(input.text, constraints.lengthUnit);
+    if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const, needsPublicMediaLink };
+    const count = measureApprovalPostLength(text, constraints.lengthUnit);
     const max = constraints.maxLength;
-    return { account, requirement, count, max,
+    return { account, requirement, count, max, needsPublicMediaLink,
       state: count > max ? 'over' as const : count > max * NEAR_LIMIT ? 'near' as const : 'ok' as const };
+  });
+}
+
+// ---- site visits: Happier Analytics' count for a post's tagged link, read through `published-metrics` ----
+
+/** `published-metrics`' `siteVisits`: a measured count becomes the post's site clicks; anything else keeps `fallback`. */
+export function socialSiteFromVisits(visits: unknown, fallback: SocialSiteAttribution, asOf: number): SocialSiteAttribution {
+  if (!visits || typeof visits !== 'object' || !('status' in visits) || visits.status !== 'available') return fallback;
+  return 'count' in visits && typeof visits.count === 'number' ? { status: 'measured', siteClicks: visits.count, asOf } : fallback;
+}
+
+export type SocialTelemetrySource = Readonly<{ serverId: string; environmentId: string }>;
+
+/**
+ * The Analytics environment of the site a post links to: an SEO site whose address is the host of a link in the post.
+ * A site without an Analytics environment, or a post with no such link, has no source.
+ */
+export function socialTelemetrySource(
+  parts: readonly Readonly<{ text: string }>[],
+  sites: readonly Readonly<{ baseUrl: string; serverId: string; environmentId?: string | null }>[],
+): SocialTelemetrySource | undefined {
+  const hosts = new Set(parts.flatMap((part) => [...part.text.matchAll(/https?:\/\/[^\s)>\]]+/gu)].flatMap(([link]) => {
+    try { return [new URL(link).host]; } catch { return []; }
+  })));
+  for (const site of sites) {
+    let host: string;
+    try { host = new URL(site.baseUrl).host; } catch { continue; }
+    if (site.environmentId && hosts.has(host)) return { serverId: site.serverId, environmentId: site.environmentId };
+  }
+  return undefined;
+}
+
+// ---- the provider catalog: every network Social can post to, from `providers-list` ----
+
+/** One `providers-list` descriptor: native providers carry their guide and requirements, contributed ones may not. */
+export type SocialProviderFacts = Readonly<{
+  id: string;
+  displayName: string;
+  service: Readonly<{ pluginId: string; localId: string }>;
+  cloudEligible: boolean;
+  supportsThreads: boolean;
+  supportsVideo: boolean;
+  supportsReplies: boolean;
+  supportsMetrics: boolean;
+  maxLength: number;
+  lengthUnit: 'chars' | 'graphemes' | 'weighted';
+  auth?: 'oauth' | 'token' | 'app-password';
+  connectGuide?: string;
+  requiresMedia?: boolean;
+  requiresArticleTitle?: boolean;
+}>;
+
+export type SocialProviderRow = Readonly<{
+  provider: SocialProviderFacts;
+  accounts: readonly SocialAccountFacts[];
+  reconnectRequired: boolean;
+}>;
+
+export function projectSocialProviders(input: Readonly<{
+  providers: readonly SocialProviderFacts[];
+  accounts: readonly SocialAccountFacts[];
+}>): readonly SocialProviderRow[] {
+  return input.providers.map((provider) => {
+    const accounts = input.accounts.filter((account) =>
+      account.network === provider.service.localId && (account.service?.pluginId ?? SOCIAL_PLUGIN_ID) === provider.service.pluginId);
+    return { provider, accounts, reconnectRequired: accounts.some((account) => account.reconnectRequired) };
   });
 }

@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Button,
   Icon,
@@ -7,13 +7,19 @@ import {
   PageHeader,
   Row,
   Screen,
-  Select,
   SetupSteps,
   Stack,
   Text,
   usePluginTranslation,
+  useSurfaceContext,
 } from '@happier-dev/plugin-ui';
-import type { SocialAccountFacts, SocialNetwork } from '../model.js';
+import {
+  projectSocialProviders,
+  type SocialAccountFacts,
+  type SocialNetwork,
+  type SocialProviderFacts,
+  type SocialProviderRow,
+} from '../model.js';
 import {
   accountTitle,
   networkName,
@@ -26,10 +32,12 @@ import {
  * holds one), approval lives in Action settings, and the queue lives in Growth.
  */
 export type SocialSettingsIntents = Readonly<{
-  connect: (network: SocialNetwork) => void;
+  /** Open the host's Connected Accounts flow for the provider's service (native or contributed). */
+  connect: (service: SocialProviderFacts['service']) => void;
   reconnect: (account: SocialAccountFacts) => void;
   manage: (account: SocialAccountFacts) => void;
-  openDeveloperPortal: (network: 'x' | 'linkedin') => void;
+  /** Open the network's developer page from {@link SOCIAL_DEVELOPER_PORTALS}. */
+  openDeveloperPortal: (network: SocialNetwork) => void;
   copy: (text: string) => void;
   openActionSettings: () => void;
   openPosts: () => void;
@@ -37,6 +45,8 @@ export type SocialSettingsIntents = Readonly<{
 
 export type SocialSettingsPageProps = Readonly<{
   accounts: readonly SocialAccountFacts[];
+  /** The `providers-list` catalog: every network Social can post to, native and contributed. */
+  providers: readonly SocialProviderFacts[];
   /** Posts that need the person, from `countSocialNeedsYou`. */
   needsYou: number;
   /**
@@ -47,23 +57,63 @@ export type SocialSettingsPageProps = Readonly<{
   networkMark: (network: SocialNetwork) => ReactNode;
   intents: SocialSettingsIntents;
   /** Open with the guided setup for this network showing (deep links, a just-failed connect). */
-  initialSetup?: GuidedNetwork;
+  initialSetup?: SocialNetwork;
 }>;
 
-const NETWORKS: readonly SocialNetwork[] = ['x', 'linkedin', 'bluesky'];
+/** Where each network's own developer app or key is made; a network without one is connected from the host's sheet alone. */
+export const SOCIAL_DEVELOPER_PORTALS: Readonly<Partial<Record<SocialNetwork, string>>> = {
+  x: 'https://console.x.com/',
+  linkedin: 'https://www.linkedin.com/developers/apps',
+  instagram: 'https://developers.facebook.com/apps/',
+  'facebook-pages': 'https://developers.facebook.com/apps/',
+  threads: 'https://developers.facebook.com/apps/',
+  devto: 'https://dev.to/settings/extensions',
+};
 
-type GuidedNetwork = 'x' | 'linkedin' | 'bluesky';
+/** A contributed network the name table does not know keeps its catalog name. */
+function providerName(provider: SocialProviderFacts): string {
+  const name = networkName(provider.id);
+  return name === provider.id ? provider.displayName : name;
+}
+
+/** What the network supports and where its posts are sent from, as one line of facts. */
+function capabilityLine(t: SocialTranslate, provider: SocialProviderFacts, locale: string): string {
+  return [
+    provider.maxLength >= Number.MAX_SAFE_INTEGER
+      ? t('plugins.social.settings.cap.unlimited', 'No length limit')
+      : t('plugins.social.settings.cap.length', 'Up to {count} characters', {
+          count: provider.maxLength.toLocaleString(locale),
+        }),
+    provider.supportsThreads ? t('plugins.social.settings.cap.threads', 'Multi-post threads') : null,
+    provider.supportsVideo ? t('plugins.social.settings.cap.video', 'Video') : null,
+    provider.requiresMedia ? t('plugins.social.settings.cap.media', 'Image or video required') : null,
+    provider.requiresArticleTitle ? t('plugins.social.settings.cap.article', 'Articles with a title') : null,
+    provider.supportsReplies ? t('plugins.social.settings.cap.replies', 'Replies') : null,
+    provider.supportsMetrics ? t('plugins.social.settings.cap.metrics', 'Post numbers') : null,
+    provider.cloudEligible
+      ? t('plugins.social.settings.cap.cloud', 'Posts from Happier Cloud')
+      : t('plugins.social.settings.cap.machine', 'Posts from your Machine'),
+  ].filter((fact) => fact !== null).join(' \u00B7 ');
+}
+
+function connectionWords(t: SocialTranslate, row: SocialProviderRow): Readonly<{ text: string; tone?: 'warning' }> {
+  if (row.reconnectRequired) return { text: t('plugins.social.settings.network.reconnect', 'Reconnect needed'), tone: 'warning' };
+  if (row.accounts.length === 0) return { text: t('plugins.social.settings.network.none', 'Not connected') };
+  if (row.accounts.length === 1) return { text: t('plugins.social.settings.connected', 'Connected') };
+  return { text: t('plugins.social.settings.network.accounts', '{count} accounts', { count: row.accounts.length }) };
+}
 
 function GuidedSetup(
   props: Readonly<{
-    network: GuidedNetwork;
+    provider: SocialProviderFacts;
     callbackUrl: string | undefined;
     intents: SocialSettingsIntents;
   }>,
 ): ReactElement {
   const t = usePluginTranslation();
-  const { network, intents } = props;
-  const name = networkName(network);
+  const { provider, intents } = props;
+  const network = provider.id;
+  const name = providerName(provider);
   const connect = (
     <Button
       title={t('plugins.social.settings.connect', 'Connect {network}', {
@@ -71,10 +121,47 @@ function GuidedSetup(
       })}
       variant="primary"
       size="small"
-      onPress={() => intents.connect(network)}
+      onPress={() => intents.connect(provider.service)}
       testID={`social.settings.setup.${network}.connect`}
     />
   );
+  const portal = SOCIAL_DEVELOPER_PORTALS[network] === undefined ? undefined : (
+    <Button
+      title={t('plugins.social.settings.byo.portal', 'Open portal')}
+      variant="secondary"
+      size="small"
+      onPress={() => intents.openDeveloperPortal(network)}
+      testID={`social.settings.setup.${network}.portal`}
+    />
+  );
+  if (network !== 'x' && network !== 'linkedin' && network !== 'bluesky') {
+    return (
+      <SetupSteps
+        testID={`social.settings.setup.${network}`}
+        steps={[
+          {
+            key: 'prepare',
+            title: t('plugins.social.settings.guide.prepare', 'Before you connect'),
+            detail: provider.connectGuide ?? t(
+              'plugins.social.settings.guide.contributed',
+              'The plugin that adds {network} explains what it needs when you connect.',
+              { network: name },
+            ),
+            ...(portal ? { action: portal } : {}),
+          },
+          {
+            key: 'connect',
+            title: t('plugins.social.settings.guide.connect', 'Connect {network}', { network: name }),
+            detail: t(
+              'plugins.social.settings.guide.connect.detail',
+              'Happier keeps the sign-in or token in this Account\u2019s Connected Accounts; agents never see it.',
+            ),
+            action: connect,
+          },
+        ]}
+      />
+    );
+  }
   if (network === 'bluesky') {
     return (
       <SetupSteps
@@ -123,15 +210,7 @@ function GuidedSetup(
             'plugins.social.settings.byo.app.detail',
             'Any name works. Your posts then never depend on a shared app.',
           ),
-          action: (
-            <Button
-              title={t('plugins.social.settings.byo.portal', 'Open portal')}
-              variant="secondary"
-              size="small"
-              onPress={() => intents.openDeveloperPortal(network)}
-              testID={`social.settings.setup.${network}.portal`}
-            />
-          ),
+          ...(portal ? { action: portal } : {}),
         },
         {
           key: 'callback',
@@ -216,10 +295,15 @@ export function SocialSettingsPage(
   props: SocialSettingsPageProps,
 ): ReactElement {
   const t = usePluginTranslation();
-  const [setup, setSetup] = useState<GuidedNetwork | null>(
+  const { locale } = useSurfaceContext();
+  const [setup, setSetup] = useState<SocialNetwork | null>(
     props.initialSetup ?? null,
   );
   const { intents } = props;
+  const rows = useMemo(
+    () => projectSocialProviders({ providers: props.providers, accounts: props.accounts }),
+    [props.providers, props.accounts],
+  );
   return (
     <Screen testID="social.settings">
       <PageHeader
@@ -235,31 +319,18 @@ export function SocialSettingsPage(
           props.accounts.length === 0
             ? t(
                 'plugins.social.settings.accounts.none',
-                'Connect X, LinkedIn or Bluesky to publish and schedule posts.',
+                'Connect a network below to publish and schedule posts.',
               )
             : t(
                 'plugins.social.settings.accounts.description',
                 'Agents publish from the accounts you connect here.',
               )
         }
-        {...(setup === null
-          ? {
-              action: (
-                <Button
-                  title={t('plugins.social.settings.addAccount', 'Add account')}
-                  variant="plain"
-                  size="small"
-                  onPress={() => setSetup('x')}
-                  testID="social.settings.addAccount"
-                />
-              ),
-            }
-          : {})}
         testID="social.settings.accounts"
       >
         {props.accounts.map((account) => (
           <Item
-            key={account.id}
+            key={`${account.service?.pluginId ?? ''}:${account.network}:${account.id}`}
             icon={props.networkMark(account.network)}
             title={accountTitle(account)}
             {...(accountSubtitle(t, account) === undefined
@@ -288,57 +359,49 @@ export function SocialSettingsPage(
             testID={`social.settings.account.${account.id}`}
           />
         ))}
-        {setup === null ? null : (
-          <Item
-            icon={props.networkMark(setup)}
-            title={t('plugins.social.settings.connect', 'Connect {network}', {
-              network: networkName(setup),
-            })}
-            accessory={
-              <Select
-                label={t('plugins.social.settings.network', 'Network')}
-                presentation="segmented"
-                compact
-                value={setup}
-                options={NETWORKS.map((network) => ({
-                  value: network,
-                  label: networkName(network),
-                }))}
-                onChange={(value) => {
-                  if (
-                    value === 'x' ||
-                    value === 'linkedin' ||
-                    value === 'bluesky'
-                  )
-                    setSetup(value);
-                }}
-              />
-            }
-            accessoryWraps
-            expanded
-            expandedContent={
-              <>
-                <GuidedSetup
-                  network={setup}
-                  intents={intents}
-                  callbackUrl={
-                    setup === 'bluesky'
-                      ? undefined
-                      : props.callbackUrls?.[setup]
-                  }
-                />
-                <Button
-                  title={t('plugins.social.settings.cancel', 'Cancel')}
-                  variant="plain"
-                  size="small"
-                  onPress={() => setSetup(null)}
-                  testID="social.settings.setup.cancel"
-                />
-              </>
-            }
-            testID="social.settings.setup"
-          />
+      </ItemGroup>
+      <ItemGroup
+        title={t('plugins.social.settings.networks', 'Networks')}
+        description={t(
+          'plugins.social.settings.networks.description',
+          'What each network supports and where its posts are sent from. Open one to connect an account.',
         )}
+        testID="social.settings.networks"
+      >
+        {rows.map((row) => {
+          const { provider } = row;
+          const open = setup === provider.id;
+          const status = connectionWords(t, row);
+          return (
+            <Item
+              key={`${provider.service.pluginId}:${provider.id}`}
+              icon={props.networkMark(provider.id)}
+              title={provider.displayName}
+              subtitle={capabilityLine(t, provider, locale)}
+              subtitleNumberOfLines={2}
+              detail={status.text}
+              {...(status.tone ? { detailTone: status.tone } : {})}
+              onPress={() => setSetup(open ? null : provider.id)}
+              expanded={open}
+              {...(open
+                ? {
+                    expandedContent: (
+                      <GuidedSetup
+                        provider={provider}
+                        intents={intents}
+                        callbackUrl={
+                          provider.id === 'x' || provider.id === 'linkedin'
+                            ? props.callbackUrls?.[provider.id]
+                            : undefined
+                        }
+                      />
+                    ),
+                  }
+                : {})}
+              testID={`social.settings.network.${provider.id}`}
+            />
+          );
+        })}
       </ItemGroup>
       <ItemGroup
         title={t('plugins.social.settings.approval', 'Approval')}

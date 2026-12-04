@@ -53,6 +53,10 @@ const surfaces = ['plugin'] as const;
 const read = { surfaces, dangerLevel: 'safe' as const };
 const write = { surfaces, dangerLevel: 'externalSideEffect' as const };
 const protocolInput = <T>(schema: T) => ({ kind: 'protocolDefined' as const, schema });
+export const replyPage = defineProtocolObject({
+    items: defineProtocolArray(defineProtocolObject({ id: text, text, author: text, url: text.optional() }, closed)),
+    nextCursor: defineProtocolUnion([text, defineProtocolLiteral(null)]),
+}, closed);
 
 /** Experimental development protocol. Contributors open credentials in their own admitted Actions. */
 export const socialProviderProtocol = defineContributionProtocol({
@@ -78,10 +82,7 @@ export const socialProviderProtocol = defineContributionProtocol({
         },
         listReplies: {
             required: false, input: protocolInput(defineProtocolObject({ account, postId: text, cursor: text.optional() }, closed)),
-            resultSchema: defineProtocolObject({
-                items: defineProtocolArray(defineProtocolObject({ id: text, text, author: text, url: text.optional() }, closed)),
-                nextCursor: defineProtocolUnion([text, defineProtocolLiteral(null)]),
-            }, closed), action: read,
+            resultSchema: replyPage, action: read,
         },
         reply: {
             required: false, input: protocolInput(defineProtocolObject({

@@ -6,7 +6,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as social from './manifest.js';
-import { scheduledPosts } from './postRecords.js';
+import { part, scheduledPosts } from './postRecords.js';
 import { socialProviderProtocol } from './providerProtocol.js';
 type TargetedContributionsService = PluginInvocationContext['services']['targetedContributions'];
 import { SOCIAL_ACTIONS } from './actionIds.js';
@@ -108,6 +108,103 @@ async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text
 }
 
 describe('Social scheduled publication', () => {
+    it('binds per-network copy at approval and dispatches the account override', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        try {
+            const draft = {
+                account, scheduledAt: 2000, parts: [{ text: 'Original' }],
+                overridesByNetwork: { x: [{ text: 'Tailored' }] },
+            };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.schedule, draft, fixture.context(1000)))
+                .rejects.toBeInstanceOf(PluginError);
+            const { scheduledPostId } = await host.invokeAction(SOCIAL_ACTIONS.schedule, { ...draft, project },
+                fixture.context(1000)) as { scheduledPostId: string };
+            expect((await fixture.store.get(scheduledPostId))?.value.parts).toEqual([{ text: 'Tailored' }]);
+            const edited = await host.invokeAction(SOCIAL_ACTIONS.scheduledUpdate, {
+                account, scheduledPostId, overridesByAccount: { alice: [{ text: 'Edited' }] },
+            }, fixture.context(1000));
+            expect(edited).toMatchObject({ scheduledPostId });
+            expect((await fixture.store.get(scheduledPostId))?.value.parts).toEqual([{ text: 'Edited' }]);
+            clock.mockReturnValue(2000);
+            await host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, { account, scheduledPostId }, fixture.context(2000, true));
+            expect(JSON.parse(String(fixture.calls[0]?.body))).toMatchObject({ text: 'Edited' });
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
+    it('prepares a byte-verified media operand and detects a later workspace change', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+        const context = fixture.context(1000);
+        vi.spyOn(context.services.fs, 'stat').mockResolvedValue({ kind: 'file', size: png.length } as never);
+        const read = vi.spyOn(context.services.fs, 'readFile').mockResolvedValue(png);
+        try {
+            const attachment = await host.invokeAction('media/prepare', { path: photo.path }, context);
+            expect(attachment).toMatchObject({ path: photo.path, size: png.length, mimeType: 'image/png', sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+            read.mockResolvedValue(Uint8Array.from(png, value => value ^ 1));
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, { account, parts: [{ text: 'Photo', media: [attachment] }] }, context))
+                .rejects.toMatchObject({ code: 'media_changed' });
+            expect(fixture.calls).toHaveLength(0);
+        } finally { await host.dispose(); }
+    });
+
+    it('schedules a prepared Artifact and publishes its pinned bytes without a workspace file', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const artifactId = 'photo-artifact';
+        const revision = { bodyVersion: 3, headerVersion: 2 };
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.removeFile();
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id !== 'artifact.get') return execute(id, raw, options);
+            const input = getActionSpec('artifact.get').inputSchema.parse(raw);
+            expect(input.artifactId).toBe(artifactId);
+            if (input.revision) expect(input.revision).toEqual(revision);
+            options?.artifactBinaryTransfer?.opened?.(artifactId, png);
+            return { artifact: { artifactId, revision } };
+        });
+        try {
+            const attachment = await host.invokeAction('media/prepare', { artifactId }, fixture.context(1000));
+            expect(attachment).toMatchObject({ artifactId, artifactRevision: revision, size: png.length, mimeType: 'image/png' });
+            const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, scheduledAt: 2000,
+                parts: [part.parse({ text: 'Portable photo', media: [attachment] })],
+            }, fixture.context(1000));
+            await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
+                .resolves.toMatchObject({ status: 'published' });
+        } finally { await host.dispose(); }
+    });
+
+    it('reads campaign pageviews and lists replies scoped to recorded publications', async () => {
+        const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(3000);
+        try {
+            await fixture.store.put({ id: 'release', account, scheduledAt: 2000, parts: [{ text: 'Release' }],
+                automationId: null, publicToken: 'post-token',
+                outcome: { status: 'published', publishedAt: 2000, posts: [{ id: '1', url: 'https://social.example/1' }] },
+            }, { expectedRevision: 'absent' });
+            const metricInput = { account, postId: '1', scheduledPostId: 'release', telemetry: { serverId: 'home', environmentId: 'production' } };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, metricInput, fixture.context(3000)))
+                .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
+            fixture.trigger.mockResolvedValueOnce({ totalEvents: 7, uniqueActors: null, buckets: [] });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, metricInput, fixture.context(3000)))
+                .resolves.toMatchObject({ siteVisits: { status: 'available', count: 7 } });
+            expect(fixture.trigger.mock.calls.at(-1)?.[1]).toMatchObject({
+                event: '$pageview', filters: [{ kind: 'utm_campaign', operator: 'is', value: 'post-token' }],
+            });
+            await expect(host.invokeAction('replies/inbox', { account }, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [{ scheduledPostId: 'release', postId: '1', replies: [{ id: '2', text: 'Nice post' }] }] });
+            const execute = fixture.trigger.getMockImplementation()!;
+            fixture.trigger.mockImplementation((id, raw, options) => typeof id !== 'string' && id.localId === SOCIAL_ACTIONS.repliesList
+                ? host.invokeAction(id.localId, raw, fixture.context(3000)) : execute(id, raw, options));
+            await expect(host.invokeAction('replies/inbox', {}, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [{ scheduledPostId: 'release', account, postId: '1', status: 'available' }] });
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
     it('never retries a send marked failed after an indeterminate provider response', async () => {
         const fixture = harness(() => { throw new Error('Connection lost after dispatch'); });
         const { scheduledPostId } = await schedulePost(fixture);
@@ -725,6 +822,8 @@ describe('Social v2 Actions', () => {
             await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'launch' }, fixture.context(2001)))
                 .resolves.toMatchObject({ items: [{ id: first.scheduledPostId, campaign: 'launch', keywordListIds: ['audience'] }] });
             const part = { text: 'See the guide https://growth.example' };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.autoPlug, { scheduledPostId: first.scheduledPostId, part }, fixture.context(2001)))
+                .rejects.toBeInstanceOf(PluginError);
             await expect(host.invokeAction(SOCIAL_ACTIONS.autoPlug, { scheduledPostId: first.scheduledPostId, part, project }, fixture.context(2001)))
                 .resolves.toMatchObject({ scheduledAt: 1_802_000 });
             expect(fixture.trigger).toHaveBeenLastCalledWith('workflow.trigger.add', expect.objectContaining({

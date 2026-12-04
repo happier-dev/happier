@@ -1,3 +1,4 @@
+import { linkedinConstraints } from '../providerRegistry.js';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
 import { publication, asObject, field, header, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
 
@@ -15,8 +16,6 @@ export async function linkedInIdentity(transport: Transport, token: string) {
     };
 }
 
-export const linkedinConstraints = { maxLength: 3000, lengthUnit: 'chars', threadSupported: false,
-            replyReadSupported: true, maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } as const;
 
 export function linkedinAdapter(transport: Transport, { token, identity, scopes = [] }: Grant & { scopes?: readonly string[] }) {
     const canReadReplies = scopes.includes('r_member_social_feed');

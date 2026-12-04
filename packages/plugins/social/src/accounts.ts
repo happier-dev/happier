@@ -11,13 +11,15 @@ import { X_API, xIdentity } from './providers/x.js';
 import { devtoIdentity } from './providers/devto.js';
 import { mastodonIdentity } from './providers/mastodon.js';
 import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './providers/meta.js';
+import { nativeProviders, type NativeSocialProvider } from './providerRegistry.js';
 
 export const SOCIAL_GRANT_KEY = 'HAPPIER_SOCIAL_GRANT';
 type OAuthGrant = Awaited<ReturnType<typeof retainedGrant>>;
 type BlueskyGrant = { serviceUrl: string; session: Awaited<ReturnType<BlueskySessions['get']>> };
-export type SocialGrant = OAuthGrant | BlueskyGrant;
+type TokenGrant = { token: string; identity: Identity; origin?: string; configuration?: Record<string, unknown> };
+export type SocialGrant = OAuthGrant | BlueskyGrant | TokenGrant;
 
-function materializeGrant(grant: SocialGrant | { token: string; identity: Identity; origin?: string; configuration?: Record<string, unknown> }) {
+function materializeGrant(grant: SocialGrant) {
     return { kind: 'environment' as const, env: { [SOCIAL_GRANT_KEY]: JSON.stringify(grant) } };
 }
 
@@ -424,16 +426,12 @@ function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
     };
 }
 
-export const connectedAccounts = {
-    mastodon: manualTokenDescriptor('mastodon', 'Mastodon'),
-    devto: manualTokenDescriptor('devto', 'Dev.to'),
-    instagram: oauthDescriptor('instagram', 'Instagram Business or Creator'),
-    'facebook-pages': oauthDescriptor('facebook-pages', 'Facebook Pages'),
-    threads: oauthDescriptor('threads', 'Threads'),
-    x: oauthDescriptor('x', 'X'),
-    linkedin: oauthDescriptor('linkedin', 'LinkedIn'),
-    bluesky: {
-        declaration: { title: 'Bluesky', authentication: { defaultModeId: 'app-password', modes: [{
+function accountDescriptor(provider: typeof nativeProviders[number]) {
+    switch (provider.auth) {
+    case 'oauth': return oauthDescriptor(provider.id, provider.displayName);
+    case 'token': return manualTokenDescriptor(provider.id, provider.displayName);
+    case 'app-password': return {
+        declaration: { title: provider.displayName, authentication: { defaultModeId: 'app-password', modes: [{
             ...appPasswordDeclaration, id: 'app-password', title: 'App password',
         }, {
             ...appPasswordDeclaration, id: 'custom-service', title: 'App password for a custom service',
@@ -443,5 +441,10 @@ export const connectedAccounts = {
             ] },
         }] } },
         runtime: blueskyRuntime,
-    },
-};
+    };
+    }
+}
+
+export const connectedAccounts = Object.fromEntries(
+    nativeProviders.map(provider => [provider.id, accountDescriptor(provider)]),
+) as Record<NativeSocialProvider, ReturnType<typeof accountDescriptor>>;

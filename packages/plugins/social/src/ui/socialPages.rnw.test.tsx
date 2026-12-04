@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { nativeProviders } from '../providerRegistry.js';
 import {
   ACCOUNTS,
   LINKEDIN_ACCOUNT,
@@ -24,11 +25,12 @@ import {
   countSocialNeedsYou,
   projectSocialPublished,
   projectSocialQueue,
+  type SocialAccountFacts,
   type SocialCondition,
   type SocialNetwork,
 } from './model.js';
 import type { SocialPostIntents } from './posts/PostDetail.js';
-import type { SocialComposerDraft } from './posts/SocialComposer.js';
+import { socialComposerParts, type SocialComposerDraft } from './posts/SocialComposer.js';
 import {
   SocialPostsPage,
   type SocialPostsTab,
@@ -272,6 +274,7 @@ describe('Social native surfaces', () => {
           reads.push('accounts');
           return { accounts: [{ account: { ref: nativeAccount, displayName: accountName, status: 'needs_reauth' } }] };
         }
+        if (typeof action !== 'string' && action.localId === 'providers-list') return { providers: [] };
         reads.push('history');
         return { items: [], nextCursor: null };
       },
@@ -315,6 +318,7 @@ describe('Social native surfaces', () => {
         if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === 'account-info') return null;
+        if (id === 'replies/inbox') return { items: [], nextCursor: null };
         calls.push([id, input]);
         if (id === 'post-publish') return receipt;
         if (id === 'scheduled-cancel') return { scheduledPostId: upcoming.id, cancelled: true };
@@ -379,12 +383,14 @@ async function postsPage(
   options: Readonly<{
     tab?: SocialPostsTab;
     conditions?: readonly SocialCondition[];
-    accounts?: typeof ACCOUNTS | readonly [];
+    accounts?: readonly SocialAccountFacts[];
     posts?: typeof queue;
     published?: ReturnType<typeof projectSocialPublished>;
     platform?: 'web' | 'ios';
     plugins?: Readonly<{ design: 'available' | 'unavailable'; seo: 'available' | 'unavailable'; analytics: 'available' | 'unavailable' }>;
     compose?: boolean;
+    media?: SocialComposerDraft['media'];
+    attach?: boolean;
     extraIntents?: Partial<SocialPostIntents>;
   }> = {},
 ) {
@@ -393,6 +399,7 @@ async function postsPage(
   const composer = {
     submit: async (draft: SocialComposerDraft) => { calls.push(['submit', draft]); return { complete: true, settled: new Map() }; },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
+    ...(options.attach ? { attachArtifact: async () => { calls.push(['attachArtifact']); return [LAUNCH_CARD]; } } : {}),
   };
   const page = await mount(
     () => (
@@ -408,6 +415,7 @@ async function postsPage(
         campaignIntents={{ draftForCampaign: (campaign) => { calls.push(['draftForCampaign', campaign.tag]); } }}
         {...(options.plugins === undefined ? {} : { plugins: options.plugins })}
         {...(options.compose ? { initialCompose: true } : {})}
+        {...(options.media ? { initialComposeMedia: options.media } : {})}
         {...(options.tab === undefined ? {} : { initialTab: options.tab })}
         {...(options.conditions === undefined
           ? {}
@@ -607,6 +615,8 @@ function publishedLabel(): string {
   return '@lumendev, Lumen 1.41: a pricing page that answers the question before you ask it. Every plan now shows what it costs for your repo count.';
 }
 
+const PROVIDERS = nativeProviders.map((provider) => ({ ...provider, service: { pluginId: 'happier.social', localId: provider.id } }));
+
 describe('Settings → Social', () => {
   async function settingsPage(initialSetup?: SocialNetwork) {
     const calls: Called = [];
@@ -614,6 +624,7 @@ describe('Settings → Social', () => {
     const page = await mount(() => (
       <SocialSettingsPage
         accounts={ACCOUNTS}
+        providers={PROVIDERS}
         needsYou={countSocialNeedsYou(queue)}
         callbackUrls={{ x: 'https://app.happier.dev/oauth/callback/x' }}
         networkMark={mark}
@@ -639,9 +650,29 @@ describe('Settings → Social', () => {
     expect(calls).toEqual([['reconnect', LINKEDIN_ACCOUNT]]);
   });
 
+  it('lists all eight networks from the provider catalog with what each supports, where it posts from, and its connection', async () => {
+    const { page, calls } = await settingsPage();
+    const networks = byTestId('social.settings.networks')?.textContent ?? '';
+    for (const name of ['X', 'LinkedIn', 'Bluesky', 'Instagram Business or Creator', 'Facebook Pages', 'Threads', 'Mastodon', 'Dev.to']) {
+      expect(networks).toContain(name);
+    }
+    expect(byTestId('social.settings.network.x')?.textContent).toContain('Up to 280 characters');
+    expect(byTestId('social.settings.network.x')?.textContent).toContain('Connected');
+    expect(byTestId('social.settings.network.linkedin')?.textContent).toContain('Reconnect needed');
+    expect(byTestId('social.settings.network.instagram')?.textContent).toContain('Image or video required');
+    expect(byTestId('social.settings.network.mastodon')?.textContent).toContain('Posts from your Machine');
+    expect(byTestId('social.settings.network.mastodon')?.textContent).toContain('Not connected');
+    expect(byTestId('social.settings.network.devto')?.textContent).toContain('No length limit');
+    expect(byTestId('social.settings.network.devto')?.textContent).toContain('Posts from Happier Cloud');
+    await page.press(await buttonNamed(page, 'Instagram Business or Creator'));
+    expect(byTestId('social.settings.setup.instagram')?.textContent).toContain('Connect a professional account with content publishing permission.');
+    await page.press(await page.getByRole('button', { name: 'Connect Instagram' }));
+    expect(calls).toEqual([['connect', { pluginId: 'happier.social', localId: 'instagram' }]]);
+  });
+
   it('guides a bring-your-own X app in three steps and hands the keys to Connected Accounts', async () => {
     const { page, calls } = await settingsPage();
-    await page.press(await page.getByRole('button', { name: 'Add account' }));
+    await page.press(await buttonNamed(page, 'Up to 280 characters'));
     const setup = byTestId('social.settings.setup.x');
     expect(setup?.textContent).toContain(
       'Create an app in the X developer portal',
@@ -654,7 +685,7 @@ describe('Settings → Social', () => {
     expect(calls).toEqual([
       ['openDeveloperPortal', 'x'],
       ['copy', 'https://app.happier.dev/oauth/callback/x'],
-      ['connect', 'x'],
+      ['connect', { pluginId: 'happier.social', localId: 'x' }],
     ]);
     // The page never holds a key or password: no secret field is drawn here.
     expect(document.body.querySelector('input[type="password"]')).toBeNull();
@@ -668,9 +699,46 @@ describe('Settings → Social', () => {
     await page.press(
       await page.getByRole('button', { name: 'Connect Bluesky' }),
     );
-    expect(calls).toEqual([['connect', 'bluesky']]);
+    expect(calls).toEqual([['connect', { pluginId: 'happier.social', localId: 'bluesky' }]]);
+  });
+
+  it('reads the providers-list catalog on the live page, and keeps the built-in networks when it cannot', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const contributed = { id: 'pixelfed', displayName: 'Pixelfed', service: { pluginId: 'acme.pixelfed', localId: 'pixelfed' },
+      cloudEligible: false, supportsThreads: false, supportsVideo: false, supportsReplies: true, supportsMetrics: false,
+      maxLength: 500, lengthUnit: 'chars' };
+    let failCatalog = false;
+    const handlers: PluginUiTestkitHostHandlers = {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'providers-list') {
+          if (failCatalog) throw new PluginError({ code: 'plugin_action_unavailable' });
+          return { providers: [...PROVIDERS, contributed] };
+        }
+        return { items: [], nextCursor: null };
+      },
+    };
+    await mountNative(surface, handlers);
+    expect(byTestId('social.settings.network.pixelfed')?.textContent).toContain('Pixelfed');
+    expect(byTestId('social.settings.network.threads')).not.toBeNull();
+    for (const fixture of mounted.splice(0)) await fixture.dispose();
+    failCatalog = true;
+    await mountNative(surface, handlers);
+    expect(byTestId('social.settings.network.pixelfed')).toBeNull();
+    expect(byTestId('social.settings.network.devto')?.textContent).toContain('Dev.to');
   });
 });
+
+const LAUNCH_CARD = {
+  artifactId: 'artifact-launch-card', artifactRevision: { bodyVersion: 3 }, sha256: 'a'.repeat(64),
+  path: 'launch-card.png', altText: 'Lumen 1.43 launch card',
+} as const;
+const INSTAGRAM_ACCOUNT: SocialAccountFacts = {
+  id: 'ig-lumen', network: 'instagram', handle: '@lumen.studio', displayName: 'Lumen',
+  profileUrl: 'https://www.instagram.com/lumen.studio', reconnectRequired: false,
+  constraints: { maxLength: 2200, lengthUnit: 'chars' },
+};
 
 const ALL_PLUGINS = { design: 'available', seo: 'available', analytics: 'available' } as const;
 const NO_PLUGINS = { design: 'unavailable', seo: 'unavailable', analytics: 'unavailable' } as const;
@@ -747,19 +815,21 @@ describe('Growth → Social → New post', () => {
 
   async function liveComposer(
     networks: string[],
-    publish: (accountId: string) => unknown,
+    publish: (accountId: string, input: unknown) => unknown,
     handlers: Omit<PluginUiTestkitHostHandlers, 'executeAction'> = {},
+    actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
   ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const page = await mountNative(surface, {
       ...handlers,
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
+        if (actions[id]) return actions[id]!(input) as never;
         if (id === 'connectedServices.accounts.list') return { accounts: networks.map(network => ({
           account: { ref: accountFor(network), displayName: network, status: 'connected' },
         })) };
         if (id === 'scheduled-list') return { items: [], nextCursor: null };
-        if (id === 'post-publish') return publish((input as { account: { accountId: string } }).account.accountId);
+        if (id === 'post-publish') return publish((input as { account: { accountId: string } }).account.accountId, input);
         return null;
       },
     });
@@ -811,6 +881,96 @@ describe('Growth → Social → New post', () => {
     expect(sessions[0]).toContain('post-schedule');
     expect(byTestId('social.compose')).not.toBeNull();
     expect(byTestId('social.compose.handoff')?.textContent).toContain('not scheduled until');
+    expect(sessions[0]).toContain('post-schedule');
+  });
+
+  it('attaches a project file or an Artifact through media/prepare and publishes its verified digest', async () => {
+    const prepared: unknown[] = [];
+    const sent: unknown[] = [];
+    const digest = { sha256: 'b'.repeat(64), size: 2048, mimeType: 'image/png' };
+    const page = await liveComposer(['x'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'media/prepare': (input) => {
+        prepared.push(input);
+        const source = input as { path?: string; artifactId?: string };
+        if (source.path === 'missing.png') throw new PluginError({ code: 'media_invalid' });
+        return source.artifactId
+          ? { path: 'attachment.png', artifactId: source.artifactId, artifactRevision: { bodyVersion: 2 }, ...digest }
+          : { path: source.path!, ...digest };
+      },
+    });
+    await enterText('File path in the project', 'missing.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    expect(byTestId('social.compose.media.0')).toBeNull();
+    await enterText('File path in the project', 'assets/launch-card.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    await page.press(await page.getByRole('radio', { name: 'Artifact' }));
+    await enterText('Artifact ID', 'artifact-card');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    expect(prepared).toEqual([{ path: 'missing.png' }, { path: 'assets/launch-card.png' }, { artifactId: 'artifact-card' }]);
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
+    await enterText('Alt text for launch-card.png', 'Launch card');
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.', media: [
+      { path: 'assets/launch-card.png', altText: 'Launch card', ...digest },
+      { path: 'attachment.png', artifactId: 'artifact-card', artifactRevision: { bodyVersion: 2 }, ...digest },
+    ] }] }]);
+  });
+
+  it('lets Instagram publish an attached image once it has a public link', async () => {
+    const sent: unknown[] = [];
+    const page = await liveComposer(['instagram'], (_, input) => { sent.push(input); return { status: 'published' }; }, {}, {
+      'media/prepare': () => ({ path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png' }),
+    });
+    await enterText('File path in the project', 'launch-card.png');
+    await page.press(await page.getByRole('button', { name: 'Attach' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await enterText('Public link for launch-card.png', 'https://cdn.lumen.dev/launch-card.png');
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([{ account: accountFor('instagram'), parts: [{ text: 'Lumen ships today.', media: [
+      { path: 'launch-card.png', sha256: 'b'.repeat(64), size: 10, mimeType: 'image/png', mediaDeliveryUrl: 'https://cdn.lumen.dev/launch-card.png' },
+    ] }] }]);
+  });
+
+  it('tailors the copy per network, gives DEV its article title, and sends each account only its own override', async () => {
+    const sent: unknown[] = [];
+    const page = await liveComposer(['x', 'devto'], (_, input) => { sent.push(input); return { status: 'published' }; });
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await enterText('Article title for DEV', 'What shipped in Lumen 1.43');
+    await enterText('Text for X', 'Lumen 1.43 is out.');
+    expect(byTestId('social.compose.preview')?.textContent).toContain('Lumen 1.43 is out.');
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    expect(sent).toEqual([
+      { account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }], overridesByNetwork: { x: [{ text: 'Lumen 1.43 is out.' }] } },
+      { account: accountFor('devto'), parts: [{ text: 'Lumen ships today.' }],
+        overridesByNetwork: { devto: [{ article: { title: 'What shipped in Lumen 1.43' } }] } },
+    ]);
+  });
+
+  it('schedules through post-schedule from a project the queue already uses, and closes only once it is saved', async () => {
+    const scheduled: unknown[] = [];
+    let refuse = true;
+    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'scheduled-list': () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
+        nextCursor: null }),
+      'post-schedule': (input) => {
+        scheduled.push(input);
+        if (refuse) { refuse = false; throw new PluginError({ code: 'scheduled_project_mismatch' }); }
+        return { scheduledPostId: 'new-post', automationId: 'a-2' };
+      },
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    expect(byTestId('social.compose.project')?.textContent).toContain('/work/lumen');
+    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    expect(byTestId('social.compose')).not.toBeNull();
+    await page.press(await buttonNamed(page, 'Schedule 1 posts'));
+    expect(scheduled).toHaveLength(2);
+    expect(scheduled[1]).toMatchObject({ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }],
+      project: { machineId: 'machine-1', directory: '/work/lumen' } });
+    expect((scheduled[1] as { project: object }).project).not.toHaveProperty('sessionPlacement');
+    expect(typeof (scheduled[1] as { scheduledAt: unknown }).scheduledAt).toBe('number');
+    expect(byTestId('social.compose')).toBeNull();
   });
 
   it('checks the text against each network limit and will not send while one account is over', async () => {
@@ -842,6 +1002,64 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.designMissing')?.textContent).toContain('Happier Design isn\u2019t installed');
     await enterText('Campaign tag', 'launch-1-43');
     expect(byTestId('social.compose.keywordsMissing')?.textContent).toContain('Happier SEO isn\u2019t installed');
+  });
+
+  it('holds an attached Design image: edits its alt text, sends it with the draft, and removes it', async () => {
+    const { page, calls } = await postsPage({ compose: true, plugins: ALL_PLUGINS, media: [LAUNCH_CARD] });
+    const visuals = byTestId('social.compose.visuals')?.textContent ?? '';
+    expect(visuals).toContain('launch-card.png');
+    expect(visuals).toContain('PNG');
+    await enterText('Alt text for launch-card.png', 'Four feature tiles for Lumen 1.43');
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
+    expect((draft as SocialComposerDraft).media).toEqual([{ ...LAUNCH_CARD, altText: 'Four feature tiles for Lumen 1.43' }]);
+
+    const again = await postsPage({ compose: true, plugins: ALL_PLUGINS, media: [LAUNCH_CARD] });
+    await again.page.press(await again.page.getByRole('button', { name: 'Remove launch-card.png' }));
+    expect(byTestId('social.compose.visuals')?.textContent).not.toContain('launch-card.png');
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await again.page.press(await buttonNamed(again.page, 'Post to 2 accounts'));
+    const [, sent] = again.calls.find(([name]) => name === 'submit') ?? [];
+    expect((sent as SocialComposerDraft).media).toBeUndefined();
+  });
+
+  it('attaches an image Artifact through the owner\u2019s picker, and offers no attach control without one', async () => {
+    const { page, calls } = await postsPage({ compose: true, plugins: NO_PLUGINS, attach: true });
+    expect(byTestId('social.compose.visuals')?.textContent).not.toContain('Attach an image or Happier Artifact instead');
+    await page.press(await page.getByRole('button', { name: 'Attach image Artifact' }));
+    expect(calls).toContainEqual(['attachArtifact']);
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('launch-card.png');
+    await page.dispose();
+    mounted.splice(mounted.indexOf(page), 1);
+
+    const without = await postsPage({ compose: true, plugins: NO_PLUGINS });
+    expect(await without.page.queryByRole('button', { name: 'Attach image Artifact' })).toBeUndefined();
+    expect(byTestId('social.compose.visuals')?.textContent).not.toContain('Attach an image');
+  });
+
+  it('lets an attached image clear Instagram\u2019s requirement but says Instagram needs a public link, while X stays publishable', async () => {
+    const { page, calls } = await postsPage({
+      compose: true, plugins: ALL_PLUGINS, accounts: [ACCOUNTS[0], INSTAGRAM_ACCOUNT], media: [LAUNCH_CARD],
+    });
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    const instagram = byTestId('social.compose.target.ig-lumen')?.textContent ?? '';
+    expect(instagram).not.toContain('requires an image or video');
+    expect(instagram).toContain('needs a public image link');
+    expect(byTestId('social.compose.target.x-lumendev')?.textContent).not.toContain('public image link');
+    expect(byTestId('social.compose.hint')?.textContent).toContain('Instagram needs a public image link');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await page.press(await page.getByRole('switch', { name: 'Include @lumen.studio' }));
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
+    expect(draft).toMatchObject({ accounts: [{ accountId: 'x-lumendev' }], media: [LAUNCH_CARD] });
+  });
+
+  it('gives publish the attached media as the post\u2019s own part, and no media key without any', () => {
+    const base = { text: 'Lumen 1.43 ships today.', accounts: [], scheduledAt: null } as const;
+    expect(socialComposerParts({ ...base, media: [LAUNCH_CARD] })).toEqual([{ text: base.text, media: [LAUNCH_CARD] }]);
+    expect(socialComposerParts({ ...base, media: [] })).toEqual([{ text: base.text }]);
+    expect(socialComposerParts(base)).toEqual([{ text: base.text }]);
   });
 
   it('carries a known campaign tag with its Keyword Lists', async () => {
@@ -892,6 +1110,71 @@ describe('Growth → Social → Published performance', () => {
     await page.press(await page.getByRole('button', { name: 'Schedule follow-up' }));
     expect(plugs).toEqual([['pricing-out', { text: 'Try it: https://lumen.dev', delayMinutes: 30 }]]);
     expect(byTestId('social.autoPlug')?.textContent).toContain('Follow-up scheduled 30 min after it\u2019s posted.');
+  });
+});
+
+describe('Growth: Social live published posts', () => {
+  const sent = { id: 'sent', account: nativeAccount, scheduledAt: NOW - 600_000, parts: [{ text: 'Shipped release https://lumen.dev/changelog' }],
+    // The surface reads the real clock, so the follow-up window is measured from now.
+    outcome: { status: 'published', publishedAt: Date.now() - 5 * 60_000, posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] },
+    automation: { automationId: 'a-1', enabled: false, missedSchedules: [], project: { machineId: 'machine-1', directory: '/work/lumen' } } };
+
+  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false) {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    return mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : `${action.pluginId}/${action.localId}`;
+        if (id === 'action.spec.get') {
+          const probe = (input as { id: string }).id;
+          if (analytics && (probe.startsWith('happier.telemetry/') || probe.startsWith('happier.seo/'))) return {};
+          throw new Error('unknown_action');
+        }
+        const local = typeof action === 'string' ? action : action.localId;
+        if (actions[id]) return actions[id]!(input) as never;
+        if (actions[local]) return actions[local]!(input) as never;
+        if (local === 'connectedServices.accounts.list') return nativeAccounts;
+        if (local === 'account-info') return null;
+        if (local === 'scheduled-list') return { items: [sent], nextCursor: null };
+        return null;
+      },
+    });
+  }
+
+  it('fills the Replies tab from the reply inbox', async () => {
+    const reads: unknown[] = [];
+    const page = await livePublished({ 'replies/inbox': (input) => {
+      reads.push(input);
+      return { items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
+        status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }], nextCursor: null };
+    } });
+    await page.press(await page.getByRole('tab', { name: 'Replies' }));
+    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+    expect(reads).toEqual([{}]);
+  });
+
+  it('shows the site visits published-metrics measured for the site the post links to, and not measured otherwise', async () => {
+    const metrics: unknown[] = [];
+    const page = await livePublished({
+      'happier.seo/sites/list': () => ({ items: [{ baseUrl: 'https://lumen.dev', serverId: 'server-1', environmentId: 'marketing' }], nextCursor: null }),
+      'published-metrics': (input) => { metrics.push(input); return { status: 'unsupported', siteVisits: { status: 'available', count: 42 } }; },
+    }, true);
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Shipped release'));
+    expect(metrics).toEqual([{ account: nativeAccount, postId: 'tweet', scheduledPostId: 'sent',
+      telemetry: { serverId: 'server-1', environmentId: 'marketing' } }]);
+    expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42');
+  });
+
+  it('schedules the follow-up with social-auto-plug-schedule from the post\u2019s own project', async () => {
+    const plugs: unknown[] = [];
+    const page = await livePublished({ 'social-auto-plug-schedule': (input) => { plugs.push(input); return { automationId: 'plug', scheduledAt: NOW }; } });
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Shipped release'));
+    await enterText('Follow-up reply', 'Try it: https://lumen.dev');
+    await page.press(await page.getByRole('button', { name: 'Schedule follow-up' }));
+    expect(plugs).toEqual([{ scheduledPostId: 'sent', part: { text: 'Try it: https://lumen.dev' }, delayMinutes: 30,
+      project: { machineId: 'machine-1', directory: '/work/lumen' } }]);
+    expect(byTestId('social.autoPlug')?.textContent).toContain('Follow-up scheduled');
   });
 });
 

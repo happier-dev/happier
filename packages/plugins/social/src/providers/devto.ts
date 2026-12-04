@@ -1,11 +1,8 @@
+import { devtoConstraints } from '../providerRegistry.js';
 import { field, json, jsonBody, publication, refusal, request, type Adapter, type Grant, type Part, type Transport } from './contract.js';
 import { missingPostRequirement } from './partRequirements.js';
 
 export const DEVTO_ORIGIN = 'https://dev.to';
-export const devtoConstraints = {
-    maxLength: Number.MAX_SAFE_INTEGER, lengthUnit: 'chars', threadSupported: false, replyReadSupported: false,
-    maxImages: 0, maxImageSizeBytes: null, maxVideoSizeBytes: 0,
-} as const;
 
 function apiKey(token: string) { return { 'api-key': token, accept: 'application/vnd.forem.api-v1+json' }; }
 
