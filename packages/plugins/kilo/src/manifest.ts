@@ -1,6 +1,6 @@
 import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -18,6 +18,13 @@ const {
   id: KILO_AGENT_SETTINGS_CONTRIBUTION_ID,
   ...KILO_AGENT_SETTINGS_DECLARATION
 } = KILO_AGENT_SETTINGS_CONTRIBUTION;
+
+const MODEL_SOURCE_ACCOUNTS = [{
+  purpose: KILO_CODEX_PURPOSE,
+  service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+  nativeModelIdPrefix: 'openai/',
+  materializationKinds: ['httpHeaders' as const], credentialKinds: ['oauth' as const],
+}, ...KILO_KEY_DECLARATIONS];
 
 export const KILO_PLUGIN = definePlugin({
   id: 'happier.agent.kilo',
@@ -70,12 +77,7 @@ export const KILO_PLUGIN = definePlugin({
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
-        connectedAccounts: [{
-          purpose: KILO_CODEX_PURPOSE,
-          service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
-          nativeModelIdPrefix: 'openai/',
-          materializationKinds: ['httpHeaders'], credentialKinds: ['oauth'],
-        }, ...KILO_KEY_DECLARATIONS],
+        connectedAccounts: MODEL_SOURCE_ACCOUNTS,
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
@@ -89,7 +91,10 @@ export const KILO_PLUGIN = definePlugin({
               { protocol: 'anthropic', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } },
             ],
           },
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...KILO_PROVIDER_OWNED_ENV_KEYS] },
+          authIsolation: {
+            suppressConnectedServiceIds: MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            ownedEnvKeys: [...KILO_PROVIDER_OWNED_ENV_KEYS],
+          },
           materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         catalog: {

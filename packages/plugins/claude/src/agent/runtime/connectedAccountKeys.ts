@@ -1,6 +1,8 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
+  ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  CLAUDE_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CONNECTED_ACCOUNT_SERVICE,
   KIMI_CODE_API_KEY_ENV,
   KIMI_CODE_ANTHROPIC_BASE_ENV,
@@ -8,12 +10,25 @@ import {
 import { buildClaudeNativeUpstreamEnvironment, isClaudeProviderOwnedEnvName } from '../providerBinding/adapter.js';
 
 export const CLAUDE_KIMI_PURPOSE = 'kimi-code-api-key';
-export const CLAUDE_KIMI_DECLARATION = { purpose: CLAUDE_KIMI_PURPOSE, service: KIMI_CONNECTED_ACCOUNT_SERVICE,
+const CLAUDE_KIMI_DECLARATION = { purpose: CLAUDE_KIMI_PURPOSE, service: KIMI_CONNECTED_ACCOUNT_SERVICE,
   materializationKinds: ['environment' as const], credentialKinds: ['token' as const] };
+export const CLAUDE_MODEL_SOURCE_ACCOUNTS = [{
+  purpose: 'model_upstream',
+  service: CLAUDE_CONNECTED_ACCOUNT_SERVICE,
+  required: false,
+  materializationKinds: ['environment', 'files', 'httpHeaders'] as const,
+  credentialKinds: ['oauth', 'token'] as const,
+}, {
+  purpose: 'model_upstream_api_key',
+  service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  required: false,
+  materializationKinds: ['environment'] as const,
+  credentialKinds: ['token'] as const,
+}, CLAUDE_KIMI_DECLARATION];
 export const CLAUDE_KIMI_ENVIRONMENT_USES = [KIMI_CODE_API_KEY_ENV, KIMI_CODE_ANTHROPIC_BASE_ENV]
   .map(environmentKey => ({ purpose: CLAUDE_KIMI_PURPOSE, environmentKey }));
 
-const MODEL_SOURCE_PURPOSES = [CLAUDE_KIMI_PURPOSE, 'model_upstream', 'model_upstream_api_key'] as const;
+const MODEL_SOURCE_PURPOSES = CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ purpose }) => purpose);
 function hasSelectedKey(purposes: readonly string[], providerBinding = false): boolean {
   if (!purposes.includes(CLAUDE_KIMI_PURPOSE)) return false;
   if (providerBinding || MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length > 1) {

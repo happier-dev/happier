@@ -6,6 +6,7 @@ import {
   KIMI_CODE_API_KEY_ENV,
   KIMI_CODE_API_BASE_ENV,
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
+  OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_SELECTED_API_KEY_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
@@ -15,12 +16,19 @@ export const CODEX_KEY_ACCOUNTS = [
   { purpose: 'kimi-code-api-key', service: KIMI_CONNECTED_ACCOUNT_SERVICE, key: KIMI_CODE_API_KEY_ENV, base: KIMI_CODE_API_BASE_ENV },
   { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, key: OPENAI_SELECTED_API_KEY_ENV, base: null },
 ] as const;
-export const CODEX_KEY_DECLARATIONS = CODEX_KEY_ACCOUNTS.map(({ purpose, service }) => ({ purpose, service,
+const CODEX_KEY_DECLARATIONS = CODEX_KEY_ACCOUNTS.map(({ purpose, service }) => ({ purpose, service,
   materializationKinds: ['environment' as const], credentialKinds: ['token' as const] }));
+export const CODEX_MODEL_SOURCE_ACCOUNTS = [{
+  purpose: 'primary',
+  service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+  required: false,
+  materializationKinds: ['files' as const],
+  credentialKinds: ['oauth' as const],
+}, ...CODEX_KEY_DECLARATIONS];
 export const CODEX_KEY_ENVIRONMENT_USES = CODEX_KEY_ACCOUNTS.flatMap(row => [row.key, ...(row.base ? [row.base] : [])]
   .map(environmentKey => ({ purpose: row.purpose, environmentKey })));
 
-const MODEL_SOURCE_PURPOSES = [...CODEX_KEY_ACCOUNTS.map(row => row.purpose), 'primary'];
+const MODEL_SOURCE_PURPOSES = CODEX_MODEL_SOURCE_ACCOUNTS.map(row => row.purpose);
 function selectedKey(purposes: readonly string[], hasProvider = false) {
   const rows = CODEX_KEY_ACCOUNTS.filter(row => purposes.includes(row.purpose));
   if (rows.length && (hasProvider || MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length > 1)) {

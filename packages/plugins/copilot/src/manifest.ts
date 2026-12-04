@@ -1,5 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { createCopilotAgentRuntime } from './agent/runtime/factory.js';
@@ -55,7 +55,10 @@ export const COPILOT_PLUGIN = definePlugin({
               { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
             ],
           },
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...COPILOT_PROVIDER_OWNED_ENV_KEYS] },
+          authIsolation: {
+            suppressConnectedServiceIds: COPILOT_CONNECTED_ACCOUNT_PURPOSES.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            ownedEnvKeys: [...COPILOT_PROVIDER_OWNED_ENV_KEYS],
+          },
           materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         runtime: { kind: 'custom' },

@@ -1,6 +1,6 @@
 import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 
 import { QWEN_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -47,7 +47,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             { protocol: 'openai-chat', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
           ] },
-          authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...QWEN_PROVIDER_OWNED_ENV_KEYS] },
+          authIsolation: {
+            suppressConnectedServiceIds: QWEN_ACCOUNT_SOURCES.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+            ownedEnvKeys: [...QWEN_PROVIDER_OWNED_ENV_KEYS],
+          },
           materialization: 'configFile', applyPolicy: 'restart_session', supportsFreeformModelIds: true,
         },
         cli: {

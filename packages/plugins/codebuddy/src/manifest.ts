@@ -1,5 +1,5 @@
 import { projectAgentCapabilitiesV2FromDefinition, type PluginCustomAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { CODEBUDDY_ACP_COMMAND } from './agent/acp/preflight.js';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaration.js';
@@ -39,7 +39,10 @@ export const CODEBUDDY_PLUGIN = definePlugin({
             { protocol: 'openai-responses', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
           ],
         },
-        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...CODEBUDDY_PROVIDER_OWNED_ENV_KEYS] },
+        authIsolation: {
+          suppressConnectedServiceIds: CODEBUDDY_KEY_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
+          ownedEnvKeys: [...CODEBUDDY_PROVIDER_OWNED_ENV_KEYS],
+        },
         materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true, supportsReasoningEffort: true,
       },
       cli: {

@@ -1,6 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './connectedAccounts/openAiCodexProfile.js';
 import { CODEX_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
 import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
@@ -29,7 +29,7 @@ import { shouldUseCodexDeferredBootstrap } from './agent/lifecycle/deferredStart
 import { readCodexMcpConfigServers } from './agent/mcp/configServers.js';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from './agent/providerBinding/adapter.js';
 import { createCodexAgentRuntime } from './agent/runtime/factory.js';
-import { prepareCodexConnectedAccountLaunchEnvironment, CODEX_KEY_DECLARATIONS, CODEX_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
+import { prepareCodexConnectedAccountLaunchEnvironment, CODEX_MODEL_SOURCE_ACCOUNTS, CODEX_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
 import { CODEX_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from './agent/providerBinding/runtimeConfig.js';
 import {
@@ -271,17 +271,12 @@ export const CODEX_PLUGIN = definePlugin({
           agentCliSystemTool: { toolId: 'codex-cli' },
           resumeChecklist: { includeLoginStatus: true },
         },
-        connectedAccounts: [{
-          purpose: 'primary',
-          service: 'openai-codex',
-          required: false,
-          materializationKinds: ['files'],
-          credentialKinds: ['oauth'],
-        }, ...CODEX_KEY_DECLARATIONS.map(row => ({
+        connectedAccounts: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
           ...row,
+          service: service.pluginId === OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
           materializationKinds: [...row.materializationKinds],
           credentialKinds: [...row.credentialKinds],
-        }))],
+        })),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: {
             delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
@@ -339,7 +334,7 @@ export const CODEX_PLUGIN = definePlugin({
             }],
           },
           authIsolation: {
-            suppressConnectedServiceIds: ['openai-codex', 'openai'],
+            suppressConnectedServiceIds: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
             ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
           },
           materialization: 'engineConfig',
@@ -392,7 +387,7 @@ export const CODEX_PLUGIN = definePlugin({
       connectedAccountLaunch: {
         prepareEnvironment: prepareCodexConnectedAccountLaunchEnvironment,
         environmentUses: CODEX_KEY_ENVIRONMENT_USES,
-        environmentUnsetUses: ['primary', ...CODEX_KEY_DECLARATIONS.map(row => row.purpose)].flatMap(purpose =>
+        environmentUnsetUses: CODEX_MODEL_SOURCE_ACCOUNTS.flatMap(({ purpose }) =>
           CODEX_PROVIDER_OWNED_ENV_KEYS.map(environmentKey => ({ purpose, environmentKey }))),
         switchContinuity: {
           continuityMode: 'hot_apply',

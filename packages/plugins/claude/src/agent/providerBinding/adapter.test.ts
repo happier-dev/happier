@@ -269,7 +269,11 @@ describe('Claude provider-binding adapter V1', () => {
         ],
       },
       authIsolation: {
-        suppressConnectedServiceIds: ['claude-subscription', 'anthropic'],
+        suppressConnectedServiceIds: [
+          'happier.agent.claude/claude-subscription',
+          'happier.agent.claude/anthropic',
+          'happier.agent.kimi/kimi-code',
+        ],
         ownedEnvKeys: CLAUDE_PROVIDER_OWNED_ENV_KEYS,
         optionalOwnedEnvKeys: [
           'ANTHROPIC_DEFAULT_HAIKU_MODEL',

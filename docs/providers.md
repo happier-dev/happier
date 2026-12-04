@@ -1744,6 +1744,12 @@ Compatibility and Connected Account suppression use the qualified contributed id
 provider-local scalar id. Legacy built-in scalar declarations are normalized once at Protocol ingress;
 they cannot suppress or authorize another plugin's same-named binding.
 
+In 0.3 development, Agent plugins derive Provider auth suppression from their
+mutually exclusive Connected Account model sources. When a ready Provider
+route covers every declared purpose, New Session can Start while the purposes
+catalog is unavailable. Codex's ChatGPT, OpenAI API key and Kimi Code API key
+purposes are all alternate model sources.
+
 In 0.3 development, when Provider suppression removes every selected native
 Connected Account binding, launch preparation carries explicit none rather than
 an empty native-auth intent. An originally empty selection retains its existing

@@ -98,7 +98,11 @@ describe('Codex provider-binding adapter V1', () => {
         }],
       },
       authIsolation: {
-        suppressConnectedServiceIds: ['openai-codex', 'openai'],
+        suppressConnectedServiceIds: [
+          'happier.agent.codex/openai-codex',
+          'happier.agent.kimi/kimi-code',
+          'happier.voice.openai/openai',
+        ],
         ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
       },
       materialization: 'engineConfig',

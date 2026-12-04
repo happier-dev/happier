@@ -3,7 +3,7 @@ import { applyClaudeAccountSettings } from './agent/settings/applyAccountSetting
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -63,7 +63,7 @@ import {
 import { ANTHROPIC_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 import { ANTHROPIC_EFFORT_LEVELS, parseClaudeModelCatalog } from './provider/catalog.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
-import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_KIMI_DECLARATION, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
+import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
 const resolveClaudeDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
   resolveClaudeDaemonSpawnPrerequisites(event, context);
@@ -400,19 +400,12 @@ export const CLAUDE_PLUGIN = definePlugin({
             }],
           },
         },
-        connectedAccounts: [{
-          purpose: 'model_upstream',
-          service: CLAUDE_CONNECTED_ACCOUNT_SERVICE.localId,
-          required: false,
-          materializationKinds: ['environment', 'files', 'httpHeaders'],
-          credentialKinds: ['oauth', 'token'],
-        }, {
-          purpose: 'model_upstream_api_key',
-          service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId,
-          required: false,
-          materializationKinds: ['environment'],
-          credentialKinds: ['token'],
-        }, CLAUDE_KIMI_DECLARATION],
+        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
+          ...row,
+          service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+          materializationKinds: [...row.materializationKinds],
+          credentialKinds: [...row.credentialKinds],
+        })),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
             nativeRoots: { user: [['.claude', 'skills']], project: [['.claude', 'skills']] } },
@@ -460,7 +453,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             ],
           },
           authIsolation: {
-            suppressConnectedServiceIds: ['claude-subscription', 'anthropic'],
+            suppressConnectedServiceIds: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
             ownedEnvKeys: [...CLAUDE_PROVIDER_OWNED_ENV_KEYS],
             optionalOwnedEnvKeys: [...CLAUDE_PROVIDER_HELPER_ENV_KEYS],
           },

@@ -1076,10 +1076,10 @@ describe('useNewSessionConnectedServices', () => {
         });
         const scope = { serverId: activeHomeId, accountId: storage.getState().profile!.id };
         applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'unavailable', reason: 'forbidden' }, true);
-        const nativePurpose = { purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } };
+        const extraPurpose = { purpose: 'unrelated', service: { pluginId: 'happier.agent.claude', localId: 'anthropic' } };
         const hook = await renderHook((props: Readonly<{ selected: boolean; suppresses: boolean; available: boolean; extraPurpose: boolean }>) => useNewSessionConnectedServices({
             agentCore: null, defaultAuthAgentId: 'codex', defaultAuthConsumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
-            connectedAccounts: props.extraPurpose ? codexPurposes : [nativePurpose], agentOptionState: null,
+            connectedAccounts: props.extraPurpose ? [...codexPurposes, extraPurpose] : codexPurposes, agentOptionState: null,
             modelSelection: props.selected ? source.rows[0]!.ref : null,
             providerSources: [{ ...source, rows: props.available ? source.rows : [],
                 suppressedConnectedServiceIds: props.suppresses ? source.suppressedConnectedServiceIds : [] }],
