@@ -1,12 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  HAPPIER_CHOICE_ROW_METRICS,
+  HappierInlineStateRow,
+  HappierRadioChoiceList,
+  type HappierRadioChoiceOption,
+} from '@happier-dev/plugin-ui/presentation';
 import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import {
   readScmHostingRepositoryIdentity,
   sameScmHostingRepositoryIdentity,
 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useProjectSourceAddress } from '@/components/projects/sources/useProjectSourceAddress';
 import { presentProjectSourceAddressRefusal } from '@/components/projects/sources/resolveProjectSourceAddress';
 import { useProjectSources } from '@/components/projects/sources/useProjectSources';
@@ -16,33 +23,34 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { describeCodeSource } from './codeSourcePresentation';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import {
-  SelectionTiles,
-  type SelectionTile,
-} from '@/components/ui/forms/SelectionTiles';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SelectionListPaginationFooter } from '@/components/ui/selectionList/SelectionListPaginationFooter';
+import type { SelectionListFilter } from '@/components/ui/selectionList/_types';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-/** The repository Projects shown as tiles (lab dt10-what-repo "Your code": one line of two); a search names the rest. */
+/** The repository Projects shown at rest before expanding; a search or "Show more" reveals the rest (f-b1–f-b3). */
 const SHOWN = 2;
-/** A step-1 tile's narrowest width before its group drops to one column (the shared card variant's measured grid). */
-export const NEW_APP_TILE_MIN_WIDTH_PX = 220;
+const PAGE_STEP = 50;
 const PASTED = 'pasted';
 const NO_ROWS: readonly ProjectSourceV1[] = Object.freeze([]);
+const NO_FILTERS: readonly SelectionListFilter[] = Object.freeze([]);
 
 const identityOf = (selector: ProjectSourceRepositorySelectorV1) =>
   readScmHostingRepositoryIdentity({ ...selector.provider, nameWithOwner: selector.repository.nameWithOwner });
 
 /**
- * Deploy an app → Your code (owner ruling 11-14 20:50Z): the Account's Projects that have a repository, a search that
- * narrows them, and a pasted GitHub or GitLab link read by a Machine's hosting owner (`useProjectSourceAddress`). A link
- * to a Project already here picks that Project. A new repository is attached to the opening Project when it has no
- * repository. When the wizard opened without a Project or its repository differs, the Sources writer creates one.
+ * Deploy an app → Your code (owner ruling 11-14 20:50Z, deploy-flow-final-1203 f-b1–f-b5): the Account's Projects
+ * that have a repository, a search that narrows them, filter chips + windowed pagination when >2 items exist, and a
+ * pasted GitHub or GitLab link read by a Machine's hosting owner (`useProjectSourceAddress`). A link to a Project
+ * already here picks that Project. A new repository is attached to the opening Project when it has no repository. When
+ * the wizard opened without a Project or its repository differs, the Sources writer creates one.
  */
 export function NewAppCodeSources(
   props: Readonly<{
@@ -61,10 +69,17 @@ export function NewAppCodeSources(
     onQueryChange: (query: string) => void;
     /** Two per line in the dialog (owner 11-14); one on a phone (rows rule). */
     columns: 1 | 2;
+    /** When true with `onConnectGithub`, shows the inline list-placement Connect GitHub state row (f-b4). */
+    showConnectGithub?: boolean;
+    onConnectGithub?: () => void;
   }>,
 ): React.ReactNode {
+  const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const { state, controller, repositoryFacts } = useProjectSources(props.scope, { repositoryFacts: true });
   const [saveIssue, setSaveIssue] = React.useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = React.useState<'all' | 'projects' | 'repositories'>('all');
+  const [visibleLimit, setVisibleLimit] = React.useState(SHOWN);
   const rows = state.rows ?? NO_ROWS;
   const withCode = React.useMemo(
     () => rows.filter((row) => row.repository !== undefined),
@@ -121,34 +136,95 @@ export function NewAppCodeSources(
     ? withCode.filter((row) => row.name.toLowerCase().includes(needle)
       || row.repository!.repository.nameWithOwner.toLowerCase().includes(needle))
     : withCode, [needle, withCode]);
-  // The chosen Project keeps its tile whatever the search, so the choice is always visible and selected.
+  const filteredMatching = sourceFilter === 'repositories' ? NO_ROWS : matching;
+  // The chosen Project keeps its row whatever the search, so the choice is always visible and selected.
   const shown = React.useMemo(() => {
-    const head = matching.slice(0, SHOWN);
+    const head = filteredMatching.slice(0, visibleLimit);
     const chosen = props.value ? (withCode.find((row) => row.id === props.value) ?? null) : null;
-    return chosen && !head.includes(chosen) ? [...head.slice(0, SHOWN - 1), chosen] : head;
-  }, [matching, props.value, withCode]);
+    return chosen && sourceFilter !== 'repositories' && !head.includes(chosen)
+      ? [...head.slice(0, Math.max(0, visibleLimit - 1)), chosen]
+      : head;
+  }, [filteredMatching, props.value, sourceFilter, visibleLimit, withCode]);
   const pasted = props.chosenRepository;
-  const tiles = React.useMemo(
-    (): Array<SelectionTile<string>> => [
-      ...(pasted ? [{
-        id: PASTED,
-        title: pasted.repository.nameWithOwner,
-        subtitle: pasted.provider.displayName,
-        icon: 'git-branch' as const,
-      }] : []),
+  const showFilters = withCode.length > SHOWN;
+  const filterChips = React.useMemo((): readonly SelectionListFilter[] => {
+    if (!showFilters) return NO_FILTERS;
+    const totalCount = withCode.length + (pasted ? 1 : 0);
+    const chips: SelectionListFilter[] = [
+      {
+        id: 'all',
+        testID: 'newApp.code.filter:all',
+        label: t('common.all'),
+        count: String(totalCount),
+        selected: sourceFilter === 'all',
+        onToggle: () => setSourceFilter('all'),
+      },
+      {
+        id: 'projects',
+        testID: 'newApp.code.filter:projects',
+        label: t('projects.title'),
+        count: String(withCode.length),
+        selected: sourceFilter === 'projects',
+        onToggle: () => setSourceFilter('projects'),
+      },
+    ];
+    if (pasted) {
+      chips.push({
+        id: 'repositories',
+        testID: 'newApp.code.filter:repositories',
+        label: t('projects.open.repository'),
+        count: '1',
+        selected: sourceFilter === 'repositories',
+        onToggle: () => setSourceFilter('repositories'),
+      });
+    }
+    return chips;
+  }, [pasted, showFilters, sourceFilter, withCode.length]);
+  const options = React.useMemo(
+    (): Array<HappierRadioChoiceOption<string>> => [
+      ...(pasted && sourceFilter !== 'projects'
+        ? [{
+            id: PASTED,
+            title: pasted.repository.nameWithOwner,
+            description: pasted.provider.displayName,
+            leading: <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+          }]
+        : []),
       ...shown.map((row) => ({
         id: row.id,
         title: row.name,
-        subtitle: describeCodeSource({ nameWithOwner: row.repository!.repository.nameWithOwner,
-          provider: row.repository!.provider.displayName }, repositoryFacts.get(row.id)),
-        icon: 'git-branch' as const,
+        description: describeCodeSource(
+          { nameWithOwner: row.repository!.repository.nameWithOwner, provider: row.repository!.provider.displayName },
+          repositoryFacts.get(row.id),
+        ),
+        leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
       })),
     ],
-    [pasted, repositoryFacts, shown],
+    [pasted, repositoryFacts, shown, sourceFilter, theme.colors.text.secondary],
   );
+  const remaining = Math.max(0, filteredMatching.length - shown.length);
+  const pagination = React.useMemo(
+    () =>
+      remaining > 0
+        ? {
+            hasMore: true,
+            loadingMore: false,
+            requestKey: null,
+            loadingLabel: t('common.loading'),
+            moreLabel: t('projects.scripts.showMore', { count: Math.min(PAGE_STEP, remaining) }),
+            retryLabel: t('common.retry'),
+            endReachedLabel: '',
+            countLabel: `${shown.length} / ${filteredMatching.length}`,
+            onEndReached: () => setVisibleLimit((current) => current + PAGE_STEP),
+          }
+        : null,
+    [filteredMatching.length, remaining, shown.length],
+  );
+  const showConnectGithubRow = props.showConnectGithub === true && props.onConnectGithub !== undefined && !pasted && !needle;
+  const showCodeGroup = options.length > 0 || showConnectGithubRow || (needle && withCode.length > 0);
   return (
     <>
-      {/* The search leads the step (lab f1src), on the same edge as the sections' tiles beneath it. */}
+      {/* The search leads the step (lab f1src), on the same edge as the sections' rows beneath it. */}
       <ItemGroup testID="newApp.search" header="none" surface="none">
       <View style={styles.field}>
         {/* The app's one search field; a pasted or typed repository link is read as it lands (Enter reads it at once). */}
@@ -171,33 +247,79 @@ export function NewAppCodeSources(
         />
         {reading ? <EmptyState testID="newApp.code.address.reading" layout="line" lineLoading title={reading} /> : null}
         {refusal ? (
-          <SurfaceStateCard testID="newApp.code.address.refusal" size="line" kind="unavailable" title={refusal} />
+          <View style={styles.stateRowContainer}>
+            <HappierInlineStateRow
+              testID="newApp.code.address.refusal"
+              theme={pluginTheme}
+              placement="list"
+              leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+              title={refusal}
+              subtitle={
+                address.resolution.kind === 'unavailable' && address.resolution.errorCode
+                  ? address.resolution.errorCode
+                  : t('newApp.codeSearchPlaceholderShort')
+              }
+              action={
+                query.trim()
+                  ? {
+                      label: t('newApp.retry'),
+                      onPress: () => {
+                        void address.resolve(query.trim());
+                      },
+                    }
+                  : undefined
+              }
+            />
+          </View>
         ) : null}
         {saveBanner ? (
           <SurfaceStateCard testID="newApp.code.saveIssue" size="line" kind="error" title={saveBanner.title} />
         ) : null}
       </View>
       </ItemGroup>
-      {tiles.length > 0 || (needle && withCode.length > 0) ? (
+      {showCodeGroup ? (
     <ItemGroup testID="newApp.code" title={t('newApp.yourCode')} surface="none">
       <View style={styles.column}>
-        {tiles.length > 0 ? (
-          <SelectionTiles
-            testIdPrefix="newApp.code"
+        {filterChips.length > 0 ? (
+          <View testID="newApp.code.filters">
+            <SelectionListFilterChips placement="inline" filters={filterChips} />
+          </View>
+        ) : null}
+        {options.length > 0 ? (
+          <HappierRadioChoiceList<string>
+            presentation="rows"
+            theme={pluginTheme}
+            testIDPrefix="newApp.code"
             accessibilityLabel={t('newApp.yourCode')}
-            density="compact"
-            minimumColumns={props.columns}
-            maximumColumns={props.columns}
-            minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-            subtitleLines={1}
             value={pasted ? PASTED : props.value}
             onChange={(id) => {
               if (id !== PASTED) props.onChange(withCode.find((project) => project.id === id) ?? null);
             }}
-            options={tiles}
+            options={options}
           />
         ) : needle && withCode.length > 0 ? (
           <EmptyState testID="newApp.code.noMatch" layout="line" title={t('newApp.codeNoMatch')} />
+        ) : null}
+        {pagination ? (
+          <SelectionListPaginationFooter
+            rootTestID="newApp.code"
+            a11yPattern="listbox"
+            onRetry={() => {}}
+            pagination={pagination}
+          />
+        ) : null}
+        {showConnectGithubRow ? (
+          <View style={styles.stateRowContainer}>
+            <HappierInlineStateRow
+              testID="newApp.code.connectGithub"
+              theme={pluginTheme}
+              placement="list"
+              leading={<Icon name="github-logo" size={ICON_SIZE.md} color={theme.colors.text.primary} />}
+              title={t('newApp.connectGithub')}
+              subtitle={t('newApp.codeSearchPlaceholderShort')}
+              action={{ label: t('newApp.connectGithub'), onPress: props.onConnectGithub!, variant: 'primary' }}
+            />
+          </View>
         ) : null}
       </View>
     </ItemGroup>
@@ -209,4 +331,11 @@ export function NewAppCodeSources(
 const styles = StyleSheet.create((theme) => ({
   column: { gap: theme.space.s8 },
   field: { paddingTop: theme.space.s8, gap: theme.space.s8 },
+  stateRowContainer: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.divider,
+    borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx,
+    paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
+    paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
+  },
 }));

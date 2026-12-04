@@ -485,3 +485,171 @@ it('keeps the draft across a real close for the app session with Kept from befor
     await fixture.dispose();
   }
 });
+
+describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
+  const repositoryFor = (nameWithOwner: string) => ({
+    provider: {
+      id: 'happier.scm.forge.github/github',
+      kind: 'github',
+      displayName: 'GitHub',
+      baseUrl: 'https://github.com',
+    },
+    repository: {
+      nameWithOwner,
+      cloneUrl: `https://github.com/${nameWithOwner}.git`,
+      visibility: 'private',
+    },
+    protocol: 'https',
+  });
+
+  it('renders Your code and Already built in HappierRadioChoiceList rows (f-b1)', async () => {
+    const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-rows.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({
+                ok: true,
+                sources: [
+                  {
+                    id: 'source-storefront',
+                    revision: 1,
+                    name: 'storefront',
+                    repository: repositoryFor('fathom/storefront'),
+                    defaultRef: 'main',
+                    audience: [],
+                    createdByAccountId: 'alice',
+                  },
+                  {
+                    id: 'source-billing',
+                    revision: 1,
+                    name: 'billing-api',
+                    repository: repositoryFor('fathom/billing-api'),
+                    defaultRef: 'main',
+                    audience: [],
+                    createdByAccountId: 'alice',
+                  },
+                ],
+                coverage: { complete: true, nextCursor: null },
+              })
+            : null,
+      },
+    );
+    try {
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-storefront')).toBeTruthy());
+        const choiceLists = screen.findAllByType(HappierRadioChoiceList);
+        expect(choiceLists.length).toBeGreaterThanOrEqual(2);
+        expect(choiceLists.every((node) => node.props.presentation === 'rows')).toBe(true);
+        expect(screen.findByTestId('newApp.code.filters')).toBeNull();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeNull();
+        expect(screen.findByTestId('newApp.built.image')).toBeTruthy();
+        expect(screen.findByTestId('newApp.built.compose')).toBeTruthy();
+        await screen.pressByTestIdAsync('newApp.code:source-storefront');
+        expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('shows filter chips and a split pagination bar when more than 2 repository Projects exist (f-b2, f-b3)', async () => {
+    const names = ['storefront', 'billing-api', 'docs', 'admin', 'worker-jobs'];
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-window.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({
+                ok: true,
+                sources: names.map((name) => ({
+                  id: `source-${name}`,
+                  revision: 1,
+                  name,
+                  repository: repositoryFor(`fathom/${name}`),
+                  defaultRef: 'main',
+                  audience: [],
+                  createdByAccountId: 'alice',
+                })),
+                coverage: { complete: true, nextCursor: null },
+              })
+            : null,
+      },
+    );
+    try {
+      const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-storefront')).toBeTruthy());
+        expect(screen.findByTestId('newApp.code.filters')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-docs')).toBeNull();
+        expect(screen.getTextContent()).toContain('2 / 5');
+        expect(screen.getTextContent()).toContain('Show 3 more');
+
+        await screen.pressByTestIdAsync('newApp.code:pagination:more-link');
+        expect(screen.findByTestId('newApp.code:source-docs')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:source-worker-jobs')).toBeTruthy();
+        expect(screen.findByTestId('newApp.code:pagination:bar')).toBeNull();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('renders an inline list-placement state row when GitHub is not connected (f-b4)', async () => {
+    const { HappierInlineStateRow } = await import('@happier-dev/plugin-ui/presentation');
+    const { NewAppCodeSources } = await import('./NewAppCodeSources');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+      'https://new-app-section-b-gh-off.test',
+      { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
+      'updated',
+      {
+        handleRequest: async (path) =>
+          path.startsWith('/v1/projects/sources')
+            ? Response.json({ ok: true, sources: [], coverage: { complete: true, nextCursor: null } })
+            : null,
+      },
+    );
+    try {
+      const scope = storage.getState().settingsScope;
+      if (!scope) throw new Error('Expected admitted Home Account');
+      const onConnectGithub = vi.fn();
+      const screen = await renderScreen(
+        <NewAppCodeSources
+          scope={scope}
+          value={null}
+          onChange={vi.fn()}
+          chosenRepository={null}
+          onChooseRepository={vi.fn()}
+          query=""
+          onQueryChange={vi.fn()}
+          columns={2}
+          showConnectGithub
+          onConnectGithub={onConnectGithub}
+        />,
+      );
+      try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code.connectGithub')).toBeTruthy());
+        const stateRow = screen.findAllByType(HappierInlineStateRow).find((node) => node.props.testID === 'newApp.code.connectGithub');
+        expect(stateRow?.props.placement).toBe('list');
+        await screen.pressByTestIdAsync('newApp.code.connectGithub:action');
+        expect(onConnectGithub).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await fixture.dispose();
+    }
+  });
+});

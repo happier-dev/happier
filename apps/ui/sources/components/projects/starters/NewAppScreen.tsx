@@ -14,9 +14,10 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
-import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
+import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -73,7 +74,7 @@ import type { ProjectSourceRepositorySelectorV1, ProjectSourceV1 } from '@happie
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import type { DeploymentNewDefinitionKind } from '@/components/projects/deployments/deploymentNavigation';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
-import { NEW_APP_TILE_MIN_WIDTH_PX, NewAppCodeSources } from './NewAppCodeSources';
+import { NewAppCodeSources } from './NewAppCodeSources';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
@@ -171,6 +172,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   props: NewAppScreenProps,
 ) {
   const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const router = useRouter();
   const openProject = useOpenProject();
   const devicePhone = useDeviceType() === 'phone';
@@ -326,21 +328,36 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     if (!chosenCatalogApp || first.some((item) => catalogDoor(item) === catalogDoor(chosenCatalogApp))) return first;
     return [chosenCatalogApp, ...first.slice(0, CATALOG_TILES - 1)];
   }, [appCatalog.items, chosenCatalogApp]);
-  const builtTiles = React.useMemo((): Array<SelectionTile<Door>> => [
-    { id: 'built:image', testID: 'newApp.built.image', icon: 'image',
-      title: t('newApp.builtImage'), subtitle: t('newApp.builtImageSubtitle') },
-    { id: 'built:compose', testID: 'newApp.built.compose', icon: 'file-text',
-      title: t('newApp.builtCompose'), subtitle: t('newApp.builtComposeSubtitle') },
+  const builtOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => [
+    {
+      id: 'built:image',
+      testID: 'newApp.built.image',
+      leading: <Icon name="image" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      title: t('newApp.builtImage'),
+      description: t('newApp.builtImageSubtitle'),
+    },
+    {
+      id: 'built:compose',
+      testID: 'newApp.built.compose',
+      leading: <Icon name="file-text" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      title: t('newApp.builtCompose'),
+      description: t('newApp.builtComposeSubtitle'),
+    },
     // Code that lives only on a Machine (no repository): sent from that folder at each deploy (5b9abfcb2b6).
-    { id: 'built:folder', testID: 'newApp.built.folder', icon: 'folder-open',
-      title: t('newApp.builtFolder'), subtitle: t('newApp.builtFolderSubtitle') },
-  ], []);
-  const catalogTiles = React.useMemo((): Array<SelectionTile<Door>> => catalogApps.map((item) => ({
+    {
+      id: 'built:folder',
+      testID: 'newApp.built.folder',
+      leading: <Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      title: t('newApp.builtFolder'),
+      description: t('newApp.builtFolderSubtitle'),
+    },
+  ], [theme.colors.text.secondary]);
+  const catalogOptions = React.useMemo((): Array<HappierRadioChoiceOption<Door>> => catalogApps.map((item) => ({
     id: catalogDoor(item),
     testID: `newApp.catalog.${item.itemId}`,
     title: item.title,
-    ...(item.description ? { subtitle: leadSentence(item.description) } : {}),
-    mark: <StoreItemMark facts={{ kind: item.kind, title: item.title, brand: item.brandMark }} size={ICON_SIZE.md} />,
+    ...(item.description ? { description: leadSentence(item.description) } : {}),
+    leading: <StoreItemMark facts={{ kind: item.kind, title: item.title, brand: item.brandMark }} size={ICON_SIZE.sm} />,
   })), [catalogApps]);
   const [description, setDescription] = React.useState('');
   const [name, setName] = React.useState('');
@@ -362,14 +379,23 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, [resolvingSuggestedStarter, starter]);
   // Starters join Something new or already built while the step's search names them; at rest only the chosen one shows.
   const searchingStarters = search !== '';
-  const otherTiles = React.useMemo((): Array<SelectionTile<string>> => [
-    { id: 'describe', testID: 'newApp.describeApp', icon: 'sparkle',
-      title: t('newApp.auto.entryTitle'), subtitle: t('newApp.auto.entrySubtitle') },
-    ...builtTiles,
+  const otherOptions = React.useMemo((): Array<HappierRadioChoiceOption<string>> => [
+    {
+      id: 'describe',
+      testID: 'newApp.describeApp',
+      leading: <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+      title: t('newApp.auto.entryTitle'),
+      description: t('newApp.auto.entrySubtitle'),
+    },
+    ...builtOptions,
     ...(searchingStarters ? starters : starter ? [starter] : []).map((candidate) => ({
-      ...starterTile(candidate), id: starterOption(candidate.itemId), testID: `newApp.starter:${candidate.itemId}`,
+      id: starterOption(candidate.itemId),
+      testID: `newApp.starter:${candidate.itemId}`,
+      title: candidate.title,
+      ...(candidate.description ? { description: candidate.description } : {}),
+      leading: <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
     })),
-  ], [builtTiles, searchingStarters, starter, starters]);
+  ], [builtOptions, searchingStarters, starter, starters, theme.colors.text.secondary]);
   const effectiveMachineId =
     machineId ??
     (machines.some((candidate) => candidate.id === thisComputerMachineId)
@@ -857,7 +883,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             <NewAppCodeSources scope={scope} projectSourceId={props.projectSourceId}
               value={codeSourceId} onChange={chooseCode} columns={columns}
               chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
-              query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'} />
+              query={query} onQueryChange={changeQuery} machineMissingSaid={starterState === 'needsMachine'}
+              onConnectGithub={connectGithub} />
           </View>
         ) : null}
         {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store. */}
@@ -868,18 +895,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             title={t('newApp.fromCatalog')}
             action={<TextLinkButton testID="newApp.fromCatalog" size="meta" label={t('newApp.browseCatalog')} onPress={browseCatalog} />}
           >
-            <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogTiles.length > 0} testID="newApp.appCatalogFailure" />
-            {catalogTiles.length > 0 ? (
+            <NewAppCatalogReadFailure read={appCatalog} hasVisibleItems={catalogOptions.length > 0} testID="newApp.appCatalogFailure" />
+            {catalogOptions.length > 0 ? (
               <View ref={catalogTilesRef} collapsable={false}>
-                <SelectionTiles
-                  density="compact"
-                  minimumColumns={columns} maximumColumns={columns} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-                  // A listing's first clause fits whole (the longest seen, ~95 characters, takes four lines).
-                  subtitleLines={4}
+                <HappierRadioChoiceList<Door>
+                  presentation="rows"
+                  theme={pluginTheme}
                   accessibilityLabel={t('newApp.fromCatalog')}
                   value={door}
                   onChange={chooseDoor}
-                  options={catalogTiles}
+                  options={catalogOptions}
                 />
               </View>
             ) : null}
@@ -893,22 +918,18 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           action={starterState === 'needsMachine' || starterState === 'empty' ? undefined
             : <TextLinkButton testID="newApp.allStarters" size="meta" label={t('newApp.allStarters')} onPress={browseStarters} />}>
           <View style={styles.startNewStack}>
-            <SelectionTiles
-              density="compact"
-              testIdPrefix="newApp.other"
-              minimumColumns={columns} maximumColumns={columns} minimumTileWidth={NEW_APP_TILE_MIN_WIDTH_PX}
-              subtitleLines={2}
+            <HappierRadioChoiceList<string>
+              presentation="rows"
+              theme={pluginTheme}
+              testIDPrefix="newApp.other"
               accessibilityLabel={t('newApp.startNew')}
               value={door ?? (starterId ? starterOption(starterId) : null)}
               onChange={(next) => {
-                const picked = next ? readStarterOption(next) : null;
+                const picked = readStarterOption(next);
                 if (picked !== null) chooseStarter(picked);
-                else {
-                  chooseDoor(next as Door | null);
-                  if (next === null) chooseStarter(null);
-                }
+                else chooseDoor(next as Door);
               }}
-              options={otherTiles}
+              options={otherOptions}
             />
             {searchingStarters && starterState === 'loading' ? (
               <SurfaceStateCard testID="newApp.loading" kind="loading" layout="inline" title={t('common.loading')} />
@@ -1429,21 +1450,13 @@ function suggestedStarterItemId(chosen: NewAppAutoChosen): string | null {
   return chosen.catalog.starters.find((starter) => starter.id === source.starterId)?.itemId ?? source.starterId;
 }
 
-function starterTile(starter: RegistryCatalogItemSummary) {
-  return {
-    id: starter.itemId,
-    title: starter.title,
-    subtitle: starter.description,
-    icon: 'sparkle' as const,
-  };
-}
-
 /**
  * A deploy step's question under the dialog's title band (lab deploy-target-step-1129 dt8–dt12 `m8-hero`): the page
  * title's role and the page description's, on the dialog's content edge, one section gap above the step's first section.
  */
 function NewAppStepHeading(props: Readonly<{ title: string; description: string | null; testID: string }>) {
   const { theme } = useUnistyles();
+  const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   return (
     <ItemGroup surface="none" header="none">
       <BareSectionContent>
