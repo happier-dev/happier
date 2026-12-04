@@ -68,4 +68,31 @@ describe('ModalCardFooterActions', () => {
     while (line && flattenTestStyle(line.props.style).alignSelf !== 'center') line = line.parent;
     expect(line).not.toBeNull();
   });
+
+  // JOURNEYS-A-ACCEPT-4-1204 R2: a real account name makes the primary wide; the lead is never cut to fit beside it.
+  it('moves a wide footer\'s lead to its own full-width line above the actions when it cannot fit beside them, whole', async () => {
+    const { View } = await import('react-native');
+    const { Text } = await import('@/components/ui/text/Text');
+    const { act } = await import('react');
+    const screen = await renderScreen(
+      <ModalCardFooterActions lead={<Text testID="lead">Only your machines use it.</Text>} cancel={{ onPress: () => {}, testID: 'cancel' }}>
+        <View testID="primary-use-leeroybrun-gmailcom-s-projects" />
+      </ModalCardFooterActions>,
+    );
+    const layout = async (testID: string, width: number) => {
+      await act(async () => { screen.findHostByTestId(testID)!.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 18 } } }); });
+    };
+    const ownLine = () => screen.findByTestId('modal-card-footer:lead-line');
+    // Room beside Cancel and the long primary (w274) is narrower than the note at its natural width (w168).
+    await layout('modal-card-footer:lead-natural', 168);
+    await layout('modal-card-footer:lead-room', 110);
+    expect(ownLine()).not.toBeNull();
+    expect(ownLine()!.findAll((node) => node.props?.testID === 'lead').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain('Only your machines use it.');
+    expect(screen.findByTestId('cancel')).not.toBeNull();
+    // Wider again: the note returns beside the actions.
+    await layout('modal-card-footer:lead-room', 240);
+    expect(ownLine()).toBeNull();
+    expect(screen.findByTestId('lead')).not.toBeNull();
+  });
 });

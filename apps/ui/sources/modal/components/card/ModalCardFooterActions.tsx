@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HappierModalCardFooterActions, resolveHappierModalCardFooterNoteLines, type HappierModalCardFooterNote } from '@happier-dev/plugin-ui/presentation';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -71,21 +71,54 @@ export function ModalCardFooterActions(props: Readonly<{
         style={{ color: theme.colors.text.secondary }}>{line}</Text>)}</View>;
   // A phone sheet keeps its note (a two-line one joined), or the control in its place (a Connect trust line, a Review
   // start's Machine chip), centred on its own line above the actions; only Cancel leaves for the head's X.
+  // A wide footer's lead is never cut to fit (a Connect primary carries an account name of any length): measured at its
+  // natural width against the room beside the actions, it takes its own full-width line above them when it does not fit.
+  const wideLead = props.lead && !phoneSheet ? props.lead : null;
+  const leadFit = useWideLeadFit(wideLead !== null);
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
     : phoneSheet && props.lead ? <View style={{ alignSelf: 'center', maxWidth: '100%' }}>{props.lead}</View>
+    : wideLead && leadFit.stacked ? <View testID="modal-card-footer:lead-line" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{wideLead}</View>
     : phoneSheet && note && !noteAction ? note : null;
+  const leadSlot = wideLead === null ? props.lead
+    : leadFit.stacked ? <View testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ alignSelf: 'stretch' }} />
+    : <View testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ flexDirection: 'row', overflow: 'hidden' }}>
+        <View testID="modal-card-footer:lead-natural" onLayout={leadFit.onNaturalLayout} style={{ flexShrink: 0 }}>{wideLead}</View>
+      </View>;
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-      cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}>
+      cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}
+      {...(wideLead && leadFit.stacked ? { note: leadSlot } : {})}>
       {back}
       {props.children}
     </HappierModalCardFooterActions>
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
     cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}
-    note={props.lead ?? status ?? noteAction ?? note}>
+    note={leadSlot ?? status ?? noteAction ?? note}>
     {back}
     {props.children}
   </HappierModalCardFooterActions>;
+}
+
+/**
+ * Whether a wide footer's lead sits beside the actions or above them: its natural width (measured while beside) against
+ * the room the row leaves it (measured in either place), so it returns beside them once the footer widens again.
+ */
+function useWideLeadFit(active: boolean) {
+  const [stacked, setStacked] = React.useState(false);
+  const sizes = React.useRef({ natural: 0, room: 0 });
+  const decide = React.useCallback(() => {
+    const { natural, room } = sizes.current;
+    if (natural > 0 && room > 0) setStacked(natural > room + 0.5);
+  }, []);
+  const onRoomLayout = React.useCallback((event: LayoutChangeEvent) => {
+    sizes.current.room = event.nativeEvent.layout.width;
+    decide();
+  }, [decide]);
+  const onNaturalLayout = React.useCallback((event: LayoutChangeEvent) => {
+    sizes.current.natural = event.nativeEvent.layout.width;
+    decide();
+  }, [decide]);
+  return { stacked: active && stacked, onRoomLayout, onNaturalLayout };
 }

@@ -376,7 +376,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
                 return {
                     id: candidate.serviceKey,
                     title: candidate.label,
-                    leading: <ConnectedServiceMark legacyServiceId={candidate.legacyServiceId} service={candidate.service} size="row" />,
+                    leading: <ConnectedServiceMark legacyServiceId={candidate.legacyServiceId} service={candidate.service} size="inline" />,
                     ...(description ? { description } : {}),
                     ...(candidate.connectedCount > 0
                         ? { trailing: t('connectedServicesSettings.setupConnectedCount', { count: candidate.connectedCount }) } : {}),

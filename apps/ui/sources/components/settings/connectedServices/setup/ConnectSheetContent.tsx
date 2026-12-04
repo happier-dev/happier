@@ -463,7 +463,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
         return {
           id: profile.ref.accountId,
           title: name?.primaryLabel ?? entry?.label ?? props.serviceTitle,
-          leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="row" />,
+          leading: <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="inline" />,
           trailing: signedOut ? t('connectedServicesSettings.signedOut') : t('connectedServicesSetup.savedConnected'),
           ...(signedOut ? { trailingTone: 'warning' as const } : {}),
           ...(description ? { description } : {}),
@@ -481,7 +481,7 @@ function ConnectSheetTrustLine() {
   return (
     <View style={styles.trust}>
       <Icon name="lock" size={14} color={theme.colors.text.secondary} />
-      <Text variant="meta" numberOfLines={1} style={styles.trustText}>{t('connectedServicesSettings.setupTrust')}</Text>
+      <Text variant="meta" style={styles.trustText}>{t('connectedServicesSettings.setupTrust')}</Text>
     </View>
   );
 }
