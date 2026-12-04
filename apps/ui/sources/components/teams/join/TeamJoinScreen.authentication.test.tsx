@@ -195,12 +195,13 @@ const { TeamJoinScreen } = await import('./TeamJoinScreen');
 const { TeamAuthEntrySurface } = await import('../entry/TeamAuthEntrySurface');
 const { default: TeamSignInRoute } = await import('@/app/(app)/teams/[teamId]/sign-in');
 const { openAddHome } = await import('@/components/homes/add/openAddHome');
+const { Modal } = await import('@/modal');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
 const { createWorkspaceState, reduceWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
 const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
 
-it('opens the Home draft through the retained workspace instead of losing its leaf to Settings overview', async () => {
+it('opens Add a Home as the sheet over the retained workspace instead of navigating it', async () => {
     const credentials = { token: createAccountTokenForTests('home-add-account', { currentAccount: true }) };
     await home.addHome({ name: 'Current Home', serverUrl: 'https://home-add.test', accountId: 'home-add-account', credentials });
     navigation.params = { teamId: 'team-add-home', serverId: 'srv_home_not_saved' };
@@ -222,15 +223,25 @@ it('opens the Home draft through the retained workspace instead of losing its le
     const screen = await renderScreen(<WorkspaceNavigationProvider value={workspace}>
         <AuthProvider initialCredentials={credentials}><TeamSignInRoute /></AuthProvider>
     </WorkspaceNavigationProvider>);
+    const before = state;
     await screen.pressByTestIdAsync('team-sign-in-add-home-action');
-    expect(state.tabs[state.groups[state.focusedGroupId]!.activeTabId]?.target).toMatchObject({ kind: 'settings', params: { pageId: 'server/add' } });
-    expect(committed.at(-1)).toBe('/settings/server/add');
+    expect(vi.mocked(Modal.show)).toHaveBeenLastCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ testID: 'add-home-sheet' }) }));
+    expect(state).toBe(before);
+    expect(committed).toEqual([]);
 });
 
 it.each([
     { signedIn: false, expected: '/?step=home' },
-    { signedIn: true, expected: '/settings/server/add' },
+    { signedIn: true, expected: null },
 ])('opens Add a Home from both Team entries in the correct shell (signedIn: $signedIn)', async ({ signedIn, expected }) => {
+    // Signed in, Add a Home is the sheet over the Team page; signed out, the welcome's Home step.
+    const expectOpened = () => {
+        if (expected) expect(navigation.push).toHaveBeenLastCalledWith(expected);
+        else {
+            expect(navigation.push).not.toHaveBeenCalled();
+            expect(vi.mocked(Modal.show)).toHaveBeenLastCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ testID: 'add-home-sheet' }) }));
+        }
+    };
     const credentials = signedIn ? { token: createAccountTokenForTests('home-add-account', { currentAccount: true }) } : null;
     if (credentials) await home.addHome({ name: 'Current Home', serverUrl: 'https://home-add.test', accountId: 'home-add-account', credentials });
     navigation.params = { teamId: 'team-add-home', serverId: 'srv_home_not_saved' };
@@ -239,7 +250,7 @@ it.each([
     // Both Team entries present the missing Home as the same step: a heading and Add Home as its action.
     expect(screen.findByTestId('team-sign-in-add-home-title')).not.toBeNull();
     await screen.pressByTestIdAsync('team-sign-in-add-home-action');
-    expect(navigation.push).toHaveBeenLastCalledWith(expected);
+    expectOpened();
 
     const token = 'a'.repeat(43);
     const homeTarget = 'srv_home_not_saved';
@@ -248,7 +259,7 @@ it.each([
     await waitForHomeGovernance(() => expect(screen.findByTestId('team-join-add-home')).not.toBeNull());
     expect(screen.findByTestId('team-join-unknown-home-title')).not.toBeNull();
     await screen.pressByTestIdAsync('team-join-add-home');
-    expect(navigation.push).toHaveBeenLastCalledWith(expected);
+    expectOpened();
 
     openAddHome(navigation, { replace: true, address: 'https://next-home.test', auto: true, source: 'notification', path: 'direct' });
     expect(navigation.replace).toHaveBeenLastCalledWith(signedIn
@@ -258,7 +269,7 @@ it.each([
     openAddHome(navigation, { onWelcomeHomeStep: inWelcome });
     if (signedIn) {
         expect(inWelcome).not.toHaveBeenCalled();
-        expect(navigation.push).toHaveBeenLastCalledWith(expected);
+        expectOpened();
     } else expect(inWelcome).toHaveBeenCalledOnce();
 });
 
@@ -267,6 +278,7 @@ let stopCredentialObservation: (() => void) | undefined;
 beforeEach(() => {
     navigation.params = {};
     navigation.push.mockClear();
+    vi.mocked(Modal.show).mockClear();
     navigation.replace.mockClear();
     installHomeGovernanceBoundaries(home);
     vi.stubGlobal('localStorage', browserStorage.backend);

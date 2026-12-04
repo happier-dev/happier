@@ -3217,6 +3217,14 @@ const addFlowsTranslations = { 'zh-Hant': {
         homeNeedsHttpsTitle: '新機器會從這個 Home 安裝 Happier，因此它需要一個新機器能連到的 HTTPS 位址。',
         useAnotherMachine: '改用「其他機器」',
         sshOnServerTitle: '在伺服器上',
+        whereHomeTitle: '這個 Home 要放在哪裡？',
+        whereHomeSubtitle: 'Home 會保存你的帳號、工作階段和設定。你可以在它們之間切換。',
+        homeOnThisComputer: '在這台電腦上',
+        homeOverSsh: '在透過 SSH 連線的機器上',
+        homeReady: ({ home }) => `${home} 已就緒`,
+        homeSshNote: '連線之前不會安裝任何內容',
+        linkOrAddressLabel: '連結或位址',
+        linkOrAddressPlaceholder: '貼上配對連結或 https://home.example.com',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "zh-Hant">;
 
 return { addFlowsTranslations };

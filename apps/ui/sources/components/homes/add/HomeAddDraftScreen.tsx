@@ -18,6 +18,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { AddHomePath } from './addHomeFlowModel';
 import { HomeAddForm } from './HomeAddForm';
+import { presentAddHomeSheet } from './presentAddHomeSheet';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 
 const ADD_HOME_PATHS: readonly AddHomePath[] = ['service', 'other_service', 'direct', 'use_service_as_home', 'server_home'];
@@ -29,9 +30,10 @@ function readParam(value: string | string[] | undefined): string | undefined {
 }
 
 /**
- * Settings → Homes → Add a Home: the collection's draft (lab `add-flows` H1). The same form as Home's
- * "Already use Happier?" block, with its paths as cards above the chosen one. Discard leaves nothing
- * behind; a Home that connects becomes a row of the collection.
+ * Settings → Homes → Add a Home's route. Adding a Home is the flow sheet (`openAddHome`): this route keeps only a named
+ * Home's automatic connect (`auto=1`, a Personal Home just set up, a link that names its Home), with the form under it
+ * for a connect that fails. Anything else reaching the route (Settings search, an old link) opens the sheet over
+ * Settings → Homes.
  */
 export const HomeAddDraftScreen = React.memo(function HomeAddDraftScreen() {
     const homeAddDraftTitle = useCollectionDraftTitle();
@@ -59,11 +61,21 @@ export const HomeAddDraftScreen = React.memo(function HomeAddDraftScreen() {
         if (initialAddress) homeAddDraftTitle.publish(initialAddress);
         return () => homeAddDraftTitle.publish('');
     }, [homeAddDraftTitle, initialAddress]);
+    // The route opens the sheet once, with the request it was reached with.
+    const sheetOpened = React.useRef(false);
+    React.useEffect(() => {
+        if (automatic || sheetOpened.current) return;
+        sheetOpened.current = true;
+        const result = runGuardedNavigation(() => router.replace(HOMES_COLLECTION_ROOT as never));
+        if (result !== true) fireAndForget(result, { tag: 'HomeAddDraftScreen.sheet' });
+        presentAddHomeSheet({ initialPath, initialAddress });
+    }, [automatic, initialAddress, initialPath, router]);
     const leave = React.useCallback(() => {
         const result = runGuardedNavigation(() => router.replace(HOMES_COLLECTION_ROOT as never));
         if (result !== true) fireAndForget(result, { tag: 'HomeAddDraftScreen.leave' });
     }, [router]);
 
+    if (!automatic) return null;
     return (
         <ItemList keyboardShouldPersistTaps="handled">
             <PageHeader

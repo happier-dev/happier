@@ -1041,7 +1041,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => screen.tree?.unmount());
     });
 
-    it('offers "Add a Home", which closes the popover and opens the Homes collection draft', async () => {
+    it('offers "Add a Home", which closes the popover and opens the Add a Home sheet', async () => {
         const ConnectionStatusControl = await importConnectionStatusControl();
         // Publish the real imperative auth projection consumed by Home navigation.
         const { InjectedAuthProvider } = await vi.importActual<typeof import('@/auth/context/AuthContext')>('@/auth/context/AuthContext');
@@ -1061,7 +1061,8 @@ describe('ConnectionStatusControl (native popover config)', () => {
         });
 
         expect(capture.popoverProps).toBeNull();
-        expect(routerMocks.push).toHaveBeenCalledWith('/settings/server/add');
+        expect(modalMocks.show).toHaveBeenLastCalledWith(expect.objectContaining({ chrome: expect.objectContaining({ testID: 'add-home-sheet' }) }));
+        expect(routerMocks.push).not.toHaveBeenCalled();
         await act(async () => screen.tree?.unmount());
     });
 

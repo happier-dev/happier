@@ -3271,6 +3271,14 @@ const addFlowsTranslations = { ja: {
         homeNeedsHttpsTitle: '新しいマシンはこの Home から Happier をインストールするため、マシンから届く HTTPS アドレスが必要です。',
         useAnotherMachine: '「別のマシン」を使う',
         sshOnServerTitle: 'サーバー上',
+        whereHomeTitle: 'この Home をどこに置きますか？',
+        whereHomeSubtitle: 'Home にはアカウント、セッション、設定が保存されます。Home は切り替えられます。',
+        homeOnThisComputer: 'このコンピューター',
+        homeOverSsh: 'SSH 経由のマシン',
+        homeReady: ({ home }) => `${home} の準備ができました`,
+        homeSshNote: '接続するまで何もインストールされません',
+        linkOrAddressLabel: 'リンクまたはアドレス',
+        linkOrAddressPlaceholder: 'ペアリングリンクまたは https://home.example.com を貼り付け',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "ja">;
 
 return { addFlowsTranslations };

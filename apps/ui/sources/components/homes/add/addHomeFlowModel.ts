@@ -65,6 +65,37 @@ export function transitionAddHomePane(state: AddHomePane, transition: AddHomeTra
     }
 }
 
+/** Where a server Home runs: this computer, or a machine reached over SSH. */
+export type ServerHomePlace = 'thisComputer' | 'ssh';
+/** One row of the Add a Home sheet: a path, the server Home once per place it can run. */
+export type AddHomeFlowChoice = Exclude<AddHomePath, 'server_home'> | `server_home.${ServerHomePlace}`;
+
+/** The sheet's rows, in path order; the server Home splits into the places this computer admits. */
+export function resolveAddHomeFlowChoices(
+    paths: readonly AddHomePathAvailability[],
+    places: readonly ServerHomePlace[],
+): readonly AddHomeFlowChoice[] {
+    return paths.flatMap((path): AddHomeFlowChoice[] => path.id === 'server_home'
+        ? places.map((place) => `server_home.${place}` as const)
+        : [path.id]);
+}
+
+/** The sheet's steps, as its dots count them; the result follows the last. */
+export const ADD_HOME_FLOW_STEPS = ['where', 'set_up', 'sign_in'] as const;
+export type AddHomeFlowStep = (typeof ADD_HOME_FLOW_STEPS)[number] | 'result';
+
+export function resolveAddHomeFlowStep(input: Readonly<{
+    pane: AddHomePane['pane'];
+    /** A Home connected that this device did not switch to: the sheet shows it. */
+    connected: boolean;
+    /** A server Home's set-up has left its first form (it checks, installs or finished). */
+    settingUp: boolean;
+}>): AddHomeFlowStep {
+    if (input.connected) return 'result';
+    if (input.pane === 'home_sign_in') return 'sign_in';
+    return input.pane === 'server_home' && input.settingUp ? 'set_up' : 'where';
+}
+
 export function addHomePathOfPane(pane: AddHomePane['pane']): AddHomePath {
     return pane === 'home_sign_in' ? 'direct' : pane;
 }

@@ -3313,6 +3313,14 @@ const addFlowsTranslations = { ca: {
         homeNeedsHttpsTitle: 'Les màquines noves instal·len Happier des d’aquest Home, així que necessita una adreça HTTPS que puguin assolir.',
         useAnotherMachine: 'Fes servir Una altra màquina',
         sshOnServerTitle: 'Al servidor',
+        whereHomeTitle: 'On hauria de viure aquest Home?',
+        whereHomeSubtitle: 'Un Home guarda el teu compte, les sessions i la configuració. Pots canviar entre ells.',
+        homeOnThisComputer: 'En aquest ordinador',
+        homeOverSsh: 'En una màquina per SSH',
+        homeReady: ({ home }) => `${home} està a punt`,
+        homeSshNote: 'No s’instal·la res fins que es connecta',
+        linkOrAddressLabel: 'Enllaç o adreça',
+        linkOrAddressPlaceholder: 'Enganxa un enllaç d’emparellament o https://home.example.com',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "ca">;
 
 return { addFlowsTranslations };

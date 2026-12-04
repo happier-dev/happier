@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SetupPathPanel, type SetupPath } from '@/components/ui/setupBlocks/SetupPathPanel';
 import { canSetUpServerHomeHere } from '@/sync/domains/server/setup/setupSurfacePolicy';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -26,50 +27,53 @@ import { JourneyPanePresentationContext, PaneLink } from '../journeys/alreadyUse
 import { useJourneyAccountService, type JourneyAccountService } from '../journeys/useJourneyAccountService';
 import { addHomePathOfPane, type AddHomePath } from './addHomeFlowModel';
 import { ConnectedHomePane } from './ConnectedHomePane';
-import { ServerHomePane } from './ServerHomePane';
+import { HomeAddFlowSheet, useAddHomeSheetSlots } from './HomeAddFlowSheet';
+import { ServerHomePane, useServerHomePlaces } from './ServerHomePane';
 import { useAddHomeFlow } from './useAddHomeFlow';
 
 /**
  * `page`: Settings → Homes' draft (every path as a card). `panel`: Home's "Already use Happier?" block
  * (the three ways into Homes you already use, plus "have one hosted" as a quiet link). `sheet`: one path's
  * pane on its own, for the phone doorway whose buttons are the paths. `step`: one path's pane as a step
- * of a host page (the Welcome wizard), whose own back control steps back through the panes.
+ * of a host page (the Welcome wizard), whose own back control steps back through the panes. `flow`: the Add a
+ * Home flow sheet, every path a choice row holding its pane, under the sheet's head and over its footer.
  */
-export type HomeAddFormLayout = 'page' | 'panel' | 'sheet' | 'step';
+export type HomeAddFormLayout = 'page' | 'panel' | 'sheet' | 'step' | 'flow';
 
 /** The paths of "Already use Happier?": ways into Homes someone already has. */
 const ALREADY_USE_PATHS: ReadonlySet<AddHomePath> = new Set(['service', 'other_service', 'direct']);
 
-function pathPresentation(service: JourneyAccountService, path: AddHomePath, color: string): Omit<SetupPath<AddHomePath>, 'id'> {
+/** A path's mark, title and line, for every Add a Home presentation (and the sheet's specimen). */
+export function pathPresentation(service: JourneyAccountService, path: AddHomePath, color: string, size = 17): Omit<SetupPath<AddHomePath>, 'id'> {
     const serviceUrl = service.discovery?.endpointUrl ?? service.entry.endpoint.url;
     switch (path) {
         case 'service':
             return {
-                glyph: <AccountServiceMark url={serviceUrl} size={17} />,
+                glyph: <AccountServiceMark url={serviceUrl} size={size} />,
                 title: t('homesJourneys.pathServiceTitle', { service: service.name }),
                 subtitle: t('homesJourneys.pathServiceSubtitle'),
             };
         case 'other_service':
             return {
-                glyph: <Icon name="globe" size={17} color={color} />,
+                glyph: <Icon name="globe" size={size} color={color} />,
                 title: t('homesJourneys.pathOtherServiceTitle'),
                 subtitle: t('homesJourneys.pathOtherServiceSubtitle'),
             };
         case 'direct':
             return {
-                glyph: <Icon name="hard-drives" size={17} color={color} />,
+                glyph: <Icon name="link" size={size} color={color} />,
                 title: t('homesJourneys.pathDirectTitle'),
                 subtitle: t('homesJourneys.pathDirectSubtitle'),
             };
         case 'use_service_as_home':
             return {
-                glyph: <AccountServiceMark url={serviceUrl} size={17} />,
+                glyph: <AccountServiceMark url={serviceUrl} size={size} />,
                 title: t('homesJourneys.useServiceAsAHome', { service: service.name }),
                 subtitle: t('homesJourneys.addServiceAsHomeSubtitle'),
             };
         case 'server_home':
             return {
-                glyph: <Icon name="desktop" size={17} color={color} />,
+                glyph: <Icon name="desktop" size={size} color={color} />,
                 title: t('homesJourneys.addServerHome'),
                 // Neutral to place: the pane's tabs choose this computer or a server over SSH.
                 subtitle: t('homesJourneys.addServerHomeCardSubtitle'),
@@ -104,6 +108,8 @@ export function HomeAddForm(props: Readonly<{
     onBackChange?: (next: Readonly<{ onPress: () => void }> | null) => void;
     /** The Home typed or linked answered and is saved on this device (before its sign-in). */
     onHomeConnected?: (profile: ServerProfile) => void;
+    /** `flow`: the sheet's chrome, which the form sets for each step (head, dots, Back and footer). */
+    setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     const { theme } = useUnistyles();
     const homePolicy = readOrganizationPolicyFieldState('home');
@@ -118,6 +124,9 @@ export function HomeAddForm(props: Readonly<{
     });
     const { onClose, onFocusedHome, onShowAllHomes, onBackChange } = props;
     const hostBack = props.layout === 'step';
+    const sheetFlow = props.layout === 'flow' && props.setChrome !== undefined;
+    const slots = useAddHomeSheetSlots();
+    const places = useServerHomePlaces();
     const paneHasPrevious = flow.completion === null && flow.pane.pane === 'home_sign_in';
     const { back } = flow;
     React.useEffect(() => {
@@ -188,21 +197,31 @@ export function HomeAddForm(props: Readonly<{
                     }}
                     onAddressChange={props.onAddressChange}
                     onLeave={onClose}
+                    onPrimaryChange={sheetFlow ? slots.setPrimary : undefined}
                 />;
                 break;
             case 'home_sign_in':
                 pane = <HomeSignInPane profile={flow.pane.profile} onBack={flow.back} onDone={() => { void signedIn(); }}
-                    backControl={hostBack ? 'host' : 'pane'} />;
+                    backControl={hostBack || sheetFlow ? 'host' : 'pane'} />;
                 break;
             case 'use_service_as_home':
                 pane = <UseServiceAsHomeBody shouldFocusNewHome={flow.shouldFocusNewHome} onDone={onClose} />;
                 break;
             case 'server_home':
-                pane = <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={flow.connectAsHome} />;
+                pane = sheetFlow ? (
+                    <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={flow.connectAsHome} where={slots.place}
+                        onPrimaryChange={slots.setPrimary} onSetupHeadingChange={slots.setSetupHeading} onSetupBackChange={slots.setSetupBack} />
+                ) : <ServerHomePane testID={`${props.testID}.serverHome`} onHomeReady={flow.connectAsHome} />;
                 break;
         }
     }
 
+    if (sheetFlow && props.setChrome) {
+        return <HomeAddFlowSheet testID={props.testID} flow={flow} slots={slots} places={places}
+            presentPath={(path, size) => pathPresentation(service, path, theme.colors.text.primary, size)}
+            pane={pane} notice={personalHomeNotice} setChrome={props.setChrome}
+            onClose={onClose} onFocusedHome={onFocusedHome} onShowAllHomes={onShowAllHomes} />;
+    }
     if (props.layout === 'sheet') {
         return <View testID={`${props.testID}.${flow.pane.pane}`} style={styles.sheet}>{personalHomeNotice}{pane}</View>;
     }

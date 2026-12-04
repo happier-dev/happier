@@ -17,6 +17,8 @@ export type RemoteSshChecklistPlanPhaseProps = Readonly<{
     onToggleItem: (id: string) => void;
     onToggleExpanded: (id: string) => void;
     startErrorMessage: string | null;
+    /** False when a host draws this phase's title and subtitle in its own head (the Add a Home sheet). */
+    showHeading?: boolean;
 }>;
 
 export const RemoteSshChecklistPlanPhase = React.memo(function RemoteSshChecklistPlanPhase(
@@ -26,10 +28,10 @@ export const RemoteSshChecklistPlanPhase = React.memo(function RemoteSshChecklis
 
     return (
         <View testID={props.testID} style={styles.root}>
-            <View style={styles.heading}>
+            {props.showHeading === false ? null : <View style={styles.heading}>
                 <Text style={styles.title}>{props.copy.planTitle}</Text>
                 <Text style={styles.subtitle}>{props.copy.planSubtitle}</Text>
-            </View>
+            </View>}
 
             <PlanChecklistCard
                 testID={props.testID ? `${props.testID}-plan` : 'remote-ssh-checklist-plan'}

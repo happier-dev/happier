@@ -14,12 +14,22 @@ import { t } from '@/text';
  */
 /**
  * `step`: the panes stand as a step of a signed-out page (the Welcome wizard), so a pane's title is
- * that step's heading and takes the step heading's look.
+ * that step's heading and takes the step heading's look. `sheet`: a pane is the chosen row's detail in
+ * the Add a Home flow sheet, whose row and head already name it, so it draws no heading of its own.
  */
-export const JourneyPanePresentationContext = React.createContext<'pane' | 'step'>('pane');
+export const JourneyPanePresentationContext = React.createContext<'pane' | 'step' | 'sheet'>('pane');
+
+/** A pane's one primary, handed to a host that draws it in its own footer (the Add a Home sheet). */
+export type JourneyPanePrimary = Readonly<{
+    label: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress: () => void | Promise<void>;
+}>;
 
 export function PaneHeader(props: Readonly<{ title: string; lead: string; testID?: string }>) {
     const presentation = React.useContext(JourneyPanePresentationContext);
+    if (presentation === 'sheet') return null;
     if (presentation === 'step') return <UnauthenticatedStepHeading title={props.title} subtitle={props.lead} testID={props.testID} />;
     return (
         <View style={styles.header} testID={props.testID}>

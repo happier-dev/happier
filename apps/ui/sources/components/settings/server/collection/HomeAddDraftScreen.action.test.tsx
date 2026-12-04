@@ -20,6 +20,8 @@ await loadSyncSingletonForTests();
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { getActiveServerId, listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
 const { HomeAddDraftScreen } = await import('@/components/homes/add/HomeAddDraftScreen');
+const { AddHomeSheetContent } = await import('@/components/homes/add/AddHomeSheetContent');
+const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
 
 const address = 'https://another-home.test';
 
@@ -49,7 +51,14 @@ async function prepareHomeConnection(disabled: boolean) {
 
 async function mountDraft(disabled: boolean, automatic = false) {
     const setup = await prepareHomeConnection(disabled);
-    routes.state.router.setParams({ address, path: 'direct', ...(automatic ? { auto: '1', source: 'notification' } : {}) });
+    if (!automatic) {
+        // A typed address is the Add a Home sheet's; its footer draws Connect.
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => (
+            <AddHomeSheetContent initialPath="direct" initialAddress={address} setChrome={setChrome} onClose={() => {}} />
+        )}</ModalChromeHost>);
+        return { ...setup, screen };
+    }
+    routes.state.router.setParams({ address, path: 'direct', auto: '1', source: 'notification' });
     const screen = await renderScreen(<HomeAddDraftScreen />);
     return { ...setup, screen };
 }
@@ -60,11 +69,11 @@ function savedHomes() {
 
 it.each([true, false])('applies the signed-in Account policy when Connect is pressed (disabled: %s)', async (disabled) => {
     const { activeHome, probes, screen } = await mountDraft(disabled);
-    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await vi.waitFor(() => expect(screen.findHostByTestId('add-home-sheet.primary')?.props.accessibilityState?.disabled).toBe(false));
     expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe(address);
     expect(savedHomes()).toHaveLength(0);
     expect(probes).toEqual([]);
-    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await screen.pressByTestIdAsync('add-home-sheet.primary');
     if (disabled) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.operationFailed')));
         expect(probes).toEqual([]);

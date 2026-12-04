@@ -18,7 +18,8 @@ installSettingsViewCommonModuleMocks({
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const router = createExpoRouterMock({ pathname: () => route.pathname, params: { path: 'direct' } });
+        // The Home route draws its page only for a named Home's automatic connect (otherwise it opens the sheet).
+        const router = createExpoRouterMock({ pathname: () => route.pathname, params: { path: 'direct', address: 'http://127.0.0.1:9', auto: '1' } });
         (router.state as { navigation: unknown }).navigation = navigation;
         return router.module;
     },

@@ -172,6 +172,11 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         mode: RemoteSshChecklistMode;
     }>) => void;
     onCancel?: () => void;
+    /**
+     * A host that draws the step's head (the Add a Home sheet) takes each phase's title and subtitle here, and the phases
+     * draw none; null while the step is still on its first form (credentials), which the host's own head names.
+     */
+    onHeadingChange?: (heading: Readonly<{ title: string; subtitle: string }> | null) => void;
 }>) {
     // The step's title ("Create a Personal Home on a remote machine") reads on one line in the wide step column.
     useWideStepColumn();
@@ -780,6 +785,21 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
         props.onWizardSkipChange?.(null);
     }, [props.onWizardBackChange, props.onWizardPrimaryChange, props.onWizardSkipChange]);
 
+    // The phase drawn below, as its heading: the complete phase only once the run succeeded, else the run's.
+    const shownPhase = phase === 'complete' && !activeTaskSnapshot?.result?.ok ? 'execution' : phase;
+    const heading = shownPhase === 'credentials' ? null
+        : shownPhase === 'plan' ? { title: copy.planTitle, subtitle: copy.planSubtitle }
+            : shownPhase === 'execution' ? { title: copy.executionTitle, subtitle: copy.executionSubtitle }
+                : { title: copy.completeTitle, subtitle: completionRelayUrl ? `${copy.completeSubtitle} ${completionRelayUrl}` : copy.completeSubtitle };
+    const { onHeadingChange } = props;
+    const showHeading = onHeadingChange === undefined;
+    const headingTitle = heading?.title ?? null;
+    const headingSubtitle = heading?.subtitle ?? '';
+    React.useLayoutEffect(() => {
+        onHeadingChange?.(headingTitle === null ? null : { title: headingTitle, subtitle: headingSubtitle });
+    }, [headingSubtitle, headingTitle, onHeadingChange]);
+    React.useLayoutEffect(() => (onHeadingChange ? () => onHeadingChange(null) : undefined), [onHeadingChange]);
+
     if (phase === 'complete' && activeTaskSnapshot?.result?.ok) {
         return (
             <RemoteSshChecklistCompletePhase
@@ -788,6 +808,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 planItems={planItems}
                 selectedIds={checklist.selectedIds}
                 completionRelayUrl={completionRelayUrl}
+                showHeading={showHeading}
             />
         );
     }
@@ -847,6 +868,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 onToggleItem={checklist.toggleItem}
                 onToggleExpanded={checklist.toggleExpanded}
                 startErrorMessage={startErrorMessage}
+                showHeading={showHeading}
             />
         );
     }
@@ -864,6 +886,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
             promptBlock={promptBlock}
             startErrorMessage={startErrorMessage}
             activeTaskSnapshot={activeTaskSnapshot}
+            showHeading={showHeading}
         />
     );
 });

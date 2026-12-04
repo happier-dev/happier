@@ -2,10 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { ADD_HOME_RESTORE_PATH } from '@/auth/pairing/homeQrEntryIntent';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { EndpointReachabilityRemediation } from '@/components/serverReachability/remediation';
@@ -21,7 +24,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { StepFieldGroup, StepFieldHelp, StepFieldLabel, StepOrDivider, StepForm } from '@/components/onboarding/unauthShell/StepFormParts';
 import { StepActions } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
-import { JourneyPanePresentationContext, PaneHeader } from './journeyPaneKit';
+import { JourneyPanePresentationContext, PaneHeader, type JourneyPanePrimary } from './journeyPaneKit';
 import {
     confirmCanonicalHomeUrl,
     confirmInsecureHomeHttp,
@@ -58,10 +61,15 @@ export function DirectHomePathPane(props: Readonly<{
     onLeave: () => void;
     /** The address as it is typed (Settings' draft row is titled by it). */
     onAddressChange?: (address: string) => void;
+    /** A host with its own footer (the Add a Home sheet) draws Connect there; the pane then draws none. */
+    onPrimaryChange?: (primary: JourneyPanePrimary | null) => void;
 }>) {
     const router = useRouter();
-    const isStep = React.useContext(JourneyPanePresentationContext) === 'step';
+    const presentation = React.useContext(JourneyPanePresentationContext);
+    const isStep = presentation === 'step';
+    const isSheet = presentation === 'sheet';
     const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const phone = useViewportClass() === 'compact';
     const [link, setLink] = React.useState('');
     const [linkError, setLinkError] = React.useState<string | null>(null);
@@ -130,7 +138,8 @@ export function DirectHomePathPane(props: Readonly<{
     }, [address, connectAddress, onHomeConnected, ready]);
 
     const submitAddress = React.useCallback(() => {
-        if (isStep) {
+        // One field takes a pairing link or an address (a step's, and the sheet's "Link or address").
+        if (isStep || isSheet) {
             const destination = resolveHomeConnectLink(classifyPairingLink(address));
             if (destination) {
                 leaveFor(destination, 'AlreadyUseHappier.homeLink');
@@ -142,7 +151,17 @@ export function DirectHomePathPane(props: Readonly<{
             }
         }
         void connect();
-    }, [address, connect, isStep, leaveFor]);
+    }, [address, connect, isSheet, isStep, leaveFor]);
+
+    // The sheet's footer draws Connect: publish what it shows; its press reads the latest submit.
+    const { onPrimaryChange } = props;
+    const submitRef = React.useRef(submitAddress);
+    submitRef.current = submitAddress;
+    const connecting = addressState.kind === 'connecting';
+    React.useLayoutEffect(() => {
+        onPrimaryChange?.({ label: t('homesJourneys.connect'), disabled: !ready, loading: connecting, onPress: () => submitRef.current() });
+    }, [connecting, onPrimaryChange, ready]);
+    React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
     const remediation = addressState.kind === 'failed' ? addressState.remediation : null;
     const remediationController = useEndpointReachabilityRemediationController({
@@ -152,6 +171,49 @@ export function DirectHomePathPane(props: Readonly<{
     });
 
     const hasLink = link.trim().length > 0;
+    const failure = addressState.kind === 'failed' ? addressState.message : undefined;
+    const remediationBlock = <>
+        {remediation ? (
+            <ServerReachabilityRemediationCard
+                remediation={remediation}
+                taskSnapshot={remediationController.taskSnapshot}
+                onAction={remediationController.onAction}
+            />
+        ) : null}
+        {remediationController.error ? (
+            <StepFieldHelp tone="error">{remediationController.error}</StepFieldHelp>
+        ) : null}
+    </>;
+    if (isSheet) {
+        // The sheet's row (lab coherence-map-r2 home-link): one "Link or address" field, the camera at its end,
+        // Happier's check under it; Connect is the sheet's primary.
+        return (
+            <View style={styles.sheetPane} testID="already-use-happier.pane.direct">
+                <HappierField label={t('addFlows.linkOrAddressLabel')} hint={failure ? undefined : t('homesJourneys.byAddressHelp')}
+                    issue={failure} theme={pluginTheme}>
+                    <FieldTextInput
+                        testID="already-use-happier.home-address"
+                        value={address}
+                        onChangeText={(value) => {
+                            setAddress(value);
+                            props.onAddressChange?.(value);
+                            if (addressState.kind === 'failed') setAddressState({ kind: 'idle' });
+                        }}
+                        accessibilityLabel={t('addFlows.linkOrAddressLabel')}
+                        placeholder={t('addFlows.linkOrAddressPlaceholder')}
+                        autoCapitalize="none"
+                        keyboardType="url"
+                        returnKeyType="go"
+                        onSubmitEditing={submitAddress}
+                        trailing={<IconButton testID="already-use-happier.use-camera" iconName="qr-code" variant="plain" size={20}
+                            accessibilityLabel={t(phone ? 'homesJourneys.phone.scan' : 'homesJourneys.useCamera')}
+                            onPress={() => leaveFor(ADD_HOME_RESTORE_PATH, 'AlreadyUseHappier.camera')} />}
+                    />
+                </HappierField>
+                {remediationBlock}
+            </View>
+        );
+    }
     return (
         <View style={styles.pane} testID="already-use-happier.pane.direct">
             <PaneHeader
@@ -321,6 +383,9 @@ const styles = StyleSheet.create((theme) => ({
     fieldInput: {
         flex: 1,
         minWidth: 0,
+    },
+    sheetPane: {
+        gap: theme.space.s12,
     },
     // A step's line under its centred field sits on the column's axis too.
     centredLine: {

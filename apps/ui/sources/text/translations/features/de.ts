@@ -3326,6 +3326,14 @@ const addFlowsTranslations = { de: {
         homeNeedsHttpsTitle: 'Neue Maschinen installieren Happier von diesem Home, daher braucht es eine HTTPS-Adresse, die sie erreichen.',
         useAnotherMachine: 'Andere Maschine verwenden',
         sshOnServerTitle: 'Auf dem Server',
+        whereHomeTitle: 'Wo soll dieses Home laufen?',
+        whereHomeSubtitle: 'Ein Home speichert dein Konto, deine Sitzungen und Einstellungen. Du kannst zwischen ihnen wechseln.',
+        homeOnThisComputer: 'Auf diesem Computer',
+        homeOverSsh: 'Auf einem Rechner über SSH',
+        homeReady: ({ home }) => `${home} ist bereit`,
+        homeSshNote: 'Nichts wird installiert, bis die Verbindung steht',
+        linkOrAddressLabel: 'Link oder Adresse',
+        linkOrAddressPlaceholder: 'Kopplungslink oder https://home.example.com einfügen',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "de">;
 
 return { addFlowsTranslations };

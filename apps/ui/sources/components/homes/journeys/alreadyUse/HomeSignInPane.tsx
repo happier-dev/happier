@@ -20,6 +20,7 @@ import { isServerProfilePersonalHomeBootstrapCompleted, type ServerProfile } fro
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { JourneyPanePresentationContext } from './journeyPaneKit';
 
 const NO_RETURNING_GREETING = { title: '', subtitle: '' };
 
@@ -42,6 +43,8 @@ export function HomeSignInPane(props: Readonly<{
     const label = resolveHomeDisplayLabel(profile, profile.id);
     const address = toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl);
     const paneBack = props.backControl !== 'host';
+    // In the Add a Home sheet the head says "Sign in" for this Home; the view draws no greeting of its own.
+    const inSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
     const compact = useViewportClass() === 'compact';
     const returning = useHasCompletedAuthOnce();
     const lastSignInMethodId = useLastSignInMethod();
@@ -81,7 +84,7 @@ export function HomeSignInPane(props: Readonly<{
             authEntryRefusal: catalog.refusal,
         },
         place: { address, label: label === address ? undefined : label },
-        showGreeting: true,
+        showGreeting: !inSheet,
         terminalWaiting: false,
         returningGreeting: NO_RETURNING_GREETING,
         hasHome: true,

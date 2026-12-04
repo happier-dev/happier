@@ -98,6 +98,14 @@ export type AddFlowsTranslation = Readonly<{
     homeNeedsHttpsTitle: string;
     useAnotherMachine: string;
     sshOnServerTitle: string;
+    whereHomeTitle: string;
+    whereHomeSubtitle: string;
+    homeOnThisComputer: string;
+    homeOverSsh: string;
+    homeReady: (params: Readonly<{ home: string; }>) => string;
+    homeSshNote: string;
+    linkOrAddressLabel: string;
+    linkOrAddressPlaceholder: string;
 }>;
 
 
@@ -199,4 +207,12 @@ export const addFlowsTranslationsEnglish = { en: {
         homeNeedsHttpsTitle: 'New machines install Happier from this Home, so it needs an HTTPS address they can reach.',
         useAnotherMachine: 'Use Another machine',
         sshOnServerTitle: 'On the server',
+        whereHomeTitle: 'Where should this Home live?',
+        whereHomeSubtitle: 'A Home keeps your account, sessions and settings. You can switch between them.',
+        homeOnThisComputer: 'On this computer',
+        homeOverSsh: 'On a machine over SSH',
+        homeReady: ({ home }) => `${home} is ready`,
+        homeSshNote: 'Nothing is installed until it connects',
+        linkOrAddressLabel: 'Link or address',
+        linkOrAddressPlaceholder: 'Paste a pairing link or https://home.example.com',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "en">;

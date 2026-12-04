@@ -9,13 +9,15 @@ import type { ActiveServerSwitchResult } from '@/sync/domains/server/activeServe
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
-/** Shown when a Home joined an already usable set, so changing the device's focus is explicit. */
-export function ConnectedHomePane(props: Readonly<{
+type ConnectedHomeActionsInput = Readonly<{
     profile: ServerProfile;
     onOpen?: () => Promise<ActiveServerSwitchResult>;
     onOpened: () => void;
     onShowAllHomes?: () => Promise<void>;
-}>) {
+}>;
+
+/** Open the connected Home, or show every Home: one press at a time, a refused switch said once. */
+export function useConnectedHomeActions(props: ConnectedHomeActionsInput) {
     const [opening, setOpening] = React.useState(false);
     const [openFailed, setOpenFailed] = React.useState(false);
     const home = resolveHomeDisplayLabel(props.profile, props.profile.id);
@@ -45,6 +47,12 @@ export function ConnectedHomePane(props: Readonly<{
             setOpening(false);
         }
     }, [opening, props]);
+    return { home, opening, openFailed, open, showAll };
+}
+
+/** Shown when a Home joined an already usable set, so changing the device's focus is explicit. */
+export function ConnectedHomePane(props: ConnectedHomeActionsInput) {
+    const { home, opening, openFailed, open, showAll } = useConnectedHomeActions(props);
     return <View testID="add-home.connected" style={styles.body}>
         <Text accessibilityRole="header">{t('homeAdd.connectedToHome', { home })}</Text>
         <View style={styles.actions}>

@@ -1,0 +1,441 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  HappierFlowResultLine,
+  HappierRadioChoiceList,
+  HAPPIER_CHOICE_ROW_METRICS,
+  type HappierRadioChoiceOption,
+} from '@happier-dev/plugin-ui/presentation';
+
+import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { ModalCardFooterActions, type ModalCardFlowBack } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { t } from '@/text';
+
+import {
+  JourneyPanePresentationContext,
+  type JourneyPanePrimary,
+} from '../journeys/alreadyUse/journeyPaneKit';
+import {
+  ADD_HOME_FLOW_STEPS,
+  resolveAddHomeFlowChoices,
+  resolveAddHomeFlowStep,
+  type AddHomeFlowChoice,
+  type AddHomePath,
+  type AddHomePathAvailability,
+  type ServerHomePlace,
+} from './addHomeFlowModel';
+import { useConnectedHomeActions } from './ConnectedHomePane';
+import type { useAddHomeFlow } from './useAddHomeFlow';
+
+type AddHomeFlow = ReturnType<typeof useAddHomeFlow>;
+type SetupHeading = Readonly<{ title: string; subtitle: string }>;
+type SetupBack = Readonly<{ hidden?: boolean; onPress?: () => void }>;
+export type AddHomePathPresentation = Readonly<{
+  glyph: React.ReactNode;
+  title: string;
+  subtitle: string;
+}>;
+
+/** What the sheet's panes hand up to it: their primary, an SSH set-up's heading and Back, and the chosen place. */
+export function useAddHomeSheetSlots() {
+  const [primary, setPrimary] = React.useState<JourneyPanePrimary | null>(null);
+  const [setupHeading, setSetupHeading] = React.useState<SetupHeading | null>(
+    null,
+  );
+  const [setupBack, setSetupBack] = React.useState<SetupBack | null>(null);
+  const [place, setPlace] = React.useState<ServerHomePlace>('thisComputer');
+  return {
+    primary,
+    setPrimary,
+    setupHeading,
+    setSetupHeading,
+    setupBack,
+    setSetupBack,
+    place,
+    setPlace,
+  };
+}
+export type AddHomeSheetSlots = ReturnType<typeof useAddHomeSheetSlots>;
+
+function choiceOfPath(
+  path: AddHomePath,
+  place: ServerHomePlace,
+): AddHomeFlowChoice {
+  return path === 'server_home' ? `server_home.${place}` : path;
+}
+
+/**
+ * Add a Home as a flow sheet (FLOW-GRAMMAR-DECISIONS-1203; lab coherence-map-r2-1203 `home-*`): Where (every path
+ * a choice row, the chosen one holding its pane), Set up (an SSH set-up past its first form), Sign in (a Home's own
+ * ways in), and the result for a Home this device did not switch to. The panes stay the Add a Home form's; this
+ * draws the sheet's head, rows and footer around them.
+ */
+export function HomeAddFlowSheet(
+  props: Readonly<{
+    testID: string;
+    flow: AddHomeFlow;
+    slots: AddHomeSheetSlots;
+    /** The server Home's places this computer admits (`useServerHomePlaces`). */
+    places: readonly ServerHomePlace[];
+    presentPath: (
+      path: AddHomePathAvailability['id'],
+      glyphSize: number,
+    ) => AddHomePathPresentation;
+    /** The chosen path's pane (in the sheet's presentation), and a notice above it. */
+    pane: React.ReactNode;
+    notice: React.ReactNode;
+    setChrome: NonNullable<CustomModalInjectedProps['setChrome']>;
+    onClose: () => void;
+    onFocusedHome?: () => void;
+    onShowAllHomes?: () => void;
+  }>,
+) {
+  const { flow, slots, setChrome, onClose } = props;
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const gutter = useFlowSheetGutterPx();
+  const connected =
+    flow.completion?.kind === 'connected' ? flow.completion.profile : null;
+  const settingUp = slots.setupHeading !== null;
+  const step = resolveAddHomeFlowStep({
+    pane: flow.pane.pane,
+    connected: connected !== null,
+    settingUp,
+  });
+  const chosen = choiceOfPath(
+    flow.pane.pane === 'home_sign_in' ? 'direct' : flow.pane.pane,
+    slots.place,
+  );
+  const choices = React.useMemo(
+    () => resolveAddHomeFlowChoices(flow.paths, props.places),
+    [flow.paths, props.places],
+  );
+
+  const { choosePath } = flow;
+  const { setPlace } = slots;
+  const choose = React.useCallback(
+    (choice: AddHomeFlowChoice) => {
+      if (
+        choice === 'server_home.thisComputer' ||
+        choice === 'server_home.ssh'
+      ) {
+        setPlace(choice === 'server_home.ssh' ? 'ssh' : 'thisComputer');
+        choosePath('server_home');
+        return;
+      }
+      choosePath(choice);
+    },
+    [choosePath, setPlace],
+  );
+
+  // Setting up on this computer has no fields: its row says what it does and the footer starts it. Its pane only
+  // publishes that primary (and a policy notice when one applies), so it stands under the rows, not in an empty detail.
+  const paneUnderRows = chosen === 'server_home.thisComputer';
+  const glyphSize = HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx;
+  const { presentPath } = props;
+  const options = choices.map(
+    (choice): HappierRadioChoiceOption<AddHomeFlowChoice> => {
+      const detail =
+        choice === chosen && !paneUnderRows ? (
+          <JourneyPanePresentationContext.Provider value="sheet">
+            {props.notice}
+            {props.pane}
+          </JourneyPanePresentationContext.Provider>
+        ) : undefined;
+      if (
+        choice === 'server_home.thisComputer' ||
+        choice === 'server_home.ssh'
+      ) {
+        const ssh = choice === 'server_home.ssh';
+        return {
+          id: choice,
+          title: t(
+            ssh ? 'addFlows.homeOverSsh' : 'addFlows.homeOnThisComputer',
+          ),
+          description: t(
+            ssh
+              ? 'homesJourneys.addServerHomeSubtitle'
+              : 'setupOnboarding.personalHomeOfferSubtitle',
+          ),
+          leading: (
+            <Icon
+              name={ssh ? 'hard-drives' : 'laptop'}
+              size={glyphSize}
+              color={theme.colors.text.primary}
+            />
+          ),
+          detail,
+        };
+      }
+      const presentation = presentPath(choice, glyphSize);
+      return {
+        id: choice,
+        title: presentation.title,
+        description: presentation.subtitle,
+        leading: presentation.glyph,
+        detail,
+      };
+    },
+  );
+
+  // The footer reads the latest press handler; it changes only when what it shows changes.
+  const primaryRef = React.useRef(slots.primary);
+  primaryRef.current = slots.primary;
+  const primaryLabel = slots.primary?.label ?? null;
+  const primaryDisabled = slots.primary?.disabled === true;
+  const primaryLoading = slots.primary?.loading === true;
+  const sshChosen = step === 'where' && chosen === 'server_home.ssh';
+  const testID = props.testID;
+  // A phone sheet draws no Cancel (its close and drag dismiss it): with nothing else to show it has no footer.
+  const phoneSheet = useIsBottomSheet();
+  const emptyOnPhone = phoneSheet && primaryLabel === null && !sshChosen;
+  const flowFooter = React.useMemo(
+    () =>
+      step === 'result' || emptyOnPhone ? null : (
+        <ModalCardFooterActions
+          note={sshChosen ? t('addFlows.homeSshNote') : null}
+          cancel={{ onPress: onClose, testID: `${testID}.cancel` }}
+        >
+          {primaryLabel !== null ? (
+            <RoundButton
+              testID={`${testID}.primary`}
+              title={primaryLabel}
+              disabled={primaryDisabled}
+              loading={primaryLoading}
+              onPress={() => {
+                void primaryRef.current?.onPress();
+              }}
+            />
+          ) : null}
+        </ModalCardFooterActions>
+      ),
+    [
+      emptyOnPhone,
+      onClose,
+      primaryDisabled,
+      primaryLabel,
+      primaryLoading,
+      sshChosen,
+      step,
+      testID,
+    ],
+  );
+
+  const { back } = flow;
+  const setupBackPress =
+    slots.setupBack && !slots.setupBack.hidden
+      ? (slots.setupBack.onPress ?? null)
+      : null;
+  const flowBack = React.useMemo(
+    (): ModalCardFlowBack | undefined =>
+      step === 'sign_in'
+        ? { onPress: back, testID: `${testID}.back` }
+        : step === 'set_up' && setupBackPress
+          ? { onPress: setupBackPress, testID: `${testID}.back` }
+          : undefined,
+    [back, setupBackPress, step, testID],
+  );
+
+  const title =
+    step === 'where'
+      ? t('addFlows.whereHomeTitle')
+      : step === 'set_up'
+        ? (slots.setupHeading?.title ?? '')
+        : step === 'sign_in'
+          ? t('welcome.placeHeadingTitle')
+          : '';
+  const subtitle =
+    step === 'where'
+      ? t('addFlows.whereHomeSubtitle')
+      : step === 'set_up'
+        ? (slots.setupHeading?.subtitle ?? '')
+        : step === 'sign_in'
+          ? t('welcome.placeHeadingSubtitle')
+          : '';
+
+  const hadBack = React.useRef(false);
+  React.useLayoutEffect(() => {
+    if (step === 'result') return;
+    // A step without Back retires the previous step's: chrome merges, so the card starts again from its opening.
+    if (hadBack.current && !flowBack) setChrome(null);
+    hadBack.current = flowBack !== undefined;
+    setChrome({
+      kind: 'card',
+      header: 'question',
+      screenKey: step,
+      title,
+      subtitle,
+      headerTop: (
+        <WizardStepDots
+          kind="flow"
+          currentStepIndex={ADD_HOME_FLOW_STEPS.indexOf(step)}
+          stepCount={ADD_HOME_FLOW_STEPS.length}
+        />
+      ),
+      footer: flowFooter,
+      ...(flowBack ? { back: flowBack } : {}),
+    });
+  }, [flowBack, flowFooter, setChrome, step, subtitle, title]);
+
+  if (connected) {
+    return (
+      <AddHomeSheetResult
+        testID={testID}
+        profile={connected}
+        flow={flow}
+        setChrome={setChrome}
+        hadBack={hadBack}
+        onClose={onClose}
+        onFocusedHome={props.onFocusedHome}
+        onShowAllHomes={props.onShowAllHomes}
+      />
+    );
+  }
+  if (step !== 'where') {
+    return (
+      <View
+        testID={`${testID}.${flow.pane.pane}`}
+        style={[styles.body, { paddingHorizontal: gutter }]}
+      >
+        <JourneyPanePresentationContext.Provider value="sheet">
+          {props.notice}
+          {props.pane}
+        </JourneyPanePresentationContext.Provider>
+      </View>
+    );
+  }
+  return (
+    <View
+      testID={`${testID}.${flow.pane.pane}`}
+      style={[styles.body, { paddingHorizontal: gutter }]}
+    >
+      {/* The rows and fields are the shared parts: they take core's type and inks from its presentation scope. */}
+      <CorePluginUiPresentationScope>
+        <HappierRadioChoiceList<AddHomeFlowChoice>
+          presentation="rows"
+          theme={pluginTheme}
+          testIDPrefix={`${testID}.choice`}
+          accessibilityLabel={t('addFlows.whereHomeTitle')}
+          value={chosen}
+          onChange={choose}
+          options={options}
+        />
+      </CorePluginUiPresentationScope>
+      {paneUnderRows ? (
+        <JourneyPanePresentationContext.Provider value="sheet">{props.pane}</JourneyPanePresentationContext.Provider>
+      ) : null}
+    </View>
+  );
+}
+
+/** The result: every dot done with the Home's address above its name, and the two ways on in the footer. */
+function AddHomeSheetResult(
+  props: Readonly<{
+    testID: string;
+    profile: ServerProfile;
+    flow: AddHomeFlow;
+    setChrome: NonNullable<CustomModalInjectedProps['setChrome']>;
+    hadBack: React.MutableRefObject<boolean>;
+    onClose: () => void;
+    onFocusedHome?: () => void;
+    onShowAllHomes?: () => void;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const { profile, flow, setChrome, testID } = props;
+  const { onShowAllHomes, onClose } = props;
+  const actions = useConnectedHomeActions({
+    profile,
+    onOpen: () => flow.openConnectedHome(profile),
+    onOpened: props.onFocusedHome ?? onClose,
+    onShowAllHomes: async () => {
+      await flow.showAllHomes();
+      (onShowAllHomes ?? onClose)();
+    },
+  });
+  const actionsRef = React.useRef(actions);
+  actionsRef.current = actions;
+  const address = toServerUrlDisplay(
+    profile.canonicalServerUrl ?? profile.serverUrl,
+  );
+  const { home, opening } = actions;
+  React.useLayoutEffect(() => {
+    if (props.hadBack.current) setChrome(null);
+    props.hadBack.current = false;
+    setChrome({
+      kind: 'card',
+      header: 'question',
+      screenKey: 'result',
+      title: t('addFlows.homeReady', { home }),
+      subtitle: t('homeAdd.connectedToHome', { home }),
+      headerTop: (
+        <HappierFlowResultLine
+          stepCount={ADD_HOME_FLOW_STEPS.length}
+          colors={{
+            ink: theme.colors.text.primary,
+            faint: theme.colors.border.strong,
+          }}
+          gap={theme.space.s6}
+          fact={
+            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+              {address}
+            </Text>
+          }
+        />
+      ),
+      footer: (
+        <ModalCardFooterActions>
+          <RoundButton
+            testID="add-home.show-all-homes"
+            display="inverted"
+            title={t('homeAdd.showAllHomes')}
+            disabled={opening}
+            onPress={() => {
+              void actionsRef.current.showAll();
+            }}
+          />
+          <RoundButton
+            testID="add-home.open-home"
+            title={t('homeAdd.openHome', { home })}
+            loading={opening}
+            onPress={() => {
+              void actionsRef.current.open();
+            }}
+          />
+        </ModalCardFooterActions>
+      ),
+    });
+  }, [address, home, opening, props.hadBack, setChrome, theme]);
+  return actions.openFailed ? (
+    <View style={styles.result}>
+      <Text
+        testID="add-home.open-failed"
+        variant="body"
+        style={{ color: theme.colors.text.secondary }}
+      >
+        {t('errors.operationFailed')}
+      </Text>
+    </View>
+  ) : null;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  // One block per step (the rows, or a step's pane): no gap, so a pane that draws nothing adds no space.
+  body: {
+    minWidth: 0,
+  },
+  result: {
+    alignItems: 'center',
+  },
+}));
