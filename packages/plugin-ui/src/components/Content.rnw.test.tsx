@@ -77,6 +77,22 @@ describe('bounded Markdown and Code presentation', () => {
     mount.unmount();
   });
 
+  it('keeps the copy action at its own width on the text edge instead of stretching across the column', () => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CodeBlock code={'select 1;'} copyLabel="Copy statement" />
+      </PluginUiProvider>,
+    );
+
+    const copy = [...mount.container.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find((node) => node.textContent === 'Copy statement');
+    let host = copy?.parentElement ?? null;
+    while (host && host.style.paddingLeft === '' && host.parentElement) host = host.parentElement;
+    expect(host && getComputedStyle(host).alignItems).toBe('flex-start');
+    mount.unmount();
+  });
+
   it('keeps Android code selectable only when no copy control replaces native selection', () => {
     const originalPlatform = Platform.OS;
     const context = createSurfaceContext();

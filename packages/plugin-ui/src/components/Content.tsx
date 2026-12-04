@@ -209,7 +209,7 @@ export function CodeBlock({
       </HappierTextSelectabilityScope>
       {copyLabel ? (
         // Copying supports the page's task; it is never the page's primary action.
-        <HappierContentInset>
+        <HappierContentInset style={{ alignItems: 'flex-start' }}>
           <Button
             variant="secondary"
             title={behavior.copied ? (copiedLabel ?? copyLabel) : copyLabel}
