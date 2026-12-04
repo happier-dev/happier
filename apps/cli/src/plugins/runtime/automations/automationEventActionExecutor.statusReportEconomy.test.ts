@@ -56,7 +56,8 @@ describe('createAutomationEventActionExecutor status report economy', () => {
       'deployment-events-observer',
     ];
 
-    // 5 sibling services concurrently report reconciling with slightly different timestamps.
+    // 5 sibling services concurrently report reconciling with the same nextRetryAt
+    // (varying only in scanStartedAt).
     const reconcilingCalls = serviceIds.map((contributionLocalId, index) => executor({
       actionId: 'automation.event.source.status.report',
       caller: {
@@ -74,15 +75,41 @@ describe('createAutomationEventActionExecutor status report economy', () => {
         adoptedRevision: null,
         state: 'reconciling',
         scanStartedAt: 1_700_000_000_000 + index * 30,
-        nextRetryAt: 1_700_000_060_000 + index * 30,
+        nextRetryAt: 1_700_000_060_000,
       },
     }));
 
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+
+    // A concurrent reconciling report with a different nextRetryAt must not join
+    // the in-flight request with the earlier retry deadline.
+    const differentRetryCall = executor({
+      actionId: 'automation.event.source.status.report',
+      caller: {
+        kind: 'plugin',
+        pluginId: materialization.pluginId,
+        contributionLocalId: 'retry-observer',
+        materialization,
+        occurrenceId: 'occ-1',
+        sourceCustody,
+      },
+      input: {
+        kind: 'catalogReconciliation',
+        scope: { kind: 'checkpointedPull' },
+        observedRevision: '0',
+        adoptedRevision: null,
+        state: 'reconciling',
+        scanStartedAt: 1_700_000_000_000,
+        nextRetryAt: 1_700_000_120_000,
+      },
+    });
+    await expect(differentRetryCall).resolves.toEqual({});
+    expect(execute).toHaveBeenCalledTimes(2);
+
     firstGate.resolve({});
     const reconcilingResults = await Promise.all(reconcilingCalls);
     expect(reconcilingResults).toEqual([{}, {}, {}, {}, {}]);
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(2);
 
     // 5 sibling services then report current (both concurrently and sequentially).
     const currentBatch = await Promise.all(serviceIds.slice(0, 3).map((contributionLocalId) => executor({
@@ -106,7 +133,7 @@ describe('createAutomationEventActionExecutor status report economy', () => {
       },
     })));
     expect(currentBatch).toEqual([{}, {}, {}]);
-    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(3);
 
     // Sequential identical current reports from remaining sibling services skip redundant HTTP POSTs.
     for (const contributionLocalId of serviceIds.slice(3)) {
@@ -131,7 +158,7 @@ describe('createAutomationEventActionExecutor status report economy', () => {
         },
       })).resolves.toEqual({});
     }
-    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(3);
   });
 
   it('keeps real status transitions, error retries, new occurrences, and caller revocation 100% live', async () => {

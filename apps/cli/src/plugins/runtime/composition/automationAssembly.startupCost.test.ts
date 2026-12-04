@@ -238,3 +238,140 @@ it('skips redundant native presence source-status/report when refreshSourceDefin
     expect(storedDefinitionReadCount).toBe(3);
     expect(statusReportCount).toBe(2);
 });
+
+it('reports native presence after a 2-pass reconcileCatalog returning unchanged and recovers after a failed startup report', async () => {
+    const servicesTarget = createEventPluginTarget('happier.machine.services');
+    const pluginId = servicesTarget.pluginId;
+    const caller = { pluginId, machineId: 'observer', materializationId: `mat-${pluginId}` };
+    const keys = tweetnacl.sign.keyPair();
+    const release = {
+        release: { pluginId, version: '1.0.0' },
+        archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+    };
+    const binding = {
+        v: 1 as const,
+        automationId: 'presence',
+        triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+        triggerRevision: 1,
+        triggerKind: 'pluginEvent' as const,
+        eventRef: { pluginId, localId: 'machine-offline' },
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
+    };
+    const definition = {
+        automationId: binding.automationId,
+        triggerId: binding.triggerId,
+        triggerRevision: binding.triggerRevision,
+        eventRef: binding.eventRef,
+        sourceSelectorId: binding.sourceSelectorId,
+        sourceContractVersion: 1,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+        payloadSchema: { type: 'object', additionalProperties: true },
+        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'plain',
+            binding,
+            definition: {
+                v: 1,
+                sourceInstanceId: 'presence-source',
+                sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+                displayLabel: 'Producer',
+                filter: null,
+                maximumObservationAgeMs: null,
+            },
+        }),
+    };
+
+    vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({
+        machineId: caller.machineId,
+        identity: {
+            version: 1,
+            installationId: 'installation',
+            createdAt: 1,
+            publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            privateKey: encodeBase64(keys.secretKey, 'base64url'),
+        },
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+        status: 200,
+        data: String(url).endsWith('/v1/account/profile')
+            ? { id: 'startup-owner' }
+            : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+    }));
+
+    let revision = '7';
+    let failFirstStatusReport = true;
+    let statusReportAttempts = 0;
+    let statusReportSuccesses = 0;
+    let triggerMidRefreshInvalidation = false;
+    let assembly!: ReturnType<typeof assembleAutomationRuntime>;
+
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/source-status/report')) {
+            statusReportAttempts += 1;
+            if (failFirstStatusReport) {
+                failFirstStatusReport = false;
+                throw new Error('transient_status_report_failure');
+            }
+            statusReportSuccesses += 1;
+            return { status: 200, data: {} };
+        }
+        if (String(url).endsWith('/stored-definitions/read')) {
+            const knownRevision = (body as { input?: { knownRevision?: string } })?.input?.knownRevision;
+            if (triggerMidRefreshInvalidation) {
+                triggerMidRefreshInvalidation = false;
+                // Deliver a push while pass 1 is in flight so reconcileCatalog runs pass 2
+                // and returns { kind: 'unchanged', revision: '8' } after adopting '8' on pass 1.
+                assembly.invalidateSourceDefinitions();
+            }
+            if (knownRevision === revision) {
+                return {
+                    status: 200,
+                    data: { kind: 'unchanged', revision, eventDeclarationRelease: release },
+                };
+            }
+            return {
+                status: 200,
+                data: { kind: 'page', revision, eventDeclarationRelease: release, definitions: [definition], nextCursor: null },
+            };
+        }
+        return { status: 200, data: {} };
+    });
+
+    assembly = assembleAutomationRuntime({
+        credentials: { token: 'token', encryption: null },
+        activationTargets: [servicesTarget],
+        activatedPluginIds: new Set([pluginId]),
+        resolveCurrentMaterialization: () => caller,
+        readPluginOccurrenceId: () => 'occ-1',
+        readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'gen-1', installSource: 'archive' }),
+        resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+        revalidateCallerMaterialization: async () => true,
+        revalidateCallerOccurrence: async () => true,
+    });
+
+    // Case 1: Startup adopts rev '7' but its initial source-status/report fails.
+    await expect(assembly.refreshActivatedPlugin()).rejects.toThrow('transient_status_report_failure');
+    expect(statusReportAttempts).toBe(1);
+    expect(statusReportSuccesses).toBe(0);
+
+    // Next refresh observes 'unchanged' at rev '7' and MUST recover the unreported revision.
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(statusReportSuccesses).toBe(1);
+
+    // Subsequent 'unchanged' refresh at already-reported rev '7' emits 0 extra POSTs.
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(statusReportSuccesses).toBe(1);
+
+    // Case 2: In-flight push forces 2-pass reconcileCatalog (pass 1 adopts rev '8', pass 2 returns 'unchanged').
+    // Must report observing status for rev '8' once, then skip subsequent 'unchanged' refreshes at '8'.
+    revision = '8';
+    triggerMidRefreshInvalidation = true;
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(statusReportSuccesses).toBe(2);
+
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(statusReportSuccesses).toBe(2);
+});

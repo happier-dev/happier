@@ -68,6 +68,10 @@ export function assembleAutomationRuntime(input: Readonly<{
         transport: AutomationEventSourcesListTransportV1;
         owner: AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1;
     }>> = [];
+    const reportedNativePresenceRevisions = new WeakMap<
+        AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
+        string
+    >();
     async function refreshActivatedPlugin(pluginId?: string): Promise<void> {
         const credentials = input.credentials;
         if (!credentials) return;
@@ -224,6 +228,7 @@ export function assembleAutomationRuntime(input: Readonly<{
             });
             if ('ok' in result && result.ok === false) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
         }
+        reportedNativePresenceRevisions.set(entry.owner, projection.revision);
     }
     const assembly = Object.freeze({
         /** Reconnect replays only known, demanded Machine keys. Any-Machine
@@ -317,7 +322,9 @@ export function assembleAutomationRuntime(input: Readonly<{
             });
             await Promise.all(targets.map(async (entry) => {
                 const refreshed = await entry.owner.reconcileCatalog(input.resolveConsumerLifecycle(entry.caller.pluginId).retirementSignal);
-                if (refreshed.kind === 'adopted') {
+                if (refreshed.kind === 'adopted'
+                    || (refreshed.kind === 'unchanged'
+                        && reportedNativePresenceRevisions.get(entry.owner) !== refreshed.revision)) {
                     await reportNativePresenceObservation(entry);
                 }
             }));

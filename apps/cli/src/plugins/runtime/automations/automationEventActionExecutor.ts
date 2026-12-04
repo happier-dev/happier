@@ -671,9 +671,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         }
         const inFlightKey = createCanonicalJsonSigningInput({
           catalogScopeKey,
-          observedRevision: request.input.observedRevision,
-          adoptedRevision: request.input.adoptedRevision,
-          state: request.input.state,
+          acknowledgedSignature,
         });
         const existingInFlight = inFlightStatusReports.get(inFlightKey);
         if (existingInFlight) {
