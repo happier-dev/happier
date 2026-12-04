@@ -265,12 +265,13 @@ export function HomeAddFlowSheet(
       : null;
   const flowBack = React.useMemo(
     (): ModalCardFlowBack | undefined =>
+      // Back holds still while the step's primary is running (a sign-in in flight).
       step === 'sign_in'
-        ? { onPress: back, testID: `${testID}.back` }
+        ? { onPress: back, testID: `${testID}.back`, disabled: primaryLoading }
         : step === 'set_up' && setupBackPress
-          ? { onPress: setupBackPress, testID: `${testID}.back` }
+          ? { onPress: setupBackPress, testID: `${testID}.back`, disabled: primaryLoading }
           : undefined,
-    [back, setupBackPress, step, testID],
+    [back, primaryLoading, setupBackPress, step, testID],
   );
 
   // The Home by its name (the naming owner's nullable answer); an unnamed Home is "this Home", never its raw address.

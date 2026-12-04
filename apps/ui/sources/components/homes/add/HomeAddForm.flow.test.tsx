@@ -145,6 +145,20 @@ describe('Add a Home as a flow sheet', () => {
       expect(primaryTitle(screen)).toBe('Sign in with key'),
     );
     expect(screen.getTextContent()).toContain('Your key stays on this device');
+
+    // While the key signs in (the Home's answer held at the network boundary), Back holds still with the primary.
+    const answering = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/v1/auth') ? new Promise<Response>(() => {}) : answering(input, init));
+    await act(async () => {
+      screen.findAllByTestId('restore-manual-secret-input').find((node) => typeof node.props.onChangeText === 'function')!
+        .props.onChangeText('A'.repeat(43));
+    });
+    await act(async () => {
+      void screen.findAllByTestId('add-home-sheet.primary').find((node) => typeof node.props.onPress === 'function')!.props.onPress();
+    });
+    await vi.waitFor(() => expect(chromes.at(-1)?.back?.disabled).toBe(true));
+    network.fetch.mockImplementation(answering);
     expect(typeof signIn.back?.onPress).toBe('function');
     await act(async () => {
       signIn.back!.onPress();

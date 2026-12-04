@@ -84,6 +84,8 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const glyphSize = HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx;
+    // While a way signs in, the chosen row keeps its ink and only the others hold still (lab s6).
+    const busy = interaction !== undefined && interaction.admission.pendingActionId !== null;
     const options = ways.map(({ index, display }): HappierRadioChoiceOption<string> => ({
         id: String(index),
         testID: display.testID,
@@ -92,6 +94,7 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
         ...(display.tag ? { tag: display.tag } : {}),
         ...(display.iconName ? { leading: <Icon name={display.iconName} size={glyphSize} color={theme.colors.text.primary} /> } : {}),
         detail: chosen?.index === index ? chosen.detail : undefined,
+        ...(busy && chosen?.index !== index ? { disabled: true } : {}),
     }));
     return (
         <View testID="welcome-way-rows" style={stylesheet.waysList}>
@@ -104,7 +107,7 @@ function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
                     theme={pluginTheme}
                     accessibilityLabel={t('welcome.placeHeadingTitle')}
                     value={chosen ? String(chosen.index) : null}
-                    disabled={!interaction || interaction.admission.pendingActionId !== null}
+                    disabled={!interaction}
                     onChange={(id) => { void interaction?.onAction(Number(id)); }}
                     options={options}
                 />

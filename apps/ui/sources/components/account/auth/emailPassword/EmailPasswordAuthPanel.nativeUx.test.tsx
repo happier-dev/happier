@@ -206,3 +206,23 @@ it('offers the Account protections as an announced selection', async () => {
     expect(plain?.props.accessibilityState).toMatchObject({ checked: true });
     expect(e2ee?.props.accessibilityState).toMatchObject({ checked: false });
 });
+
+it('leaves the busy signal to a host\'s footer primary: no second "Working…" line under the fields', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    homes.answer(TARGET.serverId, '/v1/auth/email/prelogin', {
+        body: NativeEmailPasswordPreloginResponseV1Schema.parse({ v: 1, kind: 'plain_password' }), respondAfter: held,
+    });
+    const published: Array<Readonly<{ loading?: boolean; onPress: () => void | Promise<void> }> | null> = [];
+    screen = await renderPanel({ onPrimaryChange: (primary) => { published.push(primary); } });
+    await act(async () => {
+        screen!.findByTestId('email-password-email')!.props.onChangeText('person@example.test');
+        screen!.findByTestId('email-password-password')!.props.onChangeText('a sufficiently long password');
+    });
+    await act(async () => { void published.at(-1)!.onPress(); });
+    // Past the delayed-progress window, the host's primary is loading and the panel draws no line of its own.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    expect(published.at(-1)?.loading).toBe(true);
+    expect(screen.findByTestId('email-password-progress')).toBeNull();
+    release();
+});

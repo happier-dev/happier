@@ -598,7 +598,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                 <View style={styles.hosted}>
                     {credentialFields(hostedProvisioning, hostedCollects)}
                     {formProblem}
-                    {progressNotice}
+                    {/* The host's loading primary is the one busy signal here; no "Working…" line shifts the fields. */}
                     {!hostedProvisioning ? (
                         <View style={styles.hostedLinks}>
                             <TextLinkButton testID="email-password-forgot" size="meta"

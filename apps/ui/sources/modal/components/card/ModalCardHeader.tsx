@@ -95,6 +95,7 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             leading={question && props.back
                 ? <ModalBackButton onPress={props.back.onPress} size={QUESTION_CLOSE_GLYPH_PX} presentation="flow"
                     {...(props.back.title === undefined ? {} : { accessibilityLabel: props.back.title })}
+                    {...(props.back.disabled === undefined ? {} : { disabled: props.back.disabled })}
                     {...(props.back.testID === undefined ? {} : { testID: `${props.back.testID}-head` })} />
                 : props.leading}
             {...(props.leadingPlacement ? { leadingPlacement: props.leadingPlacement } : {})}

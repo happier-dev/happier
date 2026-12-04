@@ -12,6 +12,8 @@ type ModalBackButtonProps = Readonly<{
     onPress: () => void;
     testID?: string;
     accessibilityLabel?: string;
+    /** Holds still while the step it leaves is running (a sign-in in flight). */
+    disabled?: boolean;
     size?: number;
     /**
      * `flow`: a phone flow sheet's head, the close glyph's twin: a chevron in the close's tertiary ink (deploy-flow-final
@@ -51,6 +53,8 @@ export function ModalBackButton(props: ModalBackButtonProps) {
             hitSlop={hitArea.hitSlop}
             onLayout={hitArea.onLayout}
             onPress={props.onPress}
+            disabled={props.disabled}
+            accessibilityState={props.disabled ? { disabled: true } : undefined}
             style={(interactionState) => {
                 const webState = interactionState as typeof interactionState & { focused?: boolean };
                 return [
