@@ -13,7 +13,7 @@ import { designMediaActions } from './actions/designMediaActions.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
 import { designMixActions, DESIGN_MIX_ATTACHMENT_ID, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
-import { designRenderActions } from './actions/designRenderActions.js';
+import { designRenderActions } from './actions/designRenderDeclarations.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
 import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
 import { DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
