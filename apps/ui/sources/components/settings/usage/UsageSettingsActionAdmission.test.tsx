@@ -146,7 +146,9 @@ async function renderNight() {
     const slice = { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, pending: false, sources: [] };
     const identity = { query, authority: { serverId, accountId: 'usage-account' } };
     const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
-    return renderScreen(<><CaptureCommands /><UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={serverId} query={query} slice={slice} model={model} /></>);
+    const screen = await renderScreen(<><CaptureCommands /><UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={serverId} query={query} slice={slice} model={model} /></>);
+    await screen.pressByTestIdAsync('night.hours-header');
+    return screen;
 }
 
 function priceSlice() {

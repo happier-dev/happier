@@ -1964,15 +1964,24 @@ describe('mounted Usage page scope commands', () => {
             });
             return;
         }
+        const pageRetry = accountingFails ? 'usage-page.unread.retry' : 'usage-page.header.retry';
         await waitForHomeGovernance(() => {
-            const diagnosis = screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel;
-            expect(diagnosis).toContain(usageSourceTitle('quota'));
-            if (accountingFails) expect(diagnosis).toContain(usageSourceTitle('accounting'));
-            expect(retryIds()).toEqual(['usage-page.header.retry', limitsRetry]);
+            if (accountingFails) {
+                expect(screen.findHostByTestId('usage-page.unread')).not.toBeNull();
+                expect(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).toBe(true);
+                expect(screen.findHostByTestId('usage-page.header.retry')).toBeNull();
+                expect(retryIds()).toContain(pageRetry);
+            } else {
+                const diagnosis = screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel;
+                expect(diagnosis).toContain(usageSourceTitle('quota'));
+                expect(retryIds()).toEqual([pageRetry, limitsRetry]);
+            }
         });
         failed = false;
-        await screen.pressByTestIdAsync('usage-page.header.retry');
+        await screen.pressByTestIdAsync(pageRetry);
         await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId('usage-page.unread')).toBeNull();
+            expect(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).toBe(false);
             expect(screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel).toBeUndefined();
             expect(retryIds()).toHaveLength(0);
         });

@@ -24,7 +24,7 @@ import { t } from '@/text';
 import { UsageWidgetPage } from './UsageWidgetPage';
 import { UsageFilterBar } from './UsageFilterBar';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
-import { HappierDataMetric, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, HappierProvenanceChip, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import {
@@ -345,12 +345,12 @@ describe('Usage Sources: Agents or Your apps', () => {
       const ranking = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model;
       expect(ranking?.blocks.map((block: { id: string }) => block.id)).toEqual(['source']);
       expect(ranking?.blocks[0].rows.map((row: { label: string }) => row.label)).toEqual(['Production']);
-      // The money basis is said once, in the card's caption, never again on each row. On the Usage page the period chip
-      // says the period, so the caption is the basis alone (design clarity 1203 §3.4).
-      const caption = String(screen.findAllByType(WidgetFrame).find((frame) => frame.props.title === 'Environments')?.props.source ?? '');
-      const parts = caption.split(' · ');
-      expect(parts).toHaveLength(1);
-      for (const row of ranking!.blocks[0].rows as readonly { annotation?: string }[]) expect(row.annotation ?? '').not.toContain(parts[0]);
+      // The view's cost lead owns the basis. The ranking still discloses the unpriced part where it occurs.
+      const rankingFrame = screen.findAllByType(WidgetFrame).find(frame => frame.props.title === 'Environments');
+      const apiBasis = t('usage.board.page.basisApiEquivalent');
+      expect(rankingFrame?.props.source ?? '').not.toContain(apiBasis);
+      expect(ranking!.blocks[0].rows[0].annotation).toContain(t('usage.board.page.costRowPartUnpriced'));
+      expect(ranking!.blocks[0].rows[0].annotation).not.toContain(apiBasis);
     });
     expect(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).not.toBe(true);
     expect(
@@ -393,8 +393,11 @@ describe('Usage Sources: Agents or Your apps', () => {
     });
 
     const providerLabel = t('usage.board.page.factReportedByProvider');
-    expect.soft(perMillion()?.props.caption).toContain(providerLabel);
-    expect.soft(breakdowns()?.props.source).toContain(providerLabel);
+    await waitForHomeGovernance(() => {
+      expect(screen.findAllByType(HappierProvenanceChip).map(chip => chip.props.label)).toContain(providerLabel);
+    });
+    expect(perMillion()?.props.caption ?? '').not.toContain(providerLabel);
+    expect(breakdowns()?.props.source ?? '').not.toContain(providerLabel);
     expect(screen.getTextContent()).not.toMatch(/reported by agents/i);
     const rows = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model.blocks[0]?.rows;
     expect(rows).toHaveLength(1);
