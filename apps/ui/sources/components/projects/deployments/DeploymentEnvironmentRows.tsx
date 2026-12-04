@@ -252,89 +252,94 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
       {props.index > 0 ? (
         <View style={[flatStyles.divider, { backgroundColor: theme.colors.divider }]} />
       ) : null}
-      <Pressable
-        testID={testID}
-        accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel}
-        onPress={handlePress}
-        style={({ pressed }) => [
+      <View
+        style={[
           flatStyles.row,
           hasByline ? flatStyles.rowTwoLine : flatStyles.rowOneLine,
-          pressed ? { backgroundColor: theme.colors.surfaceHigh } : null,
         ]}
       >
-        <View style={flatStyles.markSlot}>
-          <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />
-        </View>
-        <View style={flatStyles.textColumn}>
-          <Text variant="label" numberOfLines={1} style={[flatStyles.title, { color: theme.colors.text.primary }]}>
-            {displayTitle}
-          </Text>
-          {hasByline ? (
-            <View style={flatStyles.bylineRow}>
-              {leadState ? <EnvironmentStateWord row={row} /> : null}
-              {ageNode ? (
-                <View style={flatStyles.bylineTextWrap}>{ageNode}</View>
-              ) : line ? (
-                <Text variant="meta" numberOfLines={1} style={metaStyle}>
-                  {line}
-                </Text>
-              ) : null}
-              {facts.map((fact) => (
-                <ServiceBylineFact
-                  key={fact.field.id}
-                  fact={fact}
-                  environmentId={row.environmentId}
-                  collectorMachineId={row.collectorMachineId}
-                  testID={`${testID}:byline:${fact.field.id}`}
-                  onOpen={() => onPress(row.environmentId)}
+        <Pressable
+          testID={testID}
+          accessibilityRole="button"
+          accessibilityLabel={props.accessibilityLabel}
+          onPress={handlePress}
+          style={({ pressed }) => [
+            flatStyles.rowMain,
+            pressed ? { backgroundColor: theme.colors.surfaceHigh } : null,
+          ]}
+        >
+          <View style={flatStyles.markSlot}>
+            <DeploymentEnvironmentMark platform={row.platformMark} unlinked={row.unlinked} />
+          </View>
+          <View style={flatStyles.textColumn}>
+            <Text variant="label" numberOfLines={1} style={[flatStyles.title, { color: theme.colors.text.primary }]}>
+              {displayTitle}
+            </Text>
+            {hasByline ? (
+              <View style={flatStyles.bylineRow}>
+                {leadState ? <EnvironmentStateWord row={row} /> : null}
+                {ageNode ? (
+                  <View style={flatStyles.bylineTextWrap}>{ageNode}</View>
+                ) : line ? (
+                  <Text variant="meta" numberOfLines={1} style={metaStyle}>
+                    {line}
+                  </Text>
+                ) : null}
+                {facts.map((fact) => (
+                  <ServiceBylineFact
+                    key={fact.field.id}
+                    fact={fact}
+                    environmentId={row.environmentId}
+                    collectorMachineId={row.collectorMachineId}
+                    testID={`${testID}:byline:${fact.field.id}`}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+          {showColumns ? visibleColumns.map((column) => {
+            const isEnd = column.align === 'end';
+            const isState = !('field' in column) && column.key === 'state';
+            let cell: React.ReactNode = null;
+            if ('field' in column) {
+              cell = <ServiceColumnCell column={column} environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} />;
+            } else if (column.key === 'lastDeploy') {
+              cell = row.steps ? (
+                <DeploymentRowStepDots
+                  steps={row.steps}
+                  testID={`${testID}.steps`}
                 />
-              ))}
-            </View>
-          ) : null}
-        </View>
-        {showColumns ? visibleColumns.map((column) => {
-          const isEnd = column.align === 'end';
-          const isState = !('field' in column) && column.key === 'state';
-          let cell: React.ReactNode = null;
-          if ('field' in column) {
-            cell = <ServiceColumnCell column={column} environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} />;
-          } else if (column.key === 'lastDeploy') {
-            cell = row.steps ? (
-              <DeploymentRowStepDots
-                steps={row.steps}
-                testID={`${testID}.steps`}
-              />
-            ) : row.lastDeployAtMs === null ? null : (
-              <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={row.lastDeployVersion} style={metaStyle} />
+              ) : row.lastDeployAtMs === null ? null : (
+                <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={row.lastDeployVersion} style={metaStyle} />
+              );
+            } else if (column.key === 'runsOn') {
+              cell = row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={metaStyle} /> : null;
+            } else if (column.key === 'state') {
+              cell = row.stateWord ? (
+                <DeploymentEnvironmentStateMark state={row.stateWord} testID={`${testID}.stateWord`} />
+              ) : row.removedAtMs === undefined ? null : (
+                <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
+              );
+            }
+            return (
+              <View
+                key={column.key}
+                testID={`${testID}:column:${column.key}`}
+                style={[
+                  flatStyles.columnCell,
+                  { width: column.minWidth },
+                  isState
+                    ? flatStyles.stateCell
+                    : isEnd
+                      ? flatStyles.columnCellEnd
+                      : flatStyles.columnCellStart,
+                ]}
+              >
+                {cell}
+              </View>
             );
-          } else if (column.key === 'runsOn') {
-            cell = row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={metaStyle} /> : null;
-          } else if (column.key === 'state') {
-            cell = row.stateWord ? (
-              <DeploymentEnvironmentStateMark state={row.stateWord} testID={`${testID}.stateWord`} />
-            ) : row.removedAtMs === undefined ? null : (
-              <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
-            );
-          }
-          return (
-            <View
-              key={column.key}
-              testID={`${testID}:column:${column.key}`}
-              style={[
-                flatStyles.columnCell,
-                { width: column.minWidth },
-                isState
-                  ? flatStyles.stateCell
-                  : isEnd
-                    ? flatStyles.columnCellEnd
-                    : flatStyles.columnCellStart,
-              ]}
-            >
-              {cell}
-            </View>
-          );
-        }) : null}
+          }) : null}
+        </Pressable>
         <View style={flatStyles.menuSlot}>
           <ContextMenu
             open={menuOpen}
@@ -349,7 +354,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
             onSelect={handleSelectAction}
           />
         </View>
-      </Pressable>
+      </View>
     </View>
   );
 });
@@ -722,6 +727,13 @@ const flatStyles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+    gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+  },
+  rowMain: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
   },
   rowOneLine: {

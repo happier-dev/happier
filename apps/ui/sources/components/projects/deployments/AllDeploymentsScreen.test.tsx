@@ -338,6 +338,11 @@ describe('Projects → All deployments', () => {
     const row = screen.findAll((node) => node.props.testID === 'all-deployments.row.env-api-production'
       && Array.isArray(node.props.secondaryActions))[0];
     expect(row).toBeDefined();
+    const pressable = screen.findByTestId('all-deployments.row.env-api-production');
+    expect(pressable).not.toBeNull();
+    // Never nest interactive button triggers (ContextMenu or button-role children) inside the row button.
+    expect(pressable!.findAllByType(ContextMenu)).toHaveLength(0);
+    expect(pressable!.findAll((node) => node !== pressable && node.props.accessibilityRole === 'button')).toHaveLength(0);
     routerMock.spies.push.mockClear();
     await act(async () => { row!.findByType(ContextMenu).props.onSelect('variables'); });
     expect(routerMock.spies.push).toHaveBeenCalledWith({
