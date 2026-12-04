@@ -32,7 +32,11 @@ import type { ApiSessionClient } from "@/api/session/sessionClient";
 import { AgentState } from "@/api/types";
 import { updateAgentStateBestEffort as updateAgentStateBestEffortShared } from "@/api/session/sessionWritesBestEffort";
 import { isToolAllowedForSession, makeToolIdentifier } from './permissionToolIdentifier';
-import { applyAllowedToolsToAllowlist, applyUpdatedPermissionsToAllowlist } from './applyPermissionAllowlistUpdates';
+import {
+    applyAllowedToolsToAllowlist,
+    applyCompletedRequestApprovalsToAllowlist,
+    applyUpdatedPermissionsToAllowlist,
+} from './applyPermissionAllowlistUpdates';
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1560,9 +1564,7 @@ export abstract class BasePermissionHandler {
                     continue;
                 }
 
-                const allowedIdentifiers = this.getAllowedToolIdentifiersForOwner(entry.owner);
-                applyUpdatedPermissionsToAllowlist(allowedIdentifiers, entry.updatedPermissions);
-                applyAllowedToolsToAllowlist(allowedIdentifiers, entry.allowedTools ?? entry.allowTools);
+                applyCompletedRequestApprovalsToAllowlist(this.getAllowedToolIdentifiersForOwner(entry.owner), entry);
             }
         } catch (error) {
             logger.debug(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);

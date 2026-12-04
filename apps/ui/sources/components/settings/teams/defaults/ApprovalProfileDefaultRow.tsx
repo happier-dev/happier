@@ -55,7 +55,7 @@ export const ApprovalProfileDefaultRow = React.memo(
       props.scopeOrHome,
       { demand: false },
     );
-    const scope = source.execution.binding?.scope ?? null;
+    const scope = source.binding?.scope ?? null;
     const save = React.useCallback(
       async (value: ProfileChoice) => {
         await props.save(value);
@@ -104,7 +104,7 @@ export const ApprovalProfileDefaultRow = React.memo(
 
     const names = useSharePrincipalNames(
       missing && missing.length > 0 ? missing : null,
-      source.execution.binding?.scope.serverId ?? null,
+      scope?.serverId ?? null,
     );
     const audienceLabel = (missing ?? [])
       .map(
