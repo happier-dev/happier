@@ -34,34 +34,35 @@ function bytesFromHex(hex: string): Uint8Array {
 
 // Published low-order X25519 u-coordinates (little-endian). Each encodes a
 // point of the curve's order-8 torsion subgroup (or the identity), which any
-// clamped scalar annihilates. Syntactically they are canonical 32-byte keys.
+// clamped scalar annihilates. The last two are non-canonical encodings of the first two.
 const LOW_ORDER_PUBLIC_KEYS: ReadonlyArray<Readonly<{ name: string; bytes: Uint8Array }>> = [
   { name: 'all-zero (order 1)', bytes: new Uint8Array(32) },
   { name: 'u=1 (small order)', bytes: bytesFromHex('0100000000000000000000000000000000000000000000000000000000000000') },
   { name: 'order-8 point', bytes: bytesFromHex('e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800') },
   { name: 'order-8 point (negation)', bytes: bytesFromHex('5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157') },
   { name: 'p-1 (order 2)', bytes: bytesFromHex('ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f') },
+  { name: 'p (encodes u=0)', bytes: bytesFromHex('edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f') },
+  { name: 'p+1 (encodes u=1)', bytes: bytesFromHex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f') },
 ];
 
 describe('boxBundle', () => {
-  it('validates identical public-key bytes once across sealing and opening, without trusting mutable identities', () => {
+  it('seals and opens distinct ephemeral keys without scalar-multiplication probes, and revalidates mutable keys', () => {
     const recipient = tweetnacl.box.keyPair();
-    const sender = tweetnacl.box.keyPair();
     const payload = new Uint8Array(32).fill(42);
     const probe = vi.spyOn(x25519, 'getSharedSecret');
     try {
       for (let index = 0; index < 3; index++) {
+        const sender = tweetnacl.box.keyPair();
         const bundle = sealBoxBundle({ plaintext: payload, recipientPublicKey: recipient.publicKey.slice(),
           randomBytes: length => length === 32 ? sender.secretKey.slice() : new Uint8Array(length).fill(index) });
         expect(openBoxBundle({ bundle, recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(payload);
       }
-      expect(probe).toHaveBeenCalledTimes(2);
       const mutable = recipient.publicKey.slice();
       expect(isValidBoxBundlePublicKey(mutable)).toBe(true);
       mutable.fill(0);
       expect(isValidBoxBundlePublicKey(mutable)).toBe(false);
       expect(isValidBoxBundlePublicKey(new Uint8Array(32))).toBe(false);
-      expect(probe).toHaveBeenCalledTimes(3);
+      expect(probe.mock.calls.length).toBe(0);
     } finally { probe.mockRestore(); }
   });
   it('seals to an installed Ed25519 identity without requiring its private seed', () => {
@@ -206,8 +207,18 @@ describe('boxBundle', () => {
     expect(isValidBoxBundlePublicKey(tweetnacl.box.keyPair().publicKey)).toBe(true);
     expect(isValidBoxBundlePublicKey(new Uint8Array(31))).toBe(false);
     expect(isValidBoxBundlePublicKey(new Uint8Array(33))).toBe(false);
-    for (const key of LOW_ORDER_PUBLIC_KEYS) {
-      expect(isValidBoxBundlePublicKey(key.bytes)).toBe(false);
+    for (const { name, bytes } of LOW_ORDER_PUBLIC_KEYS) {
+      expect(isValidBoxBundlePublicKey(bytes), name).toBe(false);
+      const highBitAlias = bytes.slice();
+      highBitAlias[31] |= 0x80;
+      expect(isValidBoxBundlePublicKey(highBitAlias), name).toBe(false);
+    }
+    const rfc7748PublicKey = bytesFromHex('8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a');
+    const nonCanonicalBasePoint = bytesFromHex('f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f');
+    for (const bytes of [rfc7748PublicKey, nonCanonicalBasePoint]) {
+      expect(isValidBoxBundlePublicKey(bytes)).toBe(true);
+      bytes[31] |= 0x80;
+      expect(isValidBoxBundlePublicKey(bytes)).toBe(true);
     }
   });
 });
