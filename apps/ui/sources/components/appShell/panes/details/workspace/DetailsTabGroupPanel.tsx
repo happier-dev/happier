@@ -13,6 +13,7 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { useWebScrollLockBypass } from '@/components/ui/scroll/useWebScrollLockBypass';
 import { useDetailsTabGlyphs } from './detailsTabGlyphs';
 import { DIFF_SPLIT_MIN_WIDTH_PX, DiffPresentationWidthProvider, resolveDiffSplitFits } from '@/components/ui/code/diff/diffPresentationStyle';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
