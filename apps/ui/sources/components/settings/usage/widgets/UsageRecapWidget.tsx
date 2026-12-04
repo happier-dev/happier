@@ -20,7 +20,7 @@ import { useWidgetFrameBodyActions } from '@/components/widgets/frame/widgetFram
 import { WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
-import { qualifyUsageRecapTotal, readUsageRecapTotals, buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
+import { qualifyUsageRecapTotal, readUsageRecapTotals, readUsageRecapViewStreak, buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getPreferredLanguage, t } from '@/text';
@@ -197,14 +197,18 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   );
   // The report's lead and its observed bests (lab urecap-M): one sentence of the period's measured facts, then the best
   // day (the Personal records owner's busiest day) and the fastest merge (the Outcomes owner's open-to-merged time).
-  const headline = React.useMemo(() => viewModel === null ? null : buildUsageRecapHeadline({
-    period: usagePeriodPhrase(shownQuery),
-    ...readUsageRecapTotals(viewModel),
-    agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
-      tokens: resolveUsageMeasuredTokens(row.tokens).total })),
-    mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
-    currentStreakDays: viewModel.insights.currentStreakDays,
-  }), [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
+  const headline = React.useMemo(() => {
+    if (viewModel === null) return null;
+    const streak = readUsageRecapViewStreak(viewModel);
+    return buildUsageRecapHeadline({
+      period: usagePeriodPhrase(shownQuery),
+      ...readUsageRecapTotals(viewModel),
+      agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
+        tokens: resolveUsageMeasuredTokens(row.tokens).total })),
+      mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
+      streakDays: streak.kind === 'witnessed' ? streak.longestDays : null,
+    });
+  }, [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
   const bests = React.useMemo((): UsageRecapHighlight[] => {
     const rows: UsageRecapHighlight[] = [];
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');

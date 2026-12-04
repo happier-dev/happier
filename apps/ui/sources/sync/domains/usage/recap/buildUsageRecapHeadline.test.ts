@@ -9,7 +9,7 @@ import { buildUsageRecapHeadline } from './buildUsageRecapHeadline';
 // Lab urecap-M/Mp (USAGE-LAB-FIDELITY-1202, "urecap monthly" MISSING): the recap leads with one sentence of the period's
 // measured facts. PLAN §4.7 `urecap`: no fabricated PR, streak or ranking history.
 describe('buildUsageRecapHeadline', () => {
-    const base = { period: 'Last 30 days', tokens: 712_000_000, mergedPrCount: 27, currentStreakDays: 23,
+    const base = { period: 'Last 30 days', tokens: 712_000_000, mergedPrCount: 27, streakDays: 23,
         agents: [{ agentId: 'claude', tokens: 441_440_000 }, { agentId: 'codex', tokens: 270_560_000 }] };
 
     it('says the period, its tokens, the leading Agent share, merged PRs and the streak in one sentence', () => {
@@ -22,7 +22,7 @@ describe('buildUsageRecapHeadline', () => {
     });
 
     it('leaves out every fact the read did not produce instead of inventing it', () => {
-        const headline = buildUsageRecapHeadline({ ...base, mergedPrCount: null, currentStreakDays: 1,
+        const headline = buildUsageRecapHeadline({ ...base, mergedPrCount: null, streakDays: 1,
             agents: [{ agentId: 'codex', tokens: 712_000_000 }] })!;
         expect(headline).toContain(t('usage.board.recap.tokensValue', { value: formatTokenCount(712_000_000) }));
         // One Agent did all of it: no share clause; no PR read: no PR clause; one day is not a streak.
@@ -32,14 +32,14 @@ describe('buildUsageRecapHeadline', () => {
     });
 
     it('reads the streak with the article its number is spoken with', () => {
-        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 11 })).toContain('an 11-day streak');
-        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 8 })).toContain('an 8-day streak');
-        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 23 })).toContain('a 23-day streak');
-        expect(buildUsageRecapHeadline({ ...base, currentStreakDays: 110 })).toContain('a 110-day streak');
+        expect(buildUsageRecapHeadline({ ...base, streakDays: 11 })).toContain('an 11-day streak');
+        expect(buildUsageRecapHeadline({ ...base, streakDays: 8 })).toContain('an 8-day streak');
+        expect(buildUsageRecapHeadline({ ...base, streakDays: 23 })).toContain('a 23-day streak');
+        expect(buildUsageRecapHeadline({ ...base, streakDays: 110 })).toContain('a 110-day streak');
     });
 
     it('has no sentence when nothing was measured', () => {
-        expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: null, agents: [], mergedPrCount: null, currentStreakDays: null })).toBeNull();
-        expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: 0, agents: [], mergedPrCount: 0, currentStreakDays: 0 })).toBeNull();
+        expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: null, agents: [], mergedPrCount: null, streakDays: null })).toBeNull();
+        expect(buildUsageRecapHeadline({ period: 'Last 7 days', tokens: 0, agents: [], mergedPrCount: 0, streakDays: 0 })).toBeNull();
     });
 });

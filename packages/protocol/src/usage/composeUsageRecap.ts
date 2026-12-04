@@ -3,9 +3,19 @@ import { resolveUsageQueryPeriod } from '../inputs/usageQuery.js';
 import { projectUsagePageCost } from './usageCostFacts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { summarizeUsageExecutionSources } from './usageSourceSummary.js';
+import type { UsageAnalyticsCoverage } from './usageAnalyticsContracts.js';
 import { resolveUsageMeasuredTokens } from './usageAggregation.js';
 import { UsageRecapComposeResultSchema, USAGE_RECAP_FIELDS,
   type UsageRecapPrivateComposeInput, type UsageRecapComposeResult, type UsageRecapFacts } from './usageRecap.js';
+
+export function readUsageRecapStreak(
+  coverage: Pick<UsageAnalyticsCoverage, 'range'> | null | undefined,
+  longestDays: number | null | undefined,
+) {
+  if (coverage?.range.complete === false) return { kind: 'unknown', reason: 'partial_history' } as const;
+  if (!coverage?.range.complete || longestDays == null) return { kind: 'unknown', reason: 'not_witnessed' } as const;
+  return { kind: 'witnessed', longestDays } as const;
+}
 
 /** Project schema-admitted input and its correlated read, admitted by the Usage Action owner. */
 export function composeUsageRecap(args: Readonly<{
@@ -32,8 +42,9 @@ export function composeUsageRecap(args: Readonly<{
   const facts: UsageRecapFacts = {};
   if (selected.has('tokens')) facts.tokens = accounting.totals.tokens;
   if (selected.has('activeDays') && accounting.insights) facts.activeDays = accounting.insights.activeDays;
-  if (selected.has('streak') && accounting.insights && accounting.coverage?.range.complete) {
-    facts.streak = { longestDays: accounting.insights.longestStreakDays };
+  if (selected.has('streak')) {
+    const streak = readUsageRecapStreak(accounting.coverage, accounting.insights?.longestStreakDays);
+    if (streak.kind === 'witnessed') facts.streak = { longestDays: streak.longestDays };
   }
   for (const [field, dimension] of [['modelMix', 'model'], ['agentMix', 'agent']] as const) {
     const rows = accounting.breakdowns?.[dimension];

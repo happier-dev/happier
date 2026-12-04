@@ -1,9 +1,9 @@
 import { t } from '@/text';
+import { readUsageRecapStreak } from '@happier-dev/protocol/usage/composeUsageRecap';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCalendarDateStart, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type {
-    UsageAnalyticsSummaryViewModel,
     UsageAnalyticsViewModel,
     UsageFilterState,
     UsageSummaryActivityPoint,
@@ -75,6 +75,11 @@ export function readUsageRecapTotalQualifier(
         ? t('usage.board.page.atLeast') : undefined;
 }
 
+export function readUsageRecapViewStreak(view: UsageAnalyticsViewModel) {
+    const accounting = view.pageCost?.accounting;
+    return readUsageRecapStreak(accounting?.coverage, accounting?.insights?.longestStreakDays);
+}
+
 export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
     const coverage = view.pageCost?.accounting.coverage;
     const tokens = view.hero.totalTokens;
@@ -113,7 +118,7 @@ function buildRhythmRows(viewModel: UsageAnalyticsViewModel): Array<{ label: str
         }));
 }
 
-function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number): UsageAnalyticsSummaryViewModel {
+function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffsetMinutes: number) {
     const recentActivity = buildRecentActivity(viewModel, timeZoneOffsetMinutes);
     const topModel = viewModel.breakdowns.models[0] ?? null;
     const topEngine = viewModel.breakdowns.backendModes[0] ?? null;
@@ -122,12 +127,6 @@ function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffse
 
     return {
         activeDays: viewModel.insights.activeDays,
-        currentStreakDays: viewModel.insights.currentStreakDays,
-        totalTokens: viewModel.hero.totalTokens,
-        totalCost: viewModel.overview.totalCost,
-        currency: viewModel.costPresentation.currency || 'USD',
-        weekTokens: viewModel.hero.totalTokens,
-        weekCost: viewModel.overview.totalCost,
         topModel,
         topEngine,
         busiestWindowLabel: busiestBucket ? formatUsageWeekdayHourLabel(busiestBucket.weekday, busiestBucket.hour) : null,
@@ -136,7 +135,7 @@ function buildSummaryViewModel(viewModel: UsageAnalyticsViewModel, timeZoneOffse
     };
 }
 
-function resolveTopEngineLabel(viewModel: UsageAnalyticsViewModel, summary: UsageAnalyticsSummaryViewModel): string {
+function resolveTopEngineLabel(viewModel: UsageAnalyticsViewModel, summary: ReturnType<typeof buildSummaryViewModel>): string {
     if (isKnownUsageLabel(viewModel.leaders.engines[0]?.label)) {
         const engine = viewModel.leaders.engines[0];
         return usageDimensionLabel('backendMode', engine.key, engine.label);
@@ -190,6 +189,8 @@ export function buildUsageRecapCardModels(input: Readonly<{
             : Math.max(viewModel.activity.calendarDays.length, summary.activeDays))
         : 0;
     const rhythmRows = buildRhythmRows(viewModel);
+    const streak = readUsageRecapViewStreak(viewModel);
+    const streakDays = streak.kind === 'witnessed' ? streak.longestDays : null;
     const totals = readUsageRecapTotals(viewModel);
     const tokensValue = qualifyUsageRecapTotal(formatTokenCount(totals.tokens), totals.tokensQualifier);
     const costValue = totals.cost === null ? t('common.unavailable')
@@ -205,11 +206,14 @@ export function buildUsageRecapCardModels(input: Readonly<{
             id: 'streak',
             testID: 'usage-recap-streak-card',
             shareTestID: 'usage-recap-share-streak',
-            label: t('usage.summary.currentStreak'),
-            value: summary.currentStreakDays === null ? '—' : `${summary.currentStreakDays}d`,
-            subtitle: summary.activeDays === null ? t('common.unavailable') : input.query
-                ? t('usage.summary.currentStreakSubtitleForPeriod', { count: summary.activeDays, period: selectedPeriod })
-                : buildUsageCurrentStreakSubtitle(filters.period, summary.activeDays),
+            label: t('usage.board.recap.statStreak'),
+            value: streakDays === null ? '—' : `${streakDays}d`,
+            numericValue: streakDays,
+            subtitle: streak.kind === 'unknown'
+                ? t(streak.reason === 'partial_history' ? 'usage.board.page.factIncomplete' : 'usage.board.recap.fieldUnavailable')
+                : summary.activeDays === null ? t('common.unavailable') : input.query
+                    ? t('usage.summary.currentStreakSubtitleForPeriod', { count: summary.activeDays, period: selectedPeriod })
+                    : buildUsageCurrentStreakSubtitle(filters.period, summary.activeDays),
             valueTone: 'numeric',
             accentTone: 'orange',
             visual: {

@@ -107,7 +107,7 @@ export function buildRecapStorySlides(input: Parameters<typeof buildUsageRecapCa
     }
     const streak = byId.get('streak');
     if (streak) {
-        slides.push(toSlide(streak, input.viewModel.insights.currentStreakDays));
+        slides.push(toSlide(streak, streak.numericValue ?? null));
     }
     const model = byId.get('model');
     if (model) {

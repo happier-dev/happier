@@ -112,6 +112,18 @@ describe('buildUsageRecapCardModels', () => {
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
             .toMatchObject({ value: `${tokens} ${t('usage.board.recap.tokensUnit')}`, numericValue: 1713 });
     });
+    it('withholds the streak from Recap and story under incomplete history', () => {
+        const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const view = buildUsageAnalyticsViewModel({ ...response,
+            coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
+                range: { complete: false }, ranked: [] },
+        }, filters);
+        const viewModel = { ...view, insights: { ...view.insights, currentStreakDays: 6, longestStreakDays: 6 } };
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject({
+            value: '—', subtitle: t('usage.board.page.factIncomplete'),
+        });
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.numericValue).toBeNull();
+    });
     it('uses observed All calendar days and keeps an empty All recap empty', () => {
         const filters = { period: 'all', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const query = normalizeUsageQuery({ period: { relative: 'all' }, timeZoneOffsetMinutes: 0 });
@@ -135,15 +147,19 @@ describe('buildUsageRecapCardModels', () => {
         const viewModel = buildUsageAnalyticsViewModel({ ...response, activity: undefined, insights: undefined }, filters);
         const cards = buildUsageRecapCardModels({ viewModel, filters });
         const card = cards.find(value => value.id === 'streak');
-        expect(card).toMatchObject({ value: '—', subtitle: t('common.unavailable') });
+        expect(card).toMatchObject({ value: '—', subtitle: t('usage.board.recap.fieldUnavailable') });
         expect(cards.find(value => value.id === 'rhythm')?.value).toBe('—');
         expect(cards.find(value => value.id === 'usage')?.visual).toBeNull();
-        const known = buildUsageAnalyticsViewModel({ ...response, insights: undefined, activity: {
+        const known = buildUsageAnalyticsViewModel({ ...response,
+            insights: { ...response.insights!, currentStreakDays: 0, longestStreakDays: 1 },
+            coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] },
+            activity: {
             calendarDays: [{ date: '2026-04-01', eventCount: 4 }, { date: '2026-04-02', eventCount: 0 }],
             weekdayHourBuckets: [{ weekday: 6, hour: 8, eventCount: 4 }],
         } }, filters);
         const knownCards = buildUsageRecapCardModels({ viewModel: known, filters });
-        expect(knownCards.find(value => value.id === 'streak')?.value).toBe('0d');
+        expect(knownCards.find(value => value.id === 'streak')).toMatchObject({ value: '1d', numericValue: 1 });
+        expect(buildRecapStorySlides({ viewModel: known, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.numericValue).toBe(1);
         expect(knownCards.find(value => value.id === 'rhythm')?.value)
             .toBe(formatUsageWeekdayHourLabel(6, 8));
     });
@@ -202,7 +218,9 @@ describe('buildUsageRecapCardModels', () => {
 
     it('labels a custom historical query with its exact offset calendar rather than the legacy preset', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
-        const viewModel = buildUsageAnalyticsViewModel({ ...response, activity: { ...response.activity,
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            coverage: { status: 'complete', reasons: [], sources: [], missingDimensions: [], range: { complete: true }, ranked: [] },
+            activity: { ...response.activity,
             calendarDays: Array.from({ length: 10 }, (_, index) => ({
                 date: new Date(Date.UTC(2024, 3, 22 + index)).toISOString().slice(0, 10), eventCount: 1,
             })) } }, filters, 120);

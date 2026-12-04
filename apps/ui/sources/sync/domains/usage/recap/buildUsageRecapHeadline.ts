@@ -18,7 +18,7 @@ export type UsageRecapHeadlineFacts = Readonly<{
     /** Merged PRs linked by exact evidence; null when the PR reads did not answer. */
     mergedPrCount: number | null;
     /** Consecutive days with recorded usage up to the period's end. */
-    currentStreakDays: number | null;
+    streakDays: number | null;
 }>;
 
 /**
@@ -44,8 +44,8 @@ export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string 
         clauses.push(t('usage.board.recap.headlineMerged', { count: facts.mergedPrCount }));
     }
     // A single day is not a streak worth a clause; the streak highlight still shows it.
-    if (facts.currentStreakDays !== null && facts.currentStreakDays > 1) {
-        clauses.push(t('usage.board.recap.headlineStreak', { count: facts.currentStreakDays }));
+    if (facts.streakDays !== null && facts.streakDays > 1) {
+        clauses.push(t('usage.board.recap.headlineStreak', { count: facts.streakDays }));
     }
     return clauses.length === 0 ? null : t('usage.board.recap.headline', { period: facts.period, facts: joinList(clauses) });
 }
