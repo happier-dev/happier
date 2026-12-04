@@ -121,7 +121,7 @@ export function projectUsageSkyModel(
   referenceMs: number,
   period: UsageQuery['period'],
   costTimeline?: Readonly<{ timeline: UsageAnalyticsQueryResponse['engineTimeline']; selection: UsagePageCostSelection | null }>,
-): UsageSkyModel {
+): UsageSkyModel & Readonly<{ streakLowerBound?: true }> {
   const byDate = new Map(calendar.days.map((bucket) => [bucket.date, bucket]));
   const dates = periodDates(calendar);
   const field = METRIC_FIELDS[metric];
@@ -151,7 +151,8 @@ export function projectUsageSkyModel(
   // Streak lengths come from the shared day-streak owner; their positions are the matching runs of active days. Both
   // read the days as drawn, so a bracket never spans a day the sky draws as not recorded (USAGE-DESIGN-PASS-57 #15).
   const streaks = resolveUsageDayStreaks({ referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes,
-    range: calendar.period, days: days.map(({ date, state }) => ({
+    range: calendar.period, coverage: readUsageCalendarMetricCoverage(calendar.coverage, metric) === 'complete_for_supplied_facts'
+      ? 'complete' : 'partial', days: days.map(({ date, state }) => ({
       date, eventCount: state === 'active' ? 1 : state === 'inactive' ? 0 : null,
     })) });
   const runs: { startDate: string; endDate: string; days: number }[] = [];
@@ -170,7 +171,9 @@ export function projectUsageSkyModel(
   const current = streaks.currentStreakDays && last && last.days === streaks.currentStreakDays ? last : null;
   // Asked for leaders but none is known: the sky draws intensity, so the model says so for its caption (USAGE-ACCEPT 1118 #19).
   const drawnColourBy = colourBy === 'leadingAgent' && days.some((day) => day.leader != null) ? 'leadingAgent' : 'intensity';
-  return { encoding: 'amount', days, colourBy: drawnColourBy, best, current };
+  const streak = readUsageStreak(streaks.longestStreakDays, streaks.coverage);
+  return { encoding: 'amount', days, colourBy: drawnColourBy, best, current,
+    ...(streak?.bound === 'at_least' ? { streakLowerBound: true } : {}) };
 }
 
 /**
@@ -221,11 +224,14 @@ export function projectUsageFlowModel(
   return { drawn, trailingReading: reading };
 }
 
+export function readUsageCalendarMetricCoverage(coverage: UsageAgentCalendar['coverage'], metric: UsageChartMetric) {
+  return metric === 'busy' || metric === 'peakParallel' ? coverage.busy
+    : metric === 'steering' ? coverage.steering : coverage.accounting;
+}
+
 function emptyCalendarMetric(calendar: UsageAgentCalendar, metric: UsageChartMetric): number | null {
-  const coverage = metric === 'busy' || metric === 'peakParallel' ? calendar.coverage.busy
-    : metric === 'steering' ? calendar.coverage.steering : calendar.coverage.accounting;
   // Complete absence proves no recorded quantity, but does not supply a monetary basis.
-  return coverage === 'complete_for_supplied_facts' && metric !== 'cost' ? 0 : null;
+  return readUsageCalendarMetricCoverage(calendar.coverage, metric) === 'complete_for_supplied_facts' && metric !== 'cost' ? 0 : null;
 }
 
 /** Monday-first 7×24; the canonical owner already resolves each measure's reduction and coverage. */

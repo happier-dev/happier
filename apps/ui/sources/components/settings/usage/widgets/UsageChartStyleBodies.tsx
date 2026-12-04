@@ -27,7 +27,7 @@ import {
 } from './usageChartHost';
 import {
   projectUsageAgentShares, projectUsageConstellationModel, projectUsageDayModel, projectUsageDaylight, projectUsageRiverModel, usageRiverHasShape,
-  projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel,
+  projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel, readUsageCalendarMetricCoverage,
   usageSteeringRecorded,
   projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, resolveUsageChartDay, resolveUsageChartMetric,
 } from './usageChartModels';
@@ -85,8 +85,7 @@ function useCalendar(props: UsageBodyProps) {
 type UsageAgentCalendarCoverage = NonNullable<ReturnType<typeof useCalendar>>['coverage'];
 /** The selected measure has no admitted population this period (not the same as a quiet period). */
 function isMeasureUnrecorded(coverage: UsageAgentCalendarCoverage, metric: UsageChartMetric): boolean {
-  const owner = metric === 'busy' || metric === 'peakParallel' ? coverage.busy : metric === 'steering' ? coverage.steering : coverage.accounting;
-  return owner === 'unavailable';
+  return readUsageCalendarMetricCoverage(coverage, metric) === 'unavailable';
 }
 
 /** Busy time comes only from read Happier sessions: its absence is the view's one dependency line, not each card's (81 R4). */
@@ -148,7 +147,7 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   return <View style={{ gap: 12 }} testID={`${props.testID}.sky`}>
     <UsageSkyOfDays theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.skyChart`}
       label={t('usage.board.charts.skyA11y', { metric: metricName, count: model.days.length })}
-      labels={usageSkyLabels({ query: props.query, metricName, streakMeasure: metricName, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy: model.colourBy })} />
+      labels={usageSkyLabels({ query: props.query, metricName, streakMeasure: metricName, streakLowerBound: model.streakLowerBound, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy: model.colourBy })} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

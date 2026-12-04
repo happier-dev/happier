@@ -54,17 +54,21 @@ export function usageSkyLabels(input: Readonly<{
   query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>; metricName: string; formatValue: (value: number) => string;
   colourBy: 'intensity' | 'leadingAgent';
   streakMeasure?: string;
+  streakLowerBound?: boolean;
 }>): UsageSkyLabels {
   const dates = usageChartDateLabels(input.query);
   const nameStreakMeasure = (label: string) => input.streakMeasure ? `${label} · ${input.streakMeasure}` : label;
+  const streakLabel = (days: number, best: boolean, exactLabel: () => string) => nameStreakMeasure(input.streakLowerBound
+    ? `${t(best ? 'usage.board.charts.recordStreak' : 'usage.summary.currentStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
+    : exactLabel());
   return {
     formatValue: input.formatValue, month: dates.month, day: dates.day,
     incomplete: t('usage.board.charts.coveragePartialShort'),
     levels: { quiet: t('usage.board.charts.levelQuiet'), steady: t('usage.board.charts.levelSteady'), busy: t('usage.board.charts.levelBusy'), busiest: t('usage.board.charts.levelBusiest') },
-    streakBestOngoing: (days) => nameStreakMeasure(t('usage.board.charts.streakBestOngoing', { count: days })),
-    streakBest: (days) => nameStreakMeasure(t('usage.board.charts.streakBest', { count: days })),
-    streakNow: (days) => nameStreakMeasure(t('usage.board.charts.streakNow', { count: days })),
-    streakShort: (days, best) => nameStreakMeasure(t(
+    streakBestOngoing: (days) => streakLabel(days, true, () => t('usage.board.charts.streakBestOngoing', { count: days })),
+    streakBest: (days) => streakLabel(days, true, () => t('usage.board.charts.streakBest', { count: days })),
+    streakNow: (days) => streakLabel(days, false, () => t('usage.board.charts.streakNow', { count: days })),
+    streakShort: (days, best) => streakLabel(days, best, () => t(
       best ? 'usage.board.charts.streakShortBest' : 'usage.board.charts.streakShort', { count: days },
     )),
     key: { tie: t('usage.board.charts.tie'), notAttributed: t('usage.board.charts.notAttributed'), noActivity: t('usage.board.charts.noActivity'),

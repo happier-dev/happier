@@ -903,6 +903,16 @@ describe('Usage chart models', () => {
     expect(model.days[0]?.leader).toEqual({ kind: 'agent', agentId: 'codex' });
   });
 
+  it('preserves the lower bound of a witnessed Sky streak with partial accounting', () => {
+    const days = [0, 1, 2].map(day => bucket(day, { tokens: 10, eventCount: 1 }));
+    const project = (accounting: UsageAgentCalendar['coverage']['accounting']) => projectUsageSkyModel(calendar({
+      coverage: { ...coverage, accounting }, days, period: { startMs: START, endMs: START + 3 * DAY },
+    }), 'tokens', 'leadingAgent', START + 3 * DAY,
+    { startMs: START, endMs: START + 3 * DAY });
+    expect(project('partial')).toMatchObject({ best: { days: 3 }, streakLowerBound: true });
+    expect(project('complete_for_supplied_facts')).not.toHaveProperty('streakLowerBound');
+  });
+
   it('marks only the day still running as partial on Sky of days', () => {
     const days = [bucket(3, { tokens: 900, eventCount: 3 }), bucket(4, { tokens: 10, eventCount: 1 })];
     const running = projectUsageSkyModel(calendar({ days }), 'tokens', 'intensity', START + 4 * DAY + 11 * HOUR, { relative: '7days' });
