@@ -54,3 +54,42 @@ test('ADEMark refuses missing endpoints, non-finite durations and partial repeat
     });
   }
 });
+
+test('paired commands report failing arms without exposing child output or arguments', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-paired-' });
+  const path = fixture.path('comparison.json');
+  for (const [command, diagnostic] of [
+    ["process.stdout.write('private-child-output');", /A.*JSON/],
+    ["process.stderr.write('private-child-output'); process.exitCode = 7;", /A.*7/],
+  ]) {
+    const arm = [process.execPath, '-e', command, 'private-child-argument'];
+    await writeFile(path, JSON.stringify({ a: arm, b: arm, pairs: 2 }));
+    await assert.rejects(exec(process.execPath, [cli, 'paired', path]), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, '');
+      assert.match(error.stderr, diagnostic);
+      assert.doesNotMatch(error.stderr, /private-child/);
+      return true;
+    });
+  }
+});
+
+test('pairs warm-switch replay rows and retains both measured revisions', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ademark-paired-' });
+  const metric = 'A11-warm-switch';
+  async function arm(name, revision, duration) {
+    const path = fixture.path(name + '.json');
+    const samples = [{ switchStartMs: 100, sessionContentPaintedMs: 100 + duration }];
+    await writeFile(path, JSON.stringify({ bed, host, rev: revision, at, metric, samples }));
+    return [process.execPath, cli, 'ademark', '--bed', bed, '--host', host, '--n', '1', '--samples', path, '--include-bed'];
+  }
+  const candidate = 'b'.repeat(40);
+  const a = await arm('baseline', rev, 30);
+  const b = await arm('candidate', candidate, 20);
+  const config = fixture.path('comparison.json');
+  await writeFile(config, JSON.stringify({ a, b, pairs: 2, bed, host, metric }));
+  const { stdout } = await exec(process.execPath, [cli, 'ademark', '--paired', config]);
+  const { control, comparison } = JSON.parse(stdout);
+  assert.deepEqual(control.pairs.map(row => [row.a.revision, row.b.revision, row.delta]), [[rev, rev, 0], [rev, rev, 0]]);
+  assert.deepEqual(comparison.pairs.map(row => [row.a.revision, row.b.revision, row.delta]), [[rev, candidate, -10], [rev, candidate, -10]]);
+});
