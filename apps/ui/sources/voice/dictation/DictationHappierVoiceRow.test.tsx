@@ -77,6 +77,7 @@ describe('Dictation: Happier Voice', () => {
       name: 'Voice Home',
       serverUrl: 'https://voice.example.test',
       serverIdentityId: 'srv_voice',
+      hostedVoiceEnabled: true,
       accountId: 'account-a',
       credentials: {
         token: createAccountTokenForTests('account-a', {

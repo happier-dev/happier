@@ -36,16 +36,17 @@ describe('hosted Voice balance demand', () => {
     let serverId: string;
     const reads = () => homes.requestsFor(path).length;
 
-    beforeEach(async () => {
-        await homes.reset();
+    async function signInToHome(hostedVoiceEnabled: boolean) {
         serverId = await homes.addHome({
             name: 'Voice Home', serverUrl: 'https://voice.example.test', serverIdentityId: 'srv_voice',
             accountId: 'account-a', credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
-            accountEncryptionMode: 'plain', currentAccount: true,
+            accountEncryptionMode: 'plain', currentAccount: true, hostedVoiceEnabled,
         });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
-    });
+    }
+
+    beforeEach(() => homes.reset());
 
     afterEach(async () => {
         standardCleanup();
@@ -54,7 +55,24 @@ describe('hosted Voice balance demand', () => {
         publishAppliedActiveServerSnapshot(initialApplied, initialAvailable);
     });
 
-    it('does no work while hidden, shares a visible read, and refreshes only while visible', async () => {
+    it('does not request balance on disabled Homes across visible consumers, refresh and reopen', async () => {
+        await signInToHome(false);
+        homes.answer(serverId, path, { status: 404, body: { error: 'not_found' } });
+        const first = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        const second = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        await act(async () => { await refreshHostedVoiceBalance(); });
+        expect(first.getCurrent()).toEqual({ status: 'unavailable', data: null });
+        expect(second.getCurrent()).toBe(first.getCurrent());
+        await first.unmount();
+        await second.unmount();
+        const reopened = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        await act(async () => { await refreshHostedVoiceBalance(); });
+        expect(reopened.getCurrent()).toEqual({ status: 'unavailable', data: null });
+        expect(reads()).toBe(0);
+    });
+
+    it('does no work while hidden, shares one visible read on an enabled Home, and refreshes only while visible', async () => {
+        await signInToHome(true);
         const reply = createDeferred<{ body: HostedVoiceBalance }>();
         homes.answer(serverId, path, { select: () => reply.promise });
         const first = await renderHook((visible: boolean) => useHostedVoiceBalance(selectEntry, visible), { initialProps: false });
@@ -68,6 +86,7 @@ describe('hosted Voice balance demand', () => {
         reply.resolve({ body: balance(100) });
         await vi.waitFor(() => expect(second.getCurrent()).toMatchObject({ status: 'ready', data: balance(100) }));
         expect(first.getCurrent()).toBe(second.getCurrent());
+        expect(reads()).toBe(1);
 
         homes.answer(serverId, path, { body: balance(80) });
         await act(async () => { invalidateHostedVoiceBalance(); });
@@ -85,6 +104,7 @@ describe('hosted Voice balance demand', () => {
     });
 
     it('rereads after a settlement that overlaps an older response', async () => {
+        await signInToHome(true);
         const staleReply = createDeferred<{ body: HostedVoiceBalance }>();
         homes.answer(serverId, path, { select: () => staleReply.promise });
         const surface = await renderHook(() => useHostedVoiceBalance(selectEntry));
@@ -101,6 +121,7 @@ describe('hosted Voice balance demand', () => {
     });
 
     it('does not render again for identical balances with pack offers', async () => {
+        await signInToHome(true);
         const reply = (remainingSeconds: number) => ({
             ...balance(remainingSeconds),
             packOffers: [{ minutes: 75, amountMinor: 875, currency: 'EUR' }],
@@ -131,6 +152,7 @@ describe('hosted Voice balance demand', () => {
     });
 
     it('loads once for a same-Home Account change and drops the previous Account response', async () => {
+        await signInToHome(true);
         const oldReply = createDeferred<{ body: HostedVoiceBalance }>();
         homes.answer(serverId, path, { select: () => oldReply.promise });
         const surface = await renderHook(() => useHostedVoiceBalance(selectEntry));
@@ -144,6 +166,7 @@ describe('hosted Voice balance demand', () => {
     });
 
     it('fails closed without an Account, on 404, and after going offline', async () => {
+        await signInToHome(true);
         getStorage().setState({ profileScope: null });
         homes.answer(serverId, path, { status: 404, body: { error: 'not_found' } });
         const surface = await renderHook(() => useHostedVoiceBalance(selectEntry));

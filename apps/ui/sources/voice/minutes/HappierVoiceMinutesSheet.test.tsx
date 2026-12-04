@@ -53,6 +53,7 @@ describe('HappierVoiceMinutesSheet', () => {
       name: 'Happier Cloud',
       serverUrl: HAPPIER_CLOUD_SERVER_URL,
       serverIdentityId: 'srv_cloud',
+      hostedVoiceEnabled: true,
       accountId: 'account-a',
       credentials: {
         token: createAccountTokenForTests('account-a', {

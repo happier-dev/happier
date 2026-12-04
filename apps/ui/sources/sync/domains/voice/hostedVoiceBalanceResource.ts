@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 import { fetchHostedVoiceBalance, HostedVoiceBalanceRequestError } from '@/sync/api/voice/apiVoice';
+import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
@@ -45,7 +46,7 @@ function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
         if (forceFresh) balance.invalidated = true;
         return balance.inFlight;
     }
-    const request = createServerFetchForActiveServer(getAppliedActiveServerSnapshot());
+    const server = getAppliedActiveServerSnapshot();
     const signal = balance.controller.signal;
     const inFlight = Promise.resolve().then(async () => {
         if (balance.entry.status === 'idle') publish(balance, { data: null, status: 'loading' });
@@ -53,6 +54,19 @@ function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
             balance.invalidated = false;
             let entry: HostedVoiceBalanceEntry;
             try {
+                const decision = await resolveRuntimeFeatureDecisionOrThrow({
+                    featureId: 'voice.happierVoice',
+                    serverId: balance.account.scope.serverId,
+                    signal,
+                });
+                if (!balance.account.isCurrent() || balance.demand === 0) return;
+                if (decision.state !== 'enabled') {
+                    publish(balance, UNAVAILABLE);
+                    return;
+                }
+                // Refreshes during feature discovery are included in this balance read.
+                balance.invalidated = false;
+                const request = createServerFetchForActiveServer(server);
                 const data = await fetchHostedVoiceBalance(undefined, { signal, request });
                 entry = { data: retainDeep(balance.entry.data ?? undefined, data), status: 'ready' };
             } catch (error) {

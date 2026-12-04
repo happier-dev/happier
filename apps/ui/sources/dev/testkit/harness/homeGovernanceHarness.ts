@@ -245,6 +245,8 @@ export type AddHomeOptions = Readonly<{
     accountId?: string | null;
     /** Explicit genuine encryption material for encrypted Account fixtures. Plain defaults are token-only. */
     credentials?: AuthCredentials;
+    /** Seeds the canonical hosted Voice feature decision for that Home. */
+    hostedVoiceEnabled?: boolean;
     /** Seeds the canonical `teams` feature decision for that Home. */
     teamsEnabled?: boolean;
     /**
@@ -502,13 +504,19 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             const features = createRootLayoutFeaturesResponse({ capabilities: {
                 serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
             } });
-            if (options.teamsEnabled !== undefined
+            if (options.hostedVoiceEnabled !== undefined
+                || options.teamsEnabled !== undefined
                 || options.credentialResourcesEnabled !== undefined
                 || options.credentialResourcesExternalApiEnabled !== undefined
                 || options.credentialResourcesExternalApiAvailability !== undefined
                 || options.machinePoolsEnabled !== undefined
                 || options.botsEnabled !== undefined
                 || options.localServicesEnabled !== undefined) {
+                if (options.hostedVoiceEnabled !== undefined
+                    && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
+                        || !tryWriteServerEnabledBitInPlace(features, 'voice.happierVoice', options.hostedVoiceEnabled))) {
+                    throw new Error('The hosted Voice feature bits could not be written by their own writer');
+                }
                 if (options.localServicesEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'localServices', options.localServicesEnabled)) {
                     throw new Error('The localServices feature bit could not be written by its own writer');
