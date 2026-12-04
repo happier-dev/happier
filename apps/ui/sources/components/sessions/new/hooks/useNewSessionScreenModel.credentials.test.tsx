@@ -675,7 +675,8 @@ describe('New Session selected credential launch gate', () => {
                 const current = hook.getCurrent();
                 if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
                 expect(current.simpleProps.canCreate).toBe(false);
-                expect(current.simpleProps.connectionStatus?.text).toContain(getConnectedAccountCatalogValue(scope, 'purposes').reason);
+                expect(current.simpleProps.connectionStatus?.text).not.toContain('unreachable');
+                expect(current.simpleProps.connectionStatus?.detail).toBe('Retry (Error unreachable)');
                 expect(current.simpleProps.connectionStatus?.action?.label).toBe('Retry');
                 const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
                 const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
