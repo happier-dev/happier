@@ -71,7 +71,7 @@ function postUrl(uri: string) {
 
 function linkFacets(text: string) {
     const facets = [];
-    for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"“”]+/giu)) {
+    for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"\u201C\u201D]+/giu)) {
         let link = match[0].replace(/[,.!?;:]+$/u, '');
         if (link.endsWith(')') && !link.includes('(')) link = link.slice(0, -1);
         if (link.endsWith(']') && !link.includes('[')) link = link.slice(0, -1);
