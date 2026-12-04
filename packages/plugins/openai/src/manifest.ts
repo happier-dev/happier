@@ -198,6 +198,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           default: '',
           presentation: { control: 'text' },
         }, ...OPENAI_REALTIME_VOICE_ENGINE_FIELDS],
+        readiness: [{ kind: 'setting_nonempty', settingId: 'providerConnectionId',
+          when: { settingId: 'billingMode', equals: 'custom' } }],
         privacyDisclosure: {
           key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
           fallback: 'With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.',

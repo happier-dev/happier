@@ -2048,6 +2048,16 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
               "key": "settingsVoice.pages.privacy.servicePolicy"
             }
           },
+          "readiness": [
+            {
+              "kind": "setting_nonempty",
+              "settingId": "providerConnectionId",
+              "when": {
+                "equals": "custom",
+                "settingId": "billingMode"
+              }
+            }
+          ],
           "schemaVersion": 1
         },
         "title": "OpenAI Realtime Voice"
