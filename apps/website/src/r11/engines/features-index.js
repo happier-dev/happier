@@ -7,12 +7,14 @@
 // plate art. sky: a mood from engines/moods.js (dawn blue warm rose calm ember), used for the page's sky.
 import { featureHrefFor } from '../navigation';
 
+// `lead`: the few pages the home page's capability groups name first (engines/home-long.js #map). A lead may sit in another
+// group's list when it serves this job too (Voice: hands-free control from any device).
 export const GROUPS = [
-  { id: 'build', label: 'Build with agents', say: 'Agents, Bots and Workflows that plan, build and review the work.', items: ['agents', 'sessions', 'actions', 'bots', 'workflows', 'reviews', 'issues', 'design'] },
-  { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'] },
-  { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'] },
-  { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'always-on', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'] },
-  { id: 'ship', label: 'Ship and operate', say: 'From a repo to production, and back when something breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'growth', 'self-hosting'] },
+  { id: 'build', label: 'Build with agents', say: 'Agents, Bots and Workflows that plan, build and review the work.', items: ['agents', 'sessions', 'actions', 'bots', 'workflows', 'reviews', 'issues', 'design'], lead: ['sessions', 'design'] },
+  { id: 'together', label: 'Work together', say: 'People, Bots and sessions in the same conversation, wherever it started.', items: ['discussions', 'boards', 'artifacts', 'channels', 'teams', 'voice', 'profiles'], lead: ['boards', 'teams'] },
+  { id: 'hands', label: 'Hands on', say: 'See what the agent sees, and take over whenever you want.', items: ['computer-use', 'desktop', 'mobile', 'browser', 'terminal', 'files', 'search'], lead: ['mobile', 'voice'] },
+  { id: 'anywhere', label: 'Run anywhere', say: 'Your machines, your models and your keys, set up once.', items: ['machines', 'remote-workspaces', 'always-on', 'providers', 'usage', 'secrets', 'plugins', 'extensibility', 'cli-sdk'], lead: ['always-on', 'machines'] },
+  { id: 'ship', label: 'Ship and operate', say: 'Deploy what you built, see how people use it, and fix it when it breaks.', items: ['deployments', 'servers', 'databases', 'monitoring', 'telemetry', 'insights', 'growth', 'self-hosting'], lead: ['deployments', 'insights'] },
 ];
 
 /** The two larger doors beside the groups. */
@@ -37,7 +39,7 @@ export const FEATURES = {
   voice:               { label: 'Voice', hint: 'Talk it through, hands free', icon: 'voice', palette: 'lagoon', sky: 'dawn', brief: `${A} § Voice`, related: ['discussions', 'computer-use', 'bots'] },
   'computer-use':      { label: 'Computer use', hint: 'See and drive a real desktop', icon: 'pointer', palette: 'lagoon', sky: 'dawn', brief: `${D} § 1 (+ § 6 Screen capture)`, related: ['desktop', 'browser', 'terminal'] },
   desktop:             { label: 'Desktop notch & tray', hint: 'Notch HUD, menu bar & native capture', icon: 'apps', palette: 'daybreak', sky: 'warm', brief: 'R11 Desktop Companion', related: ['mobile', 'computer-use', 'voice'] },
-  mobile:              { label: 'Mobile & tablet', hint: 'iOS, iPadOS, Android & lock-screen approvals', icon: 'voice', palette: 'lagoon', sky: 'dawn', brief: 'R11 Mobile Companion', related: ['desktop', 'voice', 'terminal'] },
+  mobile:              { label: 'Mobile & tablet', hint: 'iOS, iPadOS, Android & lock-screen approvals', icon: 'phone', palette: 'lagoon', sky: 'dawn', brief: 'R11 Mobile Companion', related: ['desktop', 'voice', 'terminal'] },
   browser:             { label: 'Browser preview', hint: 'Watch it test the page it built', icon: 'browser', palette: 'aurora', sky: 'blue', brief: `${D} § 2 (+ § 4 Browser extensions)`, related: ['computer-use', 'files', 'deployments'] },
   terminal:            { label: 'Terminal', hint: 'Your shell, from anywhere', icon: 'terminal', palette: 'moss', sky: 'calm', brief: `${D} § 3`, related: ['files', 'computer-use', 'machines'] },
   files:               { label: 'Files and editor', hint: 'Read, fix and commit the change', icon: 'file', palette: 'glacier', sky: 'calm', brief: `${D} § 7`, related: ['reviews', 'terminal', 'browser'] },

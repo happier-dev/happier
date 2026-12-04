@@ -35,6 +35,7 @@ import { R11DownloadPage } from './pages/R11DownloadPage';
 import { R11VsRemoteControlPage } from './pages/R11VsRemoteControlPage';
 import { R11CodexRemotePage } from './pages/R11CodexRemotePage';
 import { R11UseCasePage } from './pages/R11UseCasePage';
+import { R11UseCasesIndexPage } from './pages/R11UseCasesIndexPage';
 import { USE_CASES } from './r11/useCases';
 import { SecurityPage } from './pages/SecurityPage';
 import { StorePage } from './pages/StorePage';
@@ -778,6 +779,19 @@ const BADGES: Route = {
     render: () => <BadgesPage />,
 };
 
+const USE_CASES_INDEX: Route = {
+    path: '/use-cases',
+    locales: ['en'],
+    title: 'Use cases: what people do with Happier',
+    description: 'Every Happier use case, each following one job from start to finish through the real app.',
+    ogTitle: 'What people do with Happier',
+    ogDescription: 'Each use case follows one job from start to finish, through the real app and the features it relies on.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/use-cases', 'webpage', 'Happier use cases')],
+    render: () => <R11UseCasesIndexPage />,
+};
+
 const USE_CASE_ROUTES: ReadonlyArray<Route> = USE_CASES.map((uc) => ({
     path: `/use-cases/${uc.slug}`,
     locales: ['en'] as const,
@@ -804,6 +818,7 @@ export const ROUTES: ReadonlyArray<Route> = [
     CONTRIBUTORS,
     BADGES,
     ...R11_FEATURE_ROUTES,
+    USE_CASES_INDEX,
     ...USE_CASE_ROUTES,
     AGENTS_INDEX,
     ...AGENT_ROUTES,

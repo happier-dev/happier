@@ -72,15 +72,6 @@ export const CHAPTERS = [
     id: 'production', page: 'software-factory', lines: ['From an idea', 'to production'], icon: 'rocket', hue: 'ember', palette: 'sand', sky: 'blue',
     head: 'From first idea to production.',
     lede: 'Discuss it, build it, review it, ship it, watch it and fix it in one app, with approvals wherever you want a human.',
-    map: [
-      ['Discuss and refine', 'stop-discuss', 'Start in a conversation. Shape the plan with people and agents before anyone writes code.', 'discussions'],
-      ['Build', 'stop-build', 'Follow every step live, queue what comes next, and steer the turn without interrupting it.', 'agents'],
-      ['Review, commit and pull request', 'stop-review', 'Read the diff, leave line notes, commit and push, then follow the pull request right here.', 'reviews'],
-      ['Preview it', 'stop-try', 'Preview your app, browse alongside an agent, and share page context.', 'browser'],
-      ['Deploy and monitor', 'stop-ship', 'Ship a project, follow its logs and health, and roll back from the same place.', 'deployments'],
-      ['Triage', 'stop-watch', 'Pull in issues and errors from GitHub, Linear, Sentry and PostHog, then start a fix with the context attached.', 'issues'],
-      ['Approvals, where you want them', 'card-attention', 'Decide where a person signs off. Everything else keeps moving, and what needs you rises to the top.', 'actions'],
-    ],
     cards: [
       { id: 'attention', full: true, t: 'Always know what needs you.', p: 'Decide where a person signs off, from your phone, your desktop or the browser. Sessions waiting on a decision rise to “Needs attention” at the top of your list, and everything running gathers under “Working.” Run a dozen agents at once and never lose the thread.', palette: 'daybreak', disc: [0.5, 0.26, 0.86], crop: { real: 'sessions-list.hero', box: [0.045, 0.12, 0.27, 0.37] } },
       { id: 'notes', slug: 'reviews', t: 'Review the diff. Send notes to your agents.', p: 'Mark the exact lines you want to address. Happier saves the path, the line and a hash of its contents, so the note still finds its code after the file moves. Hand them back to the same session or a new one on a different agent.', palette: 'orchid', disc: [0.18, 0.34, 0.95], crop: { real: 'review.detail', box: [0.37, 0.2, 0.63, 0.65] } },
@@ -219,15 +210,7 @@ export const CHAPTERS = [
         pic: { lab: 'monitoring/monB-b1', size: [2880, 2276], crop: [0.2, 0.05, 0.56, 0.42] }, cap: 'What is down, slow or short on memory, then every check.' },
     ],
   },
-  { id: 'yours', page: 'why', lines: ['Yours to keep,', 'end to end'], icon: 'lock', hue: 'teal', palette: 'moss', sky: 'blue',
-    map: [
-      ['End-to-end encrypted', 'seat', 'What you type and what your agent replies is sealed on your device before it leaves.'],
-      ['A request, end to end', 'how', 'Watch one permission request get sealed, carried, opened and answered.'],
-      ['What the server can see', 'seal', 'Exactly what it can see, and what it cannot read.'],
-      ['Open source', 'seat', 'All of it, MIT licensed, in the open on GitHub.'],
-      ['Self-hosted', 'own', 'Start a private Home with one command and no open ports, or run it on Docker and Kubernetes for your whole company.', 'self-hosting'],
-      ['How it stays free', 'funding', 'Sponsors and paid plans pay for the work. Your own subscriptions and keys stay yours.'],
-    ] },
+  { id: 'yours', page: 'why', lines: ['Yours to keep,', 'end to end'], icon: 'lock', hue: 'teal', palette: 'moss', sky: 'blue' },
 ];
 
 // Every chapter name is a two-line phrase; `name` is the same words on one line (the pill, labels).

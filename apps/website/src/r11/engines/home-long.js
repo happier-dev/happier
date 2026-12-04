@@ -218,21 +218,19 @@ CHAPTERS.forEach((ch, i) => {
   page.innerHTML = chHead(ch, i) + (MOMENT[ch.id]?.(ch) || '') + (ch.id === 'production' ? threadHTML() : '') + ledgerHTML(ch, i) + cardsHTML(ch) + (AFTER[ch.id]?.() || '');
 });
 const ctpRoot = $('#run-anywhere'); if (ctpRoot) mountComputeTopology(ctpRoot);
-const toPage = (slug) => pageOf(slug)?.[0];
-const entries = (ch) => (ch.map ? ch.map.map(([name, id, claim, slug]) => ({ name, href: toPage(slug) || `#${id}`, claim })) : [...ch.rows.map((e, j) => (toPage(e.slug) ? { name: e.name, href: toPage(e.slug), claim: e.claim } : { name: e.name, href: `#${ch.id}-${j + 1}`, claim: e.claim, open: `${ch.id}:${j}` })), ...(ch.cards || []).map((c) => ({ name: c.t.replace(/\.$/, ''), href: toPage(c.slug) || `#card-${c.id}`, claim: c.p })), ...(ch.links || []).map(([name, id, claim, slug]) => ({ name, href: toPage(slug) || `#${id}`, claim }))]);
-// Wide screens show every chapter as a column; phones show the same lists as an index whose chapters open in place.
-const CHEVRON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
-$('#map').innerHTML = CHAPTERS.map((ch, i) => { const list = entries(ch); return `<div class="map__col" style="--hue:var(--hue-${ch.hue})"${i === 0 ? ' data-expanded' : ''}>
-  <a class="map__head" href="#${ch.id}">${icon(ch.icon, 48)}<span><b>${ch.lines.map((l) => `<span>${esc(l)}</span>`).join(' ')}</b></span></a>
-  <button type="button" class="map__tog" aria-expanded="${i === 0}" aria-controls="map-${ch.id}">${icon(ch.icon, 32)}<b>${ch.lines.map((l) => `<span>${esc(l)}</span>`).join(' ')}</b><span class="map__n">${list.length}</span>${CHEVRON}</button>
-  <ul class="map__list" id="map-${ch.id}">${list.map((e) => `<li><a href="${e.href}"${e.open ? ` data-open="${e.open}"` : ''} data-claim="${esc(e.claim)}">${esc(e.name)}</a></li>`).join('')}</ul></div>`; }).join('');
-$('#map').addEventListener('click', (ev) => { const b = ev.target.closest('.map__tog'); if (!b) return; const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(open)); b.parentElement.toggleAttribute('data-expanded', open); });
-const claim = $('#mapClaim'); const CLAIM_REST = 'Point at any of these to read what it does.';
-claim.textContent = CLAIM_REST;
-const showClaim = (a) => { claim.innerHTML = `<b>${esc(a.textContent)}.</b> ${esc(a.dataset.claim)}`; };
-$('#map').addEventListener('pointerover', (ev) => { const a = ev.target.closest('[data-claim]'); if (a) showClaim(a); });
-$('#map').addEventListener('focusin', (ev) => { const a = ev.target.closest('[data-claim]'); if (a) showClaim(a); });
-$('#map').addEventListener('pointerleave', () => { claim.textContent = CLAIM_REST; });
+// ── The capability map: the feature groups (features-index.js GROUPS), each with its job and its lead pages, then the two
+// places Happier runs and one door to every feature. Everything is visible at once and nothing changes on arrival; phones
+// show the same groups as short rows. Each chapter below keeps its own way in through the pill. ─────────────────────────
+const leadHTML = (slug) => { const f = FEATURES[slug]; return `<li><a class="map__lead" href="${featureHref(slug)}">${icon(f.icon, 28)}<span><b>${esc(f.label)}</b><small>${esc(f.hint)}</small></span></a></li>`; };
+const RUNS_ON = [
+  { icon: 'server', title: 'On your own machines', say: 'Free and MIT licensed, on hardware you control.', href: featureHref('self-hosting') },
+  { icon: 'cloud', title: 'On Happier Cloud', say: 'Happier runs the relay and your triggers, so nothing has to stay awake.', href: '/plans' },
+];
+$('#map').innerHTML = `<div class="map__groups">${GROUPS.map((g) => `<section class="map__col" aria-labelledby="map-${g.id}">
+  <h3 class="map__t" id="map-${g.id}">${esc(g.label)}</h3><p class="map__say">${esc(g.say)}</p>
+  <ul class="map__leads">${g.lead.map(leadHTML).join('')}</ul></section>`).join('')}</div>
+  <div class="map__foot">${RUNS_ON.map((r) => `<a class="map__run" href="${r.href}">${icon(r.icon, 28)}<span><b>${esc(r.title)}</b><small>${esc(r.say)}</small></span></a>`).join('')}
+  ${go('/features', 'Browse all features')}</div>`;
 
 // ── The pill: which chapter, every chapter, how long you have ───────────────────────────────────────────────────────
 const pill = $('#pill'), pillBtn = $('#pillBtn'), sheet = $('#pillSheet');

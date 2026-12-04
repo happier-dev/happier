@@ -66,19 +66,41 @@ canvas { display: block; }
 .seg label:hover span { color: var(--fg); }
 .seg input:checked + span { background: var(--fill-2); color: var(--fg); }
 .seg input:focus-visible + span { outline: 2px solid var(--azure); outline-offset: 2px; }
-.map { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; background: var(--sheet); border: 1px solid var(--sheet-edge); border-radius: var(--sheet-r); }
-.map__col { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--line); }
+.map { overflow: hidden; background: var(--sheet); border: 1px solid var(--sheet-edge); border-radius: var(--sheet-r); }
+.map__groups { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 0; }
+/* Each group spans three rows of the shared grid (title, job, leads), so every group's leads start on one line. */
+.map__col { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; min-width: 0; padding: 24px 20px 16px; border-right: 1px solid var(--line); }
 .map__col:last-child { border-right: 0; }
-.map__head { display: flex; flex-direction: column; gap: 14px; padding: 20px 18px 16px; border-bottom: 1px solid var(--line); transition: background-color .15s; }
-.map__head:hover { background: var(--fill); }
-.map__head b { display: block; font-weight: 400; font-size: clamp(18px, 1.45vw, 21px); line-height: 1.2; letter-spacing: -0.02em; }
-.map__n { font-size: 13px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
-.map__list { list-style: none; margin: 0; padding: 8px 0 12px; }
-.map__list a { display: block; padding: 6px 18px; font-size: 14.5px; line-height: 1.35; color: var(--fg-2); transition: color .12s, background-color .12s; }
-.map__list a:hover, .map__list a:focus-visible { color: var(--fg); background: var(--fill); }
-.map__list a:focus-visible { outline-offset: -2px; }
-.map__claim { margin: 14px 0 0; min-height: 3em; font-size: 15px; color: var(--fg-3); text-wrap: pretty; }
-.map__claim b { font-weight: 500; color: var(--fg); }
+.map .map__t { font-size: clamp(18px, 1.4vw, 21px); font-weight: 400; line-height: 1.2; letter-spacing: -0.02em; }
+.map__say { margin: 8px 0 18px; font-size: 14.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+.map__leads { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.map__lead, .map__run { display: flex; align-items: flex-start; gap: 12px; margin-inline: -10px; padding: 8px 10px; border-radius: var(--r-2); color: var(--fg); transition: background-color .12s; }
+.map__lead:hover, .map__lead:focus-visible, .map__run:hover, .map__run:focus-visible { background: var(--fill); }
+.map__lead canvas, .map__run canvas { flex: none; }
+.map__lead span, .map__run span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.map__lead b, .map__run b { font-size: 15px; font-weight: 500; line-height: 1.3; }
+.map__lead small, .map__run small { font-size: 13.5px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
+/* The footer sits on the groups' grid: each place spans two columns and starts on a column's text edge. */
+.map__foot { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
+.map__run { grid-column: span 2; margin-inline: 10px; }
+.map__foot .go { justify-self: end; align-self: center; min-height: 44px; margin-right: 20px; }
+@media (max-width: 1100px) {
+  .map__lead small { display: none; }
+  .map__lead { align-items: center; }
+}
+@media (max-width: 899px) {
+  .map__groups { grid-template-columns: minmax(0, 1fr); }
+  .map__col { padding: 16px 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .map__col:last-child { border-bottom: 0; }
+  .map .map__t { font-size: 17px; letter-spacing: -0.015em; }
+  .map__say { margin: 4px 0 4px; font-size: 14px; }
+  .map__leads { display: flex; flex-wrap: wrap; gap: 0 16px; }
+  .map__lead { min-height: 44px; padding-block: 6px; white-space: nowrap; }
+  .map__lead canvas { width: 24px !important; height: 24px !important; }
+  .map__foot { grid-template-columns: minmax(0, 1fr); padding: 8px 0 12px; }
+  .map__run { grid-column: auto; margin-inline: 6px; }
+  .map__foot .go { justify-self: start; margin: 4px 16px 0; }
+}
 
 /* ── A chapter: the steady part ─────────────────────────────────────────────────────────────────────────────────────── */
 .ch > .page::before { content: ""; position: absolute; left: -1px; top: -1px; width: 72px; height: 2px; background: var(--ch-hue); }
@@ -354,10 +376,6 @@ canvas { display: block; }
 
 /* ── Tablet ─────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 @media (max-width: 1100px) {
-  .map { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .map__col { border-bottom: 1px solid var(--line); }
-  .map__col:nth-child(3n) { border-right: 0; }
-  .map__col:nth-child(n + 4) { border-bottom: 0; }
   .cds { grid-template-columns: repeat(min(var(--n, 3), 2), minmax(0, 1fr)); }
 }
 @media (max-width: 899px) {
@@ -418,16 +436,6 @@ canvas { display: block; }
   .cd--full .cd__stage { min-height: 280px; }
   .cd:not(.cd--full) .bleed:not(.bleed--dev) { left: 16px; top: 16px; width: calc(var(--w) * .82px); }
   .cd--full .bleed { width: 92%; }
-  .map { grid-template-columns: minmax(0, 1fr); }
-  .map__col, .map__col:nth-child(3n), .map__col:nth-child(n + 4) { border-right: 0; border-bottom: 1px solid var(--line); }
-  .map__col:last-child { border-bottom: 0; }
-  .map__head { flex-direction: row; align-items: center; padding: 14px 16px 4px; border-bottom: 0; gap: 12px; }
-  .map__head canvas { width: 32px !important; height: 32px !important; }
-  .map__list { padding: 0 16px 14px 60px; font-size: 14px; line-height: 1.5; color: var(--fg-3); }
-  .map__list li { display: inline; margin-right: 5px; }
-  .map__list li:not(:last-child)::after { content: " \00b7"; }
-  .map__list a { display: inline; padding: 0; font-size: 14px; }
-  .map__claim { display: none; }
   .depthbox { grid-template-columns: minmax(0, 1fr); }
   .notes div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .trail { --rail: 22px; margin-inline: -16px; }
@@ -468,8 +476,6 @@ canvas { display: block; }
 /* r8: a card waiting for its capture shows the labelled gap in the middle of its stage, not under the title. */
 .cd__stage > .slot { position: absolute; z-index: 1; left: 24px; right: 24px; top: 50%; transform: translateY(-50%); }
 
-/* r9: every chapter name is two lines, on purpose: each line is a phrase and never wraps again. */
-.map__head b > span { display: block; white-space: nowrap; }
 /* r9: Bots, their own section after the agents chapter's cards. Faces are the app's dithered avatars. */
 .bsec { margin-top: clamp(64px, 7vw, 112px); }
 .bsec__faces { display: grid; grid-template-columns: repeat(8, minmax(0, 60px)); gap: clamp(6px, 1.4vw, 18px); margin: 0 0 clamp(16px, 2vw, 28px); }
@@ -600,9 +606,6 @@ canvas { display: block; }
 .bsec__go { margin-top: 22px; }
 .trail__go { display: inline-flex; margin-top: 18px; }
 .seat__go { margin-top: 16px; }
-/* The seventh chapter (Ship it, keep it running) joins the map. */
-.map { grid-template-columns: repeat(7, minmax(0, 1fr)); }
-.map__head b { font-size: clamp(16px, 1.3vw, 20px); }
 /* A design-lab screen stands in until its capture lands, and says so. */
 .frag--lab { position: relative; }
 .labtag { position: absolute; left: 10px; bottom: 10px; z-index: 3; padding: 3px 8px; border-radius: 999px; font: 500 11.5px/1.4 var(--sans); color: var(--fg-2); background: color-mix(in srgb, var(--bg-1) 82%, transparent); box-shadow: 0 0 0 1px var(--line-2) inset; }
@@ -633,20 +636,12 @@ canvas { display: block; }
 /* The long hub shows every FAQ answer; the short home folds 18 of them. */
 :root:not([data-home="short"]) .faq__more > summary { display: none; }
 :root:not([data-home="short"]) .faq__more { margin-top: 16px; }
-@media (max-width: 1100px) {
-  .map { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .map__col:nth-child(n + 4) { border-bottom: 1px solid var(--line); }
-  .map__col:nth-child(n + 7) { border-bottom: 0; }
-}
 @media (max-width: 899px) {
   .wsa__head { grid-template-columns: minmax(0, 1fr); }
   .lg__go { margin: -6px 0 0; padding: 0 40px 14px 20px; }
 }
 @media (max-width: 720px) {
   .wsa__list { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 22px; }
-  .map { grid-template-columns: minmax(0, 1fr); }
-  .map__col, .map__col:nth-child(n + 4) { border-bottom: 1px solid var(--line); }
-  .map__col:last-child { border-bottom: 0; }
   .pl__in--stop { padding: 14px 10px; }
   .layer { padding: 12px; }
   .frag { width: min(100cqw - 24px, (100cqh - 24px) * var(--ar)); }
@@ -658,23 +653,3 @@ canvas { display: block; }
   .stop[data-side="r"] .node { left: auto; right: -14px; }
   #main .trail { --gap: 88px; }
 }
-/* Round 14, phones: the map is an index. Each chapter is one row that opens its features as tappable rows. */
-.map__tog { display: none; }
-@media (max-width: 720px) {
-  .map__head { display: none; }
-  .map__tog { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 12px 16px; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-  .map__tog canvas { flex: none; width: 32px !important; height: 32px !important; }
-  .map__tog b { flex: 1; min-width: 0; font-weight: 400; font-size: 17px; line-height: 1.25; letter-spacing: -0.015em; }
-  .map__tog b > span { white-space: nowrap; }
-  .map__tog .map__n { flex: none; font-size: 13px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
-  .map__tog svg { flex: none; color: var(--fg-3); }
-  .map__col[data-expanded] .map__tog svg { transform: rotate(180deg); }
-  .map__col:not([data-expanded]) .map__list { display: none; }
-  .map__list { padding: 0 0 8px; }
-  .map__list li { display: block; margin: 0; position: relative; }
-  .map__list li:not(:last-child)::after { content: none; }
-  .map__list li + li::before { content: ""; position: absolute; left: 60px; right: 0; top: 0; height: 1px; background: var(--line); }
-  .map__list a { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 12px 16px 12px 60px; font-size: 15px; line-height: 1.3; color: var(--fg-2); }
-  .map__list a::after { content: ""; flex: none; width: 7px; height: 12px; background: var(--fg-3); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 12'%3E%3Cpath d='M1 1l5 5-5 5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 12'%3E%3Cpath d='M1 1l5 5-5 5' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
-}
-@media (max-width: 720px) and (prefers-reduced-motion: no-preference) { .map__tog svg { transition: transform .2s ease; } }
