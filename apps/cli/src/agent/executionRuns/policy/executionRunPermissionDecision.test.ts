@@ -66,7 +66,13 @@ describe('MCP policy for execution runs', () => {
 
     for (const command of [
       'git push origin main',
+      'git -C repo push origin main',
+      'git -c user.name=bot --git-dir=/tmp/repo/.git push origin main',
+      'git -C repo tag -f v1.0.0',
       'echo ok && git push --force-with-lease',
+      'curl --json \'{"text":"hello"}\' https://example.com/posts',
+      'curl --data-raw \'{"text":"hello"}\' https://example.com/posts',
+      'curl -XPOST https://example.com/posts',
       'curl -X POST https://api.x.com/2/tweets -d \'{"text":"hello"}\'',
       'gh pr create --title "ship"',
       'npm publish',

@@ -23,20 +23,23 @@ export function isReadOnlyWorkspaceShellCommand(command: string): boolean {
     return isShellCommandAllowed(command, READ_ONLY_SHELL_PATTERNS);
 }
 
+const GIT_GLOBAL_OPTS = String.raw`(?:\s+(?:-(?:C|c)\s+(?:'[^']*'|"[^"]*"|\S+)|--(?:git-dir|work-tree|namespace|config-env|super-prefix)(?:=|\s+)(?:'[^']*'|"[^"]*"|\S+)|-[^\s]+|--[^\s]+))*`;
+
 const OUTWARD_OR_DESTRUCTIVE_SHELL_PATTERNS: readonly RegExp[] = [
-    // Outward git / remote-mutating / destructive git operations
-    /\bgit\b(?:\s+-[^\s]+|\s+--[^\s]+)*\s+push\b/i,
-    /\bgit\b(?:\s+-[^\s]+|\s+--[^\s]+)*\s+remote\s+(?:add|remove|rm|set-url|rename)\b/i,
-    /\bgit\b(?:\s+-[^\s]+|\s+--[^\s]+)*\s+reset\s+--hard\b/i,
-    /\bgit\b(?:\s+-[^\s]+|\s+--[^\s]+)*\s+clean\b[^\n]*-[a-z]*f/i,
+    // Outward git / remote-mutating / destructive git operations (including global options like -C, -c, --git-dir)
+    new RegExp(String.raw`\bgit\b${GIT_GLOBAL_OPTS}\s+push\b`, 'i'),
+    new RegExp(String.raw`\bgit\b${GIT_GLOBAL_OPTS}\s+remote\s+(?:add|remove|rm|set-url|rename)\b`, 'i'),
+    new RegExp(String.raw`\bgit\b${GIT_GLOBAL_OPTS}\s+tag\b[^\n]*(?:\s-[a-z]*[fd]|\s--(?:force|delete)\b)`, 'i'),
+    new RegExp(String.raw`\bgit\b${GIT_GLOBAL_OPTS}\s+reset\s+--hard\b`, 'i'),
+    new RegExp(String.raw`\bgit\b${GIT_GLOBAL_OPTS}\s+clean\b[^\n]*(?:\s-[a-z]*f|\s--force\b)`, 'i'),
     // Destructive filesystem / privilege escalation
     /\brm\b[^\n]*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive\b[^\n]*--force\b|--force\b[^\n]*--recursive\b)/i,
     /\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=|sudo|su|shutdown|reboot)\b/i,
     // External HTTP / API / social writes
-    /\bcurl\b[^\n]*(?:(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|-d\b|--data(?:-raw|-binary|-urlencode)?\b|-F\b|--form\b|-T\b|--upload-file\b)/i,
+    /\bcurl\b[^\n]*(?:(?:-X|--request)(?:\s*=\s*|\s*)(?:POST|PUT|PATCH|DELETE)\b|--json(?:\s|=|$)|(?:\s)(?:-d|--data(?:-(?:raw|binary|urlencode|ascii))?|-F|--form(?:-string)?|-T|--upload-file)(?:\s|=|['"]|$))/i,
     /\bwget\b[^\n]*(?:--post-data|--post-file|--method=(?:POST|PUT|PATCH|DELETE))/i,
     // GitHub / package / infra publish & outward write CLIs
-    /\bgh\s+(?:pr\s+(?:create|merge|close|comment|review|edit)|issue\s+(?:create|close|comment|edit)|release\s+(?:create|delete|upload)|api\b[^\n]*(?:(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE)\b|-f\b|-F\b|--raw-field\b))/i,
+    /\bgh\s+(?:pr\s+(?:create|merge|close|comment|review|edit)|issue\s+(?:create|close|comment|edit)|release\s+(?:create|delete|upload)|api\b[^\n]*(?:(?:-X|--method)(?:\s*=\s*|\s*)(?:POST|PUT|PATCH|DELETE)\b|\s(?:-f|-F|--raw-field)(?:\s|=)))/i,
     /\b(?:npm|pnpm|yarn|cargo)\s+publish\b/i,
     /\btwine\s+upload\b/i,
     /\bdocker\s+push\b/i,
