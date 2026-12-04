@@ -1501,6 +1501,215 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       storage.setState(previous);
     }
   });
+
+  it('publishes the Railpack setup title and lead on the stepped frame while keeping non-Railpack titles intact (f-d1 Fix 2)', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy Railpack title',
+      serverUrl: 'https://deploy-stepped-railpack-title.example',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'r'.repeat(32)}`,
+      currentAccount: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources/source-railpack', {
+        body: {
+          ok: true,
+          canManage: true,
+          source: {
+            id: 'source-railpack',
+            revision: 1,
+            name: 'storefront',
+            owner: { kind: 'account', accountId: 'alice' },
+            audience: [],
+            createdByAccountId: 'alice',
+            repository: {
+              provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+              repository: { nameWithOwner: 'alice/storefront', cloneUrl: 'https://github.com/alice/storefront.git' },
+              protocol: 'https',
+            },
+            defaultRef: 'main',
+          },
+        },
+      });
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      const actions = createDeploymentActions(account.accountLifetime, 'source-railpack');
+      function RailpackSteppedDraft() {
+        return (
+          <DeploymentEnvironmentDraft
+            lifetime={account.accountLifetime}
+            sourceId="source-railpack"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+            prepareRailpack={{ scope: account.accountLifetime.scope, recognized: null }}
+            phone={false}
+            actions={actions}
+            steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+            onApprovalRequested={() => {}}
+            onSaved={() => {}}
+            onDiscard={() => {}}
+          />
+        );
+      }
+      const screen = await renderScreen(<RailpackSteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().source?.repository).toBe(true));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+
+      expect(frame().runsOn?.heading).toBe(translate('newApp.deploy.setupTitleRailpack'));
+      expect(frame().runsOn?.heading).toBe('How should it build?');
+      expect(frame().runsOn?.lead).toBe(translate('newApp.deploy.setupLeadRailpack'));
+      expect(frame().runsOn?.lead).toBe('Set from what Railpack found. Change what you need.');
+      await screen.unmount();
+
+      // Non-Railpack (Compose) keeps existing setup title behavior (no Railpack heading/lead override).
+      frames.length = 0;
+      const composeActions = createDeploymentActions(account.accountLifetime);
+      function ComposeSteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return (
+          <DeploymentEnvironmentDraft
+            lifetime={account.accountLifetime}
+            sourceId={null}
+            projectChoice={projectChoice}
+            definitionKind="compose"
+            initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+            phone={false}
+            actions={composeActions}
+            steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+            onApprovalRequested={() => {}}
+            onSaved={() => {}}
+            onDiscard={() => {}}
+          />
+        );
+      }
+      const composeScreen = await renderScreen(<ComposeSteppedDraft />);
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+
+      expect(frame().runsOn?.heading).toBeUndefined();
+      expect(frame().runsOn?.lead).toBeUndefined();
+      await composeScreen.unmount();
+    } finally {
+      standardCleanup();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
+
+  it.each([true, false] as const)(
+    'renders the three Setup field pairs in order and places Production beside Restarts (alwaysOnSlot=%s, f-d1 Fix 3)',
+    async (withAlwaysOnSlot) => {
+      const serverId = await homes.addHome({
+        name: `Deploy setup pairs ${withAlwaysOnSlot}`,
+        serverUrl: `https://deploy-stepped-pairs-${withAlwaysOnSlot}.example`,
+        accountId: 'alice',
+        serverIdentityId: `srv_${(withAlwaysOnSlot ? 'a' : 'b').repeat(32)}`,
+        currentAccount: true,
+      });
+      const account = await captureLazyActionAccountContext(serverId);
+      const previous = storage.getState();
+      const frames: DeploymentDraftFrame[] = [];
+      try {
+        homes.answer(serverId, 'GET /v1/projects/sources', {
+          body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+        });
+        await publishMachineInventoryForTest(account.accountLifetime.scope, [
+          createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+        ]);
+        const { View } = await import('react-native');
+        const { HappierField, HappierFieldRow, HappierToggle } = await import('@happier-dev/plugin-ui/presentation');
+        const actions = createDeploymentActions(account.accountLifetime);
+        function SetupPairsDraft() {
+          const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+          return (
+            <DeploymentEnvironmentDraft
+              lifetime={account.accountLifetime}
+              sourceId={null}
+              projectChoice={projectChoice}
+              definitionKind="compose"
+              initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id}
+              alwaysOnSlot={withAlwaysOnSlot ? <View testID="test.alwaysOnSlot" /> : undefined}
+              phone={false}
+              actions={actions}
+              steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+              onApprovalRequested={() => {}}
+              onSaved={() => {}}
+              onDiscard={() => {}}
+            />
+          );
+        }
+        const screen = await renderScreen(<SetupPairsDraft />);
+        const frame = () => frames[frames.length - 1]!;
+        const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(frame().step).toBe('configure'));
+
+        const placeSection = screen.findByTestId('project-deployments.draft.map.place');
+        expect(placeSection).not.toBeNull();
+        const hasTestId = (root: NonNullable<typeof placeSection>, id: string) =>
+          root.findAll(node => node.props.testID === id).length > 0;
+        const rows = placeSection!.findAllByType(HappierFieldRow);
+        const rowIds = rows.map(row => row.props.testID);
+
+        if (withAlwaysOnSlot) {
+          expect(rowIds).toEqual([
+            'project-deployments.draft.pair.target',
+            'project-deployments.draft.pair.environment',
+            'project-deployments.draft.pair.restarts',
+          ]);
+          expect(hasTestId(rows[0]!, 'project-deployments.draft.machine')).toBe(true);
+          expect(hasTestId(rows[0]!, 'test.alwaysOnSlot')).toBe(true);
+        } else {
+          // Machine must NOT pair with Restarts when alwaysOnSlot is absent.
+          expect(rowIds).toEqual([
+            'project-deployments.draft.pair.environment',
+            'project-deployments.draft.pair.restarts',
+          ]);
+          expect(hasTestId(placeSection!, 'project-deployments.draft.machine')).toBe(true);
+        }
+
+        const envRow = rows.find(row => row.props.testID === 'project-deployments.draft.pair.environment')!;
+        expect(hasTestId(envRow, 'project-deployments.draft.name')).toBe(true);
+
+        const restartsRow = rows.find(row => row.props.testID === 'project-deployments.draft.pair.restarts')!;
+        expect(hasTestId(restartsRow, 'project-deployments.draft.retention')).toBe(true);
+        const productionField = restartsRow.findAllByType(HappierField)
+          .find(node => node.props.testID === 'project-deployments.draft.productionField');
+        expect(productionField).toBeDefined();
+        expect(productionField!.props.label).toBe(translate('projects.deployments.production'));
+        expect(productionField!.props.hint).toBe(translate('newApp.deploy.productionHint'));
+        expect(productionField!.props.hint).toBe('Marked as production wherever it appears');
+
+        const toggle = productionField!.findAllByType(HappierToggle)
+          .find(node => node.props.testID === 'project-deployments.draft.production');
+        expect(toggle).toBeDefined();
+        expect(toggle!.props.value).toBe(true);
+        await act(async () => toggle!.props.onChange(false));
+        expect(
+          restartsRow.findAllByType(HappierToggle)
+            .find(node => node.props.testID === 'project-deployments.draft.production')!.props.value,
+        ).toBe(false);
+
+        await screen.unmount();
+      } finally {
+        standardCleanup();
+        account.dispose();
+        storage.setState(previous);
+      }
+    },
+  );
 });
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {

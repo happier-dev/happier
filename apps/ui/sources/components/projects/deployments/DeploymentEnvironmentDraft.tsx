@@ -30,7 +30,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HappierDecisionBlock, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { HappierDecisionBlock, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, HappierToggle, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { storage } from '@/sync/domains/state/storage';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -287,8 +287,10 @@ export type DeploymentDraftFrame = Readonly<{
   /** The answered Where: a platform's name (and its plugin, for its mark) or the Machine's. */
   runsOn: Readonly<{ kind: 'machine' | 'platform'; title: string | null; pluginId?: string | null;
     /** The platform's own word for what Setup's press makes new ("Worker"), once that is the answer. */
-    /** Setup's heading when the press does something other than deploy to the place (adds a build trigger, R3 D1). */
-    heading?: string | null }> | null;
+    /** Setup's heading when the press does something other than deploy to the place (adds a build trigger, R3 D1) or uses Railpack (f-d1). */
+    heading?: string | null;
+    /** Setup's lead line under the heading when the step carries one (e.g. Railpack build setup, f-d1). */
+    lead?: string | null }> | null;
   /** The Project's repository and branch, once its Source is read. */
   source: Readonly<{ title: string; note: string | null; repository?: boolean }> | null;
   appName: string | null;
@@ -1191,10 +1193,13 @@ export const DeploymentEnvironmentDraft = React.memo(
       : stepped && conflictingEnvironment ? [t('newApp.deploy.plan.nameTaken'),
         t('newApp.deploy.plan.nameTakenRename', { name: conflictingEnvironment.name })].join(' · ')
       : placeStop;
+    const setupHeading = platformSetup?.heading ?? (railpack ? t('newApp.deploy.setupTitleRailpack') : null);
+    const setupLead = railpack ? t('newApp.deploy.setupLeadRailpack') : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
       runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}),
-        ...(platformSetup?.heading ? { heading: platformSetup.heading } : {}) } : null,
+        ...(setupHeading ? { heading: setupHeading } : {}),
+        ...(setupLead ? { lead: setupLead } : {}) } : null,
       waitingFor: whereWaitingFor ?? configureWaitingFor,
       status: footerStatus,
       source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
@@ -1213,7 +1218,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       secondary: handoffPhase && !deployFailed && !stepReview ? { title: t('projects.deployments.openEnvironment'),
         testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment } : null,
       press: pressStep, back: backStep, toWhere,
-    }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, platformSetup?.heading, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
@@ -2018,19 +2023,17 @@ export const DeploymentEnvironmentDraft = React.memo(
           <FieldCardRowsContext.Provider value>
             {(() => {
               const targetControl = placeMachine ? (machineEmpty ?? controllerField) : onPlatform ? platformEditor : null;
-              const companionControl = props.alwaysOnSlot ?? retentionChoice;
-              if (targetControl && companionControl) {
+              if (targetControl && props.alwaysOnSlot) {
                 return (
                   <HappierFieldRow testID="project-deployments.draft.pair.target">
-                    {[targetControl, companionControl]}
+                    {[targetControl, props.alwaysOnSlot]}
                   </HappierFieldRow>
                 );
               }
-              return <>{targetControl}{companionControl}</>;
+              return <>{targetControl}{props.alwaysOnSlot}</>;
             })()}
             {placeMachine ? hostNeedsSetupLine : null}
             {placeMachine && onPlatform ? platformEditor : null}
-            {props.alwaysOnSlot && retentionChoice ? retentionChoice : null}
             <HappierFieldRow testID="project-deployments.draft.pair.environment">
               {[
                 <Item key="env" testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
@@ -2040,10 +2043,36 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <View key="who">{whoMayDeployControl}</View>,
               ]}
             </HappierFieldRow>
+            {(() => {
+              const setupProductionField = (
+                <HappierField
+                  key="production"
+                  testID="project-deployments.draft.productionField"
+                  label={t('projects.deployments.production')}
+                  hint={t('newApp.deploy.productionHint')}
+                  disabled={props.createProduction}
+                  theme={pluginTheme}
+                >
+                  <HappierToggle
+                    testID="project-deployments.draft.production"
+                    label={t('projects.deployments.production')}
+                    value={production}
+                    disabled={props.createProduction}
+                    onChange={setProductionChoice}
+                    theme={pluginTheme}
+                  />
+                </HappierField>
+              );
+              if (retentionChoice) {
+                return (
+                  <HappierFieldRow testID="project-deployments.draft.pair.restarts">
+                    {[retentionChoice, setupProductionField]}
+                  </HappierFieldRow>
+                );
+              }
+              return setupProductionField;
+            })()}
             {moreSettings}
-            <ItemGroup header="none">
-              {productionControl}
-            </ItemGroup>
           </FieldCardRowsContext.Provider>
         </View>
       </View>

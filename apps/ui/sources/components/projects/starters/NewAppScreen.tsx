@@ -993,7 +993,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : repositoryName && props.projectSourceId && props.projectSourceId !== deploySource.projectSourceId
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
     // Where says which Project it lands in; Setup carries no sub (lab dt12): its cards say what goes where.
-    const heroDescription = deployStep === 'configure' ? '' : [description, repositoryProject].filter(Boolean).join(' ');
+    const heroDescription = deployStep === 'configure' ? (deployFrame?.runsOn?.lead ?? '') : [description, repositoryProject].filter(Boolean).join(' ');
     // After the press the deploy card is the step and says it serves, once ("Serving now"); the band keeps the dialog's
     // title and the folded route line under it says what went where, so nothing repeats it (R5 owner note).
     const bandTitle = t('newApp.title');
