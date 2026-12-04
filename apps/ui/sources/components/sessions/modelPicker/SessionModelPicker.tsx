@@ -82,10 +82,10 @@ import { resolveKeyboardPlatform } from '@/keyboard/runtime';
 import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import {
     SessionModelHiddenSources,
-    SessionModelSourceBack,
     type SessionModelBrowseScope,
     type SessionModelHiddenSource,
 } from './SessionModelSourceScope';
+import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import {
     SessionModelApplyTimingContext,
     SessionModelNativeSourceLabelContext,
@@ -1073,7 +1073,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             themeSurface={MODEL_PICKER_THEME_SURFACE}
             selectedOptionControlsSurface={MODEL_PICKER_EFFORT_SURFACE}
             fillAvailableSpace={props.fillAvailableSpace}
-            showTitle={props.showTitle}
+            showTitle={props.scope ? true : props.showTitle}
             maxHeight={props.maxHeight}
             heightBehavior={props.heightBehavior}
             autoFocusInputOnWeb={props.autoFocusInputOnWeb ?? Boolean(quickActionShortcuts?.length)}
@@ -1083,7 +1083,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             favoriteActionVisibility={props.favoriteActionVisibility}
             multiColumn={props.multiColumn}
             title={props.scope ? props.scope.scope.label : t('agentInput.model.title')}
-            titleLeading={props.scope ? <SessionModelSourceBack onExit={props.scope.onExit} /> : undefined}
+            titleLeading={props.scope ? <SelectionListBackChip testID="model-picker-source-scope-back" label="" onPress={props.scope.onExit} /> : undefined}
             notes={notes}
             options={[]}
             sections={presentedSections}

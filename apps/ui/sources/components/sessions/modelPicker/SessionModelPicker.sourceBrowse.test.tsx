@@ -306,11 +306,20 @@ describe('SessionModelPicker source browsing', () => {
     await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${AGENT}`);
     expect(currentTarget).toBe(AGENT);
     expect(closed).not.toHaveBeenCalled();
+    const draftSelection = current!.modelSelectionForPersistence;
+    const draftModel = current!.modelMode;
     await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-hidden-source:${GATEWAY}`)).not.toBeNull());
     await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
     await waitForHomeGovernance(() => expect(projectionRequests.find(request =>
       (request.payload as { sourceConnectionId?: string }).sourceConnectionId === GATEWAY)?.payload)
       .toMatchObject({ machineId: CUSTOM_PROVIDER_MACHINE, agentTargetKey: AGENT, sourceConnectionId: GATEWAY }));
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`)).not.toBeNull());
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+    expect(current!.modelSelectionForPersistence).toEqual(draftSelection);
+    expect(current!.modelMode).toBe(draftModel);
+    expect(currentTarget).toBe(AGENT);
+    expect(closed).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`model-picker-hidden-source:${GATEWAY}`);
     await waitForHomeGovernance(() => expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`)).not.toBeNull());
     await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(row.ref)}`);
     expect(current!.modelSelection?.ref).toEqual(row.ref);
@@ -649,7 +658,7 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
   });
 
-  it('opens on the source "Runs through" asked for, only for the Agent it was asked for, and commits nothing', async () => {
+  it('opens the requested source with a visible way back even without the main title, retaining selection', async () => {
     describeProviderModels.mockResolvedValue(
       createProviderModelProjectionFixture({
         agentTargetKey: AGENT,
@@ -664,6 +673,7 @@ describe('SessionModelPicker source browsing', () => {
       }),
     );
     const onSelect = vi.fn();
+    const selected = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6.1-sol' };
     const picker = (agentTargetKey: string) => (
       <SessionModelSourceBrowseHandoffContext.Provider
         value={{
@@ -673,11 +683,12 @@ describe('SessionModelPicker source browsing', () => {
       >
         <SessionModelPicker
           multiColumn
+          showTitle={false}
           agentTargetKey={agentTargetKey}
           nativeModels={[{ value: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' }]}
           providerGroups={[]}
           providerProjectionAuthoritative
-          selected={null}
+          selected={selected}
           sourceBrowse={{ machineId: 'machine-a', serverId }}
           onSelect={onSelect}
         />
@@ -688,6 +699,11 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain(t('agentInput.model.hiddenFromMainPicker'));
     expect(projectionRequests.at(-1)?.payload).toMatchObject({ sourceConnectionId: 'pc_gateway' });
+    expect(onSelect).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+    expect(screen.findByTestId('model-picker-source-scope-back')).toBeNull();
+    expect(screen.findByType(SelectionList).props.selectedOptionId).toBe(sessionModelSelectionKey(selected));
+    expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`)).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
     await screen.unmount();
 

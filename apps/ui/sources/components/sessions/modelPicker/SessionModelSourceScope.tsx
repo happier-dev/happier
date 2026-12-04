@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DaemonProviderModelProjectionHiddenSourceV1 } from '@happier-dev/protocol/rpc';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { OptionPickerPaneRow } from '@/components/sessions/pickers/OptionPickerPaneRow';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
@@ -57,24 +56,6 @@ export function SessionModelHiddenSources(
         );
       })}
     </View>
-  );
-}
-
-/** The way back from one browsed source to every shown source; the source's name is the pane's title. */
-export function SessionModelSourceBack(
-  props: Readonly<{ onExit: () => void }>,
-) {
-  return (
-    <IconButton
-      testID="model-picker-source-scope-back"
-      iconName="caret-left"
-      variant="plain"
-      size={24}
-      iconSize={16}
-      accessibilityLabel={t('agentInput.model.allShownSources')}
-      tooltip={t('agentInput.model.allShownSources')}
-      onPress={props.onExit}
-    />
   );
 }
 
