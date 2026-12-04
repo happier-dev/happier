@@ -166,38 +166,16 @@ function isDeploymentTargetActionForRoot(
 
 function isDeclaredOptionsReadActionForRoot(
     rootActionId: string,
-    admittedReviewedChildActionId: string | undefined,
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
 ): boolean {
     if (!isDeclaredOptionsReadAction(identity, manifest)) return false;
     if (rootActionId === 'action.options.resolve') return true;
-    if (rootActionId === 'deployments.targets.check') {
+    const allowedDeploymentRoles = DEPLOYMENT_ROOT_ACTION_ROLES.get(rootActionId);
+    if (allowedDeploymentRoles) {
         return (manifest.contributes.deploymentTargets ?? []).some(descriptor =>
-            readDeploymentTargetActionRolesV1(descriptor).some(binding => binding.role === 'inspect'),
+            readDeploymentTargetActionRolesV1(descriptor).some(binding => allowedDeploymentRoles.has(binding.role)),
         );
-    }
-    if (admittedReviewedChildActionId) {
-        const childIdentity = parseQualifiedPluginActionId(admittedReviewedChildActionId);
-        if (childIdentity && childIdentity.pluginId === identity.pluginId) {
-            if (rootActionId === ACTION_INVOKE_ACTION_ID_V1
-                && manifest.contributes.actions.some(candidate => candidate.id === childIdentity.localId)) {
-                return true;
-            }
-            if (isDeploymentTargetActionForRoot(
-                rootActionId,
-                admittedReviewedChildActionId,
-                admittedReviewedChildActionId,
-                childIdentity,
-                manifest,
-            )) {
-                return true;
-            }
-            if (isManagedProvisionerOperationActionForRootV1(rootActionId, childIdentity, manifest)
-                || isScmHostingOperationActionForRootV1(rootActionId, childIdentity, manifest)) {
-                return true;
-            }
-        }
     }
     const rootIdentity = parseQualifiedPluginActionId(rootActionId);
     if (rootIdentity && rootIdentity.pluginId === identity.pluginId
@@ -216,7 +194,7 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
     if (!declaration || (input.rootActionId !== input.consumer.actionId
         && !(input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
         && !isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId, input.consumer.actionId, identity, declaration.manifest)
-        && !isDeclaredOptionsReadActionForRoot(input.rootActionId, input.admittedReviewedChildActionId, identity, declaration.manifest)
+        && !isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)
         && !isManagedProvisionerOperationActionForRootV1(input.rootActionId, identity, declaration.manifest)
         && !isScmHostingOperationActionForRootV1(input.rootActionId, identity, declaration.manifest))) {
         return { ok: false, reason: 'action_not_declared' };
