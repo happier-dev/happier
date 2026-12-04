@@ -4369,7 +4369,7 @@ class Sync {
             repairInvalidReadStateV1: (params) => this.repairInvalidReadStateV1(params),
             log,
         });
-        if (!shouldContinue()) return;
+        if (!result.current || !shouldContinue()) return;
         // Warm organization hydration may overlap first paint, but it is part of the
         // completed snapshot: fresh pins/standings must not be skipped by its checkpoint.
         await organizationSnapshotRefresh;
@@ -4528,7 +4528,7 @@ class Sync {
             repairInvalidReadStateV1: (params) => this.repairInvalidReadStateV1(params),
             log,
         });
-        if (!shouldContinue()) return;
+        if (!result.current || !shouldContinue()) return;
         this.archivedSessionListNextCursor = result.hasNext ? result.nextCursor : null;
         this.archivedSessionListHasMore = result.hasNext;
     }

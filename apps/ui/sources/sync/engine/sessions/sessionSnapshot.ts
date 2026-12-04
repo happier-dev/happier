@@ -64,6 +64,7 @@ type HydratedSession = Omit<Session, 'presence'> & {
     metadataUnavailable?: boolean;
 };
 export type SessionListFetchResult = Readonly<{
+    current: boolean;
     sessionIds: string[];
     nextCursor: string | null;
     hasNext: boolean;
@@ -1414,7 +1415,8 @@ async function fetchAndApplySessionsOnce(params: {
     // further page. Anything unproven fails closed and retains omitted rows.
     let serverReportedListEnd = false;
     let source: 'v2' | 'v1' = 'v2';
-    const buildFetchResult = (): SessionListFetchResult => ({
+    const buildFetchResult = (current = shouldContinue()): SessionListFetchResult => ({
+        current,
         sessionIds: sessions.map((session) => session.id),
         nextCursor: nextCursorForMore,
         hasNext: hasNextForMore,
@@ -1654,7 +1656,7 @@ async function fetchAndApplySessionsOnce(params: {
         }),
     );
     if (keyHydration.stale) {
-        return buildFetchResult();
+        return buildFetchResult(false);
     }
     const { sessionKeys, sessionEncryptionClears } = keyHydration;
     for (const sessionId of sessionEncryptionClears) {
@@ -2052,11 +2054,10 @@ async function fetchAndApplySessionsOnce(params: {
         ),
     );
     const decryptedSessions = decryptedResults.filter((session): session is NonNullable<typeof session> => Boolean(session));
-    if (shouldContinue()) {
-        const decryptedSessionsById = new Map(decryptedSessions.map((session) => [session.id, session]));
-        for (const row of sessions) {
-            assertRequiredRowHydrated(row, decryptedSessionsById.get(row.id) ?? null);
-        }
+    if (!shouldContinue()) return buildFetchResult(false);
+    const decryptedSessionsById = new Map(decryptedSessions.map((session) => [session.id, session]));
+    for (const row of sessions) {
+        assertRequiredRowHydrated(row, decryptedSessionsById.get(row.id) ?? null);
     }
 
     const appliedSessions = applyHydratedSessions({
