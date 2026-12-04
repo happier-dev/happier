@@ -338,8 +338,6 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
   const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => (shareOf(week, null) ?? 0) > 0) ? [null] : [])];
   const order = members.filter((id) => weeks.some((week) => (shareOf(week, id) ?? 0) > 0))
     .sort((a, b) => weeks.reduce((sum, week) => sum + (shareOf(week, a) ?? 0) * weight(week), 0) - weeks.reduce((sum, week) => sum + (shareOf(week, b) ?? 0) * weight(week), 0));
-  const caption = [props.labels.caption, weeks.some(week => week.partial) ? props.labels.partialCaption : null]
-    .filter(Boolean).join(' ');
   const weekLabels = weeks.map(week => week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start));
   const rows = weeks.map((week, index) => [weekLabels[index]!, ...(showTotals ? [week.total === null ? unknown
       : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), formatTotal(week.total))] : []),
@@ -459,7 +457,30 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             return placement;
           })();
         // Any band left without an inline label is named in the key (N3: every band is named).
-        return { unnamed: placement === null || placement.labels.length < bands.length, node: <><Svg width={width} height={height}>
+        // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
+        // The week the inline shares describe gets its tick straight under them, so "Claude 64%" names its week and
+        // never reads as the period's share beside Orbit's (review 77B V7); other ticks yield to it, and it yields only
+        // to the last week's.
+        const last = weeks.length - 1;
+        const pinned = placement?.index ?? null;
+        const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+        const anchorOf = (index: number) => index === last ? 'end' : index === 0 ? 'start' : 'middle';
+        const span = (index: number) => {
+          const width = extent(weekLabels[index]!);
+          const anchor = anchorOf(index);
+          const left = anchor === 'end' ? x(index) - width : anchor === 'start' ? x(index) : x(index) - width / 2;
+          return { left, right: left + width };
+        };
+        const overlaps = (one: number, other: number) => one !== other
+          && span(one).right + HAPPIER_DATA_METRICS.columnGapPx > span(other).left
+          && span(other).right + HAPPIER_DATA_METRICS.columnGapPx > span(one).left;
+        const kept = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
+        const ticks = weeks.flatMap((week, index) => {
+          if (!kept.includes(index) && (index % 3 !== 0 || kept.some(other => overlaps(index, other)))) return [];
+          return [{ index, partial: week.partial, text: weekLabels[index]! }];
+        });
+        return { markedPartial: ticks.some(tick => tick.partial),
+          unnamed: placement === null || placement.labels.length < bands.length, node: <><Svg width={width} height={height}>
           {bands.map((band) => <Path key={band.id ?? "unknown"} d={band.d} fill={colour(band.id)} fillOpacity={0.9} />)}
           {(() => {
             if (!placement) return null;
@@ -469,31 +490,8 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
               return <G key={`l${band.id ?? "unknown"}`}>{svgText.draw({ x: labelX, y: y + 4, anchor: 'middle', tone: 'onMark', mark: colour(band.id), size: 'body', text })}</G>;
             });
           })()}
-          {(() => {
-            // Every third week and the last. The last label always shows; a mid label that would crowd it yields.
-            // The week the inline shares describe gets its tick straight under them, so "Claude 64%" names its week and
-            // never reads as the period's share beside Orbit's (review 77B V7); other ticks yield to it, and it yields only
-            // to the last week's.
-            const last = weeks.length - 1;
-            const pinned = placement?.index ?? null;
-            const extent = (text: string) => text.length * svgText.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
-            const anchorOf = (index: number) => index === last ? 'end' : index === 0 ? 'start' : 'middle';
-            const span = (index: number) => {
-              const width = extent(props.labels.week(weeks[index]!.start));
-              const anchor = anchorOf(index);
-              const left = anchor === 'end' ? x(index) - width : anchor === 'start' ? x(index) : x(index) - width / 2;
-              return { left, right: left + width };
-            };
-            const overlaps = (one: number, other: number) => one !== other
-              && span(one).right + HAPPIER_DATA_METRICS.columnGapPx > span(other).left
-              && span(other).right + HAPPIER_DATA_METRICS.columnGapPx > span(one).left;
-            const kept = pinned === null || overlaps(last, pinned) ? [last] : [pinned, last];
-            return weeks.map((week, index) => {
-              if (!kept.includes(index) && (index % 3 !== 0 || kept.some((other) => overlaps(index, other)))) return null;
-              const text = props.labels.week(week.start);
-              return svgText.draw({ x: x(index), y: height - 3, anchor: anchorOf(index), text }, `w${index}`);
-            });
-          })()}
+          {ticks.map(({ index, text }) =>
+            svgText.draw({ x: x(index), y: height - 3, anchor: anchorOf(index), text }, `w${index}`))}
         </Svg>{bands.flatMap((band) => weeks.map((week, index) => {
           const share = band.shares[index] ?? null;
           const left = index === 0 ? 0 : (x(index - 1) + x(index)) / 2;
@@ -507,6 +505,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             focusBounds={{ x: left, y: mid - band.high[index]!, width: right - left, height: band.high[index]! - band.low[index]! }} />;
         }))}</> };
       })() : null;
+  const caption = [props.labels.caption, drawing?.markedPartial ? props.labels.partialCaption : null].filter(Boolean).join(' ');
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {drawing?.node}

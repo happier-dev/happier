@@ -405,6 +405,8 @@ describe('Agent chart exact data targets', () => {
     ] }} labels={{ week: String, partialWeek: (a, b) => `${a}–${b} partial`, inline: name => name, caption: '',
       partialCaption, unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', percent } }} />);
     try {
+      const axis = chart.container.querySelector('svg');
+      expect(axis?.textContent?.includes('first–last partial')).toBe(partial);
       expect(chart.container.textContent?.includes(partialCaption)).toBe(partial);
     } finally { chart.unmount(); }
   });
