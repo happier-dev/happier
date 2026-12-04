@@ -5,7 +5,7 @@ import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearance
 import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { COLLECTION_DISPLAY_SETTING_ANCHOR } from '@/components/ui/lists/collection/collectionDisplaySettings';
-import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
+import type { SettingRef, SettingValue } from '@/components/settings/catalog/settingDeclarations';
 
 const choiceSettings = new Map<string, SettingRef>([
     ['botsRail', APPEARANCE_SETTINGS.settings.homeBotFaces],
@@ -23,7 +23,7 @@ export function useSessionListViewOptionWriter(savedCustom?: SessionRowCustomLay
         if (key === 'preset') {
             const preset = SessionRowLayoutPresetSchema.safeParse(raw);
             if (!preset.success || (preset.data === 'custom' && !savedCustom)) return Promise.resolve(false);
-            const rowLayout = preset.data === 'custom' ? { preset: preset.data, custom: savedCustom! } : { preset: preset.data };
+            const rowLayout: SettingValue = preset.data === 'custom' ? { preset: preset.data, custom: savedCustom! } : { preset: preset.data };
             return setSetting(collectionDisplay, { kind: 'sessionWork', rowLayout });
         }
         if (key === 'layout' && (raw === 'projects' || raw === 'recent_activity')) {

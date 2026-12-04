@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MultiProviderPoolLegV1, MultiProviderPoolModelV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
-import { projectMultiProviderPoolLegUsage, replaceMultiProviderPoolLegs } from './multiProviderPoolEditorModel';
+import { projectMultiProviderPoolLegUsage, replaceMultiProviderPoolLegs, type MultiProviderPoolLegMemberInput } from './multiProviderPoolEditorModel';
 
 const leg = (localId: string): MultiProviderPoolLegV1 => ({ group: { service: { pluginId: 'test.provider', localId }, groupId: 'shared-id' } });
 const model = (modelId: string): MultiProviderPoolModelV1 => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'test.agent', localId: 'agent' } }, modelId });
@@ -28,10 +28,10 @@ describe('projectMultiProviderPoolLegUsage', () => {
         meterId: '5h', label: '5-hour', used: null, limit: null, remainingPct, unit: 'requests' as const,
         utilizationPct: 100 - remainingPct, resetsAt: NOW + 60_000, status: 'ok' as const, details: {}, windowDurationMs: 5 * 3_600_000,
     });
-    const member = (accountId: string, remainingPct: number | null) => ({
+    const member = (accountId: string, remainingPct: number | null): MultiProviderPoolLegMemberInput => ({
         accountId, title: accountId, identityLabel: null, enabled: true, credentialStatus: 'connected',
         quota: remainingPct === null ? undefined : {
-            loading: false, snapshot: { meters: [fiveHour(remainingPct)], fetchedAt: NOW, staleAfterMs: 600_000, state: 'loaded' as const },
+            loading: false, snapshot: { meters: [fiveHour(remainingPct)], fetchedAt: NOW, staleAfterMs: 600_000, state: 'loaded_data' },
         },
     });
 

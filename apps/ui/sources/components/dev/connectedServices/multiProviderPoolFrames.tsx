@@ -5,7 +5,7 @@ import type { MultiProviderPoolModelV1, MultiProviderPoolV1 } from '@happier-dev
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { PoolEditor } from '@/components/settings/connectedServices/ConnectedServicesMultiProviderPoolsView';
-import { projectMultiProviderPoolLegUsage } from '@/components/settings/connectedServices/multiProviderPoolEditorModel';
+import { projectMultiProviderPoolLegUsage, type MultiProviderPoolLegMemberInput } from '@/components/settings/connectedServices/multiProviderPoolEditorModel';
 
 import { CHATGPT, CLAUDE } from './connectedServicesFixtures';
 
@@ -43,11 +43,11 @@ const POOL: MultiProviderPoolV1 = {
 const NOW = Date.now();
 const HOUR = 3_600_000;
 /** One account read through the real pool usage owner: its five-hour window with what is left. */
-function account(accountId: string, title: string, identityLabel: string, left: number, resetsInHours: number) {
+function account(accountId: string, title: string, identityLabel: string, left: number, resetsInHours: number): MultiProviderPoolLegMemberInput {
     const meter = { meterId: '5h', label: '5-hour', used: null, limit: null, remainingPct: left, unit: 'requests' as const,
         utilizationPct: 100 - left, resetsAt: NOW + resetsInHours * HOUR, status: 'ok' as const, details: {}, windowDurationMs: 5 * HOUR };
     return { accountId, title, identityLabel, enabled: true, credentialStatus: 'connected',
-        quota: { loading: false, snapshot: { meters: [meter], fetchedAt: NOW, staleAfterMs: HOUR, state: 'loaded' as const } } };
+        quota: { loading: false, snapshot: { meters: [meter], fetchedAt: NOW, staleAfterMs: HOUR, state: 'loaded_data' } } };
 }
 const LEG_USAGE = {
     [groupId(CODEX_GROUP)]: projectMultiProviderPoolLegUsage({ activeAccountId: 'work-pro', now: NOW, members: [
