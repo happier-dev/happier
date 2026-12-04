@@ -30,6 +30,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -61,13 +62,13 @@ type ReceiverCapture = Readonly<{
 function unavailable(code = 'session_follow_receiver_unavailable'): never { throw Object.assign(new Error(code), { code }); }
 
 /** Borrow the incumbent Account authority; private definitions were admitted by the census owner. */
-async function withReceiverAuthority<T>(input: ReceiverCapture,
+async function withReceiverAuthority<T>(input: ReceiverCapture, usage: AccountEncryptionReadUsage,
     operation: (authority: ServerAccountRequestAuthority, check: () => void, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
     return runWithServerAccountScopeRequestGuard({ scope: input.lifetime.scope, signal: input.signal,
         isCurrent: input.lifetime.isCurrent, staleError: () => new Error('scope-retired'),
     }, guard => runWithServerRequestAuthorityForServerAccountScope({ scope: input.lifetime.scope,
-        activeRequest: async () => unavailable(),
+        activeRequest: async () => unavailable(), signal: guard.signal,
     }, async authority => {
         const credentials = authority.context.credentials;
         if (!credentials || readCredentialAuthorityKind(credentials.token) !== 'account') unavailable('forbidden');
@@ -75,7 +76,8 @@ async function withReceiverAuthority<T>(input: ReceiverCapture,
         const check = () => { guard.check(); if (!encryptionCurrentness.isCurrent()) unavailable('scope-retired'); };
         check();
         const account = await resolveAccountStorageContext(credentials, {
-            encryption: authority.context.encryption, request: authority.request, usage: 'fresh-authority',
+            encryption: authority.context.encryption, request: authority.request,
+            readTransport: authority.readTransport, signal: guard.signal, usage,
         });
         check();
         assertSessionFollowRulesScope(input.snapshot, { ...input.lifetime.scope, mode: account.mode,
@@ -101,7 +103,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
     const sessionIds = [...new Set(input.sourceSessionIds)].filter(id => rows?.[id]?.ownerAccountId !== accountId);
     if (sessionIds.length === 0) return;
 
-    await withReceiverAuthority(input, async (authority, check, signal) => {
+    await withReceiverAuthority(input, 'identity', async (authority, check, signal) => {
         const rules = input.snapshot.rules.filter(rule => rule.receiver.kind === 'account' && rule.definition.enabled);
         const earliestInception = rules.reduce((earliest, rule) => Math.min(earliest, rule.inception?.createdAt ?? Infinity), Infinity);
         const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds, includeTurns: false,
@@ -287,7 +289,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
 export async function submitSessionFollowPersonalReceiverProgress(input: ReceiverCapture & Readonly<{
     progress: Extract<SessionFollowPersonalProgressRequestV1, { evaluation: 'receiver' }>;
 }>): Promise<SessionFollowPersonalProgressResponseV1> {
-    return withReceiverAuthority(input, async (authority, check, signal) => {
+    return withReceiverAuthority(input, 'fresh-authority', async (authority, check, signal) => {
         const progress = SessionFollowPersonalProgressRequestV1Schema.parse(input.progress);
         if (!('evaluation' in progress) || progress.evaluation !== 'receiver') unavailable('forbidden');
         const response = await authority.request(SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, { method: 'POST',

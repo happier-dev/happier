@@ -8,7 +8,7 @@ import { createPlainSessionByIdResponseFixture, createLockedEncryptedSessionById
     createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit';
 
 const homes = createHomeGovernanceHarness();
@@ -25,7 +25,7 @@ let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefine
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(boundary); });
 afterEach(async () => { await standardCleanup(); await restored?.dispose(); restored = undefined; getStorage().setState(initial, true); });
 
-async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false } = {}) {
+async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false, connected = false } = {}) {
     const serverUrl = 'https://follow-personal-reader.test';
     const serverId = await homes.addHome({ name: 'Receiver', serverUrl, accountId: 'alice', currentAccount: true });
     const source = createSessionFixture({ id: 'foreign-source', serverId, ownerAccountId: 'bob',
@@ -66,7 +66,8 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
             receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
     } });
     restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
-        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: boundary.request });
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: boundary.request,
+        ...(connected ? { configureSocket: configureConnectedServerSocketBoundary } : {}) });
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing fixture Account lifetime');
@@ -75,11 +76,13 @@ async function prepare({ locked = false, followOnlyLastMessage = false, failNext
     return { serverId, source, snapshot, lifetime, pageRequests };
 }
 
-it('traverses real ascending original pages and never reloads private definitions per occurrence', async () => {
-    const fixture = await prepare();
+it.each([true, false])('opens original pages without reloading private rules (held Account observation: %s)', async connected => {
+    const fixture = await prepare({ connected });
     const visited: number[] = [];
     const privateReads = () => homes.requests.filter(request => request.path === '/v2/account/session-follow-rules').length;
+    const currentnessReads = () => homes.requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
     const before = privateReads();
+    const beforeCurrentness = currentnessReads();
     await visitSessionFollowPersonalReceiverOriginals({ ...fixture, sourceSessionIds: [fixture.source.id], onOccurrence: async value => {
         if ('sourceMessage' in value.original) visited.push(value.original.sourceMessage.seq);
         expect(value.evidence).toMatchObject({ ownerAccountId: 'bob', event: { kind: 'message' } });
@@ -91,6 +94,7 @@ it('traverses real ascending original pages and never reloads private definition
         .toEqual([0, SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1]);
     expect(fixture.pageRequests.every(url => url.searchParams.get('scope') === 'all')).toBe(true);
     expect(privateReads()).toBe(before);
+    expect(currentnessReads() - beforeCurrentness).toBe(connected ? 0 : 1);
 });
 
 it('reads three originals across consecutive transcript pages in one same-source request and only visits the admitted prefix', async () => {
