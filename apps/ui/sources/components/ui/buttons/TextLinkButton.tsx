@@ -7,7 +7,11 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+
+/** A link's glyph (lab `.links` g14). */
+const LINK_GLYPH_PX = 14;
 import { Typography } from '@/constants/Typography';
 
 /** Size and line of the existing row-meta step; the weight stays the link's own. */
@@ -38,8 +42,13 @@ export const TextLinkButton = React.memo(function TextLinkButton(
      * active-state link that closes a band the user's own search opened (Find's note link colour).
      */
     tone?: 'quiet' | 'strong' | 'accent';
-    /** `meta` ends a compact meta or status line (the composer's status row) at the row-meta step. */
-    size?: 'row' | 'meta';
+    /**
+     * `meta` ends a compact meta or status line (the composer's status row) at the row-meta step. `body`: a quiet link
+     * on its own line among a sheet's lines, in regular body words (f-c1 "Compare plans · More platforms").
+     */
+    size?: 'row' | 'meta' | 'body';
+    /** A glyph before the words, drawn at 14 px in their ink. */
+    icon?: IconName;
     accessibilityLabel?: string;
     /** A disclosure says whether what it controls is open. */
     expanded?: boolean;
@@ -54,16 +63,19 @@ export const TextLinkButton = React.memo(function TextLinkButton(
   const { theme } = useUnistyles();
   const strong = props.tone === 'strong';
   const accent = props.tone === 'accent' ? theme.colors.text.primary : undefined;
+  const ink = accent ?? (strong ? theme.colors.text.primary : theme.colors.text.secondary);
+  const { icon, ...rest } = props;
   return (
     <HappierTextLinkButton
-      {...props}
+      {...rest}
+      {...(icon ? { leading: <Icon name={icon} size={LINK_GLYPH_PX} color={ink} /> } : {})}
       // A short word ("Reset") is still a full target for a mouse, not only for a finger.
       minimumTargetSize={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
       Text={TextLinkButtonText}
       labelStyle={{
-        ...Typography.default('semiBold'),
+        ...Typography.default(props.size === 'body' ? 'regular' : 'semiBold'),
         ...(props.size === 'meta' ? resolveMetaMetrics() : happierPageTextMetrics('rowDescription')),
-        color: accent ?? (strong ? theme.colors.text.primary : theme.colors.text.secondary),
+        color: ink,
       }}
       hoverColor={accent ?? theme.colors.text.primary}
       focusColor={theme.colors.border.focus}

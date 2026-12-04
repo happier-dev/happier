@@ -4,6 +4,7 @@ import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/p
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
 import { Platform, StyleProp, TextStyle, View, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -34,9 +35,10 @@ import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchor
  * Size says where a button stands; `display` says how much it matters. `normal` is the page control height: every
  * page header action (`PageHeader` scopes it, so they pass no `size`) and every dialog or form action. `small` is inside
  * the content: a row, a card, a section, a rail. `large` is a hero call to action. `mini` is the inline action inside a
- * compact capsule (a live call's Retry), not a call to action.
+ * compact capsule (a live call's Retry), not a call to action. `sheet` is a phone flow sheet's footer action: the
+ * `normal` words at the 44 px touch height, full width (deploy-flow-final f-*-390); only that footer scopes it.
  */
-export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini';
+export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet';
 const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
     presentation: 'contextual' | 'uniform';
@@ -69,6 +71,7 @@ export function RoundButtonSizeScope(props: Readonly<{
 const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, pad: number } } = {
     large: { role: 'heading', pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
     normal: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
+    sheet: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
     small: { role: 'body', pad: Platform.select({ ios: -1, android: -1, default: 0 }) },
     mini: { role: 'meta', pad: 0 },
 }
@@ -80,6 +83,7 @@ const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, pad: number } 
 const DRAWN_HEIGHT_PX: { [key in RoundButtonSize]?: number } = {
     normal: HAPPIER_PAGE_METRICS.controlHeightPx,
     small: HAPPIER_PAGE_METRICS.smallControlHeightPx,
+    sheet: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
 };
 /** A contextual inline action (bordered, beside a label) never reads larger than `body`. */
 function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolean): HappierTypeRole {
@@ -476,7 +480,7 @@ export const RoundButton = React.memo((props: {
                             styles.contentContainer,
                             props.leading || props.trailing ? styles.contentContainerWithMark : null,
                             resolvedSize === 'large' ? styles.contentContainerLarge : null,
-                            resolvedSize === 'normal' ? styles.contentContainerNormal : null,
+                            resolvedSize === 'normal' || resolvedSize === 'sheet' ? styles.contentContainerNormal : null,
                             compactInlineDisplay ? styles.contentContainerSecondary : null,
                             resolvedSize === 'small' ? styles.contentContainerSmall : null,
                             props.size === 'mini' ? styles.contentContainerMini : null,

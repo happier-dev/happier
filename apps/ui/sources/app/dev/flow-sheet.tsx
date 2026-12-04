@@ -21,6 +21,7 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
@@ -234,6 +235,10 @@ function StartBody(
           { id: 'railway', title: 'Railway', description: 'fathom · Hobby plan', leading: <BrandMark brand="railway" size={16} /> },
         ]}
       />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 }}>
+        <TextLinkButton label="Compare plans" size="body" icon="chart-bar" onPress={() => undefined} />
+        <TextLinkButton label="More platforms" size="body" icon="puzzle-piece" onPress={() => undefined} />
+      </View>
     </View>
   );
 }

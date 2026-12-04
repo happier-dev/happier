@@ -296,6 +296,23 @@ describe('ModalCardFrame', () => {
         expect(phone.findByTestId('flow.back')).toBeFalsy();
     });
 
+    it('draws a phone flow sheet\'s footer primary at the 44 px touch height, and a wide one at the control height', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation,
+            footer: React.createElement(RoundButton, { title: 'Deploy', testID: 'flow.primary', onPress: vi.fn() }),
+        });
+        const pillHeight = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            const label = screen.findByTestId('flow.primary')!.findAll((node) => String(node.type) === 'Text' && node.props.children === 'Deploy')[0]!;
+            let node = label.parent;
+            while (node && flattenStyle(node.props.style).minHeight === undefined) node = node.parent;
+            return flattenStyle(node!.props.style).minHeight;
+        };
+        expect(pillHeight(await renderScreen(frame('sheet')))).toBe(44);
+        expect(pillHeight(await renderScreen(frame('card')))).toBe(32);
+    });
+
     it('announces its title as the heading its section titles nest under', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const screen = await renderScreen(React.createElement(ModalCardFrame, {

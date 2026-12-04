@@ -5,6 +5,7 @@ import type { HappierFocusable, HappierPortableStyle } from '../portableTypes.js
 import { happierFocusRingStyle } from './focusVisible.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 
 export type HappierTextLinkButtonProps = Readonly<{
   label: string;
@@ -30,6 +31,8 @@ export type HappierTextLinkButtonProps = Readonly<{
   verticalReach?: number;
   /** A surface's way to land keyboard focus on this link. */
   controlRef?: (instance: HappierFocusable | null) => void;
+  /** The host's glyph before the words, in their ink (a quiet link on its own line: "Compare plans"). */
+  leading?: ReactNode;
 }>;
 
 /** One inline operation owner for host links and Find notes, with host-bound text and theme. */
@@ -57,7 +60,12 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
       })}
     >
       {(state) => (
-        <View style={{ borderRadius: 4, ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }) }}>
+        <View style={{
+          borderRadius: 4,
+          ...(props.leading ? { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_SPACE_STEPS.s4 } : null),
+          ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),
+        }}>
+          {props.leading}
           <props.Text style={{
             ...props.labelStyle,
             ...(state.hovered ? { color: props.hoverColor, textDecorationLine: 'underline' as const } : null),

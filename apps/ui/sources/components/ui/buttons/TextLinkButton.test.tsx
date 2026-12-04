@@ -107,4 +107,16 @@ describe('TextLinkButton', () => {
     const area = await layoutHitArea(() => screen.findByTestId('link'), { width: 40, height: 16 });
     expect(area.insets).toEqual({ top: 4, bottom: 4, left: 0, right: 0 });
   });
+  it('draws a quiet link among a sheet\'s lines: regular body words after its glyph, both in the secondary ink (f-c1 "Compare plans")', async () => {
+    const { lightTheme } = await import('@/theme');
+    const screen = await renderScreen(<TextLinkButton testID="compare" label="Compare plans" size="body" icon="chart-bar" onPress={() => {}} />);
+    const label = screen.findByTestId('compare')!.findAll((node) => String(node.type) === 'Text' && node.props.children === 'Compare plans')[0]!;
+    const style = flattenStyle(label.props.style);
+    expect(style.fontSize).toBe(happierPageTextMetrics('rowDescription').fontSize);
+    expect(String(style.fontFamily ?? '')).not.toMatch(/SemiBold/);
+    expect(style.color).toBe(lightTheme.colors.text.secondary);
+    const glyph = screen.findByTestId('compare')!.findAll((node) => node.props.name === 'chart-bar')[0];
+    expect(glyph?.props.size).toBe(14);
+    expect(glyph?.props.color).toBe(lightTheme.colors.text.secondary);
+  });
 });
