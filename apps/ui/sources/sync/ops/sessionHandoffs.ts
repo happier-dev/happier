@@ -4,6 +4,7 @@ import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, 
 import { HandoffTargetReplacementPreflightResultV1Schema, type HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol/sessions/control/handoff/handoffTypes';
+import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectExternalActionHandoffAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -12,7 +13,11 @@ import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCod
 import { v4 as uuidv4 } from 'uuid';
 
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
-import { readMachineControlTargetForSession } from './sessionMachineTarget';
+import { storage } from '@/sync/domains/state/storage';
+import {
+    readSessionTargetOwnerMetadataFromState,
+    resolveMachineControlTargetForSessionFromState,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { captureLazyActionAccountContext } from './actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
@@ -73,13 +78,6 @@ function readError(raw: unknown): HandoffErrorResult | null {
     return { ...failure, errorMessage: error, ...(handoffId ? { handoffId } : {}), ...(status.success ? { status: status.data } : {}), ...(record.recovery !== undefined ? { recovery: record.recovery } : {}) };
 }
 
-function resolveSourceMachineId(options: Pick<StartSessionHandoffOptions, 'sessionId' | 'sourceMachineId' | 'serverId'>): string | null {
-    const serverId = normalizeId(options.serverId);
-    return normalizeId(options.sourceMachineId) || normalizeId(readMachineControlTargetForSession(serverId
-        ? { sessionId: options.sessionId, serverId }
-        : options.sessionId)?.machineId) || null;
-}
-
 function unwrap(raw: unknown): unknown {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
     const record = raw as Record<string, unknown>;
@@ -87,7 +85,13 @@ function unwrap(raw: unknown): unknown {
 }
 
 async function requestCoordinator(options: StartSessionHandoffOptions): Promise<unknown> {
-    const machineId = resolveSourceMachineId(options);
+    const serverId = normalizeId(options.serverId);
+    const target = serverId ? { sessionId: options.sessionId, serverId } : options.sessionId;
+    const state = storage.getState();
+    const source = resolveSessionHandoffSourceMachine(readSessionTargetOwnerMetadataFromState(state, target), () =>
+        normalizeId(options.sourceMachineId) || resolveMachineControlTargetForSessionFromState(state, target)?.machineId || null);
+    if (!source.ok) return { ok: false, errorCode: source.error, error: `${source.error}:${source.reason}` };
+    const machineId = source.sourceMachineId;
     if (!machineId) return { ok: false, errorCode: 'machine_not_found', error: 'No reachable source machine target found for session handoff' };
     const requestId = normalizeId(options.actionRequestId) || uuidv4();
     try {

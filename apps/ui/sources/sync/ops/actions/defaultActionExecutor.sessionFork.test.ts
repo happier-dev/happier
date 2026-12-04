@@ -894,6 +894,23 @@ describe('default Action executor Session lifecycle contracts', () => {
       .toContainEqual(expect.objectContaining({ serverId, input: expect.objectContaining({ machineIds: expect.arrayContaining(['machine_1']) }) }));
   });
 
+  it('starts handoff on the linked Claude machine when the owner view has no workspace path or top-level machine', async () => {
+    installOwnerMetadataUnavailableSession();
+    const session = storage.getState().sessions.sess_parent;
+    storage.setState({ sessions: { sess_parent: { ...session, ownerMetadataView: parseDecryptedSessionMetadata({
+      flavor: 'claude',
+      externalSessionV1: { v: 1, agentId: 'claude', machineId: 'machine_1', remoteSessionId: 'claude-linked',
+        source: { kind: 'claudeConfig', configDir: '/home/alice/.claude' } },
+    }) } } });
+    daemonAnswer = () => ({ handoffId: 'linked-handoff', status: { handoffId: 'linked-handoff', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });
+
+    const result = await executor().execute('session.handoff', { sessionId: 'sess_parent', targetMachineId: 'machine_2' }, context());
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { handoffId: 'linked-handoff' } });
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.method)
+      .toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+  });
+
   it('reaches exact-mirror confirmation for a live replacement through the real preflight adapter', async () => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const operationId = 'replace-live-link';

@@ -256,41 +256,51 @@ function normalizeExactSessionTargetIdentity(
     return serverId && sessionId ? { serverId, sessionId } : null;
 }
 
-function readExactSessionTargetInputs(
+function readExactSessionOwnerTarget(
     state: SessionMachineTargetState,
     target: SessionAddress,
 ) {
-    const machines = readSessionMachines(state, target.serverId);
     const directSession = state.sessions?.[target.sessionId];
     if (directSession && areServerProfileIdentifiersEquivalent(directSession.serverId, target.serverId)) {
-        const metadata = toSessionTargetMetadataLike(readSessionOwnerMetadataView(directSession));
-        return metadata
-            ? [readSessionTargetInputForMetadata(state, target.sessionId, metadata, {
-                serverId: target.serverId,
-                sessionActive: directSession.active === true,
-                allowProjectLookup: false,
-                machines,
-            })]
-            : [];
+        return { metadata: readSessionOwnerMetadataView(directSession), active: directSession.active === true };
     }
     const scopedRow = readSessionListRowForServerId(
         state.sessionListRowsByServerId,
         target.serverId,
         target.sessionId,
     );
-    if (scopedRow) {
-        const metadata = toSessionTargetMetadataLike(readSessionListRenderableOwnerMetadataView(scopedRow));
-        return metadata
-            ? [readSessionTargetInputForMetadata(state, target.sessionId, metadata, {
-                serverId: target.serverId,
-                sessionActive: scopedRow.active === true,
-                // Control targets use scoped Session facts, not display attribution.
-                allowProjectLookup: false,
-                machines,
-            })]
-            : [];
+    return scopedRow
+        ? { metadata: readSessionListRenderableOwnerMetadataView(scopedRow), active: scopedRow.active === true }
+        : null;
+}
+
+export function readSessionTargetOwnerMetadataFromState(
+    state: SessionMachineTargetState,
+    target: SessionMachineTargetIdentity,
+) {
+    if (typeof target === 'string') {
+        const session = state.sessions?.[normalizeSessionId(target)];
+        return session ? readSessionOwnerMetadataView(session) : null;
     }
-    return [];
+    const exact = normalizeExactSessionTargetIdentity(target);
+    return exact ? readExactSessionOwnerTarget(state, exact)?.metadata ?? null : null;
+}
+
+function readExactSessionTargetInputs(
+    state: SessionMachineTargetState,
+    target: SessionAddress,
+) {
+    const owner = readExactSessionOwnerTarget(state, target);
+    const metadata = toSessionTargetMetadataLike(owner?.metadata);
+    return metadata
+        ? [readSessionTargetInputForMetadata(state, target.sessionId, metadata, {
+            serverId: target.serverId,
+            sessionActive: owner?.active,
+            // Control targets use scoped Session facts, not display attribution.
+            allowProjectLookup: false,
+            machines: readSessionMachines(state, target.serverId),
+        })]
+        : [];
 }
 
 function readSessionTargetInputs(

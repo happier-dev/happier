@@ -3768,15 +3768,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const tid = String(targetMachineId ?? '').trim();
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
-      // Only the source machine is resolved here. Which storage the target
-      // imports into is derived by the source daemon from the owner metadata it
-      // loads itself, before the operation claim and before any stop or export,
-      // so a cold or unprojected client view must not refuse a valid handoff.
-      const sourceMachineId = resolveSessionMachineId(sid, serverId ?? undefined);
-
       return await startSessionHandoffOp({
         sessionId: sid,
-        sourceMachineId: sourceMachineId || undefined,
         targetMachineId: tid,
         ...(targetPath ? { targetPath } : {}),
         ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),

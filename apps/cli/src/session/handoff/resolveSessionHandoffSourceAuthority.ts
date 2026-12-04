@@ -1,6 +1,6 @@
 import { readDeclaredVendorHandoffRefusal, resolveAgentIdFromSessionMetadata, VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import { normalizeSessionHandoffWorkspaceRootPath } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
-import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol';
 
@@ -78,7 +78,8 @@ export function resolveSessionHandoffSourceAuthority(
     };
   }
 
-  const transcriptAuthority = resolveLinkedExternalSessionAuthorityV1(ownerMetadata);
+  const transcriptAuthority = resolveSessionHandoffSourceMachine(ownerMetadata, () =>
+    readNonEmptyString(input.rawSession.machineId) ?? readNonEmptyString(ownerMetadata.machineId));
   if (!transcriptAuthority.ok) {
     return {
       ok: false,
@@ -93,8 +94,7 @@ export function resolveSessionHandoffSourceAuthority(
   const refusal = readDeclaredVendorHandoffRefusal(agentId);
   if (refusal) return refusal;
 
-  const sourceMachineId = readNonEmptyString(input.rawSession.machineId)
-    ?? readNonEmptyString(ownerMetadata.machineId);
+  const { sourceMachineId } = transcriptAuthority;
   if (!sourceMachineId) {
     return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
   }

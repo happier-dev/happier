@@ -63,6 +63,29 @@ describe('resolveSessionHandoffSourceAuthority', () => {
     }))).toEqual({ ok: true, sourceMachineId: 'machine-source', sourceRootPath: '/repo', sessionStorageMode: 'direct' });
   });
 
+  it.each([undefined, 'machine-stale'])('routes an owner-only Claude link to its own machine when top-level ids are %s', machineId => {
+    const metadata = {
+      ...(machineId ? { machineId } : {}),
+      externalSessionV1: {
+        v: 1,
+        agentId: 'claude',
+        machineId: 'machine-linked',
+        remoteSessionId: 'remote-claude',
+        source: { kind: 'claudeConfig', configDir: '/home/user/.claude' },
+      },
+    };
+    const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+    if (!ownerMetadata.ok) throw new Error('Expected owner metadata');
+
+    expect(resolve({
+      ...(machineId ? { machineId: 'machine-raw' } : {}),
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+      metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+      encryptionMode: 'plain',
+    })).toEqual({ ok: true, sourceMachineId: 'machine-linked', sessionStorageMode: 'direct' });
+  });
+
   /**
    * The handoff request stamps `sessionStorageMode` on the RPC that stops the
    * source and tells the target which storage to import into. A link that
