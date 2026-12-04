@@ -8,7 +8,7 @@
 import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
-import { readCliProcessArgs } from './cli/parseArgs'
+import { readCliProcessArgs } from './cli/processArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
 import { resolveBuildDefaultProfile, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud'
