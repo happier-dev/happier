@@ -734,6 +734,18 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 .resolves.toMatchObject({ binding: { deploymentDatabaseAccess: { summary: {
                     canRead: true, canWrite: false, reason: 'database_not_an_editor',
                 } } } });
+
+            // A source editor is re-shared as an editor: the Owner's ordinary grant keeps that role, and the
+            // Link role alone still writes nothing, because data editing is the destination Environment's choice.
+            const editorReShare = await app.inject({ method: 'PUT', url: `/v1/artifacts/${destinationLinkContent.id}/access/grants`,
+                headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                payload: { artifactId: destinationLinkContent.id, principal: { kind: 'account', accountId: guest.id }, accessLevel: 'edit' } });
+            expect(editorReShare.statusCode, editorReShare.body).toBe(200);
+            expect(await db.artifactGrant.count({ where: { artifactId: destinationLinkContent.id, accountId: guest.id, accessLevel: 'edit' } })).toBe(1);
+            await expect(mintDestination(guest, { ...writeInput, input: { ...writeInput.input, target: destinationDbTarget } }))
+                .resolves.toMatchObject({ binding: { deploymentDatabaseAccess: { summary: {
+                    canRead: true, canWrite: false, reason: 'database_not_an_editor',
+                } } } });
         });
     });
 

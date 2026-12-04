@@ -1473,64 +1473,134 @@ describe('Environment → Database → Move', () => {
     } finally { await view.dispose(); }
   });
 
-  it('offers source Guests individually and leaves their destination access unchecked', async () => {
+  /** A reviewed Move whose source runtime Link has Guests; the wait settles when `settle` is called. */
+  async function openGuestMove(input: Readonly<{
+    source: readonly Readonly<{ accountId: string; accessLevel: 'view' | 'edit' }>[];
+    present?: readonly string[];
+    runState?: 'succeeded' | 'failed';
+    refuse?: ReadonlySet<string>;
+  }>) {
     const view = await renderDatabase({ moveDestination: true, storedDefinition: true });
-    const grants = ['guest-a', 'guest-b'].map(accountId => ({
-      principal: { kind: 'account', accountId }, display: { name: accountId },
-      accessLevel: 'view', createdByAccountId: view.accountId, createdAt: 1,
-    }));
+    const row = (accountId: string, accessLevel: 'view' | 'edit') => ({ principal: { kind: 'account', accountId },
+      display: { name: accountId }, accessLevel, createdByAccountId: view.accountId, createdAt: 1 });
     const settled = createDeferred<void>();
     const storageRoute = '/v3/automations/runs/workflow-storage';
     const destinationArtifactId = 'artifact-database-dedicated-link';
     const grantsRoute = `/v1/artifacts/${destinationArtifactId}/access/grants`;
-    const destinationWrites = () => homes.requestsFor(grantsRoute).filter(request => request.method === 'PUT');
-    try {
-      const sourceArtifactId = createDeploymentEnvironmentDetailV1().targetLinks[0]!.targetLink.contentArtifactId;
-      homes.answer(view.clientServerId, `GET /v1/artifacts/${sourceArtifactId}/access/grants`, {
-        body: { artifactId: sourceArtifactId, ownerAccountId: view.accountId, access: 'owner', grants },
-      });
-      homes.answer(view.clientServerId, `PUT ${grantsRoute}`, {
-        body: { artifactId: destinationArtifactId, ownerAccountId: view.accountId, access: 'owner', grants: [grants[0]], changed: true },
-      });
-      homes.answer(view.clientServerId, `POST ${storageRoute}`, { select: raw => {
-        if (!raw || typeof raw !== 'object' || !('operation' in raw) || raw.operation !== 'wait'
-          || !('runId' in raw) || typeof raw.runId !== 'string') return { status: 501, body: { error: 'test_unanswered_storage_operation' } };
-        return { respondAfter: settled.promise, body: { observation: 'terminal', matchedCondition: 'terminal',
-          run: createWorkflowRunSummaryFixture({ id: raw.runId, ownerAccountId: view.accountId, machineId: view.machineId,
-            origin: { kind: 'direct' }, state: 'succeeded' }),
-          result: { copyRestoreSealSucceeded: { snapshots: [{ status: 'completed', index: 0, results: { selectedSnapshot: {
-            destinationHealth: { targetLinkId: 'target-database-dedicated' }, destinationHealthSucceeded: {
-              cutoverSucceeded: { deploySucceeded: { appServicesSucceeded: { appHealth: { health: 'healthy', freshness: 'current' } } } },
-            },
-          } } }] } },
-        } };
-      } });
-      await view.settle(`${page}.menu.trigger`);
-      await chooseMoveFromHeaderMenu(view);
-      await view.settle('project-deployments.move.destination:database-dedicated');
-      await view.screen.pressByTestIdAsync('project-deployments.move.destination:database-dedicated');
-      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.move.copy')?.props.disabled).toBe(false));
-      await view.screen.pressByTestIdAsync('project-deployments.move.copy');
-      const guestAId = 'project-deployments.move.guest.account:guest-a';
-      const guestBId = 'project-deployments.move.guest.account:guest-b';
-      await waitForHomeGovernance(() => {
-        expect(view.screen.findByTestId(guestAId)?.props.accessibilityState.checked).toBe(false);
-        expect(view.screen.findByTestId(guestBId)?.props.accessibilityState.checked).toBe(false);
-      });
-      await view.screen.pressByTestIdAsync(guestAId);
-      expect(view.screen.findByTestId(guestAId)?.props.accessibilityState.checked).toBe(true);
-      expect(view.screen.findByTestId(guestBId)?.props.accessibilityState.checked).toBe(false);
+    const sourceArtifactId = createDeploymentEnvironmentDetailV1().targetLinks[0]!.targetLink.contentArtifactId;
+    // The caller's set: a test clears it to let a retried share land.
+    const refused = input.refuse ?? new Set<string>();
+    homes.answer(view.clientServerId, `GET /v1/artifacts/${sourceArtifactId}/access/grants`, {
+      body: { artifactId: sourceArtifactId, ownerAccountId: view.accountId, access: 'owner',
+        grants: input.source.map(guest => row(guest.accountId, guest.accessLevel)) },
+    });
+    homes.answer(view.clientServerId, `GET ${grantsRoute}`, {
+      body: { artifactId: destinationArtifactId, ownerAccountId: view.accountId, access: 'owner',
+        grants: (input.present ?? []).map(accountId => row(accountId, 'view')) },
+    });
+    homes.answer(view.clientServerId, `PUT ${grantsRoute}`, { select: raw => {
+      const principal = raw && typeof raw === 'object' && 'principal' in raw ? raw.principal as { accountId?: string } : null;
+      if (principal?.accountId && refused.has(principal.accountId)) return { status: 503, body: { error: 'service_unavailable' } };
+      return { body: { artifactId: destinationArtifactId, ownerAccountId: view.accountId, access: 'owner', grants: [], changed: true } };
+    } });
+    homes.answer(view.clientServerId, `POST ${storageRoute}`, { select: raw => {
+      if (!raw || typeof raw !== 'object' || !('operation' in raw) || raw.operation !== 'wait'
+        || !('runId' in raw) || typeof raw.runId !== 'string') return { status: 501, body: { error: 'test_unanswered_storage_operation' } };
+      return { respondAfter: settled.promise, body: { observation: 'terminal', matchedCondition: 'terminal',
+        run: createWorkflowRunSummaryFixture({ id: raw.runId, ownerAccountId: view.accountId, machineId: view.machineId,
+          origin: { kind: 'direct' }, state: input.runState ?? 'succeeded' }),
+        result: input.runState === 'failed' ? {} : { copyRestoreSealSucceeded: { snapshots: [{ status: 'completed', index: 0, results: { selectedSnapshot: {
+          destinationHealth: { targetLinkId: 'target-database-dedicated' }, destinationHealthSucceeded: {
+            cutoverSucceeded: { deploySucceeded: { appServicesSucceeded: { appHealth: { health: 'healthy', freshness: 'current' } } } },
+          },
+        } } }] } },
+      } };
+    } });
+    await view.settle(`${page}.menu.trigger`);
+    await chooseMoveFromHeaderMenu(view);
+    await view.settle('project-deployments.move.destination:database-dedicated');
+    await view.screen.pressByTestIdAsync('project-deployments.move.destination:database-dedicated');
+    await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.move.copy')?.props.disabled).toBe(false));
+    await view.screen.pressByTestIdAsync('project-deployments.move.copy');
+    await view.settle('project-deployments.move.review');
+    const guestId = (accountId: string) => `project-deployments.move.guest.account:${accountId}`;
+    const writes = () => homes.requestsFor(grantsRoute).filter(request => request.method === 'PUT');
+    const save = async () => {
       await view.screen.pressByTestIdAsync('project-deployments.move.save');
       await waitForHomeGovernance(() => expect(homes.requestsFor(storageRoute).some(request =>
         (request.input as { operation?: string }).operation === 'wait')).toBe(true));
-      expect(destinationWrites()).toEqual([]);
+      expect(writes()).toEqual([]);
       settled.resolve();
-      const result = await view.settle('project-deployments.move.guest.result.account:guest-a');
-      expect(result, JSON.stringify(view.requests().map(request => [request.method, request.path, request.input]))).not.toBeNull();
-      const writes = destinationWrites();
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toMatchObject({ serverId: view.clientServerId, input: { principal: { kind: 'account', accountId: 'guest-a' }, accessLevel: 'view' } });
-    } finally { settled.resolve(); await view.dispose(); }
+    };
+    return { view, guestId, writes, save, dispose: async () => { settled.resolve(); await view.dispose(); } };
+  }
+
+  it('reads the Guests before the review opens and re-shares each chosen Guest at their own role', async () => {
+    const move = await openGuestMove({ source: [{ accountId: 'guest-a', accessLevel: 'view' },
+      { accountId: 'guest-b', accessLevel: 'edit' }, { accountId: 'guest-c', accessLevel: 'view' }], present: ['guest-d'] });
+    const { view, guestId } = move;
+    try {
+      // The roster is part of the review's first paint: every dropped Guest, editors too, unticked.
+      for (const accountId of ['guest-a', 'guest-b', 'guest-c']) {
+        expect(view.screen.findByTestId(guestId(accountId))?.props.accessibilityState.checked).toBe(false);
+      }
+      // The destination's own Guests read as already included and cannot be ticked.
+      expect(view.screen.findByTestId('project-deployments.move.guests.present.account:guest-d')).not.toBeNull();
+      expect(view.screen.findByTestId(guestId('guest-d'))).toBeNull();
+      await view.screen.pressByTestIdAsync(guestId('guest-a'));
+      await view.screen.pressByTestIdAsync(guestId('guest-b'));
+      expect(view.screen.findByTestId(guestId('guest-a'))?.props.accessibilityState.checked).toBe(true);
+      expect(view.screen.findByTestId(guestId('guest-c'))?.props.accessibilityState.checked).toBe(false);
+      await move.save();
+      await waitForHomeGovernance(() => expect(move.writes()).toHaveLength(2));
+      expect(move.writes().map(request => request.input)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ principal: { kind: 'account', accountId: 'guest-a' }, accessLevel: 'view' }),
+        expect.objectContaining({ principal: { kind: 'account', accountId: 'guest-b' }, accessLevel: 'edit' }),
+      ]));
+      expect(move.writes()[0]).toMatchObject({ serverId: view.clientServerId });
+      // Every chosen share landed: nothing opens over the Run view.
+      expect(view.screen.findByTestId('project-deployments.move.guests.result.modal')).toBeNull();
+    } finally { await move.dispose(); }
+  });
+
+  it('opens the outcome only for a refused share and retries that Guest alone', async () => {
+    const refuse = new Set(['guest-b']);
+    const move = await openGuestMove({ source: [{ accountId: 'guest-a', accessLevel: 'view' }, { accountId: 'guest-b', accessLevel: 'view' }], refuse });
+    const { view, guestId } = move;
+    try {
+      await view.screen.pressByTestIdAsync(guestId('guest-a'));
+      await view.screen.pressByTestIdAsync(guestId('guest-b'));
+      await move.save();
+      await view.settle('project-deployments.move.guests.result.modal');
+      expect(view.screen.findByTestId('project-deployments.move.guest.result.account:guest-a')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.move.guest.result.account:guest-a.retry')).toBeNull();
+      refuse.clear();
+      await view.screen.pressByTestIdAsync('project-deployments.move.guest.result.account:guest-b.retry');
+      await waitForHomeGovernance(() => expect(move.writes()).toHaveLength(3));
+      expect(move.writes()[2]?.input).toMatchObject({ principal: { kind: 'account', accountId: 'guest-b' } });
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId('project-deployments.move.guest.result.account:guest-b.retry')).toBeNull());
+    } finally { await move.dispose(); }
+  });
+
+  it('shares nobody when the Move does not finish and offers Share again per chosen Guest', async () => {
+    const move = await openGuestMove({ source: [{ accountId: 'guest-a', accessLevel: 'view' }], runState: 'failed' });
+    const { view, guestId } = move;
+    try {
+      await view.screen.pressByTestIdAsync(guestId('guest-a'));
+      await move.save();
+      await view.settle('project-deployments.move.guests.result.modal');
+      expect(move.writes()).toEqual([]);
+      await view.screen.pressByTestIdAsync('project-deployments.move.guest.result.account:guest-a.retry');
+      await waitForHomeGovernance(() => expect(move.writes()).toHaveLength(1));
+    } finally { await move.dispose(); }
+  });
+
+  it('omits the Guest section when the source Link has no Guests', async () => {
+    const move = await openGuestMove({ source: [] });
+    try {
+      expect(move.view.screen.findByTestId('project-deployments.move.guests')).toBeNull();
+      expect(move.view.screen.findByTestId('project-deployments.move.guests.readFailed')).toBeNull();
+    } finally { await move.dispose(); }
   });
 
   it('requires writer review when the native service cannot be identified and starts no backup', async () => {
