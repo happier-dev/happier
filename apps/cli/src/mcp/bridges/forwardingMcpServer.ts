@@ -24,7 +24,7 @@ export function createForwardingMcpServer(input: Readonly<{
   upstream: ForwardingMcpUpstream;
   toolNameMaxLength?: number;
   /** Forward resources to the upstream (the Session owns its catalog and subscriptions). */
-  forwardResources: boolean;
+  forwardResources: boolean | 'read';
 }>): McpServer {
   const { upstream, toolNameMaxLength } = input;
   if (toolNameMaxLength !== undefined) projectMcpToolNames([], toolNameMaxLength);
@@ -96,17 +96,19 @@ export function createForwardingMcpServer(input: Readonly<{
       }), 'call'));
   });
   if (input.forwardResources) {
-    server.server.registerCapabilities({ resources: { subscribe: true, listChanged: true } });
+    server.server.registerCapabilities({ resources: input.forwardResources === 'read' ? {} : { subscribe: true, listChanged: true } });
     server.server.setRequestHandler(ListResourcesRequestSchema, async (request, extra) =>
       await upstream(client => client.listResources(request.params, { signal: extra.signal }), 'read'));
     server.server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) =>
       await upstream(client => client.readResource(request.params, { signal: extra.signal }), 'read'));
     server.server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request, extra) =>
       await upstream(client => client.listResourceTemplates(request.params, { signal: extra.signal }), 'read'));
-    server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) =>
-      await upstream(client => client.subscribeResource(request.params, { signal: extra.signal }), 'read'));
-    server.server.setRequestHandler(UnsubscribeRequestSchema, async (request, extra) =>
-      await upstream(client => client.unsubscribeResource(request.params, { signal: extra.signal }), 'read'));
+    if (input.forwardResources === true) {
+      server.server.setRequestHandler(SubscribeRequestSchema, async (request, extra) =>
+        await upstream(client => client.subscribeResource(request.params, { signal: extra.signal }), 'read'));
+      server.server.setRequestHandler(UnsubscribeRequestSchema, async (request, extra) =>
+        await upstream(client => client.unsubscribeResource(request.params, { signal: extra.signal }), 'read'));
+    }
   }
   return server;
 }
