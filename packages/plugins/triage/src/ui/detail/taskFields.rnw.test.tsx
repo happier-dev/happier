@@ -761,6 +761,7 @@ it('keeps message context and an optional Session link through create, and shows
 async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: boolean; truncated?: boolean; readFailed?: boolean;
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
+  relationRowsLoading?: boolean;
   refuse?: boolean; viewerAccountId?: string; assigneeLabel?: string | null;
   labelOutcome?: 'refused' | 'uncertain';
   taskFieldChoices?: TriageTaskFieldChoicesV1;
@@ -799,6 +800,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   let rereads = 0;
   let reads = 0;
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  let setRelationWindow!: React.Dispatch<React.SetStateAction<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>>;
   const scope = createTriageEphemeralSharedScopeFixture();
   const lanes = Object.freeze([]);
   const initialValues = options.values ?? { title: row.content!.outcome.snapshot.title, body: 'Full body\n\nOriginal Markdown.  \n' };
@@ -807,6 +809,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => {
         const detail = useTriagePostMutationRow(row, lanes);
+        const [relationWindow, setWindow] = React.useState<Readonly<{ rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][]; loading: boolean }>>({
+          rows: [row, ...(options.relationRows ?? [])],
+          loading: options.relationRowsLoading === true,
+        });
+        setRelationWindow = setWindow;
         const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={source.configuredInstance} disabled={false}
           {...(options.reading ? { reading: true } : {})}
           taskFields={detail.exactRead?.taskFields} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async () => {
@@ -814,7 +821,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (options.rereadFails) throw new Error('Refresh unavailable');
             await detail.completePostMutation();
           }}
-          relationRows={[row, ...(options.relationRows ?? [])]}>
+          relationRows={relationWindow.rows}
+          {...(relationWindow.loading ? { relationRowsLoading: true } : {})}>
           {(task) => options.storyPlacement ? <>
             {task.controls}
             <TriageEntryActionControls target={{ kind: 'entry', sectionId: 'open', entryRef,
@@ -867,8 +875,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     });
   });
   mounted.push(fixture);
+  const settleRelationRows = async (rows: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][], loading = false) => {
+    await act(async () => { setRelationWindow({ rows: [row, ...rows], loading }); });
+  };
   return { fixture, saved, transitioned, colored, opened, notifications, sourceUrl: observation.outcome.locator.webUrl,
-    rereads: () => rereads, reads: () => reads, entryRef };
+    rereads: () => rereads, reads: () => reads, entryRef, settleRelationRows };
 }
 
 // N17 stays true with delta check 29: a tabbed story's properties are its action row's pills, from first paint and
@@ -1149,6 +1160,30 @@ it('shows each declared field as its own typed property and commits only that fi
   expect(saved.at(-1)?.fields).toEqual({ blockedBy: [blocker.entryRef] });
   expect(saved.every(input => Object.keys(input.fields).length === 1)).toBe(true);
   expect(fixture.rawTaskWrites).toEqual([]);
+});
+
+// Delta check 35: when a task detail is ready before the list window finishes loading other tasks,
+// pressing "Add a blocker" immediately opens with Loading… and fills in place once rows arrive.
+it('opens Add a blocker with Loading… while the relation window is still loading, then fills in place', async () => {
+  const blocker = otherTaskRow('41', 'Add the webhook replay tool');
+  const { fixture, saved, settleRelationRows } = await mountEditor({
+    fields: ['blockedBy'],
+    values: { blockedBy: [] },
+    relationRows: [],
+    relationRowsLoading: true,
+  });
+  const addButton = await fixture.getByRole('button', { name: 'Add a blocker' });
+  const trigger = document.querySelector<HTMLElement>('[data-testid="triage-task-blockers.add"]')!;
+  expect(trigger.getAttribute('aria-disabled')).not.toBe('true');
+  await act(async () => { await fixture.press(addButton); });
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(node => node.textContent?.includes('Loading…'))).toBe(true);
+  await settleRelationRows([blocker], false);
+  const blockerChoice = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .find(node => node.textContent?.includes('Add the webhook replay tool'));
+  expect(blockerChoice).toBeDefined();
+  await act(async () => { blockerChoice!.click(); });
+  expect(saved.at(-1)?.fields).toEqual({ blockedBy: [blocker.entryRef] });
 });
 
 // Delta check 30 R2a: an unset Parent waits behind the pills' ⋯ in the detail as in the draft (polish-1130 follow-up c),

@@ -34,7 +34,7 @@ export function useTriageScmPullRequestCardV1(launchInput: unknown, options?: Re
     // Project-only branch discovery does not acquire Session metadata/native status.
     const { value: resource, refresh } = useTriageSessionPullRequestStatusV1(selectResource, enabled && sessionId !== null);
     const cards = React.useMemo(() => input.success
-        ? projectTriageSessionPullRequestCardsV1(input.data.pullRequest, sessionId, resource.value, readSourceDescriptor) : [],
+        ? projectTriageSessionPullRequestCardsV1(input.data.pullRequest, sessionId, resource.value, readSourceDescriptor, input.data.origin) : [],
     [input, resource.value, sessionId, readSourceDescriptor]);
     // Channels owns attachment; an unavailable read must not prevent a created PR
     // from being linked. A ready projection still supplies the already-linked card.
