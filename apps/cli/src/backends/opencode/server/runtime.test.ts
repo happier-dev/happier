@@ -1453,6 +1453,60 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it.each(['inventory', 'commands'] as const)('does not retain old model capacity when %s discovery settles during reset', async (pendingDiscovery) => {
+    const firstClient = createFakeClient();
+    const secondClient = createFakeClient();
+    secondClient.providersList = vi.fn(async () => [{
+      id: 'openai', env: ['OPENAI_API_KEY'],
+      models: { 'gpt-5.2': { id: 'gpt-5.2', status: 'active', capabilities: { input: { text: true } } } },
+    }]);
+    let finishDiscovery!: () => void;
+    const discovery = new Promise<void>((resolve) => { finishDiscovery = resolve; });
+    if (pendingDiscovery === 'inventory') {
+      const inventory = firstClient.providersList;
+      firstClient.providersList = vi.fn(async () => { await discovery; return inventory(); });
+    } else {
+      firstClient.appCommands = vi.fn(async () => { await discovery; return []; });
+    }
+    // Real disposal waits for tracked requests; let the old response settle while reset waits.
+    firstClient.dispose = vi.fn(async () => { await discovery; });
+    const clients = [firstClient, secondClient];
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp', session, messageBuffer: new MessageBuffer(), mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => {
+        const next = clients.shift();
+        if (!next) throw new Error('No fake OpenCode client available');
+        return next;
+      },
+    });
+    try {
+      await runtime.startOrLoad({});
+      await expect.poll(() => firstClient.providersList.mock.calls.length).toBeGreaterThan(0);
+      await flushTranscriptCommitMicrotasks();
+      const reset = runtime.reset();
+      await expect.poll(() => firstClient.dispose.mock.calls.length).toBe(1);
+      finishDiscovery();
+      await reset;
+      await runtime.startOrLoad({});
+      await expect.poll(() => session.__getMetadata().sessionModelsV1?.availableModels).toEqual([
+        expect.objectContaining({ id: 'openai/gpt-5.2' }),
+      ]);
+      await secondClient.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
+        id: 'usage-after-reset', role: 'assistant', sessionID: 'ses_1',
+        providerID: 'openai', modelID: 'gpt-5.2', tokens: { input: 160 },
+      } } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(sentAgentMessagesOfType(session, 'token_count')).toEqual([]);
+    } finally {
+      finishDiscovery();
+      await runtime.reset();
+    }
+  });
+
   it('requires server.connected again after runtime reset before dispatching a prompt', async () => {
     const firstClient = createFakeClient();
     const secondClient = createFakeClient({ emitServerConnectedOnSubscribe: false });

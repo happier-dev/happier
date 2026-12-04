@@ -845,6 +845,10 @@ export function createOpenCodeServerRuntime(params: {
       if (!sessionId) return;
       const c = await ensureClient();
 
+      const discoverySessionId = sessionId;
+      const isCurrentDiscovery = () => !resetInFlight && client === c && sessionId === discoverySessionId;
+      if (!isCurrentDiscovery()) return;
+
       const [config, agents, providers, commands] = await Promise.all([
         c.globalConfigGet().catch(() => ({})),
         c.agentsList().catch(() => {
@@ -852,6 +856,7 @@ export function createOpenCodeServerRuntime(params: {
           return null;
         }),
         c.providersList().then((providers) => {
+          if (!isCurrentDiscovery()) return providers;
           // Record capacities when the inventory arrives, before unrelated discovery waits.
           // Prompt validation can then replace these observations with its newer inventory.
           for (const providerInfo of providers) {
@@ -859,7 +864,7 @@ export function createOpenCodeServerRuntime(params: {
             const models = asRecord(providerInfo.models);
             if (!providerID || !models) continue;
             for (const modelKey of Object.keys(models)) {
-              findModelForProvider([providerInfo], providerID, modelKey);
+              findModelForProvider(c, [providerInfo], providerID, modelKey);
             }
           }
           return providers;
@@ -873,6 +878,7 @@ export function createOpenCodeServerRuntime(params: {
         }),
       ]);
 
+      if (!isCurrentDiscovery()) return;
       if (commands !== null) publishSlashCommandsToMetadata({ session: params.session, details: normalizeAvailableCommands(commands) });
 
       const defaultModelId = typeof (config as any)?.model === 'string' ? String((config as any).model).trim() : '';
@@ -939,7 +945,7 @@ export function createOpenCodeServerRuntime(params: {
           availableModels.find((model) => model.id === currentModelId)?.contextWindowTokens ?? null;
       }
       const snapshot = await params.session.ensureMetadataSnapshot({ timeoutMs: 60_000 }).catch(() => null);
-      if (!snapshot) return;
+      if (!snapshot || !isCurrentDiscovery()) return;
 
       const updatedAt = Date.now();
       await params.session.updateMetadata((prev) => ({
@@ -1032,6 +1038,7 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const findModelForProvider = (
+    inventoryClient: OpenCodeServerRuntimeClient,
     providers: ReadonlyArray<{ id: string; models?: Record<string, unknown> }>,
     providerID: string,
     modelID: string,
@@ -1054,7 +1061,8 @@ export function createOpenCodeServerRuntime(params: {
     const resolvedModelId = normalizeString(asRecord(modelRecord)?.id) || normalizedModelId;
     if (!isOpenCodeModelSelectable({ providerID: normalizedProviderId, modelID: resolvedModelId, modelRecord })) return null;
     const contextWindowTokens = readContextWindowTokensFromModelRecord(asRecord(modelRecord) ?? {});
-    if (contextWindowTokens !== undefined) {
+    // Reset clears session capacities before disposal settles this client's pending requests.
+    if (contextWindowTokens !== undefined && !resetInFlight && client === inventoryClient) {
       contextWindowTokensByModelId.set(`${normalizedProviderId}/${resolvedModelId}`, contextWindowTokens);
     }
     return { providerID: normalizedProviderId, modelID: resolvedModelId };
@@ -1078,6 +1086,7 @@ export function createOpenCodeServerRuntime(params: {
     );
     if (asRecord(providerInfo?.models)) {
       const inventoryMatch = findModelForProvider(
+        c,
         providers,
         model.providerID,
         model.modelID,
@@ -1116,12 +1125,12 @@ export function createOpenCodeServerRuntime(params: {
       normalizeString((config as Record<string, unknown>).model),
     );
     const defaultProviderMatch = defaultProviderId
-      ? findModelForProvider(providers, defaultProviderId, trimmed)
+      ? findModelForProvider(c, providers, defaultProviderId, trimmed)
       : null;
     if (defaultProviderMatch) return defaultProviderMatch;
 
     const matches = providers
-      .map((providerInfo) => findModelForProvider(providers, providerInfo.id, trimmed))
+      .map((providerInfo) => findModelForProvider(c, providers, providerInfo.id, trimmed))
       .filter((candidate): candidate is OpenCodeModelRef => candidate !== null);
     if (matches.length === 1) return matches[0];
 
