@@ -187,10 +187,9 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
   const ttsEndpoint = ttsUrl === undefined ? {} : { url: ttsUrl };
   const ttsForPersona = (personaId: HappierVoicePersonaId) => cartesia
     ? createCartesiaTts({ apiKey: ttsKey, ...ttsEndpoint, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
-    : createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] });
+    : { synthesize: createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] }) };
 
-  const tts = ttsForPersona(defaultHappierVoicePersonaId);
-  return { ...createVoiceRealtimeBridge({ stt, llm, tts, ttsForPersona, verifyLease, limits, providerBudget, ...leaseCallbacks }), host, port };
+  return { ...createVoiceRealtimeBridge({ stt, llm, ttsForPersona, verifyLease, limits, providerBudget, ...leaseCallbacks }), host, port };
 }
 
 if (import.meta.main) {

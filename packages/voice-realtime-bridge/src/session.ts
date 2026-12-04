@@ -3,10 +3,10 @@ import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/sp
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
 import { createIngressBudget, type VoiceBridgeLimits } from './limits.js';
-import { record, string, TtsProviderRejection, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type Tts } from './adapters.js';
+import { record, string, TtsProviderRejection, type Llm, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession } from './adapters.js';
 import { createProviderUsage, providerBudgetRefusal, usedProviderTokens, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
-export type Providers = { stt: Stt; llm: Llm; tts: Tts };
+export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type Output = { id: string; message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] }; segments: { endMs: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
@@ -60,7 +60,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   }
 
   async function respond() {
-    if (dictation || closed) return;
+    const { tts } = providers;
+    if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
     if (refusal) return stop(refusal);
     if (pendingTools) {
@@ -141,7 +142,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (refusal) return stop(refusal);
         usage.ttsCharacters += text.length;
         send('response.output_audio_transcript.delta', { ...fields, delta: (segments.length ? ' ' : '') + text });
-        for await (const pcm of providers.tts(text, signal)) {
+        for await (const pcm of tts.synthesize(text, signal)) {
           if (signal.aborted) break;
           bytes += pcm.byteLength;
           playingResponseId = id;
@@ -430,6 +431,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     }
     active?.abort.abort();
     active = undefined;
+    providers.tts?.close?.();
     stt?.close();
   }
 }

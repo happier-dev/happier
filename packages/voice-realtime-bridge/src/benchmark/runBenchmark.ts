@@ -25,7 +25,7 @@ function deterministicProviders(scenario: Scenario, barge: boolean) {
     }
   };
   const tts: Tts = async function* () { yield Buffer.alloc(48_000); };
-  return { stt, llm, tts };
+  return { stt, llm, tts: { synthesize: tts } };
 }
 
 function monoPcm24k(wav: Buffer) {
@@ -114,16 +114,18 @@ async function main() {
     url: gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions',
     model: gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini', apiKey: env(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'), includeUsage: true,
   });
-  const tts = cartesia
-    ? createCartesiaTts({ apiKey: env('CARTESIA_API_KEY'), voiceId: env('CARTESIA_VOICE_ID') })
-    : createOpenAiTts({ apiKey: env('OPENAI_API_KEY'), voice: 'alloy' });
+  const ttsKey = env(cartesia ? 'CARTESIA_API_KEY' : 'OPENAI_API_KEY');
+  const voice = cartesia ? env('CARTESIA_VOICE_ID') : 'alloy';
+  const createTts = () => cartesia
+    ? createCartesiaTts({ apiKey: ttsKey, voiceId: voice })
+    : { synthesize: createOpenAiTts({ apiKey: ttsKey, voice }) };
 
   // Validate all input and expense configuration before opening a single provider connection.
   const path = values['wav-dir'];
   const audio = new Map(await Promise.all(corpus.map(async ({ id }) =>
     [id, monoPcm24k(await readFile(join(path, String(id).padStart(2, '0') + '.wav')))] as const)));
   const cpu = values['cpu-bandwidth-usd-hour'] === undefined ? undefined : dollars(Number(values['cpu-bandwidth-usd-hour']));
-  const report = await runCorpus({ audio, providers: () => ({ stt, llm, tts }), realtime: true, concurrency, rounds, timeoutMs,
+  const report = await runCorpus({ audio, providers: () => ({ stt, llm, tts: createTts() }), realtime: true, concurrency, rounds, timeoutMs,
     ...(cpu === undefined ? {} : {
       // Rate assumptions from PLAN.md r2. Only explicit invoice totals can pass the measured cost gate.
       estimateCost: (usage, elapsedMinutes) => ({

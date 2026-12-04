@@ -46,10 +46,11 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
-  } } = {}) {
+  }; interruptCartesia?: boolean } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
+  const cartesia = { upgrades: 0, sockets: new Set<WebSocket>(), contexts: [] as string[], cancelled: [] as string[] };
   let mode: 'text' | 'tools' | 'interrupt' = 'text';
   let releaseText: (() => void) | undefined;
   const upstream = createServer(async (req, res) => {
@@ -103,23 +104,40 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     stt.handleUpgrade(request, socket, head, client => stt.emit('connection', client, request));
   });
   stt.on('connection', (socket, request) => {
+    if (request.url === '/cartesia') {
+      cartesia.upgrades++;
+      cartesia.sockets.add(socket);
+      socket.once('close', () => cartesia.sockets.delete(socket));
+    }
     socket.on('message', (message, binary) => {
       if (request.url === '/cartesia') {
         const requestBody = JSON.parse(message.toString());
+        const context_id = requestBody.context_id;
+        if (requestBody.cancel === true) {
+          cartesia.cancelled.push(context_id);
+          return;
+        }
         if (request.headers['x-api-key'] !== 'fake' || requestBody.voice?.mode !== 'id' || requestBody.voice?.id !== 'fake-voice' ||
             requestBody.output_format?.sample_rate !== 24000 || requestBody.output_format?.encoding !== 'pcm_s16le') {
           socket.send(JSON.stringify({ type: 'error' }));
           return;
         }
         synthesis.push(requestBody.transcript);
-        const context_id = requestBody.context_id;
+        cartesia.contexts.push(context_id);
         if (options.ttsFailure?.transport === 'cartesia_message' && synthesis.length === 1) {
           socket.once('close', () => { closed.tts = true; });
           socket.send(JSON.stringify({ type: 'error', context_id, done: true, status_code: options.ttsFailure.status,
             error_code: options.ttsFailure.code, message: 'Provider detail' }));
           return;
         }
+        if (options.interruptCartesia && cartesia.contexts.length > 1) {
+          const staleContextId = cartesia.contexts[0];
+          socket.send(JSON.stringify({ type: 'chunk', context_id: staleContextId, data: Buffer.alloc(4800, 99).toString('base64') }));
+          socket.send(JSON.stringify({ type: 'done', context_id: staleContextId }));
+          socket.send(JSON.stringify({ type: 'error', context_id: staleContextId, status_code: 404 }));
+        }
         socket.send(JSON.stringify({ type: 'chunk', context_id, data: Buffer.alloc(4800).toString('base64') }));
+        if (options.interruptCartesia && cartesia.contexts.length === 1) return;
         socket.send(JSON.stringify({ type: 'done', context_id }));
         return;
       }
@@ -137,7 +155,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         socket.close();
       } else if (!binary && JSON.parse(message.toString()).type === (alternateSpeech ? 'ForceEndpoint' : 'Finalize')) {
         if (alternateSpeech) {
-          socket.send(JSON.stringify({ type: 'Turn', end_of_turn: true, transcript: 'check vitest' }));
+          socket.send(JSON.stringify({ type: 'Turn', end_of_turn: true, transcript: silence ? '' : 'check vitest' }));
           return;
         }
         socket.send(JSON.stringify({
@@ -183,9 +201,9 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       apiKey: 'fake', url: url.replace('http', 'ws'),
     }),
     llm: bridgeModule.createOpenAiCompatibleLlm({ url: url + '/chat', model: 'fake' }),
-    tts: alternateSpeech
+    ttsForPersona: () => alternateSpeech
       ? bridgeModule.createCartesiaTts({ url: url.replace('http', 'ws') + '/cartesia', apiKey: 'fake', voiceId: 'fake-voice' })
-      : bridgeModule.createOpenAiTts({ url: url + '/speech', apiKey: 'fake', voice: 'alloy' }),
+      : { synthesize: bridgeModule.createOpenAiTts({ url: url + '/speech', apiKey: 'fake', voice: 'alloy' }) },
   });
   cleanup.push(() => bridge.close());
   const endpoint = await listen(bridge.server);
@@ -209,7 +227,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         }, { interval: 5 }),
     };
   };
-  return { connect, endpoint, exp, requests, synthesis, closed, closedLeases, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
+  return { connect, endpoint, exp, requests, synthesis, cartesia, closed, closedLeases, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
 }
 
 const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') };
@@ -242,6 +260,9 @@ it.each([
   expect(await closed).toEqual([1008, Buffer.from(expected)]);
   expect(await client.event('error')).toMatchObject({ error: { code: expected } });
   expect(client.events.some(event => event.type === 'response.output_audio.delta')).toBe(false);
+  if (ttsFailure.transport === 'cartesia_message') {
+    await vi.waitFor(() => expect(f.cartesia.sockets.size).toBe(0));
+  }
 });
 
 it('retains the hosted socket and reports model usage after a transient synthesis refusal', async () => {
@@ -252,7 +273,7 @@ it('retains the hosted socket and reports model usage after a transient synthesi
   await client.event('session.created');
   client.send(user);
   client.send(create);
-  await vi.waitFor(() => expect(f.closed.tts).toBe(true));
+  await vi.waitFor(() => expect(f.synthesis).toHaveLength(1));
   f.release();
   expect(await client.event('response.done')).toMatchObject({ response: { status: 'failed' } });
   expect(f.synthesis).toHaveLength(1);
@@ -269,7 +290,7 @@ it('retains the hosted socket and reports model usage after a transient synthesi
 });
 
 it.each([false, true])('finalizes dictation without starting a conversation, including silence (%s)', async (silence) => {
-  const f = await fixture(10_000, false, {}, silence);
+  const f = await fixture(10_000, true, {}, silence);
   const socket = f.connect('dictation-token');
   await socket.event('session.created');
   socket.send({ type: 'session.update', session: { instructions: 'Speak a reply', tools: [], turn_detection: {} } });
@@ -288,10 +309,64 @@ it.each([false, true])('finalizes dictation without starting a conversation, inc
   });
   expect(f.requests).toEqual([]);
   expect(f.synthesis).toEqual([]);
+  expect(f.cartesia.upgrades).toBe(0);
   expect(socket.events.some(event => event.type === 'response.created')).toBe(false);
   socket.ws.close();
   await socket.closed;
   await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+});
+
+it.each([false, true])('reuses Cartesia across clauses and turns, reconnecting only after a provider drop (%s)', async (drop) => {
+  const f = await fixture(10_000, true);
+  const client = f.connect();
+  await client.event('session.created');
+  expect(f.cartesia.upgrades).toBe(0);
+  for (const turn of [1, 2]) {
+    const after = client.events.length;
+    client.send(user);
+    client.send(create);
+    await client.event('response.output_audio.delta', event => client.events.indexOf(event) >= after);
+    f.release();
+    await client.event('response.done', event => client.events.indexOf(event) >= after && event.response.status === 'completed');
+    expect(f.synthesis).toHaveLength(turn * 2);
+    expect(f.cartesia.upgrades).toBe(drop ? turn : 1);
+    expect(f.cartesia.sockets.size).toBe(1);
+    if (drop && turn === 1) {
+      const upstream = [...f.cartesia.sockets][0]!;
+      const closed = once(upstream, 'close');
+      upstream.terminate();
+      await closed;
+    }
+  }
+  expect(new Set(f.cartesia.contexts).size).toBe(4);
+  const upstreamClosed = once([...f.cartesia.sockets][0]!, 'close');
+  client.ws.close();
+  await upstreamClosed;
+  expect(f.cartesia.sockets.size).toBe(0);
+});
+
+it('cancels the Cartesia context on barge-in and discards late audio, done, and error frames', async () => {
+  const f = await fixture(10_000, true, {}, false, undefined, undefined, false, { interruptCartesia: true });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.output_audio.delta');
+  client.send({ type: 'response.cancel', response_id: first.response_id });
+  await client.event('response.done', event => event.response.status === 'cancelled');
+  const after = client.events.length;
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta', event => client.events.indexOf(event) >= after);
+  f.release();
+  const completed = await client.event('response.done', event => event.response.status === 'completed');
+  expect(client.events.slice(after).filter(event => event.type === 'response.output_audio.delta').map(event => ({
+    responseId: event.response_id, audio: Buffer.from(event.delta, 'base64'),
+  }))).toEqual(Array.from({ length: 2 }, () => ({ responseId: completed.response.id, audio: Buffer.alloc(4800) })));
+  expect(client.events.filter(event => event.type === 'error')).toEqual([]);
+  expect(f.cartesia.cancelled).toEqual([f.cartesia.contexts[0]]);
+  expect(f.cartesia.upgrades).toBe(1);
+  expect(client.ws.readyState).toBe(WebSocket.OPEN);
 });
 
 it.each([false, true])('speaks the first clause over the socket before LLM completion (alternate speech providers: %s)', async alternate => {

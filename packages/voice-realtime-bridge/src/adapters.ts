@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { on } from 'node:events';
+import type { ClientRequest, IncomingMessage } from 'node:http';
 import { TextDecoder } from 'node:util';
 import type { HostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
@@ -14,6 +15,7 @@ export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: To
   { usage: { input: number; output: number; cached: number } };
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+export type TtsSession = { synthesize: Tts; close?(): void };
 export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error' };
 export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
   { append: (pcm: Buffer) => void; commit: () => void; close: () => void };
@@ -162,43 +164,81 @@ export function createKokoroTts(options: HttpOptions & { voice: string }): Tts {
   return pcmSpeech({ ...options, model: 'kokoro' });
 }
 
-export function createCartesiaTts(options: { apiKey: string; voiceId: string; url?: string; model?: string }): Tts {
-  return async function* (transcript, signal) {
-    signal.throwIfAborted();
-    const context_id = randomUUID();
-    const socket = new WebSocket(options.url ?? 'wss://api.cartesia.ai/tts/websocket?cartesia_version=2024-06-10', {
+export function createCartesiaTts(options: { apiKey: string; voiceId: string; url?: string; model?: string }): TtsSession {
+  let socket: WebSocket | undefined;
+
+  function close() {
+    const connection = socket;
+    socket = undefined;
+    connection?.terminate();
+  }
+
+  function connect() {
+    if (socket?.readyState === WebSocket.OPEN) return socket;
+    close();
+    const connection = new WebSocket(options.url ?? 'wss://api.cartesia.ai/tts/websocket?cartesia_version=2024-06-10', {
       headers: { 'X-API-Key': options.apiKey },
     });
-    const abort = () => socket.terminate();
-    signal.addEventListener('abort', abort, { once: true });
-    const messages = on(socket, 'message', { signal, close: ['close'] });
-    socket.on('error', () => {}); // The iterator handles errors until disposal, including abort during connect.
-    let upgradeStatus: number | undefined;
-    socket.once('unexpected-response', (_request, response) => {
-      upgradeStatus = response.statusCode;
-      socket.terminate();
+    socket = connection;
+    // An idle connection has no active synthesis iterator to receive its error.
+    const handleIdleError = () => {};
+    connection.on('error', handleIdleError);
+    connection.once('close', () => {
+      if (socket === connection) socket = undefined;
+      connection.off('error', handleIdleError);
     });
-    socket.once('open', () => socket.send(JSON.stringify({
+    return connection;
+  }
+
+  async function* synthesize(transcript: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const context_id = randomUUID();
+    const connection = connect();
+    const messages = on(connection, 'message', { signal, close: ['close'] });
+    let upgradeStatus: number | undefined;
+    let settled = false;
+    const rejectUpgrade = (_request: ClientRequest, response: IncomingMessage) => {
+      upgradeStatus = response.statusCode;
+      connection.terminate();
+    };
+    const start = () => connection.send(JSON.stringify({
       model_id: options.model ?? 'sonic-latest', transcript, context_id, continue: false,
       voice: { mode: 'id', id: options.voiceId },
       output_format: { container: 'raw', encoding: 'pcm_s16le', sample_rate: 24_000 },
-    })));
+    }));
     try {
+      if (connection.readyState === WebSocket.OPEN) start();
+      else {
+        connection.once('unexpected-response', rejectUpgrade);
+        connection.once('open', start);
+      }
       for await (const [data] of messages) {
         const event = record(JSON.parse(String(data)));
-        if (event.type === 'error') throw readCartesiaTtsRejection(event) ?? new Error('voice_upstream_failed');
+        if (event.type === 'error' && (event.context_id === context_id || event.context_id == null)) {
+          settled = true;
+          throw readCartesiaTtsRejection(event) ?? new Error('voice_upstream_failed');
+        }
         if (event.context_id !== context_id) continue;
         if (event.type === 'chunk') yield Buffer.from(string(event.data), 'base64');
-        if (event.type === 'done') return;
+        if (event.type === 'done') {
+          settled = true;
+          return;
+        }
       }
       throw new Error('voice_upstream_disconnected');
     } catch (error) {
       throw ttsStatusRejection(upgradeStatus) ?? error;
     } finally {
-      signal.removeEventListener('abort', abort);
-      if (!signal.aborted) socket.close();
+      connection.off('open', start);
+      connection.off('unexpected-response', rejectUpgrade);
+      if (connection.readyState === WebSocket.CONNECTING) connection.terminate();
+      else if (!settled && connection.readyState === WebSocket.OPEN) {
+        connection.send(JSON.stringify({ context_id, cancel: true }));
+      }
     }
-  };
+  }
+
+  return { synthesize, close };
 }
 
 type SttOptions = { apiKey: string; url?: string };

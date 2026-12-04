@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import type { Tts, TtsSession } from './adapters.js';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
 import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
@@ -32,12 +33,12 @@ const realtimeProtocol = 'realtime';
 const tokenProtocolPrefix = 'openai-insecure-api-key.';
 export { voiceHeartbeatIntervalMs };
 
-export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbacks & {
+export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & VoiceLeaseCallbacks & {
   verifyLease: (bearerToken: string) => VerifiedVoiceLease | null | Promise<VerifiedVoiceLease | null>;
   limits?: Partial<VoiceBridgeLimits>;
-  ttsForPersona?: (personaId: HappierVoicePersonaId) => Providers['tts'];
   providerBudget?: VoiceProviderBudget;
-}) {
+} & ({ ttsForPersona: (personaId: HappierVoicePersonaId) => TtsSession; tts?: never }
+  | { tts: Tts; ttsForPersona?: never })) {
   const limits = { ...defaultVoiceBridgeLimits, ...options.limits };
   validateProviderBudget(options.providerBudget ?? {});
   for (const [name, value] of Object.entries(limits)) {
@@ -178,8 +179,10 @@ export function createVoiceRealtimeBridge(options: Providers & VoiceLeaseCallbac
       socket.once('close', () => finish(Date.now()));
       socket.once('error', () => socket.terminate());
       socket.on('message', stillAdmitted);
-      const providers = purpose === 'conversation' && options.ttsForPersona
-        ? { stt: options.stt, llm: options.llm, tts: options.ttsForPersona(personaId) } : options;
+      const { stt, llm } = options;
+      const tts = purpose === 'dictation' ? null : options.ttsForPersona
+        ? options.ttsForPersona(personaId) : { synthesize: options.tts };
+      const providers = { stt, llm, tts };
       dispose = openVoiceSession(socket, lease.sessionId, purpose, providers, limits, (type, fields) => {
         if (stillAdmitted()) sendFrame(type, fields);
       }, code => {

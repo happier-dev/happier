@@ -2,8 +2,8 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
-import { createVoiceRealtimeBridge, type Llm, type Stt, type Tts } from '../index.js';
-import { record, string } from '../adapters.js';
+import { createVoiceRealtimeBridge, type Llm, type Stt } from '../index.js';
+import { record, string, type TtsSession } from '../adapters.js';
 import { bargeCases, corpus, expectedTools } from './corpus.js';
 
 export const gates = { firstAudioP95Ms: 1500, allInUsdPerMinute: 0.03, bargeInP95Ms: 250 };
@@ -17,7 +17,7 @@ const instructions = 'Reply in the user’s language. Only call the provided too
 type Scenario = typeof corpus[number];
 type Costs = { stt: number; llm: number; tts: number; cpuBandwidth: number };
 export type Usage = { asrOpenMs: number; audioInputMs: number; input: number; output: number; cached: number; ttsChars: number; ttsAudioMs: number };
-type Providers = { stt: Stt; llm: Llm; tts: Tts };
+type Providers = { stt: Stt; llm: Llm; tts: TtsSession };
 type Sample = {
   firstAudio: number; stt: number; llm: number; tts: number; tool?: number; toolOk?: boolean;
   barge?: number; wer: number; termHits: number; termTotal: number; sessionMs: number; usage: Usage;
@@ -70,13 +70,16 @@ async function measureTurn(scenario: Scenario, pcm: Buffer, interruption: Buffer
         yield event;
       }
     },
-    async *tts(text, signal) {
-      usage.ttsChars += [...text].length;
-      for await (const chunk of providers.tts(text, signal)) {
-        usage.ttsAudioMs += chunk.byteLength / pcmBytesPerMs;
-        yield chunk;
-      }
-    },
+    ttsForPersona: () => ({
+      async *synthesize(text, signal) {
+        usage.ttsChars += [...text].length;
+        for await (const chunk of providers.tts.synthesize(text, signal)) {
+          usage.ttsAudioMs += chunk.byteLength / pcmBytesPerMs;
+          yield chunk;
+        }
+      },
+      close: () => providers.tts.close?.(),
+    }),
   });
   bridge.server.listen(0, '127.0.0.1');
   await once(bridge.server, 'listening');
