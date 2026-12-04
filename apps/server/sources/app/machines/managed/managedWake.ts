@@ -29,6 +29,7 @@ import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/s
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -264,6 +265,7 @@ export async function publishManagedPresetAcquisitionWakeInTx(tx: Tx, target: Ad
             entityId: target.presetId,
             hint: { managedMachinePolicy: true, presetAcquisition: true },
         });
+        afterTx(tx, () => emitHostedPresetWake());
         return;
     }
     await markAccountChanged(tx, {

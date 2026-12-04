@@ -59,6 +59,7 @@ import { createRedisStreamsRoomEmitter } from '@/app/events/createRedisStreamsRo
 import { registerSessionHumanPresenceAccessChangePublisher } from '@/app/session/humanPresence/sessionHumanPresenceService';
 import { eventRouter } from '@/app/events/eventRouter';
 import { getRedisClient } from '@/storage/redis/redis';
+import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { shouldConsumePresenceFromRedis } from '@/app/presence/presenceMode';
 import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
 import { initializeServerSentry } from '@/app/monitoring/sentry';
@@ -461,6 +462,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         void presenceTimeouts.start();
 
         if (role === 'all' || role === 'worker') {
+            const hostedPresetWorker = startHostedPresetWorker({ redisEnabled: shouldEnableRedisAdapter });
+            onShutdown('hosted-preset-worker', hostedPresetWorker.stop);
             const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({ env: process.env });
             if (enterpriseIdentitySyncWorker) {
                 onShutdown('enterprise-identity-sync-worker', async () => {
