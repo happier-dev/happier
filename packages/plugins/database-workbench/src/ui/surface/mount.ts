@@ -54,7 +54,7 @@ export function useMountedWorkbenchAddress(context: RenderContext, instance: Wor
   }, [sharedScope, mountId, instance, targetKey, signal, hostApi]);
 }
 
-/** The physical mount owns one workbench instance until it unmounts. */
+/** The mount owns its workbench for the current scope and Details launch. */
 export function useWorkbenchMount(
   context: RenderContext,
   launch: WorkbenchLaunchInput | null,
@@ -68,6 +68,10 @@ export function useWorkbenchMount(
   const lastLook = databaseHost?.lastLook;
   const accountScope = context.surface.accountScope;
   const scopeKey = launch ? JSON.stringify(launch.scope) : null;
+  // The host binds Resource demands to the delivered Details launch.
+  const detailsLaunchInput = context.surface.mount.kind === 'destination' && context.surface.mount.container === 'detailsTab'
+    ? context.launchInput ?? context.launch?.input
+    : undefined;
   const instance = React.useMemo(() => {
     if (!launch || !location) return null;
     return createWorkbenchInstance({
@@ -82,9 +86,9 @@ export function useWorkbenchMount(
       activityResource,
       lastLook: lastLook && accountScope ? target => lastLook(accountScope, target) : undefined,
     });
-    // A new scope is a different workbench; location changes go through the instance's navigation owner.
+    // In-page location changes go through the instance's navigation owner.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostApi, scopeKey, linkedClient, options.pageLocation, activityResource, lastLook, accountScope?.serverId, accountScope?.accountId]);
+  }, [hostApi, scopeKey, detailsLaunchInput, linkedClient, options.pageLocation, activityResource, lastLook, accountScope?.serverId, accountScope?.accountId]);
   React.useLayoutEffect(() => {
     instance?.client.observePageLocation?.(context.subPath);
   }, [instance, context.subPath]);

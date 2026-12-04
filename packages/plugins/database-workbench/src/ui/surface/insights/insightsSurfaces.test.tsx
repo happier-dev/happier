@@ -24,6 +24,7 @@ import {
   type DatabaseDescriptorV1,
   DatabaseCaptureResourceSnapshotV1Schema,
   DatabaseCaptureQueriesListInputV1Schema,
+  DatabaseOperationInputV1Schema,
   type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '@happier-dev/plugin-sdk/ui';
@@ -47,6 +48,7 @@ import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happ
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { renderSurface as renderPage } from '../WorkbenchPage.js';
 import { renderSurface as renderRail } from '../DatabaseRailTab.js';
+import { databaseTargetKey, workbenchDetailsInstanceKey } from '../mount.js';
 import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
 import { formatMoment } from './format.js';
 import { statementByKey } from './statements.js';
@@ -1351,6 +1353,70 @@ describe('Database Insights surfaces', () => {
       expect(opened).not.toBe(next);
     } finally {
       await after.dispose();
+    }
+  });
+
+  it('reopens a statement from its restored Details tab with a fresh connection demand', async () => {
+    const restoredKey = workbenchDetailsInstanceKey(databaseTargetKey(descriptor), 'q-slow');
+    const surfaceContext = createSurfaceContextFixture({
+      accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+      mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-project-details' },
+        container: 'detailsTab' },
+      target: { kind: 'project', installationId: scope.installationId, projectKey: scope.projectKey,
+        checkout: { id: scope.workspace.workspaceId, serverId: scope.workspace.serverId, machineId: scope.workspace.machineId,
+          rootPath: scope.workspace.rootPath, createdAtMs: 1, label: null, lastOpenedAtMs: null } },
+    });
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const read = daemon(statements);
+    let chooserSubscription: string | undefined;
+    const exactReads = vi.fn();
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: restoredKey, mountNonce: 'restored-details' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        openSurface,
+        async executeAction(call) {
+          if (call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+            const input = DatabaseOperationInputV1Schema.parse(call.input);
+            if (input.operation !== 'stats.read' || input.request.group !== 'statements')
+              throw new Error('Expected statement statistics');
+            if (input.request.selection.statementKey === undefined) {
+              chooserSubscription = input.subscriptionId;
+            } else {
+              exactReads(input.request.selection.statementKey);
+              // The new launch replaces the chooser's admitted Resource context.
+              if (!input.subscriptionId || input.subscriptionId === chooserSubscription)
+                throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+            }
+          }
+          return read(call);
+        },
+      },
+    });
+    try {
+      await settle();
+      expect(chooserSubscription).toEqual(expect.any(String));
+      expect(await details.getByText(SLOW)).toBeTruthy();
+      const [, firstStatement] = await details.getAllByRole('button');
+      await act(async () => { await details.press(firstStatement!); });
+      await settle();
+      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        instanceKey: restoredKey, input: expect.objectContaining({ place: 'q-slow' }),
+      }));
+      await details.updateLaunchInput(openSurface.mock.calls[0]![0].input);
+      await settle();
+      expect(exactReads.mock.calls).toEqual([['q-slow']]);
+      expect(await details.queryByRole('button', { name: 'Check for index suggestions' })).toBeTruthy();
+
+      await details.updateSurface({ ...surfaceContext, textScale: 1.1 });
+      await settle();
+      expect(exactReads.mock.calls).toEqual([['q-slow']]);
+    } finally {
+      await details.dispose();
     }
   });
 

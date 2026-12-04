@@ -807,6 +807,8 @@ export interface PluginUiTestkit {
     readonly context: RenderContext;
     /** Push one new host-owned context through the semantic mount and `watchContext`. */
     updateSurface(surface: SurfaceContext): Promise<void>;
+    /** Deliver a replacement launch to the existing semantic mount. */
+    updateLaunchInput(input: JsonValue | undefined): Promise<void>;
     /**
      * Settle one new plugin-local page location and re-render the surface with
      * it, exactly as the host's own page-location owner does.
@@ -1101,7 +1103,7 @@ async function createPluginUiTestkitInternal<TSurface>(
     options: Omit<PluginUiTestkitOptions<TSurface>, 'mount'>,
 ): Promise<PluginUiTestkit> {
     const identity = PluginUiHostApiWireIdentityV1Schema.parse(options.identity);
-    const launchInput = options.launchInput === undefined
+    let launchInput = options.launchInput === undefined
         ? undefined
         : PluginUiJsonValueV1Schema.parse(options.launchInput);
     // The page location is fixture STATE, not a construction constant: the real
@@ -2219,6 +2221,14 @@ async function createPluginUiTestkitInternal<TSurface>(
             // Normalized by the same owner the request schema uses, so a
             // fixture can never settle a location the real host would refuse.
             currentSubPath = PluginUiSubPathV1Schema.parse(subPath);
+            await semanticMount.update(renderContext(renderedSurface, hostApi));
+            assertActive();
+            fixtureRevision += 1;
+        },
+        async updateLaunchInput(input: JsonValue | undefined) {
+            assertActive();
+            if (!semanticMount) throw fixtureError('stale_surface', 'The semantic surface mount is unavailable.');
+            launchInput = input === undefined ? undefined : PluginUiJsonValueV1Schema.parse(input);
             await semanticMount.update(renderContext(renderedSurface, hostApi));
             assertActive();
             fixtureRevision += 1;
