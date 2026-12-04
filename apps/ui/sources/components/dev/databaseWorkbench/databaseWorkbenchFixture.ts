@@ -16,7 +16,7 @@ const WORKSPACE = Object.freeze({
   serverId: 'home',
   machineId: 'macbook-pro',
   workspaceId: 'billing-api-main',
-  rootPath: '/Users/leeroy/dev/billing-api',
+  rootPath: '/workspace/billing-api',
 });
 
 export const BILLING_SCOPE = Object.freeze({
@@ -39,7 +39,6 @@ export const BILLING_DEV: DatabaseDescriptorV1 = {
   label: 'billing_dev',
   engine: 'postgresql',
   origin: { label: 'web' },
-  endpointLabel: 'localhost:5432',
   placement: {
     serverId: 'home',
     accountId: BILLING_SCOPE.accountId,
