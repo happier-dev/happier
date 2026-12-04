@@ -7,7 +7,8 @@ import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir'
 
 const spawnSyncMock = vi.fn();
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawnSync: spawnSyncMock,
 }));
 

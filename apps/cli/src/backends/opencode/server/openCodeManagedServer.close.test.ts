@@ -24,7 +24,8 @@ const createOpenCodeManagedServerLogCaptureMock = vi.fn(() => ({
 }));
 const pruneOpenCodeManagedServerLogsMock = vi.fn(async () => {});
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawn: spawnMock,
 }));
 
