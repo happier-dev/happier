@@ -205,16 +205,19 @@ async function finishRecordedTurn(sessionId: string, signal: AbortSignal): Promi
     uri = recorder.uri;
   } catch {
     recorder = null;
+    if (signal.aborted) return;
     patchLocalVoiceState({ status: 'idle', sessionId, error: 'recording_stop_failed' });
     return;
   }
   recorder = null;
+  if (signal.aborted) return;
 
   const settings = storage.getState().settings as any;
   let text: string | null = null;
   try {
     if (uri) text = await transcribeRecordedAudioWithProvider({ uri, settings });
   } catch (error) {
+    if (signal.aborted) return;
     if (error instanceof MissingSttBaseUrlError) {
       patchLocalVoiceState({ status: 'idle', sessionId, error: 'missing_stt_base_url' });
       throw error;
@@ -228,6 +231,7 @@ async function finishRecordedTurn(sessionId: string, signal: AbortSignal): Promi
   }
 
   if (await maybeFinishComposerDictation(sessionId, settings, text, signal)) return;
+  if (signal.aborted) return;
 
   if (!text) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
