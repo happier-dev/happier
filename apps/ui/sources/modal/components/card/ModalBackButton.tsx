@@ -3,7 +3,7 @@ import { Platform, Pressable } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveHappierFocusRingVisible, useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_BUTTON_DISABLED_OPACITY, resolveHappierFocusRingVisible, useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -61,7 +61,8 @@ export function ModalBackButton(props: ModalBackButtonProps) {
                     styles.button,
                     squareStyle,
                     focusRingStyle({ focused: resolveHappierFocusRingVisible(webState.focused), color: theme.colors.border.focus }),
-                    { opacity: interactionState.pressed ? motionTokens.press.opacity : 1 },
+                    // Held (a sheet step running) reads in the shared disabled ink, as the footer's Back does.
+                    { opacity: props.disabled ? HAPPIER_BUTTON_DISABLED_OPACITY : interactionState.pressed ? motionTokens.press.opacity : 1 },
                 ];
             }}
         >

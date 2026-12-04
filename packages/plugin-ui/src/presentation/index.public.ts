@@ -1040,6 +1040,8 @@ export {
   type HappierPressableStyleState,
 } from './interaction/Pressable.js';
 export { useHappierHitArea } from './interaction/hitArea.js';
+/** A disabled control's ink, for core controls that draw their own pressable (a sheet's head Back). */
+export { HAPPIER_BUTTON_DISABLED_OPACITY } from './interaction/buttonChrome.js';
 export {
   HappierTextLinkButton,
   type HappierTextLinkButtonProps,
