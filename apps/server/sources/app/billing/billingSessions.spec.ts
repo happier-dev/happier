@@ -127,7 +127,16 @@ describe("authenticated billing sessions", () => {
     });
 
     it("rejects yearly checkout (monthly-only launch) and uses an HTTP(S) success URL for native monthly checkout", async () => {
-        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ url: checkoutUrl }));
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
+                return Response.json({ url: checkoutUrl });
+            }
+            return new Response("{}", { status: 404 });
+        });
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
             const checkout = { method: "POST", url: "/v1/billing/checkout", headers } as const;
             expect((await app.inject({ ...checkout, payload: { product: "plan:plus:year" } })).statusCode).toBe(404);
@@ -137,11 +146,60 @@ describe("authenticated billing sessions", () => {
                 ...checkout, payload: { product: "plan:plus:month", returnUrl: "happier://settings/plan" },
             });
             expect(result.statusCode).toBe(200);
-            expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
+            const checkoutCall = fetchImpl.mock.calls.find(([input]) => new URL(String(input)).pathname === "/v1/checkouts/");
+            expect(JSON.parse(String(checkoutCall?.[1]?.body))).toEqual({
                 products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
                 success_url: "https://cloud.happier.dev/settings/plan",
             });
-            expect(fetchImpl).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it("updates an existing live Polar plan subscription in place instead of opening a second checkout", async () => {
+        const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const switchEnv = {
+            POLAR_ACCESS_TOKEN: "test-token",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [
+                    {
+                        id: "lite", name: "Lite",
+                        limits: { sessionRetentionDays: 90, subagentRetentionDays: 14, toolOutputRetentionDays: 14, pinnedSessions: 100, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 299, currency: "usd", polarProductId: liteProductId }],
+                    },
+                    {
+                        id: "plus", name: "Plus",
+                        limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: 30, pinnedSessions: 500, artifactStorageBytes: null },
+                        prices: [{ interval: "month", amountMinor: 699, currency: "usd", polarProductId: productId }],
+                    },
+                ],
+            }),
+        };
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({
+                    items: [{
+                        id: "sub-live-lite", status: "active", product_id: liteProductId, recurring_interval: "month",
+                        product: { metadata: { happier_kind: "lite" } }, metadata: { reference_id: accountId },
+                    }],
+                    pagination: { total_count: 1, max_page: 1 },
+                });
+            }
+            if (url.pathname === "/v1/subscriptions/sub-live-lite" && init?.method === "PATCH") {
+                return Response.json({ id: "sub-live-lite", status: "active", product_id: productId });
+            }
+            return new Response("{}", { status: 404 });
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: switchEnv, fetchImpl }), async (app) => {
+            const result = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" },
+            });
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toEqual({ url: "https://app.happier.dev/settings/plan" });
+            const calls = fetchImpl.mock.calls.map(([input, init]) => [new URL(String(input)).pathname, init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : null]);
+            expect(calls).toContainEqual(["/v1/subscriptions/sub-live-lite", "PATCH", { product_id: productId }]);
+            expect(calls.some(([path]) => path === "/v1/checkouts/")).toBe(false);
         });
     });
 

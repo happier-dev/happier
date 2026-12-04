@@ -230,11 +230,26 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv): LimitTable {
 }
 
 /**
+ * 90-day grace protects history/read retention only; paid operational allowances
+ * revert immediately to the base tier once `planEndsAt` passes.
+ */
+function graceRetentionOnlyLimits(planLimits: AccountLimitsV1, baseLimits: AccountLimitsV1): AccountLimitsV1 {
+    return {
+        ...baseLimits,
+        sessionRetentionDays: planLimits.sessionRetentionDays,
+        subagentRetentionDays: planLimits.subagentRetentionDays,
+        toolOutputRetentionDays: planLimits.toolOutputRetentionDays,
+        pinnedSessions: planLimits.pinnedSessions,
+        artifactStorageBytes: planLimits.artifactStorageBytes,
+    };
+}
+
+/**
  * Resolves which limits apply to one Account. One truth table drives this function and
  * `accountTierWhere`:
  * 1. unreadable table → no limits (the session and sidechain rules do not run at all);
  * 2. a plan id absent from the table is unknown → no limits, with no expiry check;
- * 3. a known plan is live until `planEndsAt + graceDays` (`planEndsAt` null = no end);
+ * 3. a known plan is live until `planEndsAt`, then retains history/read limits only until `planEndsAt + graceDays`;
  * 4. otherwise the base tier.
  */
 export function resolveAccountPlan(input: Readonly<{
@@ -257,9 +272,10 @@ export function resolveAccountPlan(input: Readonly<{
     if (graceEndsAt.getTime() <= now.getTime()) {
         return { plan: null, limits: table.base, graceEndsAt: null, previousGraceEndsAt: graceEndsAt };
     }
+    const inGrace = account.planEndsAt.getTime() <= now.getTime();
     return {
         plan,
-        limits: plan.limits,
-        graceEndsAt: account.planEndsAt.getTime() <= now.getTime() ? graceEndsAt : null,
+        limits: inGrace ? graceRetentionOnlyLimits(plan.limits, table.base) : plan.limits,
+        graceEndsAt: inGrace ? graceEndsAt : null,
     };
 }

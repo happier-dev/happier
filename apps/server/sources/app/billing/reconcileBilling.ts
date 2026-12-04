@@ -62,11 +62,18 @@ function productKind(item: PolarSubscription | PolarOrder): string | null {
     return typeof kind === "string" ? kind : null;
 }
 
-/** Monthly-only launch rule: reject yearly Polar subscriptions from granting a plan or Backup Vault. */
-function isYearlySubscription(item: PolarSubscription): boolean {
-    if (item.recurring_interval?.toLowerCase() === "year") return true;
-    const interval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
-    return typeof interval === "string" && (interval.toLowerCase() === "year" || interval.toLowerCase() === "annual");
+/** Monthly-only launch rule: require an explicit positive `month` interval (reject yearly or missing intervals). */
+export function isMonthlySubscription(item: PolarSubscription): boolean {
+    const metadataInterval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
+    if (typeof metadataInterval === "string") {
+        const normalized = metadataInterval.toLowerCase();
+        if (normalized === "year" || normalized === "annual") return false;
+        if (normalized === "month" || normalized === "monthly") {
+            return !item.recurring_interval || item.recurring_interval.toLowerCase() === "month";
+        }
+        return false;
+    }
+    return item.recurring_interval?.toLowerCase() === "month";
 }
 
 /** Resolve the highest live monthly Backup Vault tier across Polar subscriptions. */
@@ -76,7 +83,7 @@ export function readPolarBackupVaultSubscription(
 ): AccountBackupVaultReadback | null {
     let best: AccountBackupVaultReadback | null = null;
     for (const subscription of subscriptions) {
-        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || isYearlySubscription(subscription)) continue;
+        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status) || !isMonthlySubscription(subscription)) continue;
         const tier = resolveBackupVaultTierByProductId(config, subscription.product_id);
         if (!tier) continue;
         if (!best || tier.storageBytes > best.storageBytes) {
@@ -114,7 +121,7 @@ export function deriveBillingFacts(input: Readonly<{
     for (const subscription of input.subscriptions) {
         const kind = productKind(subscription);
         if (!kind || !isPlanKind(kind) || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
-        if (isYearlySubscription(subscription)) continue;
+        if (!isMonthlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
         livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
             voiceBillingBlocked: subscription.status === "past_due" || subscription.cancel_at_period_end === true });
@@ -219,16 +226,14 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders };
     };
     const [first, ...rest] = refs;
-    const readFacts = () => Promise.all([read(first), ...rest.map(read)] as const);
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(id => ACCOUNT_ID_PATTERN.test(id)) : [];
-    const factsReadOutsideFence = capacityOwners.length === 0 ? await readFacts() : null;
+    // Never call Polar while holding the Always-On capacity DB lock.
+    const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
 
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
         const result = await inTx(async (tx) => {
-            // A provider read that predates a concurrent reduction must not restore stale paid capacity.
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
-            const [destination, ...sources] = factsReadOutsideFence ?? await readFacts();
             let movedFrom: string | null = null;
             if (destination.revenueCat.supporter.earned) {
                 for (const source of sources) {

@@ -193,10 +193,10 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
     } });
 }
 
-function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null) {
+function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
     const selfHosted = table.plans.size === 0;
     const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
-    const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id;
+    const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id && graceEndsAt === null;
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
 }
 
@@ -210,14 +210,15 @@ export async function readHostedSharedAppEligibilityInTx(tx: Tx, accountId: stri
     if (!entitlement || (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan))) {
         return 'plan_config_unavailable';
     }
-    return resolveAlwaysOnPlan(table, entitlement.resolved.plan).status === 'active' ? null : 'always_on_required';
+    return resolveAlwaysOnPlan(table, entitlement.resolved.plan, entitlement.resolved.graceEndsAt).status === 'active'
+        ? null : 'always_on_required';
 }
 
 /** Effective Always-On quotas come from resolved base allowances and verified monthly units. */
 export async function readAlwaysOnCapacityInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, resolved: {
-    limits: AccountLimitsV1; plan: PlanDefinitionV1 | null;
+    limits: AccountLimitsV1; plan: PlanDefinitionV1 | null; graceEndsAt?: Date | null;
 }) {
-    const { selfHosted, monthlyOffer, status } = resolveAlwaysOnPlan(table, resolved.plan);
+    const { selfHosted, monthlyOffer, status } = resolveAlwaysOnPlan(table, resolved.plan, resolved.graceEndsAt ?? null);
     const purchased = await readAccountPlanAddOnsInTx(tx, accountId, monthlyOffer?.addOns);
     const managedUnits = purchased.managedServers?.units ?? 0;
     const monitorUnits = purchased.serverMonitors?.units ?? 0;

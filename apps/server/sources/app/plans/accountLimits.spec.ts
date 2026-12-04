@@ -145,7 +145,21 @@ describe("resolveAccountPlan truth table", () => {
         { name: "plus active", plan: "plus", endsAt: at(20), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
         { name: "plus manual grant without end", plan: "plus", endsAt: null, limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: null },
         { name: "lite active", plan: "lite", endsAt: at(20), limits: LITE_RESOLVED_LIMITS, planId: "lite", graceEndsAt: null },
-        { name: "plus in grace", plan: "plus", endsAt: at(-10), limits: PLUS_RESOLVED_LIMITS, planId: "plus", graceEndsAt: at(80) },
+        {
+            name: "plus in grace keeps retention/history only and ends paid operational allowances immediately",
+            plan: "plus",
+            endsAt: at(-10),
+            limits: {
+                ...FREE_LIMITS,
+                sessionRetentionDays: PLUS.limits.sessionRetentionDays,
+                subagentRetentionDays: PLUS.limits.subagentRetentionDays,
+                toolOutputRetentionDays: PLUS.limits.toolOutputRetentionDays,
+                pinnedSessions: PLUS.limits.pinnedSessions,
+                artifactStorageBytes: PLUS.limits.artifactStorageBytes,
+            },
+            planId: "plus",
+            graceEndsAt: at(80),
+        },
         { name: "plus past grace", plan: "plus", endsAt: at(-91), limits: FREE_LIMITS, planId: null, graceEndsAt: null },
         { name: "unknown id past its end", plan: "gold", endsAt: at(-400), limits: ALL_NULL, planId: null, graceEndsAt: null },
     ])("$name", ({ plan, endsAt, limits, planId, graceEndsAt }) => {

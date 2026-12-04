@@ -14,7 +14,7 @@ describe("Voice eligibility from verified billing facts", () => {
         ] as const) {
             const facts = deriveBillingFacts({
                 planOrder: ["pro"], orders: [], subscriptions: [{
-                    id: "sub-pro", status, cancel_at_period_end: cancelAtPeriodEnd,
+                    id: "sub-pro", status, recurring_interval: "month", cancel_at_period_end: cancelAtPeriodEnd,
                     current_period_end: expiry, product: { metadata: { happier_kind: "pro" } },
                 }],
             });
@@ -45,7 +45,7 @@ describe("Voice eligibility from verified billing facts", () => {
 
     it("preserves the canonical winning billing source and its non-Voice expiry", () => {
         const valid = deriveBillingFacts({ planOrder: ["pro"], orders: [], subscriptions: [{
-            id: "valid", status: "active", current_period_end: "2026-12-20T20:00:00Z",
+            id: "valid", status: "active", recurring_interval: "month", current_period_end: "2026-12-20T20:00:00Z",
             product: { metadata: { happier_kind: "pro" } },
         }] });
         const grace = deriveRevenueCatFacts({ entitlements: { pro: { product_identifier: "pro-monthly" } }, non_subscriptions: {},
@@ -55,5 +55,30 @@ describe("Voice eligibility from verified billing facts", () => {
         expect(combineBillingFacts([grace, valid], ["pro"]).plan).toMatchObject({
             source: "app_store", endsAt: new Date(expiry), voiceBillingBlocked: true,
         });
+    });
+
+    it("blocks yearly and missing-interval Polar and RevenueCat product tags from granting a plan while monthly-only is active", () => {
+        expect(deriveBillingFacts({
+            planOrder: ["pro"], orders: [], subscriptions: [{
+                id: "sub-yearly", status: "active", recurring_interval: "year",
+                current_period_end: expiry, product: { metadata: { happier_kind: "pro" } },
+            }],
+        }).plan).toBeNull();
+        expect(deriveBillingFacts({
+            planOrder: ["pro"], orders: [], subscriptions: [{
+                id: "sub-missing-interval", status: "active", recurring_interval: null,
+                current_period_end: expiry, product: { metadata: { happier_kind: "pro" } },
+            }],
+        }).plan).toBeNull();
+        expect(deriveRevenueCatFacts({
+            entitlements: { pro: { product_identifier: "dev.happier.app.pro.yearly" } },
+            non_subscriptions: {},
+            subscriptions: {
+                "dev.happier.app.pro.yearly": {
+                    store: "app_store", is_sandbox: false,
+                    purchase_date: "2026-11-03T20:00:00Z", expires_date: expiry,
+                },
+            },
+        }, ["pro"], now).plan).toBeNull();
     });
 });

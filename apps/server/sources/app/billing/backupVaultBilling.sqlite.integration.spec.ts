@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { checkArtifactStorageBudgetInTx } from "@/app/artifacts/artifactStorageService";
+import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
+import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -25,7 +27,7 @@ function signedWebhookHeaders(body: string, id = `msg_${randomUUID()}`) {
     return { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}` };
 }
 
-describe("Backup Vault add-on vertical (checkout, reconciliation, artifact storage enforcement)", () => {
+describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitlement, isolated from Artifact storage)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
@@ -40,7 +42,7 @@ describe("Backup Vault add-on vertical (checkout, reconciliation, artifact stora
         await harness?.close();
     });
 
-    it("enforces web-only checkout, reconciles 100 GB / 500 GB tiers into artifact storage quota, and reverts on cancellation", async () => {
+    it("enforces web-only checkout, reconciles 100 GB / 500 GB monthly Backup Vault entitlement, rejects missing/yearly intervals, and never inflates Artifact storage quota", async () => {
         const subscriptions: Array<Record<string, unknown>> = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
@@ -72,6 +74,8 @@ describe("Backup Vault add-on vertical (checkout, reconciliation, artifact stora
             }),
         };
         Object.assign(process.env, env);
+        const vaultConfig = readBackupVaultConfig(env);
+        if (!vaultConfig.ok || !vaultConfig.config) throw new Error("expected valid vault config");
 
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl });
@@ -114,58 +118,54 @@ describe("Backup Vault add-on vertical (checkout, reconciliation, artifact stora
             const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
                 method: "GET", url: "/v1/account/plan", headers,
             })).json());
+            const readVault = () => inTx(tx => readAccountBackupVaultInTx(tx, account.id, vaultConfig.config));
             const deliverWebhook = async () => {
                 const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: account.id } } });
                 return await app.inject({ method: "POST", url: "/v1/billing/polar", payload, headers: signedWebhookHeaders(payload) });
             };
 
-            // Baseline: 500 MB free limit; writing 10 GB is rejected
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
-            const beforeVault = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
-                accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 10 * GB,
-            }));
-            expect(beforeVault).not.toBeNull();
-
-            // 2. Yearly Backup Vault subscription must be ignored (monthly-only launch rule)
-            subscriptions.push({
-                id: "sub_vault_yearly", status: "active", product_id: VAULT_100GB_PRODUCT_ID,
-                recurring_interval: "year", metadata: { reference_id: account.id },
-            });
+            // 2. Yearly and missing-interval Backup Vault subscriptions must NOT grant entitlement
+            subscriptions.push(
+                { id: "sub_vault_yearly", status: "active", product_id: VAULT_100GB_PRODUCT_ID, recurring_interval: "year", metadata: { reference_id: account.id } },
+                { id: "sub_vault_missing", status: "active", product_id: VAULT_100GB_PRODUCT_ID, metadata: { reference_id: account.id } },
+            );
             expect((await deliverWebhook()).statusCode).toBe(200);
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+            expect(await readVault()).toBeNull();
             subscriptions.length = 0;
 
-            // 3. Active monthly 100 GB Backup Vault lifts storage quota to base + 100 GB
+            // 3. Active monthly 100 GB Backup Vault grants dedicated vault entitlement WITHOUT inflating Artifact storage quota
             const vault100 = {
                 id: "sub_vault_100", status: "active", product_id: VAULT_100GB_PRODUCT_ID,
                 recurring_interval: "month", metadata: { reference_id: account.id },
             };
             subscriptions.push(vault100);
             expect((await deliverWebhook()).statusCode).toBe(200);
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES + 100 * GB);
-            const with100 = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
+            expect(await readVault()).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+            const artifactOverBase = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
                 accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 10 * GB,
             }));
-            expect(with100).toBeNull();
-            const over100 = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
-                accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 120 * GB,
-            }));
-            expect(over100).not.toBeNull();
+            expect(artifactOverBase).not.toBeNull();
 
-            // 4. Upgrading to 500 GB (even while 100 GB is still active) picks the highest tier (500 GB)
+            // 4. Upgrading to 500 GB (even while 100 GB is still live) picks the highest tier (500 GB)
             const vault500 = {
                 id: "sub_vault_500", status: "active", product_id: VAULT_500GB_PRODUCT_ID,
                 recurring_interval: "month", metadata: { reference_id: account.id },
             };
             subscriptions.push(vault500);
             expect((await deliverWebhook()).statusCode).toBe(200);
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES + 500 * GB);
+            expect(await readVault()).toEqual({
+                productId: VAULT_500GB_PRODUCT_ID, tierId: "vault_500gb", storageBytes: 500 * GB,
+            });
+            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
 
-            // 5. Canceling Backup Vault immediately reverts storage quota to base limit
+            // 5. Canceling Backup Vault clears dedicated vault entitlement immediately
             vault100.status = "canceled";
             vault500.status = "canceled";
             expect((await deliverWebhook()).statusCode).toBe(200);
-            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+            expect(await readVault()).toBeNull();
         } finally {
             await app.close();
         }

@@ -10,6 +10,8 @@ import { log } from "@/utils/logging/log";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
+import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { isMonthlySubscription } from "./reconcileBilling";
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -23,16 +25,16 @@ const billingSessionResponse = {
 
 function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     if (product === "supporter:monthly" || product === "supporter_monthly") {
-        return { productId: config.supporter?.polarProductIds?.monthly, minimumMinor: config.supporter?.minimumMinor };
+        return { productId: config.supporter?.polarProductIds?.monthly, minimumMinor: config.supporter?.minimumMinor, isPlan: false };
     }
     if (product === "supporter:once" || product === "supporter_once") {
-        return { productId: config.supporter?.polarProductIds?.once, minimumMinor: config.supporter?.minimumMinor };
+        return { productId: config.supporter?.polarProductIds?.once, minimumMinor: config.supporter?.minimumMinor, isPlan: false };
     }
     const selector = product === "lite" || product === "plus" || product === "pro" ? `plan:${product}:month` : product;
     // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
     const match = /^plan:(.+):month$/.exec(selector);
     const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
-    return { productId: plan?.prices.find(({ interval }) => interval === "month")?.polarProductId };
+    return { productId: plan?.prices.find(({ interval }) => interval === "month")?.polarProductId, isPlan: Boolean(plan) };
 }
 
 export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | undefined, polar: ReturnType<typeof createPolarClient> | null): void {
@@ -76,6 +78,8 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         const isWebDestination = destination.protocol === "https:" || destination.protocol === "http:";
         let productId: string | undefined;
         let minimumMinor: number | undefined;
+        let isPlan = false;
+        let plansConfig: PlansConfigV1 | null = null;
         if (product.startsWith("voice_pack:")) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const packs = readVoicePacksConfig(requestEnv);
@@ -89,7 +93,8 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         } else {
             const config = readPlansConfig(requestEnv);
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
-            ({ productId, minimumMinor } = resolveCheckoutProduct(config.config, product));
+            plansConfig = config.config;
+            ({ productId, minimumMinor, isPlan } = resolveCheckoutProduct(config.config, product));
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
@@ -98,6 +103,23 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
         try {
+            if (isPlan && plansConfig) {
+                const planIds = new Set(plansConfig.plans.map(plan => plan.id));
+                const planProductIds = new Set(plansConfig.plans.flatMap(plan => plan.prices.map(price => price.polarProductId).filter(Boolean)));
+                const subscriptions = await polar.listSubscriptionsForRef(request.userId);
+                const existing = subscriptions.find(sub =>
+                    LIVE_SUBSCRIPTION_STATUSES.has(sub.status)
+                    && isMonthlySubscription(sub)
+                    && (planIds.has(String(sub.product?.metadata?.happier_kind ?? ""))
+                        || (sub.product_id !== undefined && planProductIds.has(sub.product_id))),
+                );
+                if (existing) {
+                    if (existing.product_id !== productId) {
+                        await polar.changeSubscriptionProduct(existing.id, productId);
+                    }
+                    return reply.header("cache-control", "no-store").send({ url: successUrl });
+                }
+            }
             const url = await polar.createCheckout({ accountId: request.userId, productId, successUrl, amountCents });
             return reply.header("cache-control", "no-store").send({ url });
         } catch (error) {

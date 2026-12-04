@@ -4,8 +4,6 @@ import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
-import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
-import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere,
@@ -93,32 +91,25 @@ export function homeMaySetArtifactAccountLimit(env: NodeJS.ProcessEnv): boolean 
 
 type Entitlement = Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>;
 
-async function budgetForEntitlementInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, entitlement: Entitlement) {
+function budgetForEntitlement(env: NodeJS.ProcessEnv, entitlement: Entitlement) {
     const team = entitlement?.team;
     const effectiveLimits = entitlement
         ? (team ? poolTeamLimitsBySeats(entitlement.resolved.limits, team.paidSeats) : entitlement.resolved.limits)
         : null;
-    const baseLimitBytes = effectiveLimits?.artifactStorageBytes === undefined || effectiveLimits.artifactStorageBytes === null
+    const limitBytes = effectiveLimits?.artifactStorageBytes === undefined || effectiveLimits.artifactStorageBytes === null
         ? null
         : storageSize(effectiveLimits.artifactStorageBytes);
-    const vaultRead = baseLimitBytes !== null ? readBackupVaultConfig(env) : null;
-    const backupVault = vaultRead?.ok && vaultRead.config
-        ? await readAccountBackupVaultInTx(tx, accountId, vaultRead.config)
-        : null;
-    const limitBytes = baseLimitBytes === null
-        ? null
-        : storageSize(baseLimitBytes + (backupVault?.storageBytes ?? 0));
     return { config: readArtifactStorageEnv(env), teamId: team?.id, limitBytes };
 }
 
 async function readArtifactBudgetInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv) {
     const table = resolveLimitTable(env);
-    return await budgetForEntitlementInTx(tx, accountId, env, tableHasArtifactAccountLimit(table)
+    return budgetForEntitlement(env, tableHasArtifactAccountLimit(table)
         ? await readAccountPlanEntitlementInTx(tx, accountId, table, new Date())
         : null);
 }
 
-type ArtifactBudget = Awaited<ReturnType<typeof budgetForEntitlementInTx>>;
+type ArtifactBudget = ReturnType<typeof budgetForEntitlement>;
 
 /** Count persisted content without fetching ciphertext. Classification stays with its canonical owner. */
 export async function readArtifactStorageUsageInTx(
@@ -127,7 +118,7 @@ export async function readArtifactStorageUsageInTx(
     resolved?: Readonly<{ env: NodeJS.ProcessEnv; entitlement: Entitlement }>,
 ): Promise<ArtifactStorageUsageV1> {
     const budget = resolved
-        ? await budgetForEntitlementInTx(tx, accountId, resolved.env, resolved.entitlement)
+        ? budgetForEntitlement(resolved.env, resolved.entitlement)
         : await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
     return countArtifactStorageInTx(tx, accountId, budget);
 }

@@ -120,6 +120,7 @@ type PolarAccountSessionClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
     createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number }>): Promise<string>;
     createCustomerSession(accountId: string): Promise<string>;
+    changeSubscriptionProduct(subscriptionId: string, productId: string): Promise<void>;
     changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
 }>;
@@ -229,6 +230,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             return parsed.data;
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
+        async changeSubscriptionProduct(subscriptionId, productId) {
+            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+                method: "PATCH", body: { product_id: productId },
+            });
+        },
         changeSubscriptionUnits,
         async revokeSubscription(subscriptionId) {
             await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
