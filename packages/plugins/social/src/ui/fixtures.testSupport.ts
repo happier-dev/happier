@@ -19,7 +19,7 @@ export const X_ACCOUNT: SocialAccountFacts = {
   displayName: 'Lumen',
   profileUrl: 'https://x.com/lumendev',
   reconnectRequired: false,
-  connectionNote: 'Lumen · your X app “Lumen for Happier”',
+  connectionNote: 'Lumen · your X app \u201CLumen for Happier\u201D',
   constraints: { maxLength: 280, lengthUnit: 'weighted' },
 };
 export const BLUESKY_ACCOUNT: SocialAccountFacts = {
@@ -44,7 +44,7 @@ export const ACCOUNTS = [X_ACCOUNT, BLUESKY_ACCOUNT, LINKEDIN_ACCOUNT] as const;
 
 export const LAUNCH_THREAD = [
   {
-    text: 'Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.',
+    text: 'Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask \u201Cwhere do we retry webhooks?\u201D and land on the line.',
     media: [
       {
         path: '~/Design/demo-1.42.mp4',
@@ -220,7 +220,7 @@ export const PUBLISHED: readonly SocialPublishedPost[] = [
         author: { name: 'Tomasz Wierzbicki', handle: '@tomwz' },
         at: NOW - 5 * 3_600_000,
         answered: false,
-        text: 'Finally a pricing page I don’t need a call for. What counts as a repo for monorepos?',
+        text: 'Finally a pricing page I don\u2019t need a call for. What counts as a repo for monorepos?',
       },
       {
         id: 'r3',

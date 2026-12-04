@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactElement } from 'react';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   Badge,
   Button,
@@ -19,12 +20,14 @@ import {
   toHappierLocalDateTimeDraft,
 } from '@happier-dev/plugin-ui/components';
 import {
+  accountKey,
   socialDraftTargets,
   type SocialAccountFacts,
   type SocialCampaign,
   type SocialDraftTarget,
   type SocialOptionalPlugin,
 } from '../model.js';
+import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import {
   accountTitle,
@@ -36,16 +39,22 @@ import {
 /** What the Composer hands its owner: one draft, the accounts it goes to, its campaign and when. */
 export type SocialComposerDraft = Readonly<{
   text: string;
-  accountIds: readonly string[];
+  accounts: readonly QualifiedConnectedAccountRef[];
   campaign?: string;
   keywordListIds?: readonly string[];
   /** `null`: post now. */
   scheduledAt: number | null;
 }>;
 
+type TargetSettlement = 'published' | 'approvalRequested' | 'unconfirmed';
+export type SocialComposerSubmission = Readonly<{
+  complete: boolean;
+  settled: ReadonlyMap<string, TargetSettlement>;
+}>;
+
 export type SocialComposerIntents = Readonly<{
   /** Publish or schedule through the Social Actions, one per account, under the person's Approval settings. */
-  submit: (draft: SocialComposerDraft) => Promise<boolean>;
+  submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
   /** Start a Session that renders a branded graphic or carousel through Happier Design for this draft. */
   designVisual: (draft: SocialComposerDraft) => void;
   close: () => void;
@@ -63,12 +72,29 @@ export type SocialComposerProps = Readonly<{
   intents: SocialComposerIntents;
 }>;
 
-function targetLine(t: SocialTranslate, target: SocialDraftTarget): string {
+function targetAccount(account: SocialAccountFacts): QualifiedConnectedAccountRef {
+  return { accountId: account.id, service: account.service ?? { pluginId: SOCIAL_PLUGIN_ID, localId: account.network } };
+}
+
+function targetKey(account: SocialAccountFacts) {
+  const { accountId, service } = targetAccount(account);
+  return accountKey(accountId, service.localId, service.pluginId);
+}
+
+function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: TargetSettlement): string {
+  if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
+  if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
+  if (settlement === 'unconfirmed')
+    return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
   if (target.account.reconnectRequired)
     return t(
       'plugins.social.compose.reconnect',
       'Reconnect it in Settings to post',
     );
+  if (target.requirement === 'media_required')
+    return t('plugins.social.compose.mediaRequired', 'Instagram requires an image or video.');
+  if (target.requirement === 'article_title_required')
+    return t('plugins.social.compose.articleTitleRequired', 'DEV requires an article title.');
   if (target.count === null || target.max === null)
     return networkName(target.account.network);
   const count = `${target.count.toLocaleString()}/${target.max.toLocaleString()}`;
@@ -92,7 +118,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [selected, setSelected] = useState<readonly string[]>(() =>
     props.accounts
       .filter((account) => !account.reconnectRequired)
-      .map((account) => account.id),
+      .map(targetKey),
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [campaign, setCampaign] = useState('');
@@ -101,6 +127,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     toHappierLocalDateTimeDraft(new Date(clock.now + 3_600_000)),
   );
   const [busy, setBusy] = useState(false);
+  const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const all = useMemo(
     () =>
       socialDraftTargets({
@@ -112,11 +139,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
   const chosen = all.filter(
     (target) =>
-      selected.includes(target.account.id) && !target.account.reconnectRequired,
+      selected.includes(targetKey(target.account)) && !settled.has(targetKey(target.account)) && !target.account.reconnectRequired,
   );
   const over = chosen.filter((target) => target.state === 'over');
+  const missingRequirement = chosen.some((target) => target.requirement !== null);
   const preview =
-    chosen.find((target) => target.account.id === previewId) ?? chosen[0];
+    chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const tag = campaign.trim();
   const known = props.campaigns.find((entry) => entry.tag === tag);
   const scheduledAt =
@@ -125,7 +153,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       : null;
   const draft: SocialComposerDraft = {
     text: text.trim(),
-    accountIds: chosen.map((target) => target.account.id),
+    accounts: chosen.map((target) => targetAccount(target.account)),
     ...(tag === '' ? {} : { campaign: tag }),
     ...(known && known.keywordListIds.length > 0 && props.seo === 'available'
       ? { keywordListIds: known.keywordListIds }
@@ -136,27 +164,28 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     draft.text !== '' &&
     chosen.length > 0 &&
     over.length === 0 &&
+    !missingRequirement &&
     (when === 'now' || scheduledAt !== null);
   const hint =
     chosen.length === 0
-      ? t('plugins.social.compose.hint.none', 'Choose at least one account')
-      : over.length > 0
-        ? t(
-            'plugins.social.compose.hint.over',
-            '{ready} ready · {network} is over its limit',
-            {
-              ready: chosen.length - over.length,
-              network: networkName(over[0]!.account.network),
-            },
-          )
-        : t('plugins.social.compose.hint.ready', '{count} ready', {
-            count: chosen.length,
-          });
+      ? (settled.size === 0 ? t('plugins.social.compose.hint.none', 'Choose at least one account') : null)
+      : missingRequirement
+        ? t('plugins.social.compose.hint.requirements', 'Deselect accounts whose requirements this draft does not meet.')
+        : over.length > 0
+          ? t(
+              'plugins.social.compose.hint.over',
+              '{ready} ready · {network} is over its limit',
+              {
+                ready: chosen.length - over.length,
+                network: networkName(over[0]!.account.network),
+              },
+            )
+          : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
   const primary =
     when === 'now'
-      ? t('plugins.social.compose.postNow', 'Post to {count} accounts', {
-          count: chosen.length,
-        })
+      ? settled.size > 0
+        ? t('plugins.social.compose.retry', 'Retry {count} accounts', { count: chosen.length })
+        : t('plugins.social.compose.postNow', 'Post to {count} accounts', { count: chosen.length })
       : t('plugins.social.compose.schedule', 'Schedule {count} posts', {
           count: chosen.length,
         });
@@ -249,21 +278,23 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         testID="social.compose.networks"
       >
         {all.map((target) => {
+          const key = targetKey(target.account);
+          const settlement = settled.get(key);
           const on =
-            selected.includes(target.account.id) &&
+            selected.includes(key) && settlement === undefined &&
             !target.account.reconnectRequired;
           return (
             <Item
-              key={target.account.id}
+              key={key}
               icon={props.networkMark(target.account.network)}
               title={accountTitle(target.account)}
-              subtitle={targetLine(t, target)}
-              {...(target.state === 'over' && on
+              subtitle={targetLine(t, target, settlement)}
+              {...((target.state === 'over' || target.requirement !== null) && on
                 ? { tone: 'danger' as const }
-                : target.state === 'near' && on
+                : settlement === 'unconfirmed' || target.state === 'near' && on
                   ? { tone: 'warning' as const }
                   : {})}
-              onPress={() => setPreviewId(target.account.id)}
+              onPress={() => setPreviewId(key)}
               accessory={
                 <Toggle
                   label={t(
@@ -272,12 +303,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     { account: accountTitle(target.account) },
                   )}
                   value={on}
-                  disabled={target.account.reconnectRequired}
+                  disabled={busy || settlement !== undefined || target.account.reconnectRequired}
                   onChange={(value) =>
                     setSelected((current) =>
                       value
-                        ? [...current, target.account.id]
-                        : current.filter((id) => id !== target.account.id),
+                        ? [...current, key]
+                        : current.filter((id) => id !== key),
                     )
                   }
                   testID={`social.compose.include.${target.account.id}`}
@@ -357,10 +388,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               )}
               presentation="menu"
               options={chosen.map((target) => ({
-                value: target.account.id,
+                value: targetKey(target.account),
                 label: `${networkName(target.account.network)} · ${accountTitle(target.account)}`,
               }))}
-              value={preview.account.id}
+              value={targetKey(preview.account)}
               onChange={(value) => {
                 if (typeof value === 'string') setPreviewId(value);
               }}
@@ -407,6 +438,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         <Button
           title={t('plugins.social.compose.close', 'Back to posts')}
           variant="plain"
+          disabled={busy}
           onPress={props.intents.close}
           testID="social.compose.close"
         />
@@ -424,12 +456,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       )}
       <Row gap="small" align="center" testID="social.compose.footer">
         <Stack grow>
-          <Text
+          {hint === null ? null : <Text
             variant="meta"
-            tone={over.length > 0 ? 'danger' : 'secondary'}
+            tone={over.length > 0 || missingRequirement ? 'danger' : 'secondary'}
             value={hint}
             testID="social.compose.hint"
-          />
+          />}
         </Stack>
         <Button
           title={primary}
@@ -437,7 +469,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           onPress={async () => {
             setBusy(true);
             try {
-              if (await props.intents.submit(draft)) props.intents.close();
+              const submission = await props.intents.submit(draft);
+              const next = new Map([...settled, ...submission.settled]);
+              setSettled(next);
+              if (submission.complete && ![...next.values()].includes('unconfirmed')) props.intents.close();
             } finally {
               setBusy(false);
             }

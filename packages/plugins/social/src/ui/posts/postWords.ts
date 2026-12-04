@@ -149,7 +149,7 @@ export function attentionWords(
           'A send was started. Check the network for this post.',
         ) : t(
           'plugins.social.state.notConfirmed.reason',
-          '{network} didn’t answer in time',
+          '{network} didn\u2019t answer in time',
           { network: networkName(account.network) },
         ),
       };
@@ -166,7 +166,7 @@ export function attentionWords(
     case 'failed':
       return {
         tone: 'danger',
-        word: t('plugins.social.state.failed', 'Didn’t go out'),
+        word: t('plugins.social.state.failed', 'Didn\u2019t go out'),
         reason: t(
           'plugins.social.state.failed.reason',
           'Open it to see what to do next',

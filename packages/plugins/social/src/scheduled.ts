@@ -13,7 +13,7 @@ import {
     recordPublication, scheduledPublicationClaim, providerOperand, sha256, text, timestamp,
 } from './postRecords.js';
 import type { ProviderOperand } from './posting.js';
-import { hashParts, localParts, provider, publish as publishImmediate, selectedAccount, snapshotParts } from './posting.js';
+import { hashParts, localParts, provider, publish as publishImmediate, requireMediaDigest, selectedAccount, snapshotParts } from './posting.js';
 import { publishThread, validateParts } from './providers.js';
 import { asObject, refusal, type Post } from './providers/contract.js';
 
@@ -74,6 +74,7 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
     if (scheduledAt <= invokedAtMs) throw refusal('invalid_input');
     if (context.chosenMachine?.machineId !== project.machineId) throw refusal('scheduled_project_mismatch');
     const account = await selectedAccount(context, request);
+    requireMediaDigest(draft, request.contentHash);
     const adapter = await provider(context, account);
     const prepared = await localParts(draft, context);
     validateParts(adapter, prepared);
@@ -154,13 +155,12 @@ async function sendSaved(
     let revision = claimed.revision;
     try {
         const remaining = row.parts.slice(previous.length);
+        requireMediaDigest(remaining, row.contentHash ?? expectedHash);
         const draft = await localParts(remaining, context, true);
-        if (row.contentHash !== undefined || expectedHash !== undefined || remaining.some(part => part.media?.some(media => media.sha256))) {
-            const hashed = await hashParts(remaining, draft);
-            if ((row.contentHash !== undefined && row.contentHash !== hashContent([...row.parts.slice(0, previous.length), ...hashed])) ||
-                (expectedHash !== undefined && expectedHash !== row.contentHash && expectedHash !== hashContent(hashed))) {
-                throw refusal('content_hash_mismatch');
-            }
+        const hashed = await hashParts(remaining, draft);
+        if ((row.contentHash !== undefined && row.contentHash !== hashContent([...row.parts.slice(0, previous.length), ...hashed])) ||
+            (expectedHash !== undefined && expectedHash !== row.contentHash && expectedHash !== hashContent(hashed))) {
+            throw refusal('content_hash_mismatch');
         }
         if (manual && row.automationId !== null && await disableAutomation(row.automationId, context)) throw refusal('approval_required');
         const outcome = await publishThread(() => provider(context, account), draft, previous, {
@@ -219,7 +219,9 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
         throw refusal('already_settled');
     }
     const previous = recordedPosts(outcome);
-    if (startIndex !== previous.length || !pluginJsonValuesEqual(request.parts, draftInput(row.parts.slice(startIndex)))) {
+    const remaining = row.parts.slice(startIndex);
+    if (startIndex !== previous.length || (!pluginJsonValuesEqual(request.parts, draftInput(remaining)) &&
+        !pluginJsonValuesEqual(request.parts, draftInput(remaining, { includeMediaIdentity: false })))) {
         throw refusal('scheduled_parts_mismatch');
     }
     if (contentHash !== undefined && row.contentHash !== undefined && contentHash !== row.contentHash &&
@@ -297,7 +299,7 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
     const failure = asObject(row.outcome);
     if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
     if (row.outcome !== null && !(edited && failure.status === 'failed' && recordedPosts(failure).length === 0 &&
-        (failure.code === 'media_file_missing' || failure.code === 'media_changed'))) throw refusal('already_settled');
+        (failure.code === 'media_file_missing' || failure.code === 'media_changed' || failure.code === 'media_digest_required'))) throw refusal('already_settled');
     const account = await selectedRowAccount(row, context, request);
     if (!row.automationId) throw refusal('scheduled_automation_required');
     const listed = await services.actions.execute('workflow.trigger.list', { automationId: row.automationId }, { signal });
@@ -313,8 +315,10 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
         const attachments = row.parts.flatMap(part => part.media ?? []);
         const draft = edited.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
             const retained = attachments.find(saved => saved.path === media.path);
-            return retained ? { ...retained, ...media, altText: media.altText } : media;
+            return retained && (media.sha256 === undefined || media.sha256 === retained.sha256)
+                ? { ...retained, ...media, altText: media.altText } : media;
         }) } : {}) }));
+        requireMediaDigest(draft, contentHash);
         const prepared = await localParts(draft, context, true, automation.project);
         validateParts(adapter, prepared);
         const hashed = await hashParts(draft, prepared);

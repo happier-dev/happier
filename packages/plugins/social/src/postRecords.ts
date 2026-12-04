@@ -13,7 +13,10 @@ export const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
 export const closed = { policy: 'closed' } as const;
 export const jsonValue = defineProtocolJsonValue();
 export const sha256 = defineProtocolString({ pattern: '^[a-f0-9]{64}$' });
-const attachmentFields = { path: text, altText: text.optional() };
+const attachment = defineProtocolObject({
+    path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),
+    artifactRevision: defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed).optional(),
+}, closed);
 const postText = defineProtocolString();
 const article = defineProtocolObject({ title: text, canonicalUrl: text.optional(), tags: defineProtocolArray(text).optional() }, closed);
 export const providerOperand = {
@@ -23,19 +26,12 @@ export const providerOperand = {
 export const campaignFields = { campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional() };
 export const part = defineProtocolObject({
     text: postText, article: article.optional(),
-    media: defineProtocolArray(defineProtocolObject(attachmentFields, closed)).optional(),
+    media: defineProtocolArray(attachment).optional(),
 }, closed);
 export const parts = defineProtocolArray(part, { minItems: 1 });
 export const selection = ConnectedAccountActionFormSelectionV1Schema;
 
-const storedParts = defineProtocolArray(defineProtocolObject({
-    text: postText, article: article.optional(),
-    media: defineProtocolArray(defineProtocolObject({
-        ...attachmentFields, sha256: sha256.optional(), artifactId: text.optional(),
-        artifactRevision: defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed).optional(),
-    }, closed)).optional(),
-}, closed), { minItems: 1 });
-export type StoredPart = ReturnType<typeof storedParts.parse>[number];
+export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
@@ -58,7 +54,7 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
     schema: defineProtocolObject({
-        id: text, account: QualifiedConnectedAccountRefSchema, parts: storedParts, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
+        id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });

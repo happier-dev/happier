@@ -1,4 +1,5 @@
 import { field, json, jsonBody, publication, refusal, request, type Adapter, type Grant, type Part, type Transport } from './contract.js';
+import { missingPostRequirement } from './partRequirements.js';
 
 export const DEVTO_ORIGIN = 'https://dev.to';
 export const devtoConstraints = {
@@ -15,10 +16,11 @@ export async function devtoIdentity(io: Transport, token: string) {
 }
 
 export function devtoProvider(io: Transport, { token, identity }: Grant): Adapter {
-    function validatePart({ article }: Part) {
-        if (!article?.title.trim()) throw refusal('article_title_required');
-        if (article.canonicalUrl) {
-            const url = URL.parse(article.canonicalUrl);
+    function validatePart(part: Part) {
+        const missing = missingPostRequirement('devto', part);
+        if (missing) throw refusal(missing);
+        if (part.article?.canonicalUrl) {
+            const url = URL.parse(part.article.canonicalUrl);
             if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw refusal('article_canonical_url_invalid');
         }
     }
@@ -27,7 +29,6 @@ export function devtoProvider(io: Transport, { token, identity }: Grant): Adapte
         countLength: text => [...text].length,
         validatePart,
         createPublication: part => publication(async () => {
-            validatePart(part);
             const { title, canonicalUrl, tags } = part.article!;
             const payload = json({ article: {
                 title, body_markdown: part.text, published: true,

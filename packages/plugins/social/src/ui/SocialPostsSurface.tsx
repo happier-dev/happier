@@ -1,14 +1,15 @@
 import { useMemo } from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   defineUiSurface, ErrorState, LoadingState, Text,
   useExecutePluginAction, usePluginTranslation, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
-import { draftInput } from '../postDraft.js';
-import { projectSocialPublished, type SocialQueuedPost } from './model.js';
+import { draftInput, findUnboundMedia } from '../postDraft.js';
+import { accountKey, projectSocialPublished, type SocialQueuedPost } from './model.js';
 import { PublishedMetrics } from './posts/PublishedMetrics.js';
 import { renderNetworkMark } from './posts/postWords.js';
-import type { SocialComposerDraft } from './posts/SocialComposer.js';
+import type { SocialComposerDraft, SocialComposerSubmission } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SocialPostsPage } from './posts/SocialPostsPage.js';
 import { providerOperand, socialRef, useOptionalPlugins, useSocialData } from './surfaceData.js';
@@ -21,6 +22,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const analytics = plugins?.analytics ?? 'unavailable';
   const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics }), [rows, accounts, analytics]);
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
+  const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const cancel = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledCancel));
   const reconcile = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledReconcile));
   const update = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.scheduledUpdate));
@@ -62,35 +64,43 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
 
   const draftFacts = (draft: SocialComposerDraft) => JSON.stringify({
     text: draft.text,
-    accounts: draft.accountIds.flatMap(id => {
-      const account = accounts.find(candidate => candidate.id === id);
-      return account ? [{ service: account.service ?? socialRef(account.network), accountId: account.id }] : [];
-    }),
+    accounts: draft.accounts,
     ...(draft.campaign ? { campaign: draft.campaign } : {}),
     ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
     ...(draft.scheduledAt === null ? {} : { scheduledAt: new Date(draft.scheduledAt).toISOString() }),
   });
 
-  const submitDraft = async (draft: SocialComposerDraft) => {
+  const submitDraft = async (draft: SocialComposerDraft): Promise<SocialComposerSubmission> => {
+    const settled = new Map<string, 'published' | 'approvalRequested' | 'unconfirmed'>();
     if (draft.scheduledAt !== null) {
       await openAgent(`Schedule this post with post-schedule for each account, from this project: ${draftFacts(draft)}`);
-      return true;
+      return { complete: true, settled };
     }
-    let posted = true;
-    for (const id of draft.accountIds) {
-      const account = accounts.find(candidate => candidate.id === id);
-      if (!account) continue;
-      const result = await publish.execute({
-        ...providerOperand({ service: account.service ?? socialRef(account.network), accountId: account.id }),
+    let complete = true;
+    for (const account of draft.accounts) {
+      const key = accountKey(account.accountId, account.service.localId, account.service.pluginId);
+      if (settled.has(key)) continue;
+      const result = await composerPublish.execute({
+        ...providerOperand(account),
         parts: [{ text: draft.text }],
         ...(draft.campaign ? { campaign: draft.campaign } : {}),
         ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
       });
-      posted &&= result.status === 'success';
-      if (result.status !== 'success') break;
+      if (result.status === 'outcomeUnknown') {
+        settled.set(key, 'unconfirmed');
+      } else if (result.status !== 'success') {
+        complete = false;
+        break;
+      } else if (isPluginActionApprovalRequestCreated(result.result)) {
+        settled.set(key, 'approvalRequested');
+      } else {
+        const receipt = result.result;
+        const published = receipt && typeof receipt === 'object' && 'status' in receipt && receipt.status === 'published';
+        settled.set(key, published ? 'published' : 'unconfirmed');
+      }
     }
     reloadHistory();
-    return posted;
+    return { complete, settled };
   };
 
   if (!historyRead || !accountsRead) return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
@@ -119,6 +129,8 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution].map((execution, index) =>
         execution.status === 'error' || execution.status === 'outcomeUnknown'
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {composerPublish.execution.status === 'error'
+        ? <ErrorState layout="line" title={composerPublish.execution.message} details={composerPublish.execution.code} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
     </>}
@@ -130,6 +142,10 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       saveScheduled: async (post, patch) => {
         const row = rows.find(row => row.id === post.id);
         if (!row) return false;
+        if (patch.parts && findUnboundMedia(patch.parts)) {
+          await openAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
+          return false;
+        }
         const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
           ...(patch.parts === undefined ? {} : { parts: draftInput(patch.parts) }),
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),

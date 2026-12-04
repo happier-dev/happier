@@ -99,7 +99,7 @@ function GuidedSetup(
             ),
             detail: t(
               'plugins.social.settings.bluesky.connect.detail',
-              'Happier asks for your handle, the app password and, only if you run your own PDS, its server. They stay in this Account’s Connected Accounts; agents never see them.',
+              'Happier asks for your handle, the app password and, only if you run your own PDS, its server. They stay in this Account\u2019s Connected Accounts; agents never see them.',
             ),
             action: connect,
           },
@@ -148,7 +148,7 @@ function GuidedSetup(
               : network === 'x'
                 ? t(
                     'plugins.social.settings.byo.callback.x',
-                    'In the app’s User authentication settings, turn on OAuth 2.0, pick Web App and Read and write, then paste this:',
+                    'In the app\u2019s User authentication settings, turn on OAuth 2.0, pick Web App and Read and write, then paste this:',
                   )
                 : t(
                     'plugins.social.settings.byo.callback.linkedin',
@@ -181,7 +181,7 @@ function GuidedSetup(
         },
         {
           key: 'keys',
-          title: t('plugins.social.settings.byo.keys', 'Paste the app’s keys'),
+          title: t('plugins.social.settings.byo.keys', 'Paste the app\u2019s keys'),
           detail: t(
             'plugins.social.settings.byo.keys.detail',
             'Happier asks for the client ID and secret, then opens {network} to sign in as the account you post from. Agents never see the keys.',

@@ -6,6 +6,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
+import { findUnboundMedia } from './postDraft.js';
 import { collection, hashBytes, hashContent, parts as partsSchema, recordPublication, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { publishThread, validateParts } from './providers.js';
 import { openNativeProvider, nativeProviders } from './providerRegistry.js';
@@ -90,7 +91,9 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
                 }
                 throw error;
             };
-            const stat = await fs.stat(file, { signal }).catch(fallback);
+            const stat = attachment.artifactId && attachment.artifactRevision
+                ? await artifactBytes(attachment, context)
+                : await fs.stat(file, { signal }).catch(fallback);
             if (!(stat instanceof Uint8Array) && stat.kind !== 'file') throw missing();
             const size = stat instanceof Uint8Array ? stat.byteLength : stat.size;
             let bytes = stat instanceof Uint8Array ? Promise.resolve(stat) : undefined;
@@ -116,15 +119,21 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
 }
 
 export async function hashParts(drafts: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>) {
-    return Promise.all(drafts.map(async (part, index) => ({
+    return Promise.all(drafts.map(async (part, index) => part.media?.length ? ({
         ...part,
-        ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
+        media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
             const media = prepared[index]!.media[mediaIndex]!;
             const sha256 = hashBytes(await media.read(0, media.size));
             if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
             return { ...attachment, sha256 };
-        })) } : {}),
-    })));
+        })),
+    }) : part));
+}
+
+export function requireMediaDigest(drafts: readonly StoredPart[], contentHash?: string) {
+    if (contentHash !== undefined) return;
+    const unbound = findUnboundMedia(drafts);
+    if (unbound) throw refusal('media_digest_required', { path: unbound.path });
 }
 
 export async function prepareContentHash({ parts }: { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
@@ -183,11 +192,12 @@ export async function publish(input: ProviderOperand & {
 }, context: PluginInvocationContext) {
     const { parts, contentHash, campaign, keywordListIds } = input;
     const account = await selectedAccount(context, input);
+    requireMediaDigest(parts, contentHash);
     const id = randomUUID();
     const store = collection(context);
     const { invokedAtMs, signal } = context;
     const draft = await localParts(parts, context);
-    const storedParts = contentHash === undefined ? parts : await hashParts(parts, draft);
+    const storedParts = await hashParts(parts, draft);
     if (contentHash !== undefined && hashContent(storedParts) !== contentHash) {
         throw refusal('content_hash_mismatch');
     }
@@ -209,10 +219,13 @@ export async function reply(input: ProviderOperand & {
     postId: string; parentCommentId?: string; part: DraftPart; contentHash?: string;
 }, context: PluginInvocationContext) {
     const { postId, parentCommentId, part, contentHash } = input;
-    const adapter = await provider(context, await selectedAccount(context, input));
+    const account = await selectedAccount(context, input);
+    requireMediaDigest([part], contentHash);
+    const adapter = await provider(context, account);
     if (!adapter.reply || adapter.info.constraints.replyWriteSupported === false) throw refusal('unsupported_by_provider');
     const draft = await localParts([part], context);
-    if (contentHash !== undefined && contentHash !== hashContent(await hashParts([part], draft))) throw refusal('content_hash_mismatch');
+    const hashed = await hashParts([part], draft);
+    if (contentHash !== undefined && contentHash !== hashContent(hashed)) throw refusal('content_hash_mismatch');
     const [prepared] = draft;
     validateParts(adapter, [prepared!]);
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);

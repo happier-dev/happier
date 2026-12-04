@@ -109,7 +109,7 @@ describe('the Social queue', () => {
     ]);
   });
 
-  it('names each recovery from its owner’s typed fact, never re-deciding it', () => {
+  it('names each recovery from its owner\u2019s typed fact, never re-deciding it', () => {
     const byId = new Map(queue.map((post) => [post.id, post.attention]));
     expect(byId.get('missed-dark-mode')).toEqual({
       kind: 'missed',
@@ -228,7 +228,7 @@ describe('the one filter pattern', () => {
 });
 
 describe('when a post goes out', () => {
-  it('says the near day in words and other days exactly, in the person’s zone', () => {
+  it('says the near day in words and other days exactly, in the person\u2019s zone', () => {
     expect(
       describeSocialWhen(Date.UTC(2026, 11, 3, 8), NOW, 'en-US', ZONE),
     ).toEqual({ day: 'tomorrow', date: 'Thu, Dec 3', time: '9:00 AM' });

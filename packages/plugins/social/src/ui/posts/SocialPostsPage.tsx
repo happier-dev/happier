@@ -835,7 +835,7 @@ function RepliesTab(props: TabProps): ReactElement {
       byline: (entry) =>
         entry.reply.answered
           ? t('plugins.social.reply.answered', 'You replied')
-          : t('plugins.social.reply.on', 'On “{post}”', {
+          : t('plugins.social.reply.on', 'On \u201C{post}\u201D', {
               post: entry.post.parts[0]?.text ?? '',
             }),
       description: (entry) => entry.reply.text,

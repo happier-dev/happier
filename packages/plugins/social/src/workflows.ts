@@ -80,6 +80,7 @@ export async function queueEvergreen(request: ReturnType<typeof evergreenInput.p
     return context.services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish }, {
         [accountInput]: value.account,
         parts: request.revisedParts ?? draftInput(value.parts),
+        ...(request.revisedParts === undefined && value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),
         ...(value.campaign ? { campaign: value.campaign } : {}),
         ...(value.keywordListIds ? { keywordListIds: value.keywordListIds } : {}),
     }, { signal: context.signal });

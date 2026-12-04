@@ -23,6 +23,7 @@ import {
   toHappierLocalDateTimeDraft,
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
+import { findUnboundMedia } from '../../postDraft.js';
 import type {
   SocialAccountFacts,
   SocialNetwork,
@@ -121,6 +122,7 @@ function ScheduledEditForm({ post, mode, onSave }: {
   const [when, setWhen] = useState(() => toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
   const [saving, setSaving] = useState(false);
   const date = mode === 'time' ? resolveHappierFutureLocalDateTime(when, Date.now()) : null;
+  const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
     {mode === 'time' ? <LocalDateTimeField value={when} onChange={setWhen} nowMs={Date.now()} testIDPrefix="social.edit.scheduledAt"
       labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
@@ -133,7 +135,8 @@ function ScheduledEditForm({ post, mode, onSave }: {
           {part.media?.map((media, at) => <Row key={at} gap="small" align="center">
             <Stack grow><TextField label={t('plugins.social.edit.path', 'Attachment {file} workspace path', { file: at + 1 })}
               value={media.path} autoCapitalize="none" autoCorrect={false}
-              onChange={path => change({ ...part, media: part.media?.map((media, slot) => slot === at ? { ...media, path } : media) })} /></Stack>
+              onChange={path => change({ ...part, media: part.media?.map((media, slot) =>
+                slot === at ? { ...media, path, artifactId: undefined, artifactRevision: undefined } : media) })} /></Stack>
             <Button title={t('plugins.social.edit.remove', 'Remove')} variant="plain"
               onPress={() => change({ ...part, media: part.media?.filter((_, slot) => slot !== at) })} />
           </Row>)}
@@ -141,7 +144,8 @@ function ScheduledEditForm({ post, mode, onSave }: {
             onPress={() => change({ ...part, media: [...(part.media ?? []), { path: '' }] })} />
         </Stack>;
       })}
-    <Button title={t('plugins.social.edit.save', 'Save changes')}
+    {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
+    <Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
       disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
         setSaving(true);
@@ -462,7 +466,7 @@ export function PublishedPostDetail(
                 )
               : t(
                   'plugins.social.detail.replies.waiting',
-                  '{count} you haven’t answered.',
+                  '{count} you haven\u2019t answered.',
                   { count: waiting },
                 )
         }

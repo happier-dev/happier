@@ -13,6 +13,7 @@ import { SOCIAL_ACTIONS } from './actionIds.js';
 
 const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' };
 const project = { machineId: 'machine-1', directory: '/repo' };
+const photo = { path: 'media/photo.png', sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' };
 const scheduledCause = { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 1,
     occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 } } as const;
 
@@ -98,6 +99,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     }
     return { collection, store, trigger, calls, context, actionHost, getBinding, materialize, automations,
         removeFile: () => { exists = false; }, mutateFile: () => { bytes = Uint8Array.of(3, 2, 1); },
+        restorePhoto: () => { bytes = Uint8Array.of(1, 2, 3); },
         changePerson: () => { requester = 'other'; } };
 }
 
@@ -241,7 +243,7 @@ describe('Social scheduled publication', () => {
 
     it('refuses changed scheduled media before provider mutations and records the typed failure', async () => {
         const fixture = harness();
-        const parts = [{ text: 'Photo', media: [{ path: 'media/photo.png', altText: 'A photo' }] }];
+        const parts = [{ text: 'Photo', media: [{ ...photo, altText: 'A photo' }] }];
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
         fixture.mutateFile();
         await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
@@ -252,6 +254,30 @@ describe('Social scheduled publication', () => {
             outcome: { status: 'failed', code: 'media_changed', mediaPath: 'media/photo.png' },
         });
         expect(fixture.calls).toHaveLength(0);
+    });
+
+    it.each(['publish', 'reply', 'schedule'] as const)('binds %s media to an approval digest before side effects', async operation => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        const input = (part: { text: string; media: { path: string; sha256?: string }[] }) => ({
+            account, ...(operation === 'reply' ? { part, postId: 'original' } : { parts: [part] }),
+            ...(operation === 'schedule' ? { project, scheduledAt: 2000 } : {}),
+        });
+        const invoke = (media: { path: string; sha256?: string }) =>
+            host.invokeAction(`post-${operation}`, input({ text: 'Photo', media: [media] }), fixture.context(1000));
+        try {
+            await expect(invoke({ path: photo.path })).rejects.toMatchObject({
+                code: 'media_digest_required', details: { path: photo.path },
+            });
+            fixture.mutateFile();
+            await expect(invoke(photo)).rejects.toMatchObject({ code: 'media_changed', details: { path: photo.path } });
+            expect(fixture.calls).toEqual([]);
+            expect(fixture.trigger).not.toHaveBeenCalled();
+            fixture.restorePhoto();
+            await expect(invoke(photo)).resolves.toMatchObject(operation === 'schedule' ? { scheduledPostId: expect.any(String) }
+                : operation === 'reply' ? { id: '1' } : { status: 'published' });
+        } finally { clock.mockRestore(); await host.dispose(); }
     });
 
     it('refuses immediate publishing when content does not match the approval digest', async () => {
@@ -321,7 +347,7 @@ describe('Social scheduled publication', () => {
             }
             return execute(id, raw, options);
         });
-        const parts = [{ text: 'Photo', media: [{ path: 'media/photo.png' }] }];
+        const parts = [{ text: 'Photo', media: [photo] }];
         const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
         expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([{ media: [{ artifactId, sha256: artifact.body.sha256 }] }]);
         fixture.removeFile();
@@ -448,7 +474,7 @@ describe('Social scheduled publication', () => {
         const fixture = harness();
         const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
         const output = await schedule.run({
-            account, project, parts: [{ text: 'Video', media: [{ path: 'media/video.mp4' }] }], scheduledAt: 2000,
+            account, project, parts: [{ text: 'Video', media: [{ ...photo, path: 'media/video.mp4' }] }], scheduledAt: 2000,
         }, fixture.context(1000));
         if (!('scheduledPostId' in output)) throw new Error('Missing scheduled post ID');
         const { scheduledPostId } = output;
@@ -738,6 +764,35 @@ describe('Social v2 Actions', () => {
             ]);
             expect(fixture.calls).toHaveLength(0);
         } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
+    it('carries the saved media digest and Artifact revision through Evergreen approval and replay', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const { artifactId, artifactRevision, ...attachment } = {
+            ...photo, artifactId: 'photo-artifact', artifactRevision: { bodyVersion: 4, headerVersion: 2 },
+        };
+        const parts = [{ text: 'Approved photo', media: [{ ...attachment, artifactId, artifactRevision }] }];
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id !== 'artifact.get') return execute(id, raw, options);
+            expect(raw).toEqual({ artifactId, revision: artifactRevision });
+            options?.artifactBinaryTransfer?.opened?.(artifactId, Uint8Array.of(1, 2, 3));
+            return { artifact: { artifactId } };
+        });
+        try {
+            await fixture.store.put({ id: 'evergreen-media', account, scheduledAt: 1000, parts,
+                automationId: null, outcome: { status: 'published' } }, { expectedRevision: 'absent' });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.evergreen, { scheduledPostId: 'evergreen-media' }, fixture.context(2000)))
+                .resolves.toMatchObject({ kind: 'approval_request_created' });
+            const [, queued] = fixture.trigger.mock.calls.at(-1)!;
+            expect(queued).toMatchObject({ parts });
+            fixture.removeFile();
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, queued, fixture.context(2001)))
+                .resolves.toMatchObject({ status: 'published' });
+            const upload = fixture.calls.find(request => request.url.endsWith('/media/upload'));
+            expect(JSON.parse(Buffer.from(upload!.body!).toString())).toMatchObject({ media: 'AQID' });
+        } finally { await host.dispose(); }
     });
 
     it('sends revised evergreen copy through the normal publish approval', async () => {

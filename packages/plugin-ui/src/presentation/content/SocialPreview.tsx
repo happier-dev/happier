@@ -25,7 +25,7 @@ export type HappierSocialNetwork =
 
 /** What a page sends when it is shared (its og:/twitter: tags as read), never a guess at what a network adds. */
 export type HappierSocialCard = Readonly<{
-  /** The host the network shows ("fathom.dev"). */
+  /** The host the network shows ("lumen.dev"). */
   domain: string;
   title?: string;
   description?: string;

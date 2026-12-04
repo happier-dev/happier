@@ -2,6 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { Text } from 'react-native';
 import { afterEach, describe, expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
@@ -238,6 +239,7 @@ describe('Social native surfaces', () => {
   it('updates the selected post and relinks its attachment through the same Action', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];
+    const sha256 = 'a'.repeat(64);
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -245,7 +247,7 @@ describe('Social native surfaces', () => {
         if (id === 'account-info') return null;
         if (id === 'scheduled-update') { calls.push([id, input]); return { scheduledPostId: 'draft' }; }
         return { items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
-          parts: [{ text: 'Original draft', media: [{ path: 'old.mp4' }] }], automation: { enabled: true },
+          parts: [{ text: 'Original draft', media: [{ path: 'old.mp4', sha256 }] }], automation: { enabled: true },
           outcome: { status: 'failed', code: 'media_file_missing', mediaPath: 'old.mp4' } }], nextCursor: null };
       },
     });
@@ -257,7 +259,7 @@ describe('Social native surfaces', () => {
     await enterText('Attachment 1 workspace path', 'new.mp4');
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
-      parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4' }] }] }]]);
+      parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
   });
 
   it('refreshes accounts after managing a connection without reading post history again', async () => {
@@ -389,7 +391,7 @@ async function postsPage(
   const calls: Called = [];
   const intents = { ...recorder<SocialPostIntents>(POST_INTENTS, calls), ...options.extraIntents };
   const composer = {
-    submit: async (draft: SocialComposerDraft) => { calls.push(['submit', draft]); return true; },
+    submit: async (draft: SocialComposerDraft) => { calls.push(['submit', draft]); return { complete: true, settled: new Map() }; },
     designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
   };
   const page = await mount(
@@ -463,7 +465,7 @@ describe('Growth → Social → Posts', () => {
     expect(byTestId('social.post.cancelled')).toBeNull();
   });
 
-  it('offers each needs-you recovery in its card and routes it to the owner’s verb', async () => {
+  it('offers each needs-you recovery in its card and routes it to the owner\u2019s verb', async () => {
     const { page, calls } = await postsPage();
     expect(byTestId('social.post.missed-dark-mode:chrome')?.textContent).toContain(
       'dev-box-2 was offline at 9:00 AM',
@@ -476,7 +478,7 @@ describe('Growth → Social → Posts', () => {
     );
     expect(
       byTestId('social.post.unconfirmed-monorepos:chrome')?.textContent,
-    ).toContain('LinkedIn didn’t answer in time');
+    ).toContain('LinkedIn didn\u2019t answer in time');
     await page.press(await page.getByRole('button', { name: 'Post now' }));
     await page.press(await page.getByRole('button', { name: 'Relink file…' }));
     await page.press(
@@ -598,7 +600,7 @@ describe('Growth → Social → Posts on a phone', () => {
 });
 
 function queueLabel(): string {
-  return '@lumendev, Tomorrow, 9:00 AM, Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.';
+  return '@lumendev, Tomorrow, 9:00 AM, Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask \u201Cwhere do we retry webhooks?\u201D and land on the line.';
 }
 
 function publishedLabel(): string {
@@ -645,7 +647,7 @@ describe('Settings → Social', () => {
       'Create an app in the X developer portal',
     );
     expect(setup?.textContent).toContain('Set its callback URL');
-    expect(setup?.textContent).toContain('Paste the app’s keys');
+    expect(setup?.textContent).toContain('Paste the app\u2019s keys');
     await page.press(await page.getByRole('button', { name: 'Open portal' }));
     await page.press(await page.getByRole('button', { name: 'Copy' }));
     await page.press(await page.getByRole('button', { name: 'Connect X' }));
@@ -739,6 +741,58 @@ describe('Growth → Social → Campaigns', () => {
 });
 
 describe('Growth → Social → New post', () => {
+  const accountFor = (network: string) => ({
+    accountId: network, service: { pluginId: 'happier.social', localId: network },
+  });
+
+  async function liveComposer(networks: string[], publish: (accountId: string) => unknown) {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: networks.map(network => ({
+          account: { ref: accountFor(network), displayName: network, status: 'connected' },
+        })) };
+        if (id === 'scheduled-list') return { items: [], nextCursor: null };
+        if (id === 'post-publish') return publish((input as { account: { accountId: string } }).account.accountId);
+        return null;
+      },
+    });
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Lumen ships today.');
+    return page;
+  }
+
+  it('explains why Instagram and DEV Community cannot publish a text-only draft', async () => {
+    const sends: string[] = [];
+    const page = await liveComposer(['x', 'instagram', 'devto'], id => { sends.push(id); return { status: 'published' }; });
+    expect(byTestId('social.compose.target.instagram')?.textContent).toContain('requires an image or video');
+    expect(byTestId('social.compose.target.devto')?.textContent).toContain('requires an article title');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await expect(page.press(await buttonNamed(page, 'Post to 3 accounts'))).rejects.toThrow('no longer pressable');
+    expect(sends).toEqual([]);
+  });
+
+  it('retries only targets that were refused or never attempted, preserving an earlier unconfirmed outcome', async () => {
+    const sends: string[] = [];
+    let refused = false;
+    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], id => {
+      sends.push(id);
+      if (id === 'mastodon') return { status: 'outcome_unknown', posts: [], failedIndex: 0 };
+      if (id === 'bluesky' && !refused) {
+        refused = true;
+        throw new PluginError({ code: 'provider_rejected' });
+      }
+      return { status: 'published' };
+    });
+    await page.press(await buttonNamed(page, 'Post to 4 accounts'));
+    expect(sends).toEqual(['mastodon', 'x', 'bluesky']);
+    expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+    await page.press(await buttonNamed(page, 'Retry 2 accounts'));
+    expect(sends).toEqual(['mastodon', 'x', 'bluesky', 'bluesky', 'threads']);
+    expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+  });
+
   it('checks the text against each network limit and will not send while one account is over', async () => {
     const { page, calls } = await postsPage({ compose: true, plugins: ALL_PLUGINS });
     expect(byTestId('social.compose')).not.toBeNull();
@@ -751,7 +805,7 @@ describe('Growth → Social → New post', () => {
     await enterText('Post text', 'Lumen 1.43 ships today.');
     await page.press(await buttonNamed(page, 'Post to 2 accounts'));
     const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
-    expect(draft).toMatchObject({ text: 'Lumen 1.43 ships today.', accountIds: ['x-lumendev', 'bsky-lumen'], scheduledAt: null });
+    expect(draft).toMatchObject({ text: 'Lumen 1.43 ships today.', accounts: [{ accountId: 'x-lumendev' }, { accountId: 'bsky-lumen' }], scheduledAt: null });
     expect(byTestId('social.compose')).toBeNull();
   });
 

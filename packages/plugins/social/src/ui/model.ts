@@ -1,7 +1,8 @@
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { Article } from '../providers/contract.js';
+import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import type { scheduledPublicationClaim } from '../postRecords.js';
+import type { scheduledPublicationClaim, StoredAttachment } from '../postRecords.js';
 
 /**
  * The Social pages' presentation model: what the Growth column, the Posts page and Settings → Social show, derived
@@ -25,17 +26,14 @@ export type SocialAccountFacts = Readonly<{
   profileUrl?: string;
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
-  /** What the Connected Account owner says about the connection ("your X app “Lumen for Happier”"). */
+  /** What the Connected Account owner says about the connection ("your X app "Lumen for Happier""). */
   connectionNote?: string;
   /** The network's own limit and unit, as `account.info` reads it (the publisher's `too_long` owner). */
   constraints?: Readonly<{ maxLength: number; lengthUnit: 'chars' | 'graphemes' | 'weighted'; replyReadSupported?: boolean; replyWriteSupported?: boolean }>;
 }>;
 
-export type SocialMediaFacts = Readonly<{
-  path: string;
-  altText?: string;
+export type SocialMediaFacts = Readonly<StoredAttachment & {
   kind?: 'image' | 'video';
-  artifactId?: string;
 }>;
 export type SocialPartFacts = Readonly<{
   text: string;
@@ -242,7 +240,7 @@ function attentionOf(
   const failure =
     outcome?.status === 'failed' ? outcome : occurrence?.state === 'failed' ? occurrence : undefined;
   if (failure) {
-    if (failure.code === 'media_file_missing' || failure.code === 'media_changed') {
+    if (failure.code === 'media_file_missing' || failure.code === 'media_changed' || failure.code === 'media_digest_required') {
       const path =
         failure.mediaPath ??
         post.parts
@@ -292,7 +290,7 @@ export function projectSocialPublished(input: Readonly<{
  * The Queue: every post still owed to the person or the network. Published posts leave it; a cancelled post leaves
  * it; anything that needs the person leads, oldest first, then the rest by the day it goes out.
  */
-function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
+export function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
   return JSON.stringify([pluginId, network, id]);
 }
 
@@ -761,6 +759,7 @@ export function projectSocialCampaigns(input: Readonly<{
 
 export type SocialDraftTarget = Readonly<{
   account: SocialAccountFacts;
+  requirement: ReturnType<typeof missingPostRequirement>;
   /** The draft's length in the network's own unit; `null` when the account's limits are not known yet. */
   count: number | null;
   max: number | null;
@@ -778,11 +777,14 @@ export function socialDraftTargets(input: Readonly<{
 }>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
+    const requirement = !account.service || account.service.pluginId === SOCIAL_PLUGIN_ID
+      ? missingPostRequirement(account.network, {})
+      : null;
     const constraints = account.constraints;
-    if (constraints === undefined) return { account, count: null, max: null, state: 'unknown' as const };
+    if (constraints === undefined) return { account, requirement, count: null, max: null, state: 'unknown' as const };
     const count = measureApprovalPostLength(input.text, constraints.lengthUnit);
     const max = constraints.maxLength;
-    return { account, count, max,
+    return { account, requirement, count, max,
       state: count > max ? 'over' as const : count > max * NEAR_LIMIT ? 'near' as const : 'ok' as const };
   });
 }

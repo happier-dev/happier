@@ -1,4 +1,5 @@
 import { finishContainer } from '../providers.js';
+import { missingPostRequirement } from './partRequirements.js';
 import {
     asObject, field, jsonBody, list, publication, refusal, request,
     type Adapter, type Container, type Grant, type Inspection, type Part, type Transport,
@@ -61,7 +62,6 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
     const createPublication: Adapter['createPublication'] = async (part, _reply, options = {}) => {
         if (options.resume) return finishContainer(io, options.resume, options, inspectPublication, finalizePublication);
         const media = part.media?.length ? mediaUrl(part) : undefined;
-        if (ig && !media) throw refusal('media_required');
         const quotaPath = ig ? '/content_publishing_limit' : '/threads_publishing_limit';
         const quota = list((await requestGraph(owner + quotaPath + '?fields=quota_usage,config')).data)[0];
         const limit = asObject(quota?.config).quota_total;
@@ -82,7 +82,10 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
     return {
         info: { ...identity, provider: network, constraints: ig ? instagramConstraints : threadsConstraints },
         countLength: text => [...text].length,
-        validatePart: part => { if (ig && !part.media?.length) throw refusal('media_required'); },
+        validatePart: part => {
+            const missing = missingPostRequirement(network, part);
+            if (missing) throw refusal(missing);
+        },
         createPublication, inspectPublication, finalizePublication,
     };
 }
