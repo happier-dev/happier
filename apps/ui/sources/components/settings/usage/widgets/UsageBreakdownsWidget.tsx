@@ -123,7 +123,6 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   // On a Session page opened through a share the rows are the viewer's own usage in it (r226 #62).
   const viewerOwn = useUsageSessionRecipient(usageQuerySingleSession(props.query), props.serverId);
   const { period, basisSaid } = useUsageCardCaptionFacts(props.query, { viewerOwn });
-  // A row names its basis only where it differs from the card's, whether or not the view's chip already says the card's.
   const cardBasis = metric === 'cost' && view ? usagePageCostCaption(view.pageCost, props.query.sources) ?? null : null;
   useWidgetFrameBodyCaption(joinUsageCaption(period, metric === 'cost' && view
     ? usagePageCostCaption(view.pageCost, props.query.sources, basisSaid) : null));
@@ -133,7 +132,6 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
       ? view?.pageCost.amountUsd ?? null
       : resolveUsageMeasuredTokens(accounting.totals.tokens).total
     : null;
-  const rowBasis = (label: string | undefined) => label === cardBasis ? null : label;
   const blocks = dimensions.flatMap((dimension) => {
     const entries = accounting?.breakdowns?.[dimension];
     if (!entries?.length) return [];
@@ -143,16 +141,17 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
     }, dimension === 'model');
     const presentedRows = rankedRows.map(({ entry, tokens, cost, value }) => {
       const model = dimension === 'model' ? usageModelLabel(entry.key, entry.label) : null;
+      // The basis Details explains missing prices. Qualify an amount that includes only the priced part.
+      const costQualifier = cost?.unavailableReason === 'part_unpriced' ? t('usage.board.page.atLeast')
+        : cost ? usageCostBucketLabel(cost, appsShown) : undefined;
       return {
         id: entry.key,
         value,
         tokensFromParts: tokens.total === null ? null : tokens.fromParts,
         unattributedModel: model?.kind === 'unattributed',
         label: model?.label ?? usageDimensionLabel(dimension, entry.key, entry.label, machineNames),
-        annotation:
-          // Unknown tokens leave no "—" ahead of the basis (sweep 1110 N5); the basis still says why money is missing.
-          cost ? [tokens.total === null ? null : formatTokenCount(tokens.total),
-            rowBasis(usageCostBucketLabel(cost, appsShown))].filter(Boolean).join(' · ') : undefined,
+        annotation: cost ? [tokens.total === null ? null : formatTokenCount(tokens.total),
+          costQualifier === cardBasis ? null : costQualifier].filter(Boolean).join(' · ') : undefined,
       };
     });
     // Keep measured order within each group, with every named model ahead of unattributed usage.
@@ -203,8 +202,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                 : usageMeterFill(theme, index === 0 && !unattributedModel),
             })),
             total,
-            // An unmeasured value is a quiet dash in the figure column; the row's own line says why ("Without an API
-            // price"). A bold word there read as the figure (unknowns stay quiet).
+            // A dash marks an unmeasured value in the figure column; the row can say why that number is missing.
             unknownLabel: '—',
             testID: `${props.testID}.${block.dimension}`,
             valueFormatter:

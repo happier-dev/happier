@@ -345,11 +345,13 @@ describe('Usage Sources: Agents or Your apps', () => {
       const ranking = screen.findAllByType(UsageBreakdownsBody)[0]?.props.model;
       expect(ranking?.blocks.map((block: { id: string }) => block.id)).toEqual(['source']);
       expect(ranking?.blocks[0].rows.map((row: { label: string }) => row.label)).toEqual(['Production']);
-      // The view's cost lead owns the basis. The ranking still discloses the unpriced part where it occurs.
+      // The cost lead owns the reason. The ranking qualifies the amount as a lower bound.
       const rankingFrame = screen.findAllByType(WidgetFrame).find(frame => frame.props.title === 'Environments');
       const apiBasis = t('usage.board.page.basisApiEquivalent');
       expect(rankingFrame?.props.source ?? '').not.toContain(apiBasis);
-      expect(ranking!.blocks[0].rows[0].annotation).toContain(t('usage.board.page.costRowPartUnpriced'));
+      expect(ranking!.blocks[0].rows[0].value).toBe(6);
+      expect(ranking!.blocks[0].rows[0].annotation).toContain(t('usage.board.page.atLeast'));
+      expect(ranking!.blocks[0].rows[0].annotation).not.toContain(t('usage.board.page.costRowPartUnpriced'));
       expect(ranking!.blocks[0].rows[0].annotation).not.toContain(apiBasis);
     });
     expect(screen.findByTestId('usage-page.cards')?.props.accessibilityElementsHidden).not.toBe(true);
