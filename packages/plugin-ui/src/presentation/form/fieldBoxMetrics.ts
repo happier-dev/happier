@@ -19,6 +19,12 @@ export const HAPPIER_FIELD_BOX_GEOMETRY = Object.freeze({
   triggerMaxWidthPx: 280,
   /** Between the leading mark, the value and the trailing chevron. */
   triggerGapPx: 8,
+  /** A quiet fact before the chevron ("default", "● Online") stands this much further from it than the gap. */
+  factTrailingInsetPx: 4,
+  /** A state fact's dot and its word. */
+  factDotGapPx: 5,
+  /** A glyph before a field's value (a branch, a caretaker's laptop); a brand mark keeps its own 16 px. */
+  leadingGlyphPx: 14,
   /** The chip density: a select that sits among a row's quiet facts (a role's engine) as a soft pill. */
   chipHeightPx: 28,
   chipPaddingLeftPx: 10,

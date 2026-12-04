@@ -25,6 +25,7 @@ import {
   HappierFieldBoxTrigger,
   resolveHappierFieldBoxLabel,
 } from './FieldBox.js';
+import { HappierFieldBoxFact, type HappierFieldFact } from './FieldBoxFact.js';
 import {
   HAPPIER_FIELD_DISABLED_OPACITY,
   HappierTextField,
@@ -83,6 +84,11 @@ export function HappierChoiceField<Value = string>(
      * reads at a glance beside the field it qualifies (`HappierFieldRow proportion="compactStart"`). Decoration only.
      */
     leading?: ReactNode;
+    /**
+     * One quiet fact about the chosen value before the chevron ("default", "Free", "Uses 2 of 3", "● Online"). Part of
+     * the field's spoken name.
+     */
+    fact?: HappierFieldFact;
     /** Each new positive value shows the rows now; a host's repair or keyboard hand-off. */
     openRequest?: number;
     /** Bind the field's own visibility and search controls to a host's presentation commands. */
@@ -263,7 +269,7 @@ export function HappierChoiceField<Value = string>(
               : `${props.testID}.trigger`
         }
         accessibilityRole="button"
-        accessibilityLabel={`${props.label}: ${props.accessibilityReading ?? summary ?? placeholder}`}
+        accessibilityLabel={`${props.label}: ${props.accessibilityReading ?? summary ?? placeholder}${props.fact ? ` · ${props.fact.text}` : ''}`}
         controlRef={props.controlRef}
         disabled={disabled}
         expanded={props.onOpen === undefined ? open : undefined}
@@ -290,10 +296,19 @@ export function HappierChoiceField<Value = string>(
             }}
             leading={props.leading}
             trailing={
-              <HappierFieldBoxChevron
-                open={open}
-                color={theme.colors.secondaryText}
-              />
+              <>
+                {props.fact ? (
+                  <HappierFieldBoxFact
+                    fact={props.fact}
+                    theme={theme}
+                    {...(props.testID === undefined ? {} : { testID: `${props.testID}.fact` })}
+                  />
+                ) : null}
+                <HappierFieldBoxChevron
+                  open={open}
+                  color={theme.colors.secondaryText}
+                />
+              </>
             }
           >
             <HappierText

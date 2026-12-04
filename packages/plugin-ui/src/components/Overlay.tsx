@@ -36,6 +36,7 @@ import {
   HappierFieldBoxTrigger,
   resolveHappierFieldBoxLabel,
 } from '../presentation/form/FieldBox.js';
+import { HappierFieldBoxFact } from '../presentation/form/FieldBoxFact.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
@@ -213,6 +214,12 @@ function requestContextOpen(event: unknown, onOpenChange: (open: boolean) => voi
  * outside dismissal, Escape and Android Back stay in Happier's incumbent
  * Popover owner, reached through the private presentation adapter.
  */
+/** Whether any of a menu's rows carries a subtitle. */
+function menuHasSubtitles(menu: Readonly<{ items?: readonly MenuItem[]; groups?: readonly MenuGroup[] }> | undefined): boolean {
+  if (menu === undefined) return false;
+  return [...(menu.items ?? []), ...(menu.groups ?? []).flatMap((group) => group.items)].some((item) => item.subtitle !== undefined);
+}
+
 function PopoverPresentation({
   open,
   onOpenChange,
@@ -264,6 +271,8 @@ function PopoverPresentation({
   const renderTriggerTooltip = host?.renderPassiveControlTooltip;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const anchorRef = useRef<View | null>(null);
+  // A field's choices hang from its drawn box, not from the wider row around it (as `HappierChoiceField`'s do).
+  const fieldBoxRef = useRef<View | null>(null);
   const ownedFocusReturnRef = useRef<View | null>(null);
   const focusReturnRef = requestedFocusReturnRef ?? ownedFocusReturnRef;
   const toggle = useCallback(() => onOpenChange(triggerMode === 'context' ? true : !open), [onOpenChange, open, triggerMode]);
@@ -402,6 +411,7 @@ function PopoverPresentation({
           });
           return (
             <HappierFieldBoxTrigger
+              boxRef={fieldBoxRef}
               span="column"
               colors={{
                 borderColor: palette.controlBorder,
@@ -409,7 +419,13 @@ function PopoverPresentation({
                 backgroundColor: palette.fieldBackground,
                 edge: settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
               }}
-              trailing={<HappierFieldBoxChevron open={open} color={theme.colors.secondaryText} />}
+              leading={fieldTrigger.leading}
+              trailing={<>
+                {fieldTrigger.fact ? (
+                  <HappierFieldBoxFact fact={fieldTrigger.fact} theme={theme} {...(testID === undefined ? {} : { testID: `${testID}.fact` })} />
+                ) : null}
+                <HappierFieldBoxChevron open={open} color={theme.colors.secondaryText} />
+              </>}
             >
               <HappierText accessible={false} numberOfLines={1} style={label.style}>{label.text}</HappierText>
             </HappierFieldBoxTrigger>
@@ -492,14 +508,16 @@ function PopoverPresentation({
       {host && open
         ? host.renderPopover({
             open,
-            anchorRef: anchorRef as React.RefObject<unknown>,
+            anchorRef: (fieldTrigger ? fieldBoxRef : anchorRef) as React.RefObject<unknown>,
             ...(followScrollRef ? { followScrollRef } : {}),
             focusReturnRef,
             initialFocusRef,
             placement: placement ?? 'auto',
             presentation,
             ...(menu === undefined ? {} : { menu }),
-            width: fieldTrigger ? 'anchor' : 'content',
+            // A field's plain choices keep its width; choices that tell themselves apart by a subtitle (what a
+            // caretaker does) open at the width that reads it, as `HappierChoiceField`'s do.
+            width: fieldTrigger && !menuHasSubtitles(menu) ? 'anchor' : 'content',
             autoFocusOnOpen: shouldAutoFocusOnOpen,
             ...(sheet === undefined ? {} : { sheet }),
             onRequestClose: () => onOpenChange(false),
@@ -533,6 +551,11 @@ type MenuItemBase = Readonly<{
   subtitle?: string;
   /** A short quiet fact at the row's end (a designation such as "#877"), part of the row's accessible name. */
   meta?: string;
+  /**
+   * What choosing this row costs ("Free", "+$4/mo"), at the row's end in the label role and ink, level with the label.
+   * Part of the row's accessible name; a row shows a price or a `meta` fact, not both.
+   */
+  price?: string;
   disabled?: boolean;
 }>;
 
@@ -587,6 +610,11 @@ export type MenuRadioGroup = Readonly<{
 export type MenuGroup = Readonly<{
   id: string;
   accessibilityLabel: string;
+  /**
+   * Draw this group's name as its heading (true) or keep it unheaded (false), whatever the menu's `showGroupLabels`
+   * says: a chooser heads its first section ("One of your machines") and lets a single named choice stand alone.
+   */
+  showLabel?: boolean;
   items: readonly MenuItem[];
 }>;
 
@@ -788,7 +816,7 @@ function MenuRows({
           : item.kind === 'radio'
             ? 'menuitemradio'
             : undefined}
-        accessibilityLabel={item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.meta].filter(Boolean).join(' · ')}
+        accessibilityLabel={item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price ?? item.meta].filter(Boolean).join(' · ')}
         checked={checked}
         highlighted={restingHighlight && index === selectedIndex}
         disabled={item.disabled || (item.action !== undefined && controls.commitActionBinding === undefined)}
@@ -834,7 +862,8 @@ function MenuRows({
           <HappierText tone={item.destructive ? 'danger' : 'neutral'} style={labelTextStyle}>{item.label}</HappierText>
           {item.subtitle ? <HappierText tone="secondary" style={subtitleTextStyle}>{item.subtitle}</HappierText> : null}
         </View>
-        {item.meta ? <HappierText tone="secondary" style={subtitleTextStyle} numberOfLines={1}>{item.meta}</HappierText> : null}
+        {item.price ? <HappierText variant="label" tone="neutral" numberOfLines={1}>{item.price}</HappierText>
+          : item.meta ? <HappierText tone="secondary" style={subtitleTextStyle} numberOfLines={1}>{item.meta}</HappierText> : null}
         {/* The checked state is drawn, not only announced. */}
         {checked === true ? <Icon name="check" size="small" tone="accent" /> : null}
       </HappierPressable>
@@ -875,7 +904,7 @@ function MenuRows({
           {index > 0 || ungroupedRenderEntries.length > 0 ? (
             <HappierDivider color={theme.colors.divider} style={menuSectionDividerStyle} />
           ) : null}
-          {showGroupLabels ? (
+          {(group.showLabel ?? showGroupLabels) ? (
             <HappierText variant="micro" tone="secondary" style={groupLabelStyle}>{group.accessibilityLabel}</HappierText>
           ) : null}
           {renderEntries(createMenuRenderEntries(group.entries, resolvedRadioGroups))}

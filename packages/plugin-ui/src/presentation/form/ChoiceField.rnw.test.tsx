@@ -29,4 +29,43 @@ describe('choice field', () => {
     expect(field.querySelector('[data-testid="kind-glyph"]')).not.toBeNull();
     expect(field.textContent).toContain('HTTP');
   });
+  it('keeps a quiet fact about the chosen value before its chevron, with a state dot when it names a state', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierChoiceField
+        label="Machine"
+        options={[{ value: 'vps-1', label: 'vps-1' }]}
+        value="vps-1"
+        onChange={() => undefined}
+        fact={{ text: 'Online', state: 'success' }}
+        theme={theme}
+        testID="machine"
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    const field = view.container.querySelector<HTMLElement>('[data-testid="machine.trigger"]')!;
+    const fact = field.querySelector<HTMLElement>('[data-testid="machine.fact"]')!;
+    expect(fact.textContent).toBe('Online');
+    expect(fact.querySelector('[data-testid="machine.fact.state"]')).not.toBeNull();
+    // The reading leads, the fact follows it, and the field's spoken name carries both.
+    expect(field.textContent!.indexOf('vps-1')).toBeLessThan(field.textContent!.indexOf('Online'));
+    expect(field.getAttribute('aria-label')).toBe('Machine: vps-1 · Online');
+  });
+
+  it('draws a plain fact without a dot ("default")', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierChoiceField
+        label="Branch"
+        options={[{ value: 'main', label: 'main' }]}
+        value="main"
+        onChange={() => undefined}
+        fact={{ text: 'default' }}
+        theme={theme}
+        testID="branch"
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    const fact = view.container.querySelector<HTMLElement>('[data-testid="branch.fact"]')!;
+    expect(fact.textContent).toBe('default');
+    expect(fact.querySelector('[data-testid="branch.fact.state"]')).toBeNull();
+  });
 });

@@ -75,6 +75,8 @@ export type HappierMenuItemDescriptor = Readonly<{
 export type HappierMenuGroupDescriptor<Item extends HappierMenuItemDescriptor = HappierMenuItemDescriptor> = Readonly<{
   id: string;
   accessibilityLabel: string;
+  /** This group's own heading decision; absent, the menu-wide one applies. */
+  showLabel?: boolean;
   items: readonly Item[];
 }>;
 
@@ -86,6 +88,7 @@ export type HappierMenuEntry<Item extends HappierMenuItemDescriptor = HappierMen
 export type HappierResolvedMenuGroup<Item extends HappierMenuItemDescriptor = HappierMenuItemDescriptor> = Readonly<{
   id: string;
   accessibilityLabel: string;
+  showLabel?: boolean;
   entries: readonly HappierMenuEntry<Item>[];
 }>;
 
@@ -133,6 +136,7 @@ export function resolveHappierMenuContent<Item extends HappierMenuItemDescriptor
     return {
       id: group.id,
       accessibilityLabel: group.accessibilityLabel,
+      ...(group.showLabel === undefined ? {} : { showLabel: group.showLabel }),
       entries: group.items.map(normalizeItem),
     };
   });

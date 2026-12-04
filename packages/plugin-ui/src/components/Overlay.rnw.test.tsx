@@ -690,6 +690,31 @@ describe('controlled overlay presentation', () => {
     mount.unmount();
   });
 
+  it('titles only the groups that ask for a heading and draws a row price at its end', () => {
+    const renderPopover = vi.fn((input: Parameters<RenderPopover>[0]) => input.content);
+    const mount = mountWithPresentationHost(
+      <Menu
+        open
+        onOpenChange={() => undefined}
+        trigger="Looked after by"
+        triggerAccessibilityLabel="Looked after by"
+        groups={[
+          { id: 'machines', accessibilityLabel: 'One of your machines', showLabel: true, items: [{ id: 'maya', label: 'maya-mbp', price: 'Free' }] },
+          { id: 'home', accessibilityLabel: 'Happier Cloud', items: [{ id: 'home', label: 'Happier Cloud', price: '+$4/mo' }] },
+        ]}
+        onSelect={() => undefined}
+      />,
+      renderPopover,
+    );
+    const text = mount.container.textContent ?? '';
+    expect(text).toContain('One of your machines');
+    expect(text.split('Happier Cloud').length - 1).toBe(1);
+    const rows = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(['maya-mbp · Free', 'Happier Cloud · +$4/mo']);
+    expect(rows[1]?.textContent).toContain('+$4/mo');
+    mount.unmount();
+  });
+
   it('uses the host popover for a keyboard-focusable semantic menu', async () => {
     const onOpenChange = vi.fn();
     const onSelect = vi.fn();

@@ -652,6 +652,35 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         }
     });
 
+    it('titles only the groups that ask for a heading and draws a row price at its end', async () => {
+        const context = createSurfaceContext();
+        const hostApi = createHostApiStub(context);
+        const host = createPluginUiPrivatePresentationHost(undefined, {});
+        const groups = [
+            { id: 'machines', accessibilityLabel: 'One of your machines', showLabel: true, items: [
+                { id: 'maya', label: 'maya-mbp', subtitle: 'Checks it while it is online', price: 'Free', kind: 'radio' as const, radioGroupId: 'machines' },
+            ] },
+            { id: 'home', accessibilityLabel: 'Happier Cloud', items: [
+                { id: 'home', label: 'Happier Cloud', subtitle: 'Watches it around the clock', price: '+$4/mo', kind: 'radio' as const, radioGroupId: 'home' },
+            ] },
+        ];
+        await renderContent(<PluginUiProvider hostApi={hostApi} context={context}>
+            <PluginUiPresentationHostProviderInternal host={host}>
+                <Dropdown open onOpenChange={() => {}} trigger="Looked after by" triggerAccessibilityLabel="Looked after by"
+                    groups={groups} radioGroups={[{ id: 'machines', accessibilityLabel: 'One of your machines', selectedId: 'maya' }, { id: 'home', accessibilityLabel: 'Happier Cloud', selectedId: null }]}
+                    onSelect={() => {}} />
+            </PluginUiPresentationHostProviderInternal>
+        </PluginUiProvider>);
+        const option = (id: string) => document.querySelector<HTMLElement>(`[data-testid="dropdown-option-${id}"]`);
+        await vi.waitFor(() => expect(option('home')).not.toBeNull());
+        const text = document.body.textContent ?? '';
+        expect(text).toContain('One of your machines');
+        // The Home's group stays a separate, untitled section: its name is said once, by its row.
+        expect(text.split('Happier Cloud').length - 1).toBe(1);
+        expect(option('maya')!.textContent).toContain('Free');
+        expect(option('home')!.textContent).toContain('+$4/mo');
+    });
+
     it('pushes public submenu choices inside one phone menu and Back returns to the parent', async () => {
         const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         try {

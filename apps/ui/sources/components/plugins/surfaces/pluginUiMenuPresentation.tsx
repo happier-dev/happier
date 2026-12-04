@@ -10,7 +10,7 @@ import { Avatar, Icon, TaskStatusGlyph, HappierStatusDot, Text } from '@happier-
 
 type PopoverInput = Parameters<PluginUiPresentationHost['renderPopover']>[0];
 type MenuInput = PopoverInput & Readonly<{ menu: NonNullable<PopoverInput['menu']> }>;
-type MenuProjectionInput = Pick<MenuInput['menu'], 'items' | 'groups' | 'radioGroups' | 'keepOpen'>;
+type MenuProjectionInput = Pick<MenuInput['menu'], 'items' | 'groups' | 'radioGroups' | 'keepOpen' | 'showGroupLabels'>;
 
 function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme: ReturnType<typeof useHappierUiTheme>) {
     const source = resolveHappierMenuContent(menu);
@@ -41,7 +41,10 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
             : item.kind === 'radio' ? { checked: radioGroups.get(item.radioGroupId)?.selectedId === item.id } : {}),
         ...(item.kind === 'checkbox' || (menu.keepOpen && item.action === undefined) ? { keepMenuOpen: true } : {}),
         ...(item.action?.accessibilityLabel === undefined ? {} : { accessibilityLabel: item.action.accessibilityLabel }),
-        ...(item.meta === undefined ? {} : {
+        ...(item.price !== undefined ? {
+            accessibilityLabel: item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price].filter(Boolean).join(' · '),
+            rightElement: <Text variant="label" tone="neutral" value={item.price} numberOfLines={1} />,
+        } : item.meta === undefined ? {} : {
             accessibilityLabel: item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.meta].filter(Boolean).join(' · '),
             rightElement: <Text variant="meta" tone="secondary" value={item.meta} numberOfLines={1} />,
         }),
@@ -69,18 +72,21 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
         ...source.ungroupedEntries.map(entry => project(entry.item)),
         ...source.groups.flatMap(group => group.entries.map(entry => project(entry.item, group.accessibilityLabel))),
     ];
-    return { items, allItems, separateCategories: source.groups.length > 0 };
+    // Each group heads its own section when it asks to (or when the menu titles every group); the others stay untitled.
+    const titled = source.groups.filter(group => group.showLabel ?? menu.showGroupLabels === true);
+    const categoryTitles = Object.fromEntries(titled.map(group => [group.accessibilityLabel, group.accessibilityLabel]));
+    return { items, allItems, separateCategories: source.groups.length > 0, categoryTitles: titled.length > 0 ? categoryTitles : undefined };
 }
 
 /** Data projection only: DropdownMenu retains search, dismissal and submenu interaction. */
 export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: MenuInput; controls?: PluginSurfaceActionControls }>): React.ReactElement {
     const theme = useHappierUiTheme();
     const menu = input.menu;
-    const { items: menuItems, groups, radioGroups, keepOpen } = menu;
+    const { items: menuItems, groups, radioGroups, keepOpen, showGroupLabels } = menu;
     const canCommitActions = controls !== undefined;
-    const { items, allItems, separateCategories } = React.useMemo(
-        () => projectMenu({ items: menuItems, groups, radioGroups, keepOpen }, canCommitActions, theme),
-        [menuItems, groups, radioGroups, keepOpen, canCommitActions, theme],
+    const { items, allItems, separateCategories, categoryTitles } = React.useMemo(
+        () => projectMenu({ items: menuItems, groups, radioGroups, keepOpen, showGroupLabels }, canCommitActions, theme),
+        [menuItems, groups, radioGroups, keepOpen, showGroupLabels, canCommitActions, theme],
     );
     return <DropdownMenu open={input.open} onOpenChange={open => { if (!open) input.onRequestClose(); }}
         trigger={null} items={items} search={menu.search !== undefined} searchControl={menu.search}
@@ -89,7 +95,8 @@ export function PluginUiMenuPresentation({ input, controls }: Readonly<{ input: 
         popoverFollowScrollRef={input.followScrollRef} popoverAccessibilityLabel={input.sheet?.title ?? menu.accessibilityLabel}
         popoverSheetHeader={input.sheet?.header} popoverSheetFooter={input.sheet?.footer}
         {...(input.sheet ? { popoverPhonePresentation: 'sheet' as const } : {})}
-        showCategoryTitles={menu.showGroupLabels}
+        showCategoryTitles={categoryTitles !== undefined}
+        {...(categoryTitles === undefined ? {} : { categoryTitles })}
         // A named group is its own section, parted from the rows above it as the package's Menu draws it (R16-D6).
         separateCategories={separateCategories}
         onSelect={id => {
