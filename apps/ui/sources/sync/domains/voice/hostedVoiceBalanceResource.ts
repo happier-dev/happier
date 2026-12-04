@@ -4,7 +4,7 @@ import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice
 import { fetchHostedVoiceBalance, HostedVoiceBalanceRequestError } from '@/sync/api/voice/apiVoice';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { createServerFetchForActiveServer } from '@/sync/http/client';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -54,7 +54,7 @@ function load(balance: ActiveBalance, forceFresh = false): Promise<void> {
             let entry: HostedVoiceBalanceEntry;
             try {
                 const data = await fetchHostedVoiceBalance(undefined, { signal, request });
-                entry = { data: retainShallow(balance.entry.data ?? undefined, data), status: 'ready' };
+                entry = { data: retainDeep(balance.entry.data ?? undefined, data), status: 'ready' };
             } catch (error) {
                 entry = error instanceof HostedVoiceBalanceRequestError && (error.status === 401 || error.status === 404)
                     ? UNAVAILABLE : { data: balance.entry.data, status: 'error' };

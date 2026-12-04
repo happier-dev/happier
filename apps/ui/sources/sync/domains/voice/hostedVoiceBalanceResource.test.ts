@@ -100,6 +100,36 @@ describe('hosted Voice balance demand', () => {
         expect(surface.getCurrent().data).toEqual(balance(70));
     });
 
+    it('does not render again for identical balances with pack offers', async () => {
+        const reply = (remainingSeconds: number) => ({
+            ...balance(remainingSeconds),
+            packOffers: [{ minutes: 75, amountMinor: 875, currency: 'EUR' }],
+        });
+        homes.answer(serverId, path, { select: () => ({ body: reply(100) }) });
+        let renders = 0;
+        const surface = await renderHook(() => {
+            renders++;
+            return useHostedVoiceBalance(selectEntry);
+        });
+        await vi.waitFor(() => expect(surface.getCurrent().data).toEqual(reply(100)));
+        const offers = surface.getCurrent().data?.packOffers;
+        const initialRenders = renders;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+            await act(async () => { await refreshHostedVoiceBalance(); });
+        }
+        expect(reads()).toBe(4);
+        expect.soft(renders - initialRenders).toBe(0);
+
+        const beforeChange = renders;
+        homes.answer(serverId, path, { body: reply(80) });
+        await act(async () => { await refreshHostedVoiceBalance(); });
+        expect(reads()).toBe(5);
+        expect(renders - beforeChange).toBe(1);
+        expect(surface.getCurrent().data).toEqual(reply(80));
+        expect(surface.getCurrent().data?.packOffers).toBe(offers);
+    });
+
     it('loads once for a same-Home Account change and drops the previous Account response', async () => {
         const oldReply = createDeferred<{ body: HostedVoiceBalance }>();
         homes.answer(serverId, path, { select: () => oldReply.promise });
