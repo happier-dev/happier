@@ -832,6 +832,9 @@ describe('WidgetFrame', () => {
         expect(shift()).toBe(-48);
         act(() => { plain.findByTestId('frame.hover')!.props.onPointerLeave(); });
         expect(shift()).toBe(0);
+        // The room it steps into is the meta's own, at rest too: the title and its caption stop short of it, so a phone's
+        // "Plans and resets" never moves over the caption beside it (cut 81 R3).
+        expect(StyleSheet.flatten(plain.findByTestId('frame.metaShift')!.props.style)?.paddingLeft).toBe(48);
     });
 
     it('stands a card group\'s plain child title on the card inset from the top as from the left (owner 1330 01)', async () => {

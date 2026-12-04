@@ -628,6 +628,8 @@ type PlainControlsEngagement = Readonly<{
     read: () => boolean;
     /** How far the meta steps aside while the controls show: their measured width and the header gap. */
     readMetaShift: () => number;
+    /** The room the meta keeps for that step at rest, so nothing before it lies where it steps. */
+    readMetaReserve: () => number;
     measureControls: (width: number) => void;
 }>;
 
@@ -647,11 +649,13 @@ function createPlainControlsEngagement(): PlainControlsEngagement {
         subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         read: () => engaged,
         readMetaShift: () => engaged && controlsWidth > 0 ? -(controlsWidth + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx) : 0,
+        readMetaReserve: () => controlsWidth > 0 ? controlsWidth + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx : 0,
         measureControls: (width) => {
             const next = Math.round(width);
             if (next === controlsWidth) return;
             controlsWidth = next;
-            if (engaged) notify();
+            // The meta's reserved room follows the controls' width at rest too.
+            notify();
         },
     };
 }
@@ -669,7 +673,11 @@ const PlainMetaShift = React.memo(function PlainMetaShift(props: Readonly<{
     children: React.ReactNode;
 }>) {
     const shift = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.readMetaShift, props.engagement.readMetaShift);
-    return <View testID={`${props.testID}.metaShift`} pointerEvents="box-none" style={{ transform: [{ translateX: shift }] }}>{props.children}</View>;
+    // The room it steps into is its own from the first frame: the title and caption stop short of it, so a link that
+    // steps aside never draws over them (cut 81 R3: "Plans and resets" over the Limits caption at 390).
+    const reserve = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.readMetaReserve, props.engagement.readMetaReserve);
+    return <View testID={`${props.testID}.metaShift`} pointerEvents="box-none"
+        style={{ paddingLeft: reserve, transform: [{ translateX: shift }] }}>{props.children}</View>;
 });
 
 const PlainControls = React.memo(function PlainControls(props: Readonly<{
