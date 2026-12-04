@@ -11,6 +11,7 @@ import {
 
 import { AllDeploymentsView } from '@/components/projects/deployments/AllDeploymentsScreen';
 import { useDeploymentCollection } from '@/components/projects/deployments/useDeploymentReads';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAllMachines } from '@/sync/store/hooks';
 import { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
 import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
@@ -28,6 +29,12 @@ import {
 const HOUR = 3_600_000;
 const NOW = Date.now();
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
+/** Fixture viewer scope so the running row's actor (`account-owner`) resolves to "started by you" without live network fetches. */
+const SPECIMEN_LIFETIME: ServerAccountScopeLifetime = Object.freeze({
+  scope: Object.freeze({ serverId: 'home', accountId: 'account-owner' }),
+  isCurrent: () => false,
+  onRetire: () => ({ dispose() {} }),
+});
 type ReceiptState = DeploymentReceiptHeaderV1['state'];
 
 const STEPS_RUNNING = [
@@ -174,18 +181,14 @@ function transportFor(state: string, machineId: string): DeploymentReadTransport
         return query.cursor
           ? { ok: true, value: { items: later, nextCursor: null } }
           : { ok: true, value: { items: first, nextCursor: 'env-docs-site' } };
-      if (state === 'f-e4' || state === 'closed-deploying')
-        return {
-          ok: true,
-          value: {
-            items: first.filter((item) => item.environment.id !== 'env-api-preview'),
-            nextCursor: null,
-            coverage: 'complete',
-          },
-        };
+      // Both f-a1 (?state=populated / ?state=f-a1) and f-e4 (?state=f-e4) show the 4 lab rows (no preview row).
       return {
         ok: true,
-        value: { items: first, nextCursor: null, coverage: 'complete' },
+        value: {
+          items: first.filter((item) => item.environment.id !== 'env-api-preview'),
+          nextCursor: null,
+          coverage: 'complete',
+        },
       };
     },
     readEnvironment: unavailable,
@@ -243,6 +246,6 @@ export function AllDeploymentsSpecimen(props: Readonly<{ state: string; requests
   React.useEffect(() => {
     if (props.state === 'stale' && ready) void refresh();
   }, [props.state, ready, refresh]);
-  const body = <AllDeploymentsView read={read} serverId={serverId} />;
+  const body = <AllDeploymentsView read={read} serverId={serverId} lifetime={SPECIMEN_LIFETIME} />;
   return props.requestsColumn ? <RequestsColumnSpecimen>{body}</RequestsColumnSpecimen> : body;
 }

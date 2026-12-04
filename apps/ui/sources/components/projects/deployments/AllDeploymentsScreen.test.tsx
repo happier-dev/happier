@@ -696,6 +696,7 @@ describe('Projects → All deployments', () => {
       ...environment('env-shop-prod', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
       currentDeployment: {
         ...createDeploymentReceiptHeaderV1({ id: 'receipt-run', environmentId: 'env-shop-prod', state: 'running' }),
+        actor: { actorKind: 'person' as const, accountId: 'account-owner' },
         steps: [
           { id: 'sync', label: 'Sync', state: 'succeeded' as const, durationMs: 4_000 },
           { id: 'build', label: 'Build', state: 'running' as const, durationMs: 52_000 },
@@ -710,17 +711,43 @@ describe('Projects → All deployments', () => {
       currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-done', environmentId: 'env-docs', state: 'succeeded' }),
     };
     const { controller } = controllerFor(() => page([deploying, deployed]));
-    const screen = await render(controller, 'all-deployments.row.env-shop-prod');
+    const viewerLifetime = {
+      scope: { serverId: 'home', accountId: 'account-owner' },
+      isCurrent: () => false,
+      onRetire: () => ({ dispose() {} }),
+    };
+    function PageWithViewer() {
+      const read = useDeploymentCollection(controller, shown);
+      return <AllDeploymentsView read={read} serverId="home" lifetime={viewerLifetime} controller={controller} demand={shown} />;
+    }
+    const screen = await renderScreen(<PageWithViewer />);
+    await act(async () => {
+      await waitForTestEvent(screen.subscribe, () => screen.findByTestId('all-deployments.row.env-shop-prod'), (node) => node !== null);
+    });
     // No column header row ("Environment / Last deploy / State").
     expect(screen.findByTestId('all-deployments.table:sheet-header')).toBeNull();
     const rowText = screen.findByTestId('all-deployments.row.env-shop-prod')!.findAll(() => true)
       .map((node) => node.props.children).filter((child): child is string => typeof child === 'string').join(' ');
     expect(rowText).toContain('storefront · Production');
-    expect(rowText).toContain('Build · 0:52');
-    // Step dots rendered in lastDeploy column.
-    expect(screen.findByTestId('all-deployments.row.env-shop-prod.steps')).not.toBeNull();
-    // State cell has flexShrink: 0 so "Deployed" never clips.
+    expect(rowText).toContain('Build · 0:52 · started by you');
+    // All 5 step dots rendered in lastDeploy column with valid resolved background colors (including pending dots).
     const { StyleSheet } = await import('react-native');
+    const stepDots = screen.findByTestId('all-deployments.row.env-shop-prod.steps');
+    expect(stepDots).not.toBeNull();
+    const dotNodes = stepDots!.children.filter((child): child is Exclude<typeof child, string> => typeof child !== 'string');
+    expect(dotNodes).toHaveLength(5);
+    for (const dot of dotNodes) {
+      const dotStyle = StyleSheet.flatten(dot.props.style) as { backgroundColor?: unknown };
+      expect(typeof dotStyle.backgroundColor).toBe('string');
+      expect((dotStyle.backgroundColor as string).length).toBeGreaterThan(0);
+    }
+    // Flat sheet uses valid theme surface and border tokens (never undefined/object that falls back to black border).
+    const sheet = screen.findByTestId('all-deployments.table');
+    expect(sheet).not.toBeNull();
+    const sheetStyle = StyleSheet.flatten(sheet!.props.style) as { backgroundColor?: unknown; borderColor?: unknown };
+    expect(typeof sheetStyle.backgroundColor).toBe('string');
+    expect(typeof sheetStyle.borderColor).toBe('string');
+    // State cell has flexShrink: 0 so "Deployed" never clips.
     const stateCell = screen.findByTestId('all-deployments.row.env-docs:column:state');
     expect(stateCell).not.toBeNull();
     const flatStyle = StyleSheet.flatten(stateCell!.props.style) as { flexShrink?: number };

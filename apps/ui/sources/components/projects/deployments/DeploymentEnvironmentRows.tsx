@@ -171,7 +171,7 @@ const DeploymentRowStepDots = React.memo(function DeploymentRowStepDots(
             ? theme.colors.text.primary
             : isDone
               ? theme.colors.text.secondary
-              : theme.colors.divider;
+              : theme.colors.border.strong;
         return (
           <View
             key={step.id}
@@ -250,7 +250,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
   return (
     <View>
       {props.index > 0 ? (
-        <View style={[flatStyles.divider, { backgroundColor: theme.colors.divider }]} />
+        <View style={[flatStyles.divider, { backgroundColor: theme.colors.border.divider }]} />
       ) : null}
       <View
         style={[
@@ -265,7 +265,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
           onPress={handlePress}
           style={({ pressed }) => [
             flatStyles.rowMain,
-            pressed ? { backgroundColor: theme.colors.surfaceHigh } : null,
+            pressed ? { backgroundColor: theme.colors.surface.pressed } : null,
           ]}
         >
           <View style={flatStyles.markSlot}>
@@ -481,8 +481,8 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
         style={[
           flatStyles.sheet,
           {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.divider,
+            backgroundColor: theme.colors.surface.base,
+            borderColor: theme.colors.border.surface,
             marginTop: sheetMarginTop,
           },
         ]}
