@@ -536,6 +536,7 @@ import {
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createUiOccurrenceAction } from './occurrenceAction';
 import { createUiNotificationActionDeps } from './notificationActionDeps';
+import { createPlanActionDeps } from './planActionDeps';
 import {
   resolveSessionActionDefaultBackend,
   resolveSessionActionDefaultTarget,
@@ -5699,6 +5700,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(opts?.resolveServerIdForSessionId ? { resolveServerIdForSessionId: opts.resolveServerIdForSessionId } : {}),
 
     get skillActionExecute() { return readSkillAction(); },
+    planActions: createPlanActionDeps(accountContext),
     get actionAutomations() {
       return accountContext
         ? (actionAutomations ??= createUiActionAutomationPortV1(accountContext,

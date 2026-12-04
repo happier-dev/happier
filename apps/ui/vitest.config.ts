@@ -285,7 +285,6 @@ export default defineConfig({
             { find: 'rn-encryption', replacement: resolve('./sources/dev/rnEncryptionStub.ts') },
             // RevenueCat native SDKs depend on RN native modules.
             { find: 'react-native-purchases', replacement: resolve('./sources/dev/reactNativePurchasesStub.ts') },
-            { find: 'react-native-purchases-ui', replacement: resolve('./sources/dev/reactNativePurchasesUiStub.ts') },
             { find: 'react-native-mmkv', replacement: resolve('./sources/dev/reactNativeMmkvStub.ts') },
             // Mock the public native view only; package subpaths exercise real patched logic.
             { find: /^react-native-enriched-markdown$/, replacement: resolve('./sources/dev/reactNativeEnrichedMarkdownStub.tsx') },

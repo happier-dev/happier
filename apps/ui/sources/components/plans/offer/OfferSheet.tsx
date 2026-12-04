@@ -1,0 +1,401 @@
+import * as React from 'react';
+import { useWindowDimensions, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import type { SupporterOfferV1 } from '@happier-dev/protocol';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Text, TextInput } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import type { CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Icon } from '@/components/ui/icons/Icon';
+import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
+import { log } from '@/log';
+import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { applySupporterCode, checkPurchaseAgain, loadSupporterStorePackages, openSupporterCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import type { Package } from '@/sync/domains/purchases/types';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { t } from '@/text';
+
+import { formatMinorAmount, formatSupporterNumber } from '../planSurfaceCopy';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SupporterPass } from '../pass/SupporterPass';
+import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
+import { showSupporterThanks } from './SupporterThanks';
+import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
+import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
+import { supporterCodeApplyError } from './supporterCodeApplyCopy';
+
+type Interval = 'monthly' | 'once';
+
+/** Side by side needs the whole 760 pt dialog and its window margins: a 210 pt pass beside the choice. */
+const WIDE_SHEET_MIN_WINDOW_PX = 840;
+type Step = 'choose' | 'pending';
+
+export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
+    offer: SupporterOfferV1;
+    accountId: string;
+    /** Web and desktop on a server other than Happier Cloud: "Already a supporter? Paste your code". */
+    allowCodePaste: boolean;
+    /** From `happier://settings/plan?supporterCode=…`: prefilled, applied only on a press. */
+    prefilledCode: string | null;
+    profileName?: string | null;
+    /** The tab to open on, when it can be paid (Support again opens on Once). */
+    initialInterval?: 'monthly' | 'once';
+}>;
+
+const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
+const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
+
+function initialChoice(offer: SupporterOfferV1, interval: Interval): AmountChoice {
+    const presets = offer.presets[interval];
+    const suggested = interval === 'monthly' && presets.includes(offer.suggestedMonthlyMinor) ? offer.suggestedMonthlyMinor : presets[0];
+    return suggested === undefined ? { otherText: '' } : { presetMinor: suggested };
+}
+
+/**
+ * The Supporter sheet (plan 04 U4): choose monthly or once and an amount, finish in the browser,
+ * then the thank-you with the pass turning to the person's number and the ring switch on.
+ */
+export function OfferSheet(props: OfferSheetProps) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const { offer, setChrome } = props;
+    const [step, setStep] = React.useState<Step>('choose');
+    const [interval, setInterval] = React.useState<Interval>(() =>
+        props.initialInterval === 'once' && offer.checkoutUrls?.once ? 'once'
+            : !offer.checkoutUrls?.monthly && offer.checkoutUrls?.once ? 'once' : 'monthly',
+    );
+    const [choice, setChoice] = React.useState<AmountChoice>(() => initialChoice(offer, interval));
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+    const [codeOpen, setCodeOpen] = React.useState(props.prefilledCode !== null);
+    const [code, setCode] = React.useState(props.prefilledCode ?? '');
+    const hosted = supportsHostedCheckout();
+    // The pass and its story sit side by side on a dialog-wide sheet and stack on a phone.
+    const wide = useWindowDimensions().width >= WIDE_SHEET_MIN_WINDOW_PX;
+    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const [githubPending, setGithubPending] = React.useState(false);
+    const claimGitHub = React.useCallback(async () => {
+        setGithubPending(true);
+        try {
+            const result = await actions.execute('supporter.github.link', {}, { surface: 'ui' });
+            if (!result.ok) setError(t('planSurface.checkFailed'));
+        } finally {
+            setGithubPending(false);
+        }
+    }, [actions]);
+    const [storePackages, setStorePackages] = React.useState<Package[] | null>(null);
+    React.useEffect(() => {
+        if (hosted) return;
+        let current = true;
+        void loadSupporterStorePackages(offer, props.accountId).then((packages) => {
+            if (current) setStorePackages(packages);
+        }).catch(() => {
+            if (current) {
+                log.log('[supporter] store offers could not be loaded');
+                setStorePackages([]);
+            }
+        });
+        return () => { current = false; };
+    }, [hosted, offer, props.accountId]);
+
+    const supporter = useAccountPlanValue(selectSupporterIdentity);
+    // The preview pass carries the number this purchase would give, when the server can say.
+    const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
+    const joined = supporter?.active === true && supporter.number !== null;
+    // Set only by this sheet's own purchase: a checkout it opened or a code it applied.
+    const [purchaseStarted, setPurchaseStarted] = React.useState(false);
+
+    // The thank-you follows the supporter fact arriving after this flow's own purchase (the push
+    // after a checkout, Check again, or an applied code). A plan read that merely lands while the
+    // sheet is open — an existing supporter, or a gift — never reaches it, and never writes the ring.
+    // The thank-you is a full-screen moment with its own stage, so the sheet hands over to it.
+    const { onClose, profileName } = props;
+    React.useEffect(() => {
+        if (!purchaseStarted || !joined) return;
+        onClose();
+        showSupporterThanks({ editionLabel: t('planSurface.passSupporterEdition'), profileName: profileName ?? null });
+    }, [joined, onClose, profileName, purchaseStarted]);
+
+    const amountMinor = resolveAmountMinor(choice);
+    const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
+    const checkoutUrl = offer.checkoutUrls?.[interval] ?? null;
+    const amountLabel = amountMinor !== null ? formatMinorAmount(amountMinor, offer.currency) : null;
+    const minimumReason = t('planSurface.minimumAmount', { amount: formatMinorAmount(offer.minimumMinor, offer.currency) });
+    const disabledReason = !checkoutUrl
+        ? t('planSurface.checkoutUnavailable')
+        : amountMinor === null || belowMinimum ? minimumReason : null;
+
+    const pay = React.useCallback(async (storeProductId?: string) => {
+        if (hosted && (amountMinor === null || belowMinimum || !checkoutUrl)) return;
+        setBusy(true);
+        setError(null);
+        const result = await openSupporterCheckout({
+            offer, interval: hosted ? interval : 'once', accountId: props.accountId,
+            amountMinor: hosted ? amountMinor ?? undefined : undefined, storeProductId,
+        });
+        setBusy(false);
+        if (result === 'opened') {
+            setPurchaseStarted(true);
+            setStep('pending');
+        }
+        else setError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
+    }, [amountMinor, belowMinimum, checkoutUrl, hosted, interval, offer, props.accountId]);
+
+    const checkAgain = React.useCallback(async () => {
+        if (step !== 'pending' || busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await checkPurchaseAgain();
+        } catch {
+            setError(t('planSurface.checkFailed'));
+        } finally {
+            setBusy(false);
+        }
+    }, [busy, step]);
+
+    const applyCode = React.useCallback(async () => {
+        setBusy(true);
+        setError(null);
+        const result = await applySupporterCode(code);
+        setBusy(false);
+        if (result === 'applied') setPurchaseStarted(true);
+        else setError(supporterCodeApplyError(result));
+    }, [code]);
+
+    const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
+    const perks = [
+        { label: t('planSurface.perkKeyNumber'), value: nextNumber ? t('planSurface.perkValueNumberWith', { number: formatSupporterNumber(nextNumber) }) : t('planSurface.perkValueNumber'), icon: 'star' as const },
+        { label: t('planSurface.perkKeyPass'), value: t('planSurface.perkValuePass', { count: passStyles }), icon: 'user-circle' as const },
+        { label: t('planSurface.perkKeyRing'), value: t('planSurface.perkValueRing'), icon: 'heart' as const },
+        { label: t('planSurface.perkKeyPage'), value: t('planSurface.perkValuePage'), icon: 'link' as const },
+        { label: t('planSurface.perkKeyCredits'), value: t('planSurface.perkValueCredits'), icon: 'list' as const },
+    ];
+    const payTitle = amountLabel
+        ? (interval === 'monthly' ? t('planSurface.payMonthly', { amount: amountLabel }) : t('planSurface.payOnce', { amount: amountLabel }))
+        : t('planSurface.supportCta');
+    // Only a monthly amount renews; the legal links stand under every way to pay.
+    const billingNote = hosted
+        ? (interval === 'monthly' ? t('planSurface.billedMonthlyCancel') : t('planSurface.onceLine'))
+        : null;
+
+    // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
+    const phoneSheet = useIsBottomSheet();
+    React.useEffect(() => {
+        setChrome?.({
+            kind: 'card',
+            header: 'question',
+            screenKey: step,
+            title: t('planSurface.sheetTitle'),
+            subtitle: step === 'pending' ? t('planSurface.pendingLine') : t('planSurface.sheetLeadShort'),
+            testID: 'supporter-offer-sheet',
+            scrollHost: 'bounded',
+            phonePresentation: 'sheet',
+            dimensions: { width: 760, maxHeightRatio: 0.9, size: 'dialog' },
+            footer: (
+                <ModalCardFooterActions
+                    {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
+                >
+                    {step === 'pending' ? (
+                        <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => setStep('choose')} />
+                    ) : null}
+                    {step === 'pending' ? (
+                        <RoundButton title={t('planSurface.checkAgain')} size="small" loading={busy} action={checkAgain} testID="supporter-check-again" />
+                    ) : hosted ? (
+                        <RoundButton
+                            testID="supporter-checkout-cta"
+                            size="small"
+                            title={payTitle}
+                            disabled={disabledReason !== null || busy}
+                            accessibilityHint={disabledReason ?? undefined}
+                            loading={busy}
+                            onPress={() => void pay()}
+                        />
+                    ) : null}
+                </ModalCardFooterActions>
+            ),
+        });
+    }, [billingNote, busy, checkAgain, disabledReason, hosted, pay, payTitle, phoneSheet, setChrome, step]);
+
+    const pass = (
+        <View style={[styles.passColumn, wide ? styles.passColumnWide : null]}>
+            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={wide ? 210 : 180} />
+            {step === 'choose' ? <SupporterPassStylePicker /> : null}
+        </View>
+    );
+
+    if (step === 'pending') {
+        return <View style={styles.body} testID="supporter-pending">{pass}{error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;
+    }
+
+    return (
+        <View style={[styles.body, wide ? styles.bodyWide : null]} testID="supporter-choose">
+            {pass}
+            <View style={styles.choose} testID="supporter-offer-hero">
+                <HappierMetadata
+                    presentation="leaders"
+                    theme={pluginTheme}
+                    title={t('planSurface.packTitle')}
+                    entries={perks.map((perk) => ({
+                        label: perk.label,
+                        value: perk.value,
+                        glyph: <Icon name={perk.icon} size={13} color={theme.colors.text.secondary} />,
+                    }))}
+                />
+                {hosted ? <>
+                    <SegmentedTabBar
+                        testIDPrefix="supporter-interval"
+                        tabs={[
+                            { id: 'monthly', label: t('planSurface.monthly') },
+                            { id: 'once', label: t('planSurface.once') },
+                        ]}
+                        activeTabId={interval}
+                        onSelectTab={(next) => {
+                            setInterval(next);
+                            setChoice(initialChoice(offer, next));
+                        }}
+                    />
+                    <AmountPicker
+                        presetsMinor={offer.presets[interval]}
+                        suggestedMinor={interval === 'monthly' ? offer.suggestedMonthlyMinor : null}
+                        currency={offer.currency}
+                        choice={choice}
+                        onChange={setChoice}
+                        disabled={busy}
+                    />
+                    {disabledReason && 'otherText' in choice ? <Text style={styles.reason}>{disabledReason}</Text> : null}
+                    {!checkoutUrl ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
+                </> : (
+                    <View style={styles.storeTiers}>
+                        {storePackages?.length === 0 ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
+                        {storePackages?.map((tier) => (
+                            <RoundButton
+                                key={tier.identifier}
+                                size="normal"
+                                title={t('planSurface.payOnce', { amount: tier.product.priceString })}
+                                disabled={busy}
+                                onPress={() => void pay(tier.product.identifier)}
+                            />
+                        ))}
+                    </View>
+                )}
+                {/* The quiet ways in for someone who already supports: a code from another server, a GitHub sponsorship.
+                    Web and desktop only; never on iOS or Android. */}
+                {hosted || props.allowCodePaste ? (
+                    codeOpen && props.allowCodePaste ? (
+                        <View style={styles.codeRow} testID="supporter-offer-footer">
+                            <TextInput
+                                testID="supporter-code-input"
+                                value={code}
+                                onChangeText={setCode}
+                                placeholder={t('planSurface.pasteCode')}
+                                accessibilityLabel={t('planSurface.pasteCode')}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                style={[styles.codeInput, { borderColor: theme.colors.border.default }]}
+                            />
+                            <RoundButton title={t('planSurface.applyCode')} size="small" loading={busy} disabled={!code.trim()} action={applyCode} testID="supporter-code-apply" />
+                        </View>
+                    ) : (
+                        <View style={styles.alreadyLine} testID="supporter-offer-footer">
+                            <Text variant="meta" style={styles.secondary}>{t('planSurface.alreadySupporter')}</Text>
+                            {props.allowCodePaste ? (
+                                <TextLinkButton size="meta" tone="strong" label={t('planSurface.pasteCodeShort')} onPress={() => setCodeOpen(true)} testID="supporter-code-open" />
+                            ) : null}
+                            {hosted ? (
+                                <TextLinkButton size="meta" tone="strong" label={t('planSurface.claimGitHubShort')} disabled={githubPending} onPress={() => void claimGitHub()} testID="supporter-github-claim" />
+                            ) : null}
+                        </View>
+                    )
+                ) : null}
+                {error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}
+                {phoneSheet ? purchaseNote(billingNote) : null}
+            </View>
+        </View>
+    );
+}
+
+/** How the purchase bills (when it renews or is one payment) and the legal links: on every way to pay. */
+function purchaseNote(billingNote: string | null) {
+    return (
+        <View style={styles.footerNote} testID="supporter-purchase-note">
+            {billingNote ? <Text variant="meta" style={styles.secondary}>{billingNote}</Text> : null}
+            <PurchaseLegalFinePrint />
+        </View>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    body: {
+        paddingHorizontal: theme.space.s24,
+        gap: theme.space.s20,
+        alignItems: 'stretch',
+    },
+    // Wide: the pass stands beside the choice, its top level with the facts.
+    bodyWide: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s24,
+    },
+    passColumn: {
+        alignItems: 'center',
+        gap: theme.space.s12,
+    },
+    // Beside the choice the column holds the seven swatches on one line; the finish wraps under them.
+    passColumnWide: {
+        width: 260,
+    },
+    choose: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s16,
+    },
+    storeTiers: {
+        gap: theme.space.s8,
+    },
+    alreadyLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'center',
+        columnGap: theme.space.s8,
+        rowGap: theme.space.s4,
+    },
+    footerNote: {
+        gap: theme.space.s2,
+        flexShrink: 1,
+    },
+    secondary: {
+        color: theme.colors.text.secondary,
+    },
+    error: {
+        ...Typography.variant('body'),
+        color: theme.colors.state.danger.foreground,
+    },
+    reason: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    codeRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+    },
+    codeInput: {
+        ...Typography.variant('body'),
+        ...Typography.mono(),
+        flex: 1,
+        borderWidth: 1,
+        borderRadius: 10,
+        paddingHorizontal: theme.space.s10,
+        paddingVertical: theme.space.s8,
+        color: theme.colors.text.primary,
+    },
+}));

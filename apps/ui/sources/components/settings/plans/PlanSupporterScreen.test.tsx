@@ -1,0 +1,636 @@
+import * as React from 'react';
+import { Platform } from 'react-native';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+
+import { renderScreen } from '@/dev/testkit';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
+import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+
+import { PlanHistoryBody } from './PlanHistorySection';
+import { PlanSupporterScreen } from './PlanSupporterScreen';
+
+vi.mock('@/components/qr', () => ({ QRCode: () => null }));
+// The modal host and the system browser are the boundaries: the thank-you opens as a modal, and a
+// plan checkout opens in the browser.
+const modal = vi.hoisted(() => ({ show: null as null | { mock: { calls: Array<[{ props?: Record<string, unknown> }]> } } }));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const mock = createModalModuleMock();
+    modal.show = mock.spies.show as never;
+    return mock.module;
+});
+const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
+vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openBrowser }));
+
+
+const limits = (sessions: number | null, subagents: number | null, pins: number | null) => ({
+    sessionRetentionDays: sessions,
+    subagentRetentionDays: subagents,
+    toolOutputRetentionDays: null,
+    pinnedSessions: pins,
+    artifactStorageBytes: null,
+});
+const price = (amountMinor: number) => ({ interval: 'month' as const, amountMinor, currency: 'usd', checkoutUrl: 'https://buy.example.test/x' });
+
+function freeOnCloud(plans: AccountPlanResponseV1['offers'] extends infer O ? O extends { plans: infer P } ? P : never : never): AccountPlanResponseV1 {
+    return {
+        plan: null,
+        limits: limits(60, 7, 50),
+        usage: { pinnedSessions: 31, artifactStorageBytes: null },
+        supporter: { active: false, since: null, number: null, recurringSince: null },
+        supporterRing: false,
+        offers: {
+            plans,
+            baseLimits: limits(60, 7, 50),
+            graceDays: 90,
+            teams: null,
+            supporter: { suggestedMonthlyMinor: 500, minimumMinor: 300, currency: 'usd', presets: { monthly: [300, 500], once: [1000] } },
+            portalUrl: null,
+        },
+    };
+}
+
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+/** The page's pass blocks and its settings group, top to bottom, as painted. */
+const blockOrder = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+    const ids = ['plan-member-block', 'plan-supporter-block', 'supporter-offer-block', 'plan-contributor-block', 'plan-supporter-ring'];
+    const painted = ids.flatMap((id) => screen.findAllHostsByTestId(id).map((node) => ({ id, node })));
+    const all = screen.root.findAll(() => true);
+    return painted.sort((a, b) => all.indexOf(a.node) - all.indexOf(b.node)).map(({ id }) => id)
+        .filter((id, index, list) => list.indexOf(id) === index);
+};
+/** The Contributor block's resolved layout direction. */
+const contributorDirection = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+    Object.assign({}, ...[screen.findHostByTestId('plan-contributor-block')?.props.style].flat(Infinity).filter(Boolean)).flexDirection;
+/** How many pass style pickers the page shows. */
+const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllHostsByTestId(`supporter-pass-style:${SUPPORTER_PASS_STYLE_IDS[0]}`).length;
+const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
+    root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
+
+describe('PlanSupporterScreen', () => {
+    let respond: () => Response;
+    let leaving: () => Response;
+    let summary: () => Response;
+    let planReads = 0;
+
+    const platformOS = Platform.OS;
+
+    beforeEach(async () => {
+        // Hosted checkout is the web and desktop path; that is where the plan buttons exist.
+        Platform.OS = 'web';
+        resetAccountPlanResourceForTests();
+        resetLeavingSessionsResourceForTests();
+        await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
+        planReads = 0;
+        leaving = () => new Response('{}', { status: 404 });
+        summary = () => new Response('{}', { status: 404 });
+        setRuntimeFetch(async (input) => {
+            if (String(input).endsWith('/v1/account/plan')) {
+                planReads += 1;
+                return respond();
+            }
+            if (String(input).includes('/v2/sessions/leaving')) return leaving();
+            if (String(input).includes('/v2/sessions/retention-summary')) return summary();
+            return new Response('{}', { status: 200 });
+        });
+    });
+
+    afterEach(() => {
+        Platform.OS = platformOS;
+        resetRuntimeFetch();
+    });
+
+    it('draws one column per offered plan with its server numbers, from a single read', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        respond = () => new Response(JSON.stringify(freeOnCloud([lite, plus])), { status: 200 });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+
+        expect(planReads).toBe(1);
+        const ctas = screen.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('plan-ladder-cta-') && node.props.title !== undefined);
+        expect(new Set(ctas.map((node) => node.props.testID))).toEqual(new Set(['plan-ladder-cta-lite', 'plan-ladder-cta-plus']));
+        const shown = texts(screen.root as never);
+        expect(shown).toContain('$2.99');
+        expect(shown).toContain('$6.99');
+        expect(shown).toContain('500');
+
+        const onlyPlus = freeOnCloud([plus]);
+        resetAccountPlanResourceForTests();
+        respond = () => new Response(JSON.stringify(onlyPlus), { status: 200 });
+        const second = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const secondCtas = second.root.findAll((node) => typeof node.props.testID === 'string' && node.props.testID.startsWith('plan-ladder-cta-') && node.props.title !== undefined);
+        expect(new Set(secondCtas.map((node) => node.props.testID))).toEqual(new Set(['plan-ladder-cta-plus']));
+    });
+
+    it('shows an error and no plan at all when the first read fails', async () => {
+        respond = () => new Response('down', { status: 503 });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-supporter-error').length).toBeGreaterThan(0);
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-ladder')).toHaveLength(0);
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
+        expect(texts(screen.root as never)).not.toMatch(/\bFree\b/);
+    });
+
+    it('speaks only of supporting Happier where the server offers no plans', async () => {
+        const selfHosted = freeOnCloud([]);
+        respond = () => new Response(JSON.stringify({ ...selfHosted, offers: { ...selfHosted.offers, baseLimits: null } }), { status: 200 });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-ladder')).toHaveLength(0);
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
+        expect(screen.root.findAll((node) => node.props.testID === 'supporter-offer-block').length).toBeGreaterThan(0);
+        expect(texts(screen.root as never)).toContain('Support Happier');
+    });
+
+    it('shows completed months under the pass from the existing plan read', async () => {
+        const today = new Date();
+        const recurringSince = Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 7, 1);
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            supporter: { active: true, since: recurringSince, number: 42, recurringSince },
+        });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        expect(texts(screen.root as never)).toContain('Supporting for 7 months');
+        expect(planReads).toBe(1);
+    });
+
+    it('describes custom history limits on Storage without branding the self-hosted server as Cloud', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        respond = () => Response.json(freeOnCloud([]));
+        summary = () => Response.json({ rule: null, windowDays: 90, sessions: 12, ticks: [], pinnedOlderThanCutoff: 0 });
+        const screen = await renderScreen(<PlanHistoryBody />);
+        await flush();
+
+        const shown = texts(screen.root as never);
+        expect(shown).toContain('Your history on this server');
+        expect(shown).toContain('sessions on this server');
+        expect(shown).not.toMatch(/Happier Cloud|\bFree\b/);
+        expect(screen.root.findAllByProps({ testID: 'plan-history-stats' }).length).toBeGreaterThan(0);
+    });
+
+    it('leaves the history card out on a self-hosted server that keeps everything, and keeps export under Your history', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        const keepsEverything = freeOnCloud([]);
+        respond = () => Response.json({ ...keepsEverything, limits: limits(null, null, null) });
+        const screen = await renderScreen(<PlanHistoryBody />);
+        await flush();
+
+        expect(screen.root.findAll((node) => node.props.testID === 'plan-history-stats')).toHaveLength(0);
+        expect(screen.root.findAllByProps({ testID: 'plan-export-everything' }).length).toBeGreaterThan(0);
+        expect(texts(screen.root as never)).not.toContain('Your history on this server');
+    });
+
+    it('marks the Supporter Pack included for a supporter on Cloud, and links the leaving batch on Storage to Keep or let go', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        const supporterOnly = freeOnCloud([lite]);
+        respond = () => new Response(JSON.stringify({
+            ...supporterOnly,
+            supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 42, recurringSince: null },
+        }), { status: 200 });
+        const day = 86_400_000;
+        const leavesAt = Date.now() + 3 * day;
+        leaving = () => Response.json({
+            rule: { retentionDays: 60, noticeDays: 7, floorAt: Date.now() - day },
+            count: 4,
+            newestLeavesAt: leavesAt,
+            sessions: ['a', 'b', 'c', 'd'].map((id) => ({ id, leavesAt })),
+            nextCursor: null,
+        });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        await flush();
+
+        const page = texts(screen.root as never);
+        expect(page).toContain('Supporter since 2026');
+        expect(texts(screen.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never)).toContain('Included');
+
+        const storage = await renderScreen(<PlanHistoryBody />);
+        await flush();
+        await flush();
+        const shown = texts(storage.root as never);
+        const review = storage.root.findAll((node) => node.props.testID === 'plan-review-leaving' && typeof node.props.onPress === 'function');
+        expect(review.length).toBeGreaterThan(0);
+        expect(shown).toContain('Review 4 leaving');
+        expect(shown).toContain('4 leave on');
+    });
+
+    it('celebrates a Lite or Plus purchase made here with that edition on the pass', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });
+        const { PlanSupporterScreen } = await import('./PlanSupporterScreen');
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const shows = modal.show!.mock.calls;
+        const before = shows.length;
+
+        await screen.pressByTestIdAsync('plan-ladder-cta-lite');
+        await flush();
+        const sheet = shows.slice(before).map(([config]) => config.props).find((props) => typeof props?.onConfirm === 'function');
+        expect(sheet).toEqual(expect.objectContaining({ target: expect.objectContaining({ id: 'lite' }), current: expect.objectContaining({ id: 'free' }) }));
+        await act(async () => { await (sheet!.onConfirm as () => Promise<unknown>)(); });
+        await flush();
+        respond = () => new Response(JSON.stringify({
+            ...freeOnCloud([lite]),
+            plan: { id: 'lite', name: 'Lite', via: 'account', source: null, endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+            supporter: { active: true, since: Date.UTC(2026, 10, 3), number: 7, recurringSince: null },
+        }), { status: 200 });
+        await screen.pressByTestIdAsync('plan-check-again');
+        await flush();
+
+        const opened = shows.slice(before).map(([config]) => config.props).filter((props) => typeof props?.onConfirm !== 'function');
+        expect(opened).toEqual([expect.objectContaining({ editionLabel: 'Lite' })]);
+    });
+
+    it.each(['web', 'android', 'ios'] as const)('shows plan purchase fine print and opens its legal links on %s', async (os) => {
+        Platform.OS = os;
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        respond = () => new Response(JSON.stringify(freeOnCloud([lite])), { status: 200 });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const finePrint = screen.root.findAll((node) => node.props.testID === 'purchase-legal-fine-print' && String(node.type) === 'Text');
+        expect(finePrint).toHaveLength(1);
+        if (os === 'web') {
+            expect([finePrint[0]!.props.children].flat(Infinity).filter((child) => typeof child === 'string').join('')).toContain('Billed monthly. Cancel any time.');
+        }
+
+        openBrowser.mockClear();
+        const ids = ['purchase-legal-privacy', 'purchase-legal-terms'];
+        const urls = ['https://docs.happier.dev/legal/privacy', 'https://docs.happier.dev/legal/terms-of-sale'];
+        if (os === 'ios') {
+            ids.push('purchase-legal-apple-eula');
+            urls.push('https://www.apple.com/legal/internet-services/itunes/dev/stdeula/');
+        } else {
+            expect(screen.findAllByTestId('purchase-legal-apple-eula')).toHaveLength(0);
+        }
+        for (const id of ids) {
+            const link = screen.root.find((node) => node.props.testID === id && typeof node.props.onPress === 'function');
+            await act(async () => link.props.onPress());
+        }
+        expect(openBrowser.mock.calls.map(([url]) => url)).toEqual(urls);
+    });
+
+    it('previews the exact Supporter number someone would receive, and a blank one where the server cannot say', async () => {
+        const offerText = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never);
+
+        respond = () => Response.json({ ...freeOnCloud([]), nextSupporterNumber: 4 });
+        const next = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(offerText(next)).toContain('Supporter No.');
+        expect(offerText(next)).toContain('0004');
+
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json(freeOnCloud([]));
+        const unknown = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(offerText(unknown)).toContain('····');
+    });
+
+    it('previews the next Cloud Supporter number on a self-hosted server from Cloud\'s public list, and a blank one offline', async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        const offerText = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never);
+        const publicReads: string[] = [];
+        let cloudPublic: () => Response = () => Response.json({ total: 3, entries: [{ number: 2, name: null }, { number: 3, name: 'Ada' }], githubLabels: [] });
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/supporters/public')) {
+                publicReads.push(`${url} auth=${new Headers(init?.headers).has('Authorization')}`);
+                return cloudPublic();
+            }
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        respond = () => Response.json(freeOnCloud([]));
+
+        const selfHosted = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        await flush();
+        expect(offerText(selfHosted)).toContain('Supporter No.');
+        expect(offerText(selfHosted)).toContain('0004');
+        // Asked of Happier Cloud, once, with no credential; never of the self-hosted server itself.
+        expect(publicReads).toEqual(['https://api.happier.dev/v1/supporters/public auth=false']);
+
+        cloudPublic = () => { throw new TypeError('offline'); };
+        resetAccountPlanResourceForTests();
+        const offline = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        await flush();
+        expect(offerText(offline)).toContain('····');
+        expect(offerText(offline)).not.toContain('0004');
+    });
+
+    it('captions the unowned pass as a preview', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), nextSupporterNumber: 4 });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        const offer = texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never);
+        expect(offer).toContain('Preview of your pass');
+    });
+
+    it('offers Already a supporter rows on the web only where each applies, and never on iOS or Android', async () => {
+        const rows = (screen: Awaited<ReturnType<typeof renderScreen>>) => ({
+            paste: screen.findAllByTestId('plan-already-paste-code').length > 0,
+            github: screen.findAllByTestId('plan-already-github').length > 0,
+            group: texts(screen.root as never).includes('Already a supporter?'),
+        });
+
+        // Self-hosted, no pass yet: paste a code bought elsewhere, or claim a GitHub sponsorship.
+        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        respond = () => Response.json(freeOnCloud([]));
+        const selfHosted = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(rows(selfHosted)).toEqual({ paste: true, github: true, group: true });
+        const before = modal.show!.mock.calls.length;
+        await selfHosted.pressByTestIdAsync('plan-already-paste-code');
+        // Its own focused dialog, never the purchase sheet.
+        const { OfferSheet } = await import('@/components/plans/offer/OfferSheet');
+        const { PasteSupporterCodeModal } = await import('@/components/plans/offer/PasteSupporterCodeModal');
+        const opened = modal.show!.mock.calls.slice(before).map(([config]) => (config as { component?: unknown }).component);
+        expect(opened).toEqual([PasteSupporterCodeModal]);
+        expect(opened).not.toContain(OfferSheet);
+
+        // Cloud supporter without a Contributor pass: no code to paste, GitHub still applies.
+        await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
+        const cloudSupporter = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(rows(cloudSupporter)).toEqual({ paste: false, github: true, group: true });
+
+        // Both passes: nothing applies, so the group is gone.
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            contributor: { number: 3, since: '2026-11-29T00:00:00.000Z' },
+        });
+        const both = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(rows(both)).toEqual({ paste: false, github: false, group: false });
+
+        for (const os of ['ios', 'android'] as const) {
+            Platform.OS = os;
+            resetAccountPlanResourceForTests();
+            respond = () => Response.json(freeOnCloud([]));
+            const phone = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await flush();
+            expect(rows(phone)).toEqual({ paste: false, github: false, group: false });
+        }
+    });
+
+    it('lets a Cloud supporter copy their supporter code on the web, and never offers it on iOS or Android', async () => {
+        const code = 'ab12'.repeat(8);
+        const codePosts: string[] = [];
+        const copied: string[] = [];
+        // The browser clipboard is the boundary; the screen and the clipboard owner stay real.
+        installBrowserClipboardBoundary(async (value) => { copied.push(value); });
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/supporter/code') && init?.method === 'POST') {
+                codePosts.push(url);
+                return Response.json({ code });
+            }
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
+
+        const web = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        await web.pressByTestIdAsync('plan-supporter-copy-code');
+        await flush();
+        expect(codePosts).toHaveLength(1);
+        expect(copied).toEqual([code]);
+        expect(texts(web.root as never)).toContain('Copied');
+
+        for (const os of ['ios', 'android'] as const) {
+            Platform.OS = os;
+            resetAccountPlanResourceForTests();
+            const phone = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await flush();
+            expect(phone.findAllByTestId('plan-supporter-ring').length).toBeGreaterThan(0);
+            expect(phone.findAllByTestId('plan-supporter-copy-code')).toHaveLength(0);
+        }
+    });
+
+    it('gives a contributor-only account its own numbered Contributor card and the perks, but no supporters wall row', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' }, discordAvailable: true });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        const block = screen.root.find((node) => node.props.testID === 'plan-contributor-block');
+        const shown = texts(block as never);
+        expect(shown).toContain('Contributor No.');
+        expect(shown).toContain('0001');
+        expect(shown).toContain('happier.dev/contributors');
+        expect(shown).not.toContain('Supporter No.');
+        expect(screen.findAllByTestId('plan-supporter-ring').length).toBeGreaterThan(0);
+        // Contributors are already credited on /contributors; the wall row is for financial backers.
+        expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+        // A contributor can still back Happier and get a Supporter number of their own.
+        expect(screen.findAllByTestId('supporter-offer-block').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
+
+        // Support Happier leads, the Contributor block follows with its pass on the right, and the
+        // settings group comes after both.
+        expect(blockOrder(screen)).toEqual(['supporter-offer-block', 'plan-contributor-block', 'plan-supporter-ring']);
+        expect(contributorDirection(screen)).toBe('row-reverse');
+        // Their own pass is the one to style, so the one picker sits in the Contributor block.
+        expect(stylePickers(screen)).toBe(1);
+        expect(block.findAll((node) => node.props.testID === `supporter-pass-style:${SUPPORTER_PASS_STYLE_IDS[0]}`).length).toBeGreaterThan(0);
+        // The ring a contributor wears is theirs, and named for it.
+        expect(texts(screen.root.find((node) => node.props.testID === 'plan-supporter-ring') as never)).toContain('Contributor ring');
+
+        // What the pass is and what it gives, with the public page one press away.
+        expect(shown).toContain('Happier Contributor');
+        expect(shown).toContain('Your merged pull request earned you this permanent pass and all Supporter perks');
+        for (const perk of ['A contributor number', 'Silver avatar ring', 'Custom pass styles', 'Contributors page', 'Discord role', 'Pass export & Wallet']) {
+            expect(shown).toContain(perk);
+        }
+        // Discord stays out of the paid Supporter pack.
+        expect(texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never)).not.toContain('Discord');
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-contributors-page');
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://happier.dev/contributors');
+    });
+
+    it('keeps a contributor-only account on a server without the Supporter offer to one block, pass on the left, with the style picker', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' } });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter={false} />);
+        await flush();
+
+        expect(blockOrder(screen)).toEqual(['plan-contributor-block']);
+        expect(contributorDirection(screen)).not.toBe('row-reverse');
+        expect(stylePickers(screen)).toBe(1);
+    });
+
+    it('gives someone with both passes a Supporter block and a Contributor block, each with its own card', async () => {
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            contributor: { number: 3, since: '2026-11-29T00:00:00.000Z' },
+        });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        const contributor = texts(screen.root.find((node) => node.props.testID === 'plan-contributor-block') as never);
+        expect(contributor).toContain('Contributor No.');
+        expect(contributor).toContain('0003');
+        expect(contributor).not.toContain('Supporter No.');
+        const everything = texts(screen.root as never);
+        expect(everything).toContain('Supporter No.');
+        expect(everything).toContain('0007');
+        // No switch: both cards stand on their own, each with its own export row.
+        expect(screen.findAllByTestId('plan-pass-switch:contributor')).toHaveLength(0);
+        expect(screen.findAllByTestId('plan-pass-export').length).toBeGreaterThanOrEqual(2);
+        // Both sequences stay theirs: the financial supporter keeps the wall row.
+        expect(screen.findAllByTestId('plan-supporter-credits-switch').length).toBeGreaterThan(0);
+        // Supporter first, Contributor right below it, settings after both, and one style picker.
+        expect(blockOrder(screen)).toEqual(['plan-supporter-block', 'plan-contributor-block', 'plan-supporter-ring']);
+        expect(stylePickers(screen)).toBe(1);
+        // A financial supporter keeps the gold Supporter ring.
+        expect(texts(screen.root.find((node) => node.props.testID === 'plan-supporter-ring') as never)).toContain('Supporter ring');
+    });
+
+    it('saves the shown card as an SVG on the web and adds it to Google Wallet through the save link', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' }, walletAvailable: { apple: true, google: true } });
+        const walletPosts: unknown[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/supporter/wallet/google') && init?.method === 'POST') {
+                walletPosts.push(JSON.parse(String(init.body)));
+                return Response.json({ saveUrl: 'https://pay.google.com/gp/v/save/example' });
+            }
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        // The browser's download handoff: an anchor with a Blob URL.
+        const downloads: Array<{ name: string; blob: Blob }> = [];
+        let pending: Blob | null = null;
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+            pending = blob as Blob;
+            return 'blob:pass';
+        });
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        const anchorDocument = {
+            createElement: () => {
+                const anchor = { href: '', download: '', click: () => downloads.push({ name: anchor.download, blob: pending! }) };
+                return anchor;
+            },
+        };
+        openBrowser.mockClear();
+        try {
+                const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            await flush();
+
+            vi.stubGlobal('document', anchorDocument);
+            await screen.pressByTestIdAsync('plan-pass-save-svg');
+            await flush();
+            vi.unstubAllGlobals();
+            expect(downloads.map((download) => download.name)).toEqual(['happier-contributor-0001.svg']);
+            const svg = await downloads[0]!.blob.text();
+            expect(svg).toContain('CONTRIBUTOR NO.');
+            expect(svg).toContain('happier.dev/contributors');
+
+            expect(screen.findAllByTestId('plan-pass-wallet-apple').length).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync('plan-pass-wallet-google');
+            await flush();
+            expect(walletPosts).toEqual([{ card: 'contributor' }]);
+            expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://pay.google.com/gp/v/save/example');
+            expect(screen.findAllByTestId('plan-pass-export-error')).toHaveLength(0);
+        } finally {
+            createObjectURL.mockRestore();
+            revokeObjectURL.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('offers each wallet only on its platforms and only where the server can sign the pass', async () => {
+        const supporter = { active: true, since: 1, number: 7, recurringSince: null };
+
+        Platform.OS = 'android';
+        respond = () => Response.json({ ...freeOnCloud([]), supporter, walletAvailable: { apple: true, google: true } });
+        const android = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(android.findAllByTestId('plan-pass-wallet-apple')).toHaveLength(0);
+        expect(android.findAllByTestId('plan-pass-wallet-google').length).toBeGreaterThan(0);
+        // On a phone the pass goes to the share sheet rather than two file buttons.
+        expect(android.findAllByTestId('plan-pass-share').length).toBeGreaterThan(0);
+        expect(android.findAllByTestId('plan-pass-save-png')).toHaveLength(0);
+
+        Platform.OS = 'web';
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json({ ...freeOnCloud([]), supporter });
+        const unsigned = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+        expect(unsigned.findAllByTestId('plan-pass-save-png').length).toBeGreaterThan(0);
+        expect(unsigned.findAllByTestId('plan-pass-wallet-apple')).toHaveLength(0);
+        expect(unsigned.findAllByTestId('plan-pass-wallet-google')).toHaveLength(0);
+    });
+
+    it("names the plan at the top of Your plan and opens the account's signed-in billing portal from Manage, else the public one", async () => {
+        const member: AccountPlanResponseV1 = {
+            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
+            supporter: { active: true, since: 1, number: 1, recurringSince: null },
+        };
+        member.offers = { ...member.offers!, portalUrl: 'https://polar.sh/happier/portal' };
+        respond = () => Response.json(member);
+        const signedIn = 'https://polar.sh/happier/portal/session?customer_session_token=abc';
+        let portal: () => Response = () => Response.json({ url: signedIn });
+        setRuntimeFetch(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/billing/portal') && init?.method === 'POST') return portal();
+            if (url.endsWith('/v1/account/plan')) return respond();
+            if (url.includes('/v2/sessions/leaving')) return leaving();
+            if (url.includes('/v2/sessions/retention-summary')) return summary();
+            return Response.json({});
+        });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+
+        expect(screen.findAllByTestId('plan-member-name').length).toBeGreaterThan(0);
+        expect(texts(screen.root as never)).toContain('Happier Plus');
+
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-manage');
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn);
+
+        portal = () => Response.json({ error: 'unavailable' }, { status: 503 });
+        openBrowser.mockClear();
+        await screen.pressByTestIdAsync('plan-manage');
+        expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal');
+    });
+
+    it('lets an existing supporter support again, opening the offer on a one-time amount', async () => {
+        respond = () => Response.json({ ...freeOnCloud([]), supporter: { active: true, since: 1, number: 7, recurringSince: null } });
+        const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+        await flush();
+
+        const before = modal.show!.mock.calls.length;
+        await screen.pressByTestIdAsync('plan-support-again');
+        expect(modal.show!.mock.calls.slice(before).map(([config]) => config.props)).toEqual([expect.objectContaining({ initialInterval: 'once' })]);
+    });
+});

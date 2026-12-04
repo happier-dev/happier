@@ -121,7 +121,6 @@ async function createResumableSync(
     const units = {
         sessionsSync: createSyncUnitStub(),
         machinesSync: createSyncUnitStub(),
-        purchasesSync: createSyncUnitStub(),
         nativeUpdateSync: createSyncUnitStub(),
     };
     for (const [field, unit] of Object.entries(units)) {

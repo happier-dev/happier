@@ -1,203 +1,105 @@
-import Purchases, { 
-    CustomerInfo as NativeCustomerInfo,
-    PurchasesOffering,
-    PurchasesOfferings,
-    PurchasesStoreProduct,
-    LOG_LEVEL
+import Purchases, {
+    LOG_LEVEL,
+    type CustomerInfo as NativeCustomerInfo,
+    type PurchasesOffering,
+    type PurchasesOfferings,
+    type PurchasesStoreProduct,
 } from 'react-native-purchases';
-import RevenueCatUI, { PAYWALL_RESULT } from 'react-native-purchases-ui';
-import { 
-    RevenueCatInterface, 
-    CustomerInfo, 
-    Product, 
-    Offerings, 
-    Offering,
-    PurchaseResult,
-    RevenueCatConfig,
-    LogLevel,
-    PaywallResult,
-    PaywallOptions
-} from './types';
-import { hasRequiredEntitlement } from './requiredEntitlements';
 
-// Map native log levels to our common ones
+import {
+    LogLevel,
+    type CustomerInfo,
+    type Offering,
+    type Offerings,
+    type Product,
+    type PurchaseResult,
+    type RevenueCatConfig,
+    type RevenueCatInterface,
+} from './types';
+
 const logLevelMap = {
     [LogLevel.VERBOSE]: LOG_LEVEL.VERBOSE,
     [LogLevel.DEBUG]: LOG_LEVEL.DEBUG,
     [LogLevel.INFO]: LOG_LEVEL.INFO,
     [LogLevel.WARN]: LOG_LEVEL.WARN,
-    [LogLevel.ERROR]: LOG_LEVEL.ERROR
+    [LogLevel.ERROR]: LOG_LEVEL.ERROR,
 };
 
+function toCustomerInfo(native: NativeCustomerInfo): CustomerInfo {
+    return {
+        activeSubscriptions: native.activeSubscriptions,
+        managementURL: native.managementURL,
+        entitlements: {
+            all: Object.fromEntries(Object.entries(native.entitlements.all).map(([id, { isActive, identifier }]) => [
+                id, { isActive, identifier },
+            ])),
+        },
+        originalAppUserId: native.originalAppUserId,
+        requestDate: new Date(native.requestDate),
+    };
+}
+
+function toProduct(product: PurchasesStoreProduct): Product {
+    const { identifier, priceString, price, currencyCode, title, description } = product;
+    return { identifier, priceString, price, currencyCode, title, description };
+}
+
+function toOffering(offering: PurchasesOffering): Offering {
+    return {
+        identifier: offering.identifier,
+        availablePackages: offering.availablePackages.map(({ identifier, packageType, product }) => ({
+            identifier,
+            packageType,
+            product: toProduct(product),
+        })),
+    };
+}
+
 class RevenueCatNative implements RevenueCatInterface {
-    configure(config: RevenueCatConfig): void {
-        Purchases.configure({
-            apiKey: config.apiKey,
-            appUserID: config.appUserID,
-            useAmazon: config.useAmazon || false
-        });
+    configure({ apiKey, appUserID, useAmazon }: RevenueCatConfig): void {
+        Purchases.configure({ apiKey, appUserID, useAmazon: useAmazon ?? false });
+    }
+
+    async logIn(appUserId: string): Promise<void> {
+        await Purchases.logIn(appUserId);
     }
 
     async getCustomerInfo(): Promise<CustomerInfo> {
-        const nativeInfo = await Purchases.getCustomerInfo();
-        return this.transformCustomerInfo(nativeInfo);
+        return toCustomerInfo(await Purchases.getCustomerInfo());
     }
 
     async getOfferings(): Promise<Offerings> {
-        const nativeOfferings = await Purchases.getOfferings();
-        return this.transformOfferings(nativeOfferings);
-    }
-
-    async getProducts(productIds: string[]): Promise<Product[]> {
-        const nativeProducts = await Purchases.getProducts(productIds);
-        return nativeProducts.map(p => this.transformProduct(p));
-    }
-
-    async purchaseStoreProduct(product: Product): Promise<PurchaseResult> {
-        // For native, we need to get the actual native product object
-        const nativeProducts = await Purchases.getProducts([product.identifier]);
-        if (nativeProducts.length === 0) {
-            throw new Error(`Product ${product.identifier} not found`);
-        }
-        
-        const result = await Purchases.purchaseStoreProduct(nativeProducts[0]);
+        const { current, all }: PurchasesOfferings = await Purchases.getOfferings();
         return {
-            customerInfo: this.transformCustomerInfo(result.customerInfo)
+            current: current ? toOffering(current) : null,
+            all: Object.fromEntries(Object.entries(all).map(([id, offering]) => [id, toOffering(offering)])),
         };
     }
 
-    async syncPurchases(): Promise<void> {
-        await Purchases.syncPurchases();
+    async restore(): Promise<CustomerInfo> {
+        return toCustomerInfo(await Purchases.restorePurchases());
+    }
+
+    async purchaseStoreProduct(productId: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
+        const [product] = await Purchases.getProducts([productId]);
+        if (!product || shouldContinue?.() === false) return null;
+        const { customerInfo } = await Purchases.purchaseStoreProduct(product);
+        return { customerInfo: toCustomerInfo(customerInfo) };
+    }
+
+    async purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null> {
+        const offerings = await Purchases.getOfferings();
+        const packages = offerings.all[offeringId]?.availablePackages ?? [];
+        const selected = productId
+            ? packages.find((candidate) => candidate.product.identifier === productId)
+            : packages.length === 1 ? packages[0] : undefined;
+        if (!selected || shouldContinue?.() === false) return null;
+        const { customerInfo } = await Purchases.purchasePackage(selected);
+        return { customerInfo: toCustomerInfo(customerInfo) };
     }
 
     setLogLevel(level: LogLevel): void {
-        const nativeLevel = logLevelMap[level];
-        if (nativeLevel !== undefined) {
-            Purchases.setLogLevel(nativeLevel);
-        }
-    }
-
-    async presentPaywall(options?: PaywallOptions): Promise<PaywallResult> {
-        try {
-            // If offering is provided, we need to get the native offering object
-            let nativeOffering = undefined;
-            if (options?.offering) {
-                // Get all native offerings and find the matching one
-                const nativeOfferings = await Purchases.getOfferings();
-                nativeOffering = nativeOfferings.all[options.offering.identifier];
-            }
-            
-            const nativeResult = await RevenueCatUI.presentPaywall(nativeOffering ? {
-                offering: nativeOffering
-            } : undefined);
-            
-            // Map native paywall result to our enum
-            switch (nativeResult) {
-                case PAYWALL_RESULT.NOT_PRESENTED:
-                    return PaywallResult.NOT_PRESENTED;
-                case PAYWALL_RESULT.ERROR:
-                    return PaywallResult.ERROR;
-                case PAYWALL_RESULT.CANCELLED:
-                    return PaywallResult.CANCELLED;
-                case PAYWALL_RESULT.PURCHASED:
-                    return PaywallResult.PURCHASED;
-                case PAYWALL_RESULT.RESTORED:
-                    return PaywallResult.RESTORED;
-                default:
-                    return PaywallResult.ERROR;
-            }
-        } catch (error) {
-            console.error('Error presenting paywall:', error);
-            return PaywallResult.ERROR;
-        }
-    }
-
-    async presentPaywallIfNeeded(options?: PaywallOptions & { requiredEntitlementIdentifier: string }): Promise<PaywallResult> {
-        try {
-            const required = options?.requiredEntitlementIdentifier || 'voice';
-            // Migration-safe: treat `pro` and `voice` as equivalent entitlements.
-            const info = await this.getCustomerInfo();
-            if (hasRequiredEntitlement(info, required)) {
-                return PaywallResult.NOT_PRESENTED;
-            }
-
-            // If offering is provided, we need to get the native offering object
-            let nativeOffering = undefined;
-            if (options?.offering) {
-                // Get all native offerings and find the matching one
-                const nativeOfferings = await Purchases.getOfferings();
-                nativeOffering = nativeOfferings.all[options.offering.identifier];
-            }
-            
-            const nativeResult = await RevenueCatUI.presentPaywallIfNeeded({
-                offering: nativeOffering,
-                requiredEntitlementIdentifier: required
-            });
-            
-            // Map native paywall result to our enum
-            switch (nativeResult) {
-                case PAYWALL_RESULT.NOT_PRESENTED:
-                    return PaywallResult.NOT_PRESENTED;
-                case PAYWALL_RESULT.ERROR:
-                    return PaywallResult.ERROR;
-                case PAYWALL_RESULT.CANCELLED:
-                    return PaywallResult.CANCELLED;
-                case PAYWALL_RESULT.PURCHASED:
-                    return PaywallResult.PURCHASED;
-                case PAYWALL_RESULT.RESTORED:
-                    return PaywallResult.RESTORED;
-                default:
-                    return PaywallResult.ERROR;
-            }
-        } catch (error) {
-            console.error('Error presenting paywall if needed:', error);
-            return PaywallResult.ERROR;
-        }
-    }
-
-    // Transform native types to our common types
-    private transformCustomerInfo(native: NativeCustomerInfo): CustomerInfo {
-        return {
-            activeSubscriptions: native.activeSubscriptions || {},
-            entitlements: {
-                all: Object.entries(native.entitlements.all || {}).reduce((acc, [key, entitlement]) => {
-                    acc[key] = {
-                        isActive: entitlement.isActive,
-                        identifier: entitlement.identifier
-                    };
-                    return acc;
-                }, {} as Record<string, { isActive: boolean; identifier: string }>)
-            },
-            originalAppUserId: native.originalAppUserId,
-            requestDate: new Date(native.requestDate)
-        };
-    }
-
-    private transformProduct(native: PurchasesStoreProduct): Product {
-        return {
-            identifier: native.identifier,
-            priceString: native.priceString,
-            price: native.price,
-            currencyCode: native.currencyCode,
-            title: native.title,
-            description: native.description
-        };
-    }
-
-    private transformOfferings(native: PurchasesOfferings): Offerings {
-        const transformOffering = (offering: PurchasesOffering): Offering => ({
-            identifier: offering.identifier,
-            availablePackages: offering.availablePackages.map(pkg => ({
-                identifier: pkg.identifier,
-                packageType: pkg.packageType,
-                product: this.transformProduct(pkg.product)
-            }))
-        });
-
-        return {
-            current: native.current ? transformOffering(native.current) : null,
-            all: Object.fromEntries(Object.entries(native.all).map(([key, offering]) => [key, transformOffering(offering)]))
-        };
+        Purchases.setLogLevel(logLevelMap[level]);
     }
 }
 

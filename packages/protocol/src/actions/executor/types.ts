@@ -215,7 +215,7 @@ import type { SessionListQueryV1 } from '../../sessions/listing/query.js';
 import type { SessionManagerSetActionInputV1, SessionManagerSetResultV1 } from '../../sessions/follow/sessionManagerV1.js';
 import type { SessionListViewV1 } from '../../sessions/awareness/action.js';
 import type { WaitActionInputV1, WaitOwnerResultV1 } from '../specs/wait.js';
-import type { SessionExportInput } from '../specs/plans.js';
+import type { PlanClientActionId, SessionExportInput } from '../specs/plans.js';
 import type { WaitOwnerOptionsV1 } from './waitAction.js';
 import type { ReviewCommentActionIdV1 } from '../../reviews/comments/actions.js';
 import type { ReviewCommentPrincipalHeaderV1 } from '../../reviews/comments/actions.js';
@@ -1668,6 +1668,13 @@ export type HostReviewedChildrenPreparationRequestV1 = Readonly<{
 export type ActionApprovedOperationAdmissionV1 = WorkflowApprovedOperationV1 & Readonly<{
   invokeReviewedChild?: <T>(execute: (context: ActionExecutorContext) => Promise<T>) => Promise<T | ActionExecuteFailure>;
 }>;
+
+type PlanClientActionDeps = {
+  [Id in PlanClientActionId]: (args: Readonly<{
+    input: AdmittedActionInputById[Id];
+    context: ActionExecutorContext;
+  }>) => Promise<unknown>;
+};
 
 export type ActionExecutorDeps = Readonly<{
   /** Captured Account host prepares one audience of private labels before the declared HTTP effect. */
@@ -3319,6 +3326,7 @@ export type ActionExecutorDeps = Readonly<{
     isCurrent: () => boolean | Promise<boolean>;
   }> | null>;
 
+  planActions?: Partial<PlanClientActionDeps>;
   sessionExport?: (args: Readonly<{ input: SessionExportInput; context: ActionExecutorContext }>) => Promise<unknown>;
 
   /**

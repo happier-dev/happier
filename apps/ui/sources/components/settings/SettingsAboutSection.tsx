@@ -5,7 +5,7 @@ import type { SettingsBelowFoldSectionsProps } from '@/components/settings/setti
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
-import { HAPPIER_PRIVACY_POLICY_URL } from '@/constants/legalUrls';
+import { APPLE_STANDARD_EULA_URL, HAPPIER_PRIVACY_POLICY_URL, HAPPIER_TERMS_URL } from '@/constants/legalUrls';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
@@ -100,13 +100,13 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
             <SettingRow
                 setting={ABOUT.termsOfService}
                 icon={<Icon name="file-text" />}
-                onPress={() => openExternalUrl('https://docs.happier.dev/legal/terms')}
+                onPress={() => openExternalUrl(HAPPIER_TERMS_URL)}
             />
             {settingRendersOnHost(ABOUT.eula) ? (
                 <SettingRow
                     setting={ABOUT.eula}
                     icon={<Icon name="file-text" />}
-                    onPress={() => openExternalUrl('https://www.apple.com/legal/internet-services/itunes/dev/stdeula/')}
+                    onPress={() => openExternalUrl(APPLE_STANDARD_EULA_URL)}
                 />
             ) : null}
             <SettingRow

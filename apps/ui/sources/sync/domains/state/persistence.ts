@@ -19,7 +19,6 @@ import {
 } from '@/theme/profiles/themeProfilePersistence';
 import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
 import { loadSettings } from './settingsPersistence';
-import { Purchases, purchasesDefaults, purchasesParse } from '../purchases/purchases';
 import { ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/account/accountSettingArtifacts';
 import { LOCAL_ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/local/localAccountSettingDefinitions';
 import { isModelMode, isPermissionMode, type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
@@ -102,10 +101,8 @@ export {
 } from './sessionPersistence';
 export {
     loadLocalSettings,
-    loadPurchases,
     loadSettings,
     saveLocalSettings,
-    savePurchases,
     saveSettings,
 } from './settingsPersistence';
 export {

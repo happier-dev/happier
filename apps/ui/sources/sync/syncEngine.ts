@@ -1,4 +1,3 @@
-import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
@@ -326,14 +325,6 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
 import { hydrateSessionMetadataForHome } from './engine/sessions/sessionRealtimeMetadataHydration';
-import { RevenueCat } from './domains/purchases';
-import {
-    trackPaywallPresented,
-    trackPaywallPurchased,
-    trackPaywallCancelled,
-    trackPaywallRestored,
-    trackPaywallError,
-} from '@/track';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -471,7 +462,10 @@ import {
 } from './engine/settings/prepareAccountSettingsForDaemonSpawn';
 import { assertAccountSettingsRehydratedVersion } from './engine/settings/accountSettingsRehydration';
 import { registerAccountSettingsDaemonSpawnPreparation } from './ops/accountSettingsDaemonSpawnPreparation';
-import { getOfferings as getOfferingsEngine, presentPaywall as presentPaywallEngine, purchaseProduct as purchaseProductEngine, syncPurchases as syncPurchasesEngine } from './engine/purchases/syncPurchases';
+import { ensurePurchasesConfiguredAtLaunch, hasNativeStoreOffers, supportsNativeStorePurchases } from './engine/purchases/syncPurchases';
+import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
+import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchChanges, fetchCurrentChangesCursor } from './api/session/apiChanges';
 import { InitialChangesCursor } from './runtime/orchestration/initialChangesCursor';
 import {
@@ -1669,7 +1663,6 @@ class Sync {
       /** A changes wake arrived while not in the foreground and has not been caught up yet. */
       private changesCatchUpOwedWhileAway = false;
       private postSubscriptionChangesCatchUpPending = false;
-      revenueCatInitialized = false;
     private settingsSecretsKey: Uint8Array | null = null;
     private settingsSecretsReadKeys: readonly Uint8Array[] = [];
     private messageTransport: SyncMessageTransport = createDefaultMessageTransport();
@@ -1754,6 +1747,7 @@ class Sync {
         if (!isEmbedWindowContext()) subscribeHomeCredentialChange((event, { accountLeft }) => {
             if (!accountLeft) return;
             const serverId = resolveServerProfileScopeIdForIdentifier(event.serverId);
+            retireAccountPlan(serverId);
             retireLeavingSessions(serverId);
             const state = storage.getState();
             state.clearSessionOrganizationForServer(serverId);
@@ -1929,10 +1923,6 @@ class Sync {
                 if (context) await repairTeamLabelEnvelopes(context.scope);
             }, { pause, backoff, shouldRetry,
                 onError: (error) => log.log(`Team label envelope repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`) });
-            // The Home-wide sync error is the Home's connection verdict (it reads "Can't reach this Home").
-            // Store purchases and Plugin Availability own their failures: RevenueCat logs its own, and
-            // Availability publishes its failure into its projection. Neither sets nor clears the Home's.
-            this.purchasesSync = new ViewDemandSync(this.syncPurchases, { pause, backoff, shouldRetry });
             this.machinesSync = new InvalidateSync(async () => {
                 const ids = this.machineRefreshIds;
                 const generation = this.serverScopeGeneration;
@@ -3142,7 +3132,6 @@ class Sync {
         this.credentials = credentials;
         this.encryption = encryption;
         // NOTE: No awaiting anything here, we're restoring from a disk (ie app restarted)
-        // Purchases sync is invalidated in #init() and will complete asynchronously
         if (encryption) {
             this.configureEncryptionRuntime(encryption, accountId);
         }
@@ -3735,6 +3724,7 @@ class Sync {
         clearPluginAccountAvailabilityProjection();
         retireActiveServerAccountScopeLifetime();
         this.artifactBodyRetention.reset();
+        retireAccountPlan(targetToReset?.serverId ?? this.getAppliedTransportTarget()?.serverId);
         retireLeavingSessions(targetToReset?.serverId ?? this.getAppliedTransportTarget()?.serverId);
         // Retire only the Home being reset: a finite operation captured for another
         // explicit Home must not be torn down by a focus switch.
@@ -4038,6 +4028,9 @@ class Sync {
 
         // Core admission and independent background queues share one bootstrap owner.
         fireAndForget(this.bootstrapSync(), { tag: 'Sync.bootstrapSync' });
+        if (!this.embedSessionScope && supportsNativeStorePurchases()) {
+            fireAndForget(this.configureStoreObserver(), { tag: 'Sync.configureStoreObserver' });
+        }
     }
 
 
@@ -7431,13 +7424,9 @@ class Sync {
     /** Every reader joins the one queue; the Account lifetime hook releases mounted demand. */
     acquirePeripheralFeed = (feed: PeripheralFeed): (() => void) => {
         const queues = { friends: this.friendsSync, feed: this.feedSync, todos: this.todosSync,
-            accountPets: this.accountPetsSync, purchases: this.purchasesSync, nativeUpdate: this.nativeUpdateSync };
+            accountPets: this.accountPetsSync, nativeUpdate: this.nativeUpdateSync };
         return queues[feed].acquire();
     };
-
-    refreshPurchases = () => {
-        this.purchasesSync.invalidate();
-    }
 
     /**
      * Registration only consumes an already-granted OS permission, so a newly granted permission
@@ -7449,40 +7438,6 @@ class Sync {
 
     refreshProfile = async () => {
         await this.profileSync.invalidateAndAwait();
-    }
-
-    purchaseProduct = async (productId: string): Promise<{ success: boolean; error?: string }> => {
-        const shouldContinue = this.createServerScopeGuard();
-        try { await this.purchasesSync.read(); }
-        catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
-        return await purchaseProductEngine({
-            revenueCatInitialized: this.revenueCatInitialized,
-            productId,
-            shouldContinue,
-            applyPurchases: (customerInfo) => storage.getState().applyPurchases(customerInfo),
-        });
-    }
-
-    getOfferings = async (): Promise<{ success: boolean; offerings?: any; error?: string }> => {
-        try { await this.purchasesSync.read(); }
-        catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
-        return await getOfferingsEngine({ revenueCatInitialized: this.revenueCatInitialized });
-    }
-
-    presentPaywall = async (): Promise<{ success: boolean; purchased?: boolean; error?: string }> => {
-        const shouldContinue = this.createServerScopeGuard();
-        try { await this.purchasesSync.read(); }
-        catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
-        return await presentPaywallEngine({
-            revenueCatInitialized: this.revenueCatInitialized,
-            trackPaywallPresented,
-            trackPaywallPurchased,
-            trackPaywallCancelled,
-            trackPaywallRestored,
-            trackPaywallError,
-            shouldContinue,
-            syncPurchases: () => this.syncPurchases(),
-        });
     }
 
     async assumeUsers(
@@ -8752,7 +8707,7 @@ class Sync {
       private ownedSyncUnits(): InvalidateSync[] {
           return [
               this.settingsSync, this.profileSync, this.sessionsSync, this.machinesSync, this.artifactsSync,
-              this.pluginAvailabilitySync, this.automationsSync, this.teamLabelEnvelopeSync, this.teamResourceEnvelopeSync, this.purchasesSync,
+              this.pluginAvailabilitySync, this.automationsSync, this.teamLabelEnvelopeSync, this.teamResourceEnvelopeSync,
               this.nativeUpdateSync, this.friendsSync, this.feedSync, this.todosSync, this.accountPetsSync,
               ...this.messagesSync.values(),
               ...(this.sessionDraftFlushSync ? [this.sessionDraftFlushSync] : []),
@@ -9046,7 +9001,6 @@ class Sync {
 
                     await runTasksWithLimit(
                         [
-                            () => invalidateBounded(this.purchasesSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                             () => invalidateBounded(this.nativeUpdateSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                         ],
                         this.syncTuning.resumeConcurrencyLimit
@@ -11465,20 +11419,23 @@ class Sync {
         }
     }
 
-    private syncPurchases = async () => {
-        const shouldContinue = this.createServerScopeGuard();
-        await syncPurchasesEngine({
-            serverID: this.serverID,
-            revenueCatInitialized: this.revenueCatInitialized,
-            setRevenueCatInitialized: (next) => {
-                if (!shouldContinue()) return;
-                this.revenueCatInitialized = next;
-            },
+    private async configureStoreObserver(): Promise<void> {
+        const target = this.getAppliedTransportTarget();
+        const accountId = this.serverID;
+        if (!target || !accountId) return;
+        const isAppliedCurrent = this.createAppliedTransportScopeGuard(target);
+        const shouldContinue = () => isAppliedCurrent()
+            && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, target.serverId);
+        const features = await getServerFeaturesSnapshot({ serverId: target.serverId });
+        if (!shouldContinue() || features.status !== 'ready' || readServerEnabledBit(features.features, 'plans') !== true) return;
+
+        await refreshAccountPlan();
+        if (!shouldContinue()) return;
+        const { status, data } = getAccountPlanEntry();
+        await ensurePurchasesConfiguredAtLaunch({
+            accountId,
+            storePlansOffered: status === 'ready' && hasNativeStoreOffers(data),
             shouldContinue,
-            applyPurchases: (customerInfo) => {
-                if (!shouldContinue()) return;
-                storage.getState().applyPurchases(customerInfo);
-            },
         });
     }
 
@@ -14409,6 +14366,7 @@ class Sync {
                                 isSessionListMember: sessionId => this.isSessionListMemberOnHome(plannedServerId, sessionId),
                                 afterCursor: planned.afterCursor,
                             });
+                            if (publishedPlan.invalidate.accountPlan) invalidateAccountPlan(plannedServerId);
                             // Recipient/access changes need not alter the published Machine blobs.
                             // Their dedicated focused AccountChange cursor is the freshness signal.
                             for (const change of changes) {
@@ -14826,6 +14784,10 @@ class Sync {
           const updateBody = update && typeof update === 'object' && 'body' in update ? update.body : null;
           const accountUpdate = updateBody && typeof updateBody === 'object' && 't' in updateBody && updateBody.t === 'update-account'
               ? parseUpdateContainer(update) : null;
+          if (!this.embedSessionScope && accountUpdate?.body.t === 'update-account'
+              && accountUpdate.body.id === this.serverID && accountUpdate.body.plan === true && shouldContinue()) {
+              invalidateAccountPlan(sourceServerId);
+          }
           if (!this.embedSessionScope && accountUpdate?.body.t === 'update-account'
               && accountUpdate.body.id === this.serverID && accountUpdate.body.encryptionCurrentness && this.credentials) {
               const credentials = this.credentials;

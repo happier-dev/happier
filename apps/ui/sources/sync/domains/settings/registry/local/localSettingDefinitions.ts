@@ -19,8 +19,26 @@ import {
 } from '@/theme/profiles/themeProfilePersistence';
 import { MachineStorageViewMapSchema } from './machineStorageViewSetting';
 import { TRANSCRIPT_DENSITY_PREFERENCES } from '../../transcriptDensity';
+import {
+    DEFAULT_SUPPORTER_PASS_STYLE_ID,
+    DEFAULT_SUPPORTER_PASS_FINISH_ID,
+    SupporterPassStyleIdSchema,
+    SupporterPassFinishIdSchema,
+} from './supporterPassStyleSetting';
 
 const localSettingInputs = {
+    supporterPassStyle: {
+        schema: SupporterPassStyleIdSchema,
+        default: DEFAULT_SUPPORTER_PASS_STYLE_ID,
+        description: 'Supporter pass artwork on this device',
+        storageScope: 'local',
+    },
+    supporterPassFinish: {
+        schema: SupporterPassFinishIdSchema,
+        default: DEFAULT_SUPPORTER_PASS_FINISH_ID,
+        description: 'Supporter pass finish on this device',
+        storageScope: 'local',
+    },
     leavingFootDismissals: {
         schema: z.catch(z.record(z.string(), z.object({
             leavingThrough: z.optional(z.int()),

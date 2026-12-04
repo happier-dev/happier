@@ -1,12 +1,10 @@
 import { readThemeProfileLegacyAccountScope, writeThemeProfileLegacyAccountScope } from '@/sync/domains/state/themeProfileMigrationUiState';
-import type { CustomerInfo } from '../../domains/purchases/types';
 import type { PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { MachineDisplayRenderable } from '../../domains/machines/machineDisplayRenderable';
 import type { SessionListRenderableSession } from '../../domains/session/listing/sessionListRenderable';
 import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListIndexItem } from '../../domains/sessionList/sessionListIndex';
 import { applyLocalSettings, type LocalSettings } from '../../domains/settings/localSettings';
-import { customerInfoToPurchases, purchasesDefaults, type Purchases } from '../../domains/purchases/purchases';
 import { applySettings, projectRuntimeAccountSettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
 import {
     loadAccountSettings,
@@ -21,11 +19,9 @@ import {
 import { areAccountSettingsJsonValuesEqual } from '../../domains/settings/accountSettingsStructuralEquality';
 import { reconcileSettingsReferences } from '../../domains/settings/reconcileSettingsReferences';
 import {
-    loadAccountPurchases,
     prepareAccountProfileScopeForActivation,
-    saveAccountPurchases,
 } from '../../domains/state/accountProfilePersistence';
-import { loadLocalSettings, loadPurchases, saveLocalSettings, saveLocalSettingsDelta, savePurchases, saveSettings, subscribeLocalSettingsChanges } from '../../domains/state/settingsPersistence';
+import { loadLocalSettings, saveLocalSettings, saveLocalSettingsDelta, saveSettings, subscribeLocalSettingsChanges } from '../../domains/state/settingsPersistence';
 import { loadStartupAccountSettings } from '../../domains/state/startupAccountSettings';
 import { getActiveServerSnapshot } from '../../domains/server/serverRuntime';
 import type { ConcurrentSessionListCacheByServerId } from '../../domains/session/listing/concurrentSessionListCache';
@@ -44,17 +40,6 @@ import { normalizeServerSelectionGroupsForSettings } from '@/sync/domains/server
 import type { StoreGet, StoreSet } from './_shared';
 import { projectSavedSecretReferenceSettings } from './settingsSavedSecretReferences';
 import { readOrdinarySessionListRowsForServer } from './sessionListIndexFinalization';
-
-function reconcilePurchasesReferences(previous: Purchases, next: Purchases): Purchases {
-    if (areAccountSettingsJsonValuesEqual(previous, next)) return previous;
-    return {
-        ...next,
-        activeSubscriptions: areAccountSettingsJsonValuesEqual(previous.activeSubscriptions, next.activeSubscriptions)
-            ? previous.activeSubscriptions : next.activeSubscriptions,
-        entitlements: areAccountSettingsJsonValuesEqual(previous.entitlements, next.entitlements)
-            ? previous.entitlements : next.entitlements,
-    };
-}
 
 function reconcileLocalSettingsReferences(previous: LocalSettings, next: LocalSettings): LocalSettings {
     const reconciled = { ...next };
@@ -87,7 +72,6 @@ export type SettingsDomain = {
     /** Server-produced status for the accepted Settings version; never persisted as a preference. */
     settingsRemoteAlertPolicyStatus: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'] | null;
     localSettings: LocalSettings;
-    purchases: Purchases;
     applySettingsLocal: (delta: Partial<Settings>) => void;
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
@@ -98,7 +82,6 @@ export type SettingsDomain = {
      * device's saved local settings and their change events do not.
      */
     applyLocalSettings: (delta: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource; persist?: boolean }) => void;
-    applyPurchases: (customerInfo: CustomerInfo) => void;
 };
 
 type SettingsDomainDependencies = Readonly<{
@@ -249,7 +232,6 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         : parsedSettings;
     safeSetPreferredLanguageFromSettings(settings.preferredLanguage);
     const localSettings = loadLocalSettings();
-    const purchases = loadPurchases();
 
     function projectSettings(state: S, incoming: Settings, nextVersion: number | null, nextScope: AccountSettingsScope | null,
         remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']): S {
@@ -281,7 +263,6 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
         settingsScope: null,
         settingsRemoteAlertPolicyStatus: null,
         localSettings,
-        purchases,
         applySettingsLocal: (delta) =>
             set((state) => {
                 const newSettings = applySettings(state.settings, delta);
@@ -322,17 +303,13 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                     readThemeProfileLegacyAccountScope(), legacyScope,
                 ))) writeThemeProfileLegacyAccountScope(scope);
                 saveActiveAccountSettingsScope(scope);
-                const projected = projectSettings(state, loaded.settings, loaded.version, scope);
-                const purchases = reconcilePurchasesReferences(state.purchases, loadAccountPurchases(scope));
-                return purchases === state.purchases ? projected : { ...projected, purchases };
+                return projectSettings(state, loaded.settings, loaded.version, scope);
             });
         },
         clearSettingsScope: () =>
             set((state) => {
                 saveActiveAccountSettingsScope(null);
-                const projected = projectSettings(state, settingsDefaults, null, null);
-                const purchases = reconcilePurchasesReferences(state.purchases, purchasesDefaults);
-                return purchases === state.purchases ? projected : { ...projected, purchases };
+                return projectSettings(state, settingsDefaults, null, null);
             }),
         applySettingsForScope: (scope, nextSettings, nextVersion, remoteAlertPolicyStatus) =>
             set((state) => {
@@ -368,20 +345,6 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 return {
                     ...state,
                     localSettings: updatedLocalSettings,
-                };
-            }),
-        applyPurchases: (customerInfo) =>
-            set((state) => {
-                const nextPurchases = reconcilePurchasesReferences(state.purchases, customerInfoToPurchases(customerInfo));
-                if (state.settingsScope) {
-                    saveAccountPurchases(state.settingsScope, nextPurchases);
-                } else {
-                    savePurchases(nextPurchases);
-                }
-                if (nextPurchases === state.purchases) return state;
-                return {
-                    ...state,
-                    purchases: nextPurchases,
                 };
             }),
     };

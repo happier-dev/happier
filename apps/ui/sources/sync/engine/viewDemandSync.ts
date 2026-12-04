@@ -1,6 +1,6 @@
 import { InvalidateSync } from '@/utils/sessions/sync';
 
-export type PeripheralFeed = 'friends' | 'feed' | 'todos' | 'accountPets' | 'purchases' | 'nativeUpdate';
+export type PeripheralFeed = 'friends' | 'feed' | 'todos' | 'accountPets' | 'nativeUpdate';
 
 /** The existing queue owns recovery; mounted readers own whether its data is needed. */
 export class ViewDemandSync extends InvalidateSync {

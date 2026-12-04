@@ -2,7 +2,6 @@ import { migratePaneGeometryFromSettings, retainedPaneGeometryKeys } from './pan
 import { migrateThemeProfileLegacyScopeFromSettings } from '@/sync/domains/state/themeProfileMigrationUiState';
 import { applyLocalSettings, localSettingsDefaults, localSettingsParse, type LocalSettings } from '../settings/localSettings';
 import { areAccountSettingsJsonValuesEqual } from '../settings/accountSettingsStructuralEquality';
-import { purchasesDefaults, purchasesParse, type Purchases } from '../purchases/purchases';
 import type { Settings } from '../settings/settings';
 import { loadHomeViewState } from '../server/serverProfiles';
 import { stripServerSelectionSettingsProjection } from '../server/selection/serverSelectionSettingsAdapter';
@@ -91,10 +90,6 @@ export function subscribeLocalSettingsChanges(listener: (delta: Partial<LocalSet
             stopLocalSettingsWebObserver = null;
         }
     };
-}
-
-function purchasesKey(): string {
-    return 'purchases';
 }
 
 export function loadSettings(): { settings: unknown; version: number | null } {
@@ -269,24 +264,4 @@ function publishLocalAttentionSettingsChange(previous: LocalSettings, settings: 
             try { listener(); } catch { /* local settings persistence remains authoritative */ }
         }
     }
-}
-
-export function loadPurchases(): Purchases {
-    const mmkv = getPersistenceStorage();
-    const purchases = mmkv.getString(purchasesKey());
-    if (purchases) {
-        try {
-            const parsed = JSON.parse(purchases);
-            return purchasesParse(parsed);
-        } catch (e) {
-            console.error('Failed to parse purchases', e);
-            return { ...purchasesDefaults };
-        }
-    }
-    return { ...purchasesDefaults };
-}
-
-export function savePurchases(purchases: Purchases) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(purchasesKey(), JSON.stringify(purchases));
 }

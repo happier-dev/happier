@@ -93,6 +93,8 @@ export const SETTINGS_ROUTES = {
     diagnosis: '/settings/diagnosis',
     desktop: '/settings/desktop',
     reportIssue: '/settings/report-issue',
+    plan: '/settings/plan',
+    credits: '/settings/credits',
     runs: '/runs',
 } as const;
 

@@ -1,0 +1,1069 @@
+import * as React from 'react';
+import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+
+import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPrice, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
+import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
+import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
+import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
+import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet';
+import { PlanAddOns } from './PlanAddOns';
+import { GoldChip } from './GoldChip';
+import { PurchaseLegalFinePrint } from '@/components/plans/offer/PurchaseLegalFinePrint';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { SUPPORTER_PACK_PERKS, SupporterOfferBlock, SupporterPackPerkGrid, type PerkGridItem } from '@/components/plans/offer/SupporterOfferBlock';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } from '@/components/plans/pass/SupporterPass';
+import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
+import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
+import { showPasteSupporterCodeModal } from '@/components/plans/offer/PasteSupporterCodeModal';
+import { SupporterCreditsRow } from './SupporterCreditsRow';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
+import { fetchCloudNextSupporterNumber, postSupporterCode, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
+import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
+import { checkPurchaseAgain, openBillingManage, openPlanCheckout, type CheckoutOpenResult, restoreStorePurchases, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { storage } from '@/sync/domains/state/storage';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { t, type TranslationKeyNoParams } from '@/text';
+
+import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
+
+const COMPACT_BELOW_PX = 620;
+
+const selectEntry = (entry: AccountPlanEntry) => entry;
+
+const CONTRIBUTORS_PAGE_URL = 'https://happier.dev/contributors';
+
+/**
+ * What a merged pull request earns, in two columns of three. The Discord role is a contributor perk
+ * only: it never joins the paid Supporter pack (Polar acceptable-use rule).
+ */
+const CONTRIBUTOR_PERKS: ReadonlyArray<PerkGridItem> = [
+    { id: 'number', icon: 'seal-check', short: 'planSurface.contributorPerkNumber' },
+    { id: 'ring', icon: 'user-circle', short: 'planSurface.contributorPerkRing' },
+    { id: 'styles', icon: 'palette', short: 'planSurface.contributorPerkStyles' },
+    { id: 'page', icon: 'link', short: 'planSurface.contributorPerkPage' },
+    { id: 'discord', icon: 'discord-logo', short: 'planSurface.contributorPerkDiscord' },
+    { id: 'export', icon: 'download', short: 'planSurface.contributorPerkExport' },
+];
+
+export type PlanSupporterScreenProps = Readonly<{
+    plans: boolean;
+    supporter: boolean;
+    /** From `happier://settings/plan?supporterCode=…`: opens the sheet prefilled, never applied by itself. */
+    prefilledSupporterCode?: string | null;
+    showSupporterOffer?: boolean;
+    /** From `?github=…`: GitHub sent the person back here after a claim, so the page checks again once. */
+    githubReturned?: boolean;
+}>;
+
+/**
+ * Settings › Plans & Supporter (Cloud) or Support Happier (self-hosted), plan 04 U1/U8.
+ *
+ * Everything shown comes from one `GET /v1/account/plan`. A read that failed with nothing known
+ * renders an error and never a plan; a later failure keeps the last-known page with a quiet line.
+ */
+export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props: PlanSupporterScreenProps) {
+    const entry = useAccountPlan(selectEntry);
+    const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
+    return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer} />;
+});
+
+export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
+    entry: AccountPlanEntry;
+    /** Happier Cloud with paid offers: the Plans page. Otherwise Support Happier. */
+    cloudPlans: boolean;
+    isCloudServer: boolean;
+}>;
+
+/** The page over the plan read it is given: the screen binds the owners, `/dev/plans` binds fixtures. */
+export function PlanSupporterBody(props: PlanSupporterBodyProps) {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const { entry, cloudPlans, isCloudServer } = props;
+    const accountId = storage((state) => state.profile.id);
+    const firstName = storage((state) => state.profile.firstName);
+    const hostedCheckout = supportsHostedCheckout();
+    const storeCheckout = supportsStoreCheckout();
+    const purchasable = hostedCheckout || storeCheckout;
+    const contentWidth = { maxWidth: useLayoutMaxWidth() };
+    const accountBilling = usesAccountBilling();
+    const [width, setWidth] = React.useState(0);
+    const compact = width > 0 && width < COMPACT_BELOW_PX;
+    const [pendingPlanId, setPendingPlanId] = React.useState<string | null>(null);
+    const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
+    const [inlineError, setInlineError] = React.useState<string | null>(null);
+    const [checking, setChecking] = React.useState(false);
+
+    const data = entry.data;
+    // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
+    const cloudNextNumber = useCloudNextSupporterNumber(
+        Boolean(data) && !isCloudServer && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
+    );
+    const planId = data?.plan?.id ?? null;
+    const planName = data?.plan?.name ?? null;
+    // Set only by this page's own plan checkout, so a plan that merely arrives (a renewal read, a
+    // team grant) never celebrates.
+    const checkoutStartedRef = React.useRef(false);
+    const latest = React.useRef({ planName, firstName });
+    latest.current = { planName, firstName };
+    // The push that follows a finished checkout flips the page; the pending line ends with it, and
+    // the purchase made here gets the thank-you with its own edition on the pass.
+    React.useEffect(() => {
+        setPendingPlanId(null);
+        if (!checkoutStartedRef.current || planId === null) return;
+        checkoutStartedRef.current = false;
+        showSupporterThanks({ editionLabel: latest.current.planName ?? planId, profileName: latest.current.firstName ?? null });
+    }, [planId]);
+
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+        setWidth(event.nativeEvent.layout.width);
+    }, []);
+
+    const openSupporterSheet = React.useCallback((prefilledCode: string | null) => {
+        const offer = data?.offers?.supporter;
+        if (!offer) return;
+        showSupporterOfferSheet({ offer, prefilledCode });
+    }, [data?.offers?.supporter]);
+
+    // Anyone who already supports can chip in again; the one-time amount is the natural ask, and
+    // their number stays theirs.
+    const supportAgain = React.useCallback(() => {
+        const offer = data?.offers?.supporter;
+        if (offer) showSupporterOfferSheet({ offer, initialInterval: 'once' });
+    }, [data?.offers?.supporter]);
+
+    const openedPrefill = React.useRef(false);
+    React.useEffect(() => {
+        if (openedPrefill.current || !(props.prefilledSupporterCode || props.showSupporterOffer) || !data?.offers?.supporter) return;
+        if (!canPurchaseSupporterOffer(data.offers.supporter)) return;
+        openedPrefill.current = true;
+        openSupporterSheet(props.prefilledSupporterCode ?? null);
+    }, [data?.offers?.supporter, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
+
+    const startCheckout = React.useCallback(async (chosenId: string): Promise<CheckoutOpenResult> => {
+        const plan = data?.offers?.plans.find((candidate) => candidate.id === chosenId);
+        if (!plan) return 'unavailable';
+        setBusyPlanId(chosenId);
+        setInlineError(null);
+        const result = await openPlanCheckout({ plan, interval: 'month', accountId });
+        setBusyPlanId(null);
+        if (result === 'opened') {
+            checkoutStartedRef.current = true;
+            setPendingPlanId(chosenId);
+        }
+        return result;
+    }, [accountId, data?.offers?.plans]);
+
+    const checkAgain = React.useCallback(async () => {
+        setChecking(true);
+        setInlineError(null);
+        try {
+            await checkPurchaseAgain();
+        } catch {
+            setInlineError(t('planSurface.checkFailed'));
+        } finally {
+            setChecking(false);
+        }
+    }, []);
+
+    const manage = React.useCallback(async () => {
+        const opened = await openBillingManage(data?.offers?.portalUrl ?? null, {
+            accountId, source: data?.plan?.source ?? null,
+        });
+        if (!opened) setInlineError(t('planSurface.manageOpenFailed'));
+    }, [accountId, data?.offers?.portalUrl, data?.plan?.source]);
+
+    const restore = React.useCallback(async () => {
+        setChecking(true);
+        setInlineError(null);
+        try {
+            await restoreStorePurchases(accountId);
+        } catch {
+            setInlineError(t('planSurface.checkFailed'));
+        } finally {
+            setChecking(false);
+        }
+    }, [accountId]);
+
+    // A GitHub claim opened from this page finishes in the browser; the page waits for its pass like a checkout.
+    const [githubClaimPending, setGithubClaimPending] = React.useState(false);
+    const markGitHubClaimOpened = React.useCallback(() => setGithubClaimPending(true), []);
+    const contributorNumber = data?.contributor?.number ?? null;
+    const supporterNumber = data?.supporter.active ? data.supporter.number : null;
+    React.useEffect(() => {
+        if (contributorNumber !== null || supporterNumber !== null) setGithubClaimPending(false);
+    }, [contributorNumber, supporterNumber]);
+
+    // Coming back to the tab or window while a checkout or claim is pending is when it most likely finished.
+    const awaitingBrowser = pendingPlanId !== null || githubClaimPending;
+    const leftForBrowser = React.useRef(false);
+    useHostActivelyFocusedEffect((focused) => {
+        if (!focused) {
+            leftForBrowser.current = true;
+            return;
+        }
+        if (!awaitingBrowser || !leftForBrowser.current) return;
+        leftForBrowser.current = false;
+        void checkAgain();
+    }, [awaitingBrowser, checkAgain]);
+
+    // GitHub's way back lands on this page; once the plan is known, ask once whether the claim is in.
+    const checkedGitHubReturn = React.useRef(false);
+    const planKnown = Boolean(data);
+    React.useEffect(() => {
+        if (!props.githubReturned || !planKnown || checkedGitHubReturn.current) return;
+        checkedGitHubReturn.current = true;
+        void checkAgain();
+    }, [checkAgain, planKnown, props.githubReturned]);
+
+    const setRing = React.useCallback((visible: boolean) => {
+        void putSupporterRing(visible).catch(() => setInlineError(t('planSurface.ringFailed')));
+    }, []);
+
+    const title = planSurfaceTitle({ cloudPlans });
+    const cloudPlan = cloudPlans && data?.plan ? data.plan : null;
+    const cloudPlanPrice = cloudPlan ? monthlyPrice(data?.offers?.plans.find((plan) => plan.id === cloudPlan.id) ?? { prices: [] }) : null;
+    const manageable = Boolean(cloudPlan) && (hostedCheckout || (storeCheckout && (cloudPlan?.source === 'app_store' || cloudPlan?.source === 'play')));
+    // Cloud: why the plans exist, then where the person stands, and billing one press away (plans-system r2).
+    const hero = cloudPlans ? (
+        <SettingsPageHeader
+            title={title}
+            description={t('planSurface.philosophyShort')}
+            detailsPlacement="column"
+            details={data ? (
+                <View style={styles.statusLines} testID="plan-status-line">
+                    <Text style={styles.statusLine}>
+                        {[
+                            t('planSurface.youreOn', { plan: cloudPlan?.name ?? t('planSurface.free') }),
+                            cloudPlan && cloudPlan.endsAt !== null
+                                ? (cloudPlan.renews
+                                    ? t('planSurface.planRenewsLine', { date: formatPlanDate(cloudPlan.endsAt), price: formatPrice(cloudPlanPrice) })
+                                    : t('planSurface.planEndsLine', { date: formatPlanDate(cloudPlan.endsAt) }))
+                                : null,
+                        ].filter(Boolean).join(' · ')}
+                    </Text>
+                    {cloudPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                </View>
+            ) : undefined}
+            actions={manageable ? (
+                <RoundButton size="small" display="secondary" title={t('planSurface.manageBilling')} action={manage} testID="plan-manage-billing" />
+            ) : undefined}
+        />
+    ) : (
+        <SettingsPageHeader
+            title={title}
+            titleAccessory={data ? <PlanChip data={data} cloudPlans={cloudPlans} /> : undefined}
+            description={t('planSurface.storyLede')}
+            detailsPlacement="column"
+            details={(
+                <PlanStory
+                    cloudPlans={cloudPlans}
+                    onClaimNumber={data && props.supporter && data.offers?.supporter && !(data.supporter.active && data.supporter.number !== null) && !data.plan
+                        && canPurchaseSupporterOffer(data.offers.supporter)
+                        ? openSupporterSheet
+                        : null}
+                />
+            )}
+        />
+    );
+
+    if (!data) {
+        return (
+            <ItemList pageColumn={cloudPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
+                <View onLayout={onLayout}>{hero}</View>
+                {entry.status === 'error' || entry.status === 'unavailable' ? (
+                    <ItemGroup>
+                        <View style={styles.stateBody} testID="plan-supporter-error">
+                            <Text style={styles.stateTitle}>{t('planSurface.readFailedTitle')}</Text>
+                            <Text style={styles.stateText}>{t('planSurface.readFailedBody')}</Text>
+                            <RoundButton size="small" title={t('planSurface.retry')} action={refreshAccountPlan} testID="plan-supporter-retry" />
+                        </View>
+                    </ItemGroup>
+                ) : (
+                    <ItemGroup>
+                        <View style={styles.stateBody}>
+                            <ActivityIndicator color={theme.colors.text.secondary} />
+                        </View>
+                    </ItemGroup>
+                )}
+            </ItemList>
+        );
+    }
+
+    const offers = data.offers;
+    const ladder = props.plans && offers
+        ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId })
+        : [];
+    // The print stands only where the server offers a plan to buy; a server with `plans: []` shows none.
+    const showLadder = props.plans && ladder.some((column) => column.price !== null && column.price.amountMinor > 0);
+    const currentColumn = ladder.find((column) => column.current) ?? null;
+    // A plan above the person's opens its upgrade sheet; with no current column to compare, checkout opens directly.
+    const choosePlan = (chosenId: string) => {
+        const target = ladder.find((column) => column.id === chosenId);
+        if (!target || !currentColumn) {
+            void startCheckout(chosenId).then((result) => {
+                if (result !== 'opened') setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
+            });
+            return;
+        }
+        showPlanUpgradeSheet({
+            current: currentColumn,
+            target,
+            billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store') : null,
+            onConfirm: () => startCheckout(chosenId),
+        });
+    };
+    const isMember = data.plan !== null;
+    const isSupporter = data.supporter.active && data.supporter.number !== null;
+    const supporterOffer = props.supporter ? offers?.supporter ?? null : null;
+    const canSupportAgain = Boolean(supporterOffer && canPurchaseSupporterOffer(supporterOffer));
+    // Contributor passes are their own card (`contributor`), so this pass is always the Supporter edition.
+    const supporterEdition = t('planSurface.passSupporterEdition');
+    const identity = isSupporter
+        ? { number: data.supporter.number!, name: firstName ?? null, sinceMs: data.supporter.since }
+        : null;
+    const supporterTenure = identity ? formatSupporterTenure(data.supporter) : null;
+    // A Contributor pass has its own number, beside (never instead of) a financial supporter's.
+    const contributorIdentity = data.contributor
+        ? { number: data.contributor.number, name: firstName ?? null, sinceMs: parseSinceMs(data.contributor.since) }
+        : null;
+    const passWidth = compact ? 220 : 230;
+    const sessionsPeriod = data.limits.sessionRetentionDays;
+
+    // Support Happier for anyone without a pass of their own. Beside a contributor's own pass it leaves
+    // the style picker to that pass.
+    const supportBlock = supporterOffer && !cloudPlans && !isMember && !isSupporter ? (
+        <ItemGroup title={t('planSurface.supportTitle')}>
+            <SupporterOfferBlock
+                compact={compact}
+                stylePicker={!contributorIdentity}
+                previewNumber={data.nextSupporterNumber ?? cloudNextNumber}
+                primary={!cloudPlans}
+                fromLabel={t('planSurface.fromAmount', { amount: formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) })}
+                onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
+            />
+        </ItemGroup>
+    ) : null;
+    // Whether a Supporter, plan or Support Happier block stands above the Contributor block.
+    const passBlockAbove = isMember || isSupporter || supportBlock !== null;
+    // A contributor without a financial pass wears the silver Contributor ring and styles their own pass.
+    const contributorOnly = contributorIdentity !== null && !isMember && !isSupporter;
+    const contributorPerks = data.discordAvailable ? CONTRIBUTOR_PERKS : CONTRIBUTOR_PERKS.filter((perk) => perk.id !== 'discord');
+
+    return (
+        <ItemList pageColumn={cloudPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
+            <View onLayout={onLayout}>{hero}</View>
+
+            {entry.status === 'error' && entry.readAtMs ? (
+                <View style={[styles.staleRow, contentWidth]}>
+                    <Text style={styles.staleText}>
+                        {t('planSurface.refreshFailedLine', { time: new Date(entry.readAtMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) })}
+                    </Text>
+                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan} />
+                </View>
+            ) : null}
+
+
+            {showLadder ? (
+                <ItemGroup surface="none" header="none" testID="plan-print-group">
+                    <PlanLadder
+                        columns={ladder}
+                        team={cloudPlans && offers?.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }) } : null}
+                        compact={compact}
+                        purchasable={purchasable}
+                        busyPlanId={busyPlanId}
+                        onChoosePlan={choosePlan}
+                        onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
+                        onSetUpTeam={cloudPlans ? () => router.push(SETTINGS_ROUTES.teams) : null}
+                    />
+                    <View style={styles.printNotes}>
+                        {ladder.some((column) => includesHostedCustody(column.limits)) ? (
+                            <View style={styles.printNote} testID="plan-custody-line">
+                                <Icon name="lock" size={13} color={theme.colors.text.secondary} />
+                                <Text style={styles.printNoteText}>{t('planSurface.custodyLine')}</Text>
+                            </View>
+                        ) : null}
+                        {/* How the plans bill, and the terms that govern buying one (+ Apple's EULA in the iOS app). */}
+                        <View style={styles.printNote}>
+                            <View style={styles.printNoteGlyph} />
+                            <View style={styles.printNoteBody}>
+                                <PurchaseLegalFinePrint lead={planLadderFootnote({ purchasable })} />
+                            </View>
+                        </View>
+                    </View>
+                    {pendingPlanId ? (
+                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => {
+                            checkoutStartedRef.current = false;
+                            setPendingPlanId(null);
+                        }} />
+                    ) : null}
+                </ItemGroup>
+            ) : null}
+
+            {cloudPlans ? (
+                <PlanAddOns
+                    supporterIncluded={isMember || isSupporter}
+                    supporterFrom={supporterOffer ? formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null}
+                    onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
+                />
+            ) : null}
+
+            {isMember && data.plan ? (
+                <ItemGroup title={t('planSurface.memberTitle')}>
+                    <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-member-block">
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="supporter"
+                            editionLabel={data.plan.name}
+                            identity={identity}
+                            tenure={supporterTenure}
+                            walletAvailable={data.walletAvailable}
+                        />
+                        <View style={styles.memberContent}>
+                            {/* The plan leads the column by name, with where it stands right under it. */}
+                            <View style={styles.planHeading} testID="plan-member-name">
+                                <Text style={styles.planName} accessibilityRole="header">
+                                    {t('planSurface.planHeading', { plan: data.plan.name })}
+                                </Text>
+                                {data.plan.endsAt !== null ? (
+                                    <Text style={styles.planStatus}>
+                                        {data.plan.renews
+                                            ? t('planSurface.planRenewsLine', {
+                                                date: formatPlanDate(data.plan.endsAt),
+                                                price: formatPrice(monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })),
+                                            })
+                                            : t('planSurface.planEndsLine', { date: formatPlanDate(data.plan.endsAt) })}
+                                    </Text>
+                                ) : null}
+                            </View>
+                            <Text style={styles.thanksLine}>
+                                {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
+                            </Text>
+                            <Text style={styles.body}>
+                                {t('planSurface.memberBody', { plan: data.plan.name, period: formatRetentionPeriod(sessionsPeriod) })}
+                            </Text>
+                            {data.plan.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                            <View style={[styles.facts, { borderColor: theme.colors.border.default }]}>
+                                <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(data.plan.source)} />
+                                {offers ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
+                            </View>
+                            <View style={styles.grow} />
+                            <View style={styles.ctaRow}>
+                                {hostedCheckout || (storeCheckout && (data.plan.source === 'app_store' || data.plan.source === 'play')) ? (
+                                    <RoundButton
+                                        size="normal"
+                                        display="secondary"
+                                        leading={<Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />}
+                                        title={t('planSurface.manage')}
+                                        action={manage}
+                                        testID="plan-manage"
+                                    />
+                                ) : null}
+                                {data.plan.overdue ? (
+                                    <RoundButton size="normal" display="inverted" title={t('planSurface.checkAgain')} loading={checking} action={checkAgain} />
+                                ) : null}
+                                {canSupportAgain ? (
+                                    <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                ) : null}
+                            </View>
+                            <SupporterPassStylePicker />
+                        </View>
+                    </View>
+                </ItemGroup>
+            ) : null}
+
+            {!isMember && isSupporter && identity ? (
+                <ItemGroup title={supporterEdition}>
+                    <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-supporter-block">
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="supporter"
+                            editionLabel={supporterEdition}
+                            identity={identity}
+                            tenure={supporterTenure}
+                            walletAvailable={data.walletAvailable}
+                        />
+                        <View style={styles.memberContent}>
+                            <Text style={styles.headline}>
+                                {firstName ? t('planSurface.thankYouName', { name: firstName }) : t('planSurface.thankYou')}
+                            </Text>
+                            <Text style={styles.body}>{t('planSurface.thanksBody', { number: formatSupporterNumber(identity.number) })}</Text>
+                            <View style={styles.grow} />
+                            {canSupportAgain ? (
+                                <View style={styles.ctaRow}>
+                                    <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
+                                </View>
+                            ) : null}
+                            <SupporterPassStylePicker />
+                        </View>
+                    </View>
+                </ItemGroup>
+            ) : null}
+
+            {/* Support Happier leads the passes, so a contributor's own card follows it rather than standing above an offer. */}
+            {contributorIdentity ? supportBlock : null}
+
+            {/* A Contributor pass is its own card in its own block, right under a Supporter, plan or Support Happier block. */}
+            {contributorIdentity ? (
+                <ItemGroup title={t('planSurface.passContributorEdition')}>
+                    {/* Under another pass block the Contributor pass sits on the right, so two cards alternate sides on a wide page. */}
+                    <View
+                        style={[styles.offerRow, compact ? styles.offerRowCompact : passBlockAbove ? styles.offerRowMirrored : null]}
+                        testID="plan-contributor-block"
+                    >
+                        <PassColumn
+                            compact={compact}
+                            width={passWidth}
+                            card="contributor"
+                            editionLabel={t('planSurface.passContributorEdition')}
+                            identity={contributorIdentity}
+                            tenure={null}
+                            walletAvailable={data.walletAvailable}
+                        />
+                        <View style={styles.memberContent}>
+                            <Text style={styles.headline}>{t('planSurface.contributorHeadline')}</Text>
+                            <Text style={styles.body}>{t('planSurface.contributorIntro')}</Text>
+                            <SupporterPackPerkGrid stacked={compact} perks={contributorPerks} />
+                            <View style={styles.grow} />
+                            {/* One picker styles every pass: here unless a Supporter or plan pass above carries it. */}
+                            {contributorOnly ? <SupporterPassStylePicker align="start" /> : null}
+                            {/* Last, so it lines up with the export row under the pass beside it. */}
+                            <View style={styles.contributorsLink}>
+                                <TextLinkButton
+                                    testID="plan-contributors-page"
+                                    label={t('planSurface.contributorsPageLink')}
+                                    onPress={() => void openExternalUrl(CONTRIBUTORS_PAGE_URL)}
+                                />
+                            </View>
+                        </View>
+                    </View>
+                </ItemGroup>
+            ) : null}
+
+
+            {storeCheckout ? (
+                <ItemGroup>
+                    <Item testID="plan-restore-purchases" title={t('planSurface.restorePurchases')} onPress={checking ? undefined : restore} />
+                </ItemGroup>
+            ) : null}
+            {inlineError ? <Text style={[styles.inlineError, contentWidth]}>{inlineError}</Text> : null}
+
+            {props.supporter && (isMember || isSupporter) ? (
+                <ItemGroup title={t('planSurface.packTitle')} columns={compact ? 1 : 2}>
+                    {SUPPORTER_PACK_PERKS.map((perk) => (
+                        <Item
+                            key={perk.id}
+                            mode="info"
+                            icon={<Icon name={perk.icon} size={22} color={theme.colors.text.secondary} />}
+                            title={t(perk.title)}
+                            subtitle={perkSubtitle(perk.id, data)}
+                            subtitleLines={0}
+                            showChevron={false}
+                        />
+                    ))}
+                </ItemGroup>
+            ) : null}
+
+            {props.supporter && hasSupporterPerks(data) ? (
+                <ItemGroup>
+                    <Item
+                        testID="plan-supporter-ring"
+                        title={t(contributorOnly ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')}
+                        subtitle={t('planSurface.ringSubtitle')}
+                        subtitleLines={0}
+                        showChevron={false}
+                        rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t(contributorOnly ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')} />}
+                    />
+                    {/* The wall lists financial supporters; contributors are credited on /contributors. */}
+                    {identity ? <SupporterCreditsRow /> : null}
+                    {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
+                    {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
+                </ItemGroup>
+            ) : null}
+
+            {contributorIdentity ? null : supportBlock}
+
+            {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}
+            {props.supporter && Platform.OS === 'web' ? (
+                <AlreadySupporterGroup
+                    onPasteCode={!accountBilling && !isSupporter ? showPasteSupporterCodeModal : null}
+                    showGitHub={!isSupporter || !contributorIdentity}
+                    onGitHubOpened={markGitHubClaimOpened}
+                    pending={githubClaimPending ? (
+                        <PendingCheckoutLine checking={checking} onCheckAgain={checkAgain} onCancel={() => setGithubClaimPending(false)} />
+                    ) : null}
+                />
+            ) : null}
+
+            {cloudPlans ? (
+                <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">
+                    <Text style={styles.footText}>{t('planSurface.philosophyFull')}</Text>
+                </View>
+            ) : null}
+        </ItemList>
+    );
+}
+
+function perkSubtitle(id: (typeof SUPPORTER_PACK_PERKS)[number]['id'], data: AccountPlanResponseV1): string {
+    switch (id) {
+        case 'number': return t('planSurface.perkNumberBody');
+        case 'pass': return t('planSurface.perkPassBody');
+        case 'listed': return t('planSurface.perkListedBody', { number: data.supporter.number ? formatSupporterNumber(data.supporter.number) : '····' });
+        case 'credits': return t('planSurface.perkCreditsBody');
+    }
+}
+
+const STORY_FACTS = [
+    { icon: 'code', label: 'planSurface.storyFactOpenSource' },
+    { icon: 'globe', label: 'planSurface.storyFactEverywhere' },
+    { icon: 'heart', label: 'planSurface.storyFactSupporters' },
+] as const satisfies ReadonlyArray<Readonly<{ icon: IconName; label: TranslationKeyNoParams }>>;
+
+/**
+ * Why the page exists, before any chart: Happier is independent and MIT open source, every feature
+ * is free everywhere, and supporters (and, on Cloud, plans) are what fund it. A person who is not a
+ * supporter yet is invited to the permanent number, with no number promised until the server gives one.
+ */
+function PlanStory(props: Readonly<{ cloudPlans: boolean; onClaimNumber: ((prefilledCode: string | null) => void) | null }>) {
+    const { theme } = useUnistyles();
+    const { onClaimNumber } = props;
+    return (
+        <View style={styles.story} testID="plan-story">
+            <Text style={styles.storyBody}>{props.cloudPlans ? t('planSurface.storyBodyCloud') : t('planSurface.storyBodySelf')}</Text>
+            <View style={[styles.storyFacts, { borderTopColor: theme.colors.border.default }]}>
+                {STORY_FACTS.map((fact) => (
+                    <View key={fact.icon} style={styles.storyFact}>
+                        <Icon name={fact.icon} size={15} color={fact.icon === 'heart' ? theme.colors.supporter.accent : theme.colors.text.secondary} />
+                        <Text style={styles.storyFactText}>{t(fact.label)}</Text>
+                    </View>
+                ))}
+            </View>
+            {onClaimNumber ? (
+                <Pressable
+                    testID="plan-story-claim-number"
+                    accessibilityRole="button"
+                    onPress={() => onClaimNumber(null)}
+                    style={({ pressed }) => [styles.storyInvite, { backgroundColor: theme.colors.supporter.tint }, pressed ? styles.storyInvitePressed : null]}
+                >
+                    <Icon name="star" weight="fill" size={14} color={theme.colors.supporter.accent} />
+                    <Text style={[styles.storyInviteText, { color: theme.colors.supporter.onTint }]}>{t('planSurface.storyNumberInvite')}</Text>
+                    <Icon name="arrow-right" size={14} color={theme.colors.supporter.onTint} />
+                </Pressable>
+            ) : null}
+        </View>
+    );
+}
+
+function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; cloudPlans: boolean }>) {
+    const number = props.data.supporter.active && props.data.supporter.number ? formatSupporterNumber(props.data.supporter.number) : null;
+    if (props.data.plan) {
+        return <GoldChip label={number ? t('planSurface.chipPlanNumber', { plan: props.data.plan.name, number }) : props.data.plan.name} />;
+    }
+    if (number) return <GoldChip label={t('planSurface.chipSupporterNumber', { number })} />;
+    return props.cloudPlans
+        ? <StatusPill variant="neutral" label={t('planSurface.free')} labelVariant="phrase" />
+        : null;
+}
+
+function parseSinceMs(since: string): number | null {
+    const ms = Date.parse(since);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/** The pass beside a block, with its tenure line and the export and wallet row once it is numbered. */
+function PassColumn(props: Readonly<{
+    compact: boolean;
+    width: number;
+    card: SupporterPassCard;
+    editionLabel: string;
+    identity: SupporterPassIdentity | null;
+    tenure: string | null;
+    walletAvailable: PassWalletAvailability;
+}>) {
+    const passRef = React.useRef<View>(null);
+    return (
+        <View style={[styles.passColumn, props.compact ? styles.centerSelf : null]}>
+            <View ref={passRef} collapsable={false}>
+                <SupporterPass card={props.card} editionLabel={props.editionLabel} identity={props.identity} width={props.width} />
+            </View>
+            {props.tenure ? <Text style={styles.supporterTenure}>{props.tenure}</Text> : null}
+            {props.identity ? (
+                <PassExportActions
+                    card={props.card}
+                    editionLabel={props.editionLabel}
+                    identity={props.identity}
+                    captureTarget={passRef}
+                    walletAvailable={props.walletAvailable}
+                    width={props.width}
+                />
+            ) : null}
+        </View>
+    );
+}
+
+/**
+ * The next Supporter number from Happier Cloud's public list, read once while `enabled`; null until
+ * it answers, and kept null when it cannot be reached (the preview then shows a blank number).
+ */
+function useCloudNextSupporterNumber(enabled: boolean): number | null {
+    const [next, setNext] = React.useState<number | null>(null);
+    React.useEffect(() => {
+        if (!enabled) return undefined;
+        const controller = new AbortController();
+        fetchCloudNextSupporterNumber(controller.signal).then(setNext, () => {});
+        return () => controller.abort();
+    }, [enabled]);
+    return enabled ? next : null;
+}
+
+/**
+ * Already a supporter: paste a supporter code bought elsewhere (self-hosted, opens the Supporter
+ * sheet on its code field) or claim a GitHub sponsorship or merged pull request. Nothing when
+ * neither applies. Once GitHub opens, the claim waits under its row (`pending`).
+ */
+function AlreadySupporterGroup(props: Readonly<{
+    onPasteCode: (() => void) | null;
+    showGitHub: boolean;
+    onGitHubOpened: () => void;
+    pending: React.ReactNode;
+}>) {
+    const { onGitHubOpened } = props;
+    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const [githubPending, setGithubPending] = React.useState(false);
+    const [githubFailed, setGithubFailed] = React.useState(false);
+    const claimGitHub = React.useCallback(async () => {
+        setGithubPending(true);
+        setGithubFailed(false);
+        try {
+            const result = await actions.execute('supporter.github.link', {}, { surface: 'ui' });
+            if (result.ok) onGitHubOpened();
+            else setGithubFailed(true);
+        } catch {
+            setGithubFailed(true);
+        } finally {
+            setGithubPending(false);
+        }
+    }, [actions, onGitHubOpened]);
+    if (!props.onPasteCode && !props.showGitHub) return null;
+    return (
+        <ItemGroup title={t('planSurface.alreadySupporter')}>
+            {props.onPasteCode ? (
+                <Item testID="plan-already-paste-code" title={t('planSurface.pasteCode')} showChevron={false} onPress={props.onPasteCode} />
+            ) : null}
+            {props.showGitHub ? (
+                <Item
+                    testID="plan-already-github"
+                    title={t('planSurface.claimGitHubSponsor')}
+                    subtitle={githubFailed ? t('planSurface.checkFailed') : undefined}
+                    showChevron={false}
+                    onPress={githubPending ? undefined : () => void claimGitHub()}
+                />
+            ) : null}
+            {props.showGitHub ? props.pending : null}
+        </ItemGroup>
+    );
+}
+
+/** How long "Copied" stays under the row before it reads as the plain action again. */
+const COPIED_FEEDBACK_MS = 2_000;
+
+/** A quiet row that copies the Account's own supporter code (`POST /v1/supporter/code`). */
+function SupporterCodeCopyRow() {
+    const [status, setStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
+    React.useEffect(() => {
+        if (status !== 'copied') return undefined;
+        const reset = setTimeout(() => setStatus('idle'), COPIED_FEEDBACK_MS);
+        return () => clearTimeout(reset);
+    }, [status]);
+    const copy = React.useCallback(async () => {
+        // The clipboard write starts in the press itself (WebKit), and takes the code once the server answers.
+        const copied = await writeResolvedClipboardTextFromUi(() => postSupporterCode().catch(() => undefined), setClipboardStringSafe);
+        setStatus(copied ? 'copied' : 'failed');
+    }, []);
+    return (
+        <Item
+            testID="plan-supporter-copy-code"
+            title={t('planSurface.copySupporterCode')}
+            subtitle={status === 'copied' ? t('common.copied') : status === 'failed' ? t('planSurface.copySupporterCodeFailed') : undefined}
+            showChevron={false}
+            onPress={() => void copy()}
+        />
+    );
+}
+
+function MemberFact(props: Readonly<{ label: string; value: string | null }>) {
+    if (props.value === null) return null;
+    return (
+        <View style={styles.fact}>
+            <Text style={styles.factLabel}>{props.label}</Text>
+            <Text style={styles.factValue}>{props.value}</Text>
+        </View>
+    );
+}
+
+function PendingCheckoutLine(props: Readonly<{ checking: boolean; onCheckAgain: () => Promise<void>; onCancel: () => void }>) {
+    return (
+        <View style={styles.pending} testID="plan-checkout-pending">
+            <Text style={styles.pendingText}>{t('planSurface.pendingLine')}</Text>
+            <View style={styles.ctaRow}>
+                <RoundButton size="small" title={t('planSurface.checkAgain')} loading={props.checking} action={props.onCheckAgain} testID="plan-check-again" />
+                <RoundButton size="small" display="inverted" title={t('planSurface.cancel')} onPress={props.onCancel} />
+            </View>
+        </View>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    list: {
+        paddingTop: 0,
+    },
+    story: {
+        gap: 10,
+        marginTop: 16,
+        maxWidth: 660,
+    },
+    // The lede is the page's voice: larger and calm, set a touch tight like the title above it.
+    storyBody: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+    },
+    storyFacts: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: 22,
+        rowGap: 8,
+        marginTop: 6,
+        paddingTop: 14,
+        borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    storyFact: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+    },
+    storyFactText: {
+        ...Typography.variant('body', 'semiBold'),
+        color: theme.colors.text.secondary,
+    },
+    storyInvite: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'flex-start',
+        gap: 8,
+        marginTop: 6,
+        paddingHorizontal: 12,
+        minHeight: 36,
+        borderRadius: 18,
+    },
+    storyInvitePressed: {
+        transform: [{ scale: 0.98 }],
+        opacity: 0.85,
+    },
+    storyInviteText: {
+        ...Typography.variant('label', 'semiBold'),
+        flexShrink: 1,
+    },
+    passColumn: {
+        alignItems: 'center',
+        gap: 14,
+    },
+    supporterTenure: {
+        ...Typography.variant('label'),
+        color: theme.colors.text.secondary,
+        maxWidth: 230,
+        textAlign: 'center',
+    },
+    staleRow: {
+        width: '100%',
+        alignSelf: 'center',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 20,
+    },
+    staleText: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    stateBody: {
+        padding: 24,
+        gap: 10,
+        alignItems: 'flex-start',
+    },
+    stateTitle: {
+        ...Typography.variant('heading'),
+        color: theme.colors.text.primary,
+    },
+    stateText: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+    },
+    grow: {
+        flex: 1,
+    },
+    offerRow: {
+        flexDirection: 'row',
+        gap: 36,
+        padding: 28,
+    },
+    offerRowCompact: {
+        flexDirection: 'column',
+        gap: 24,
+        padding: 20,
+    },
+    offerRowMirrored: {
+        flexDirection: 'row-reverse',
+    },
+    contributorsLink: {
+        alignItems: 'flex-start',
+    },
+    centerSelf: {
+        alignSelf: 'center',
+    },
+    memberContent: {
+        flex: 1,
+        gap: 12,
+    },
+    headline: {
+        ...Typography.variant('title'),
+        color: theme.colors.text.primary,
+    },
+    planHeading: {
+        gap: theme.space.s2,
+    },
+    planName: {
+        ...Typography.variant('display'),
+        color: theme.colors.text.primary,
+    },
+    planStatus: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
+    },
+    thanksLine: {
+        ...Typography.variant('heading'),
+        color: theme.colors.text.primary,
+    },
+    body: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.secondary,
+    },
+    overdue: {
+        ...Typography.variant('reading'),
+        color: theme.colors.state.danger.foreground,
+    },
+    facts: {
+        borderWidth: 1,
+        borderRadius: 14,
+        marginTop: 4,
+    },
+    // Wraps instead of squeezing: on a phone the value drops under its label whole rather than
+    // breaking both into two-line fragments.
+    fact: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'space-between',
+        columnGap: 16,
+        rowGap: 2,
+        paddingHorizontal: 18,
+        paddingVertical: 14,
+    },
+    factLabel: {
+        ...Typography.variant('reading'),
+        flexShrink: 0,
+        color: theme.colors.text.secondary,
+    },
+    factValue: {
+        ...Typography.variant('reading'),
+        flexShrink: 1,
+        textAlign: 'right',
+        color: theme.colors.text.primary,
+        fontVariant: ['tabular-nums'],
+    },
+    ctaRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: 12,
+    },
+    pending: {
+        gap: 10,
+        padding: 20,
+        borderTopWidth: 1,
+        borderTopColor: theme.colors.border.default,
+    },
+    pendingText: {
+        ...Typography.variant('reading'),
+        color: theme.colors.text.primary,
+    },
+    statusLines: {
+        gap: theme.space.s4,
+    },
+    statusLine: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+    },
+    // The plans' notes: under the print, on its text edge, a glyph column so the lines share one edge.
+    printNotes: {
+        gap: theme.space.s8,
+        paddingHorizontal: theme.space.s16,
+        paddingTop: theme.space.s4,
+        paddingBottom: theme.space.s8,
+    },
+    printNote: {
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: theme.space.s8,
+    },
+    printNoteGlyph: {
+        width: 13,
+    },
+    printNoteText: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        flex: 1,
+    },
+    printNoteBody: {
+        flex: 1,
+    },
+    // The full philosophy closes the page: a quiet paragraph on the page's text edge.
+    foot: {
+        width: '100%',
+        alignSelf: 'center',
+        paddingHorizontal: theme.space.s20,
+        paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s32,
+    },
+    footText: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+        maxWidth: 620,
+    },
+    inlineError: {
+        ...Typography.variant('body'),
+        width: '100%',
+        alignSelf: 'center',
+        color: theme.colors.state.danger.foreground,
+        paddingHorizontal: 20,
+    },
+}));

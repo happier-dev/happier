@@ -45,7 +45,7 @@ export function resolveBuildDefaultProfile(
   return parsed.data;
 }
 
-const HAPPIER_CLOUD_ORIGIN = 'https://api.happier.dev';
+export const HAPPIER_CLOUD_ORIGIN = 'https://api.happier.dev';
 
 /** Hosted identity classification is independent of a distributor's selected defaults. */
 export function isHappierCloudServerUrl(serverUrl: string): boolean {

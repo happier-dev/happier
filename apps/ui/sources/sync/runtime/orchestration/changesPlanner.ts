@@ -7,6 +7,7 @@ import { isProviderAccountUsageChangeEntityIdV1 } from '@happier-dev/protocol/ch
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
@@ -180,6 +181,7 @@ export type PlannedChangeActions = {
         feed: boolean;
         automations: boolean;
         pets: boolean;
+        accountPlan?: true;
         savedSecretResources: boolean;
     };
     kv: PlannedKvAction;
@@ -599,6 +601,7 @@ export function planSyncActionsFromChanges(
     let invalidateFeed = false;
     let invalidateAutomations = false;
     let invalidatePets = false;
+    let invalidateAccountPlan = false;
     let invalidateSavedSecretResources = false;
 
     let kvFull = false;
@@ -628,6 +631,10 @@ export function planSyncActionsFromChanges(
         // Reserved row hints are admitted before any generic Account refresh privilege.
         if (kind === 'account' && change.entityId === 'public-profile') {
             invalidatePublicProfile = true;
+            continue;
+        }
+        if (kind === 'account' && change.entityId === ACCOUNT_PLAN_CHANGE_ENTITY_ID) {
+            invalidateAccountPlan = true;
             continue;
         }
         if (kind === 'account' && (change.entityId === USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1
@@ -981,6 +988,7 @@ export function planSyncActionsFromChanges(
             feed: invalidateFeed,
             automations: invalidateAutomations,
             pets: invalidatePets,
+            ...(invalidateAccountPlan ? { accountPlan: true as const } : {}),
             savedSecretResources: invalidateSavedSecretResources,
         },
         kv,

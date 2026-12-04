@@ -250,7 +250,7 @@ import type { ApprovalStaleReason } from '../approvals/approvalExecutionFailure.
 import type { SessionResumeRequestV1 } from '../sessions/control/sessionResumeRequestV1.js';
 import type { SessionGoalSetRequestV1 } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { WaitActionInputV1Schema } from './specs/wait.js';
-import type { SessionExportInput } from './specs/plans.js';
+import { isPlanClientActionId, type PlanClientActionId, type SessionExportInput } from './specs/plans.js';
 import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } from './specs/actionOperations.js';
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './executor/actionFailureEnvelope.js';
 import { AccountNoticeArtifactBodyV1Schema, readAccountNoticeArtifactV1, readOwnedNoticeArtifactV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '../activity/usageNoticeArtifactV1.js';
@@ -5356,6 +5356,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (actionId === 'session.export') {
         if (!deps.sessionExport) return clientActionUnavailable(actionId);
         return completeActionResult(await deps.sessionExport({ input: admittedInput as SessionExportInput, context: ctx }));
+      }
+
+      if (isPlanClientActionId(actionId)) {
+        const run = deps.planActions?.[actionId] as ((args: Readonly<{
+          input: AdmittedActionInputById[PlanClientActionId];
+          context: ActionExecutorContext;
+        }>) => Promise<unknown>) | undefined;
+        if (!run) return clientActionUnavailable(actionId);
+        return completeActionResult(await run({ input: admittedInput as AdmittedActionInputById[PlanClientActionId], context: ctx }));
       }
 
       if (SESSION_TRANSCRIPT_ACTION_ID_SET.has(actionId) && deps.sessionTranscriptAction) {

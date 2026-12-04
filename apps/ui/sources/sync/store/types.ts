@@ -12,7 +12,6 @@ import type { PermissionMode } from '../domains/permissions/permissionTypes';
 import type { WorkflowRunsDomain } from './domains/workflowRuns';
 import type { AutomationsDomain } from './domains/automations';
 import type { Profile } from '../domains/profiles/profile';
-import type { Purchases } from '../domains/purchases/purchases';
 import type { PetsDomain } from './domains/pets';
 import type { Settings } from '../domains/settings/settings';
 import type { AuthoringMemoryDomain } from './domains/authoringMemory';
@@ -25,7 +24,6 @@ import type { SessionPublicationSource } from '../domains/session/sessionRuntime
 import type { ConcurrentSessionListCacheByServerId } from '../domains/session/listing/concurrentSessionListCache';
 import type { SessionListQueryMembership } from '../domains/session/listing/sessionListQueryController';
 import type { SessionListIndexItem } from '../domains/sessionList/sessionListIndex';
-import type { CustomerInfo } from '../domains/purchases/types';
 import type { MachinesDomain } from './domains/machines';
 import type { MachinePoolsDomain } from './domains/machinePools';
 import type { ProjectAccountRowsDomain } from './domains/projectAccountRows';
@@ -46,7 +44,6 @@ import type { TranscriptLoadingDomain } from './domains/transcriptLoading';
 import type { ProjectAuthoringSessionInputs } from './domains/projectAuthoringSessions';
 import type { SessionsDomain, SessionListRowPatchOperation } from './domains/sessions';
 
-export type KnownEntitlements = 'voice' | 'pro';
 export type SessionModelMode = NonNullable<Session['modelMode']>;
 
 export interface SettingsDomainSlice {
@@ -67,8 +64,6 @@ export interface SettingsDomainSlice {
 export interface ProfileDomainSlice {
     profile: Profile;
     profileScope: ServerAccountScope | null;
-    purchases: Purchases;
-    applyPurchases: (customerInfo: CustomerInfo) => void;
     activateProfileScope: (scope: ServerAccountScope, legacyScopes?: readonly ServerAccountScope[]) => void;
     clearProfileScope: () => void;
     applyProfile: (profile: Profile) => void;

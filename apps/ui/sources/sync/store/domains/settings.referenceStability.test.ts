@@ -9,7 +9,6 @@ import { settingsDefaults, type Settings } from '@/sync/domains/settings/setting
 import { isActionEnabledInState, isActionApprovalRequiredInState, resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
-import type { CustomerInfo } from '@/sync/domains/purchases/types';
 import { clearPersistence } from '@/sync/domains/state/persistence';
 import { navigationPlacementStorageBinding } from '@/components/settings/appearance/navigationPlacementSettingBinding';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
@@ -161,7 +160,6 @@ describe('createSettingsDomain settings projection reference stability', () => {
         await api.getState().activateSettingsScope({ ...scope, accountId: 'account-b' });
         expect(api.getState().settingsScope?.accountId).toBe('account-b');
         expect(api.getState().settings).toBe(previous.settings);
-        expect(api.getState().purchases).toBe(previous.purchases);
         expect(notified).toHaveBeenCalledTimes(1);
 
         api.getState().clearSettingsScope();
@@ -169,31 +167,6 @@ describe('createSettingsDomain settings projection reference stability', () => {
         api.getState().clearSettingsScope();
         expect(api.getState()).toBe(cleared);
         expect(notified).toHaveBeenCalledTimes(2);
-    });
-
-    it('suppresses equal purchases and keeps unchanged subscription references on entitlement changes', () => {
-        const api = createTestStore();
-        const customer: CustomerInfo = {
-            activeSubscriptions: { subscription: {} },
-            entitlements: { all: { voice: { identifier: 'voice', isActive: true } } },
-            originalAppUserId: 'account-a',
-            requestDate: new Date(0),
-        };
-        api.getState().applyPurchases(customer);
-        const previous = api.getState();
-        const notified = vi.fn();
-        api.subscribe(notified);
-
-        api.getState().applyPurchases(structuredClone(customer));
-        expect(api.getState()).toBe(previous);
-        expect(notified).not.toHaveBeenCalled();
-
-        api.getState().applyPurchases({ ...customer,
-            entitlements: { all: { voice: { identifier: 'voice', isActive: false } } },
-        });
-        expect(api.getState().purchases.entitlements.voice).toBe(false);
-        expect(api.getState().purchases.activeSubscriptions).toBe(previous.purchases.activeSubscriptions);
-        expect(notified).toHaveBeenCalledTimes(1);
     });
 
     it('preserves equal local collections alongside a real setting change', () => {

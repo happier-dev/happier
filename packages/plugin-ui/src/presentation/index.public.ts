@@ -859,6 +859,7 @@ export {
   type HappierGridFrame,
 } from './data/Heatmap.js';
 export { DotGrid, type DotGridProps } from './data/DotGrid.js';
+export { TickRibbon, type TickRibbonGuide, type TickRibbonProps, type TickRibbonTick } from './data/TickRibbon.js';
 export {
   IntervalTimeline,
   type IntervalTimelineProps,

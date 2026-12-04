@@ -28,7 +28,6 @@ import { publishSessionRelations } from '../../store/domains/sessionRelations';
 import { projectSavedSecretReferenceSettings } from '../../store/domains/settingsSavedSecretReferences';
 import { registerMachineNameInventory } from '@/utils/sessions/machineDisplayNames';
 
-export type { KnownEntitlements } from '../../store/types';
 export type { SessionListViewItem } from '../session/listing/sessionListViewData';
 
 export const storage = observeStoragePerformance(scopeStorageSubscriptions(create<StorageState>()((set, read) => {

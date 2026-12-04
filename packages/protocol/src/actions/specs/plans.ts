@@ -385,3 +385,17 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[]);
+
+export type PlanClientActionId = Exclude<
+  Extract<(typeof PLANS_ACTION_SPECS)[number], { executionPlacement: 'client' }>['id'],
+  'session.export'
+>;
+
+let planClientActionIds: ReadonlySet<string> | undefined;
+
+export function isPlanClientActionId(actionId: string): actionId is PlanClientActionId {
+  planClientActionIds ??= new Set(PLANS_ACTION_SPECS
+    .filter(spec => spec.executionPlacement === 'client' && spec.id !== 'session.export')
+    .map(spec => spec.id));
+  return planClientActionIds.has(actionId);
+}

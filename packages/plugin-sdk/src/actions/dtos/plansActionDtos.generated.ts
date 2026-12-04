@@ -80,6 +80,16 @@ export type PlansActionResultById = {
             recurringSince: null | number;
         };
         supporterRing: boolean;
+        nextSupporterNumber?: number | undefined;
+        contributor?: null | undefined | {
+            number: number;
+            since: string;
+        };
+        discordAvailable?: boolean | undefined;
+        walletAvailable?: undefined | {
+            apple: boolean;
+            google: boolean;
+        };
         offers?: undefined | {
             baseLimits: null | ActionDtoShape_6876eba376cf1016;
             graceDays: number;

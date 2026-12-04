@@ -5,12 +5,11 @@ import { HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useEntitlement, useLocalSetting } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { trackPaywallButtonClicked } from '@/track';
 import { Modal } from '@/modal';
 import { useMultiClick } from '@/hooks/ui/useMultiClick';
 import { t } from '@/text';
-import { resolveSupportUsAction } from '@/components/settings/supportUsBehavior';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
@@ -41,8 +40,6 @@ export const SettingsView = React.memo(function SettingsView() {
     const railVisible = useSettingsRailVisible();
     const devModeEnabled = useLocalSetting('devModeEnabled');
     const writeSetting = useSettingActionWriter();
-    const voiceEntitlement = useEntitlement('voice');
-    const isPro = __DEV__ || voiceEntitlement;
     const showChangelog = getFeatureBuildPolicyDecision('app.ui.changelog' as const satisfies FeatureId) !== 'deny';
     const automationsSupport = useAutomationsSupport();
     const showAutomations = automationsSupport?.discoverable !== false;
@@ -72,19 +69,7 @@ export const SettingsView = React.memo(function SettingsView() {
 
     const handleSubscribe = async () => {
         trackPaywallButtonClicked();
-        const result = await sync.presentPaywall();
-        if (!result.success) {
-            Modal.alert(t('common.error'), result.error || t('errors.unknownError'));
-        }
-    };
-
-    const handleSupportUs = async () => {
-        const action = resolveSupportUsAction({ isPro });
-        if (action === 'github') {
-            await handleGitHub();
-            return;
-        }
-        await handleSubscribe();
+        navigateCatalogRoute(SETTINGS_ROUTES.plan);
     };
 
     // Use the multi-click hook for version clicks
@@ -104,8 +89,8 @@ export const SettingsView = React.memo(function SettingsView() {
 
     // Unfinished entries stay behind developer mode.
     const supportUs = showHiddenSettingsButtons ? {
-        subtitle: isPro ? t('settings.supportUsSubtitlePro') : t('settings.supportUsSubtitle'),
-        onPress: () => { void handleSupportUs(); },
+        subtitle: t('settings.supportUsSubtitle'),
+        onPress: () => { void handleSubscribe(); },
     } : null;
 
     const belowFoldProps = {

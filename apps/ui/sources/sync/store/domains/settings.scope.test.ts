@@ -2,17 +2,12 @@ import { readThemeProfileLegacyAccountScope, writeThemeProfileLegacyAccountScope
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
-import { purchasesDefaults } from '@/sync/domains/purchases/purchases';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
     loadAccountSettings,
     loadPendingAccountSettings,
     saveAccountSettings,
 } from '@/sync/domains/state/accountSettingsPersistence';
-import {
-    loadAccountPurchases,
-    saveAccountPurchases,
-} from '@/sync/domains/state/accountProfilePersistence';
 import { clearPersistence } from '@/sync/domains/state/persistence';
 import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 
@@ -224,31 +219,6 @@ describe('createSettingsDomain scoped account settings', () => {
         expect(readLastUsedBackendSelection(scopeA).lastUsedAgent).toBe('codex');
         expect(getState().settings.lastUsedAgent).toBeNull();
         expect(loadPendingAccountSettings(scopeA)).toEqual({});
-    });
-
-    it('hydrates purchases from explicit legacy identity scopes during scoped activation', async () => {
-        const legacyScope = { serverId: 'localhost-18829', accountId: 'account-a' };
-        saveAccountPurchases(legacyScope, {
-            ...purchasesDefaults,
-            activeSubscriptions: ['pro'],
-            entitlements: { pro: true },
-        });
-
-        const { getState } = createTestStore();
-        requireScopedMethods(getState());
-
-        await getState().activateSettingsScope(scopeA, [legacyScope]);
-
-        expect(getState().purchases).toEqual({
-            ...purchasesDefaults,
-            activeSubscriptions: ['pro'],
-            entitlements: { pro: true },
-        });
-        expect(loadAccountPurchases(scopeA)).toEqual({
-            ...purchasesDefaults,
-            activeSubscriptions: ['pro'],
-            entitlements: { pro: true },
-        });
     });
 
     it('does not re-migrate legacy settings over an existing scoped settings cache', async () => {

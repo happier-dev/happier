@@ -6214,7 +6214,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const resumeUnits = [
             (sync as any).sessionsSync,
             (sync as any).machinesSync,
-            (sync as any).purchasesSync,
             (sync as any).nativeUpdateSync,
         ];
         for (const unit of resumeUnits) {

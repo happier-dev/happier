@@ -223,7 +223,6 @@ import {
   SESSION_MESSAGES_ARRAY_CACHE_MAX,
 } from './sessionMessagesSnapshot';
 export { readSessionMessagesSnapshot } from './sessionMessagesSnapshot';
-import type { KnownEntitlements } from '../domains/state/storageStore';
 import type { ForkedTranscriptSnapshot } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import { getForkedTranscriptSnapshotCached } from '../domains/sessionFork/forkedTranscriptSnapshot';
 import {
@@ -4141,10 +4140,6 @@ export function useArtifactsCount(): number {
   );
 }
 
-export function useEntitlement(id: KnownEntitlements): boolean {
-  usePeripheralFeedDemand('purchases');
-  return getStorage()(useShallow((state) => state.purchases.entitlements[id] ?? false));
-}
 
 export function useSocketStatus() {
   return getStorage()(

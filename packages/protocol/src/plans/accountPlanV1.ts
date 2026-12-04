@@ -2,6 +2,9 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
+/** Account change entity for the plan and supporter read model. */
+export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
+
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
  *
@@ -154,7 +157,18 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     number: z.nullable(z.int()),
     recurringSince: z.nullable(z.int()),
   }),
+  /** Billing-server preview of the next Supporter number when no active number is shown. */
+  nextSupporterNumber: z.optional(z.int().check(z.positive())),
   supporterRing: z.boolean(),
+  /** An independently numbered merged-PR grant. Older responses can omit it. */
+  contributor: z.optional(z.nullable(z.object({
+    number: z.int().check(z.positive()),
+    since: z.iso.datetime(),
+  }))),
+  /** Missing on servers that do not report their Discord OAuth configuration. */
+  discordAvailable: z.optional(z.boolean()),
+  /** Configuration of each Wallet issuer on this server. */
+  walletAvailable: z.optional(z.object({ apple: z.boolean(), google: z.boolean() })),
   /** Absent parts follow the `plans` and `supporter` bits. */
   offers: z.optional(z.object({
     /** The base tier (no plan), so a plan ladder can show it to people on a plan. Null with `plans` off. */

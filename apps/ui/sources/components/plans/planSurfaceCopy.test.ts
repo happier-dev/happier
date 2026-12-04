@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+
+import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
+
+import {
+    buildPlanLadder,
+    formatMinorAmount,
+    formatStorageBytes,
+    monthlyPrice,
+    nextPlanUp,
+} from './planSurfaceCopy';
+
+const limits = (overrides: Partial<AccountLimitsV1>): AccountLimitsV1 => ({
+    sessionRetentionDays: null,
+    subagentRetentionDays: null,
+    toolOutputRetentionDays: null,
+    pinnedSessions: null,
+    artifactStorageBytes: null,
+    ...overrides,
+});
+
+const plan = (id: string, amountMinor: number, pins: number): PlanDefinitionV1 => ({
+    id,
+    name: id === 'lite' ? 'Lite' : 'Plus',
+    limits: limits({ pinnedSessions: pins }),
+    prices: [{ interval: 'month', amountMinor, currency: 'usd' }],
+});
+
+describe('planSurfaceCopy', () => {
+    it('draws exactly the offered plans, with Free only when the server publishes base limits', () => {
+        const lite = plan('lite', 299, 100);
+        const plus = plan('plus', 699, 500);
+
+        const three = buildPlanLadder({ baseLimits: limits({ pinnedSessions: 50 }), plans: [lite, plus], currentPlanId: null });
+        expect(three.map((column) => column.id)).toEqual(['free', 'lite', 'plus']);
+        expect(three.map((column) => column.current)).toEqual([true, false, false]);
+        expect(three[0]?.limits.pinnedSessions).toBe(50);
+
+        const two = buildPlanLadder({ baseLimits: null, plans: [plus], currentPlanId: 'plus' });
+        expect(two.map((column) => [column.id, column.current])).toEqual([['plus', true]]);
+    });
+
+    it('offers the next plan up from the current one and none above the top', () => {
+        const ladder = buildPlanLadder({
+            baseLimits: limits({}),
+            plans: [plan('lite', 299, 100), plan('plus', 699, 500)],
+            currentPlanId: 'lite',
+        });
+        expect(nextPlanUp(ladder)?.id).toBe('plus');
+        expect(nextPlanUp(buildPlanLadder({ baseLimits: limits({}), plans: [plan('plus', 699, 500)], currentPlanId: 'plus' }))).toBeNull();
+    });
+
+    it('formats money from minor units and storage in the app\u2019s decimal units', () => {
+        expect(formatMinorAmount(299, 'usd', 'en-US')).toBe('$2.99');
+        expect(formatMinorAmount(300, 'usd', 'en-US')).toBe('$3');
+        expect(formatMinorAmount(0, 'usd', 'en-US')).toBe('$0');
+        expect(formatStorageBytes(500_000_000, 'en-US')).toBe('500\u00A0MB');
+        expect(formatStorageBytes(1_000_000_000, 'en-US')).toBe('1\u00A0GB');
+        expect(formatStorageBytes(5_000_000_000, 'en-US')).toBe('5\u00A0GB');
+        expect(monthlyPrice(plan('plus', 699, 500))?.amountMinor).toBe(699);
+    });
+});
+
+describe('plan facts', () => {
+    const hosted = (overrides: Partial<AccountLimitsV1>): AccountLimitsV1 => limits({
+        sessionRetentionDays: 30,
+        pinnedSessions: 50,
+        artifactStorageBytes: 500_000_000,
+        ...overrides,
+    });
+    const priced = (id: string, name: string, amountMinor: number, overrides: Partial<AccountLimitsV1>): PlanDefinitionV1 => ({
+        id,
+        name,
+        limits: hosted(overrides),
+        prices: [{ interval: 'month', amountMinor, currency: 'usd' }],
+    });
+
+    it('prints the same server facts for every plan, with self-host and own key where a plan runs nothing for you', async () => {
+        const { planPrintFacts } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({
+            baseLimits: hosted({}),
+            plans: [
+                priced('plus', 'Plus', 699, { sessionRetentionDays: 365, artifactStorageBytes: 5_000_000_000 }),
+                priced('pro', 'Pro · Always-On', 1900, { sessionRetentionDays: 365, includedManagedServers: 3, voiceMinutesPerMonth: 60 }),
+            ],
+            currentPlanId: 'plus',
+        });
+        const facts = planPrintFacts(ladder);
+        expect(facts.map((fact) => fact.id)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);
+        const values = (columnId: string) => facts.map((fact) => fact.value(ladder.find((column) => column.id === columnId)!.limits));
+        expect(values('free')).toEqual(['30 days', '500 MB', '50', 'self-host', 'own key']);
+        expect(values('pro')).toEqual(['1 year', '500 MB', '50', '3', '60 min/mo']);
+    });
+
+    it('leaves out a fact no plan on this server carries, and compares every limit the server sends', async () => {
+        const { planCompareRows, planPrintFacts } = await import('./planSurfaceCopy');
+        const bare = buildPlanLadder({ baseLimits: limits({ sessionRetentionDays: 60, pinnedSessions: 50 }), plans: [plan('plus', 699, 500)], currentPlanId: null });
+        expect(planPrintFacts(bare).map((fact) => fact.id)).toEqual(['history', 'pins']);
+
+        const rich = buildPlanLadder({
+            baseLimits: hosted({}),
+            plans: [priced('pro', 'Pro', 1900, { includedManagedServers: 3, includedServerMonitors: 25, voiceMinutesPerMonth: 60, toolOutputRetentionDays: 90 })],
+            currentPlanId: null,
+        });
+        expect(planCompareRows(rich).map((row) => row.id)).toEqual(['history', 'subagents', 'toolOutputs', 'pins', 'files', 'servers', 'monitors', 'voice']);
+    });
+});

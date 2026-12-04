@@ -1,0 +1,243 @@
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
+import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
+
+import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+/**
+ * The one copy and formatting owner for the Plans & Supporter surfaces (plan 04).
+ *
+ * Every number shown on these surfaces comes from `GET /v1/account/plan`: this module formats what
+ * the server sent and never supplies a price, a period or a limit of its own.
+ */
+
+const FREE_COLUMN_ID = 'free';
+
+export type PlanLadderColumn = Readonly<{
+    id: string;
+    name: string;
+    /** Null for the base tier, which costs nothing. */
+    price: PlanPriceV1 | null;
+    limits: AccountLimitsV1;
+    current: boolean;
+}>;
+
+export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV1 | null {
+    return plan.prices.find((price) => price.interval === 'month') ?? null;
+}
+
+
+/**
+ * The comparison drawn in "Keep more": Free (only when the server publishes base limits) followed by
+ * the offered plans in the server's order, low to high. An offer the server did not send is absent.
+ */
+export function buildPlanLadder(params: Readonly<{
+    baseLimits: AccountLimitsV1 | null;
+    plans: readonly PlanDefinitionV1[];
+    currentPlanId: string | null;
+}>): PlanLadderColumn[] {
+    const columns: PlanLadderColumn[] = [];
+    if (params.baseLimits) {
+        columns.push({
+            id: FREE_COLUMN_ID,
+            name: t('planSurface.free'),
+            price: null,
+            limits: params.baseLimits,
+            current: params.currentPlanId === null,
+        });
+    }
+    for (const plan of params.plans) {
+        columns.push({
+            id: plan.id,
+            name: plan.name,
+            price: monthlyPrice(plan),
+            limits: plan.limits,
+            current: plan.id === params.currentPlanId,
+        });
+    }
+    return columns;
+}
+
+export type PlanFactId =
+    | 'history'
+    | 'subagents'
+    | 'toolOutputs'
+    | 'pins'
+    | 'files'
+    | 'servers'
+    | 'monitors'
+    | 'voice'
+    | 'voiceSessions'
+    | 'automationRuns';
+
+/** One plan fact, read from a column's limits: `key` is the leader's short key, `title` the comparison row's name. */
+export type PlanFact = Readonly<{
+    id: PlanFactId;
+    key: string;
+    title: string;
+    value: (limits: AccountLimitsV1) => string;
+}>;
+
+/** A spend-bearing allowance: a positive number is what Happier runs for you; none means you run it yourself. */
+function allowance(value: number | null | undefined): number {
+    return typeof value === 'number' && value > 0 ? value : 0;
+}
+
+function formatAllowance(value: number | null | undefined, locale?: string): string {
+    const count = allowance(value);
+    return count > 0 ? new Intl.NumberFormat(locale).format(count) : t('planSurface.selfHost');
+}
+
+/** Built per call, so a language change reaches the keys and titles. */
+function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
+    return {
+    history: { id: 'history', key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
+    subagents: { id: 'subagents', key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
+    toolOutputs: { id: 'toolOutputs', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
+    pins: { id: 'pins', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
+    files: { id: 'files', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
+    servers: { id: 'servers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
+    monitors: { id: 'monitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
+    voice: {
+        id: 'voice',
+        key: t('planSurface.factVoice'),
+        title: t('planSurface.ladderVoice'),
+        value: (limits) => {
+            const minutes = allowance(limits.voiceMinutesPerMonth);
+            return minutes > 0 ? t('planSurface.voiceMinutesPerMonth', { count: minutes }) : t('planSurface.voiceOwnKey');
+        },
+    },
+    voiceSessions: { id: 'voiceSessions', key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
+    automationRuns: { id: 'automationRuns', key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
+    };
+}
+
+/** Whether any column carries the fact: a server that runs none of it for anyone has no row for it. */
+function anyColumn(columns: readonly PlanLadderColumn[], carries: (limits: AccountLimitsV1) => boolean): boolean {
+    return columns.some((column) => carries(column.limits));
+}
+
+/**
+ * The few facts every plan prints the same way, so the eye runs across the plans: history, files (where the server
+ * has a file budget), pins, managed servers and Happier Voice (where a plan includes them). A plan that runs none of
+ * a hosted allowance reads "self-host" or "own key", never blank.
+ */
+export function planPrintFacts(columns: readonly PlanLadderColumn[]): PlanFact[] {
+    const PLAN_FACTS = planFacts();
+    const facts: PlanFact[] = [PLAN_FACTS.history];
+    if (anyColumn(columns, (limits) => limits.artifactStorageBytes !== null)) facts.push(PLAN_FACTS.files);
+    facts.push(PLAN_FACTS.pins);
+    if (anyColumn(columns, (limits) => allowance(limits.includedManagedServers) > 0)) facts.push(PLAN_FACTS.servers);
+    if (anyColumn(columns, (limits) => allowance(limits.voiceMinutesPerMonth) > 0)) facts.push(PLAN_FACTS.voice);
+    return facts;
+}
+
+/** Every limit the server sends for these plans, for "Compare all features" and an upgrade's "What changes". */
+export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[] {
+    const PLAN_FACTS = planFacts();
+    const rows: PlanFact[] = [PLAN_FACTS.history, PLAN_FACTS.subagents];
+    // Tool outputs are kept apart from their session only where the server separates them (0.3).
+    if (anyColumn(columns, (limits) => limits.toolOutputRetentionDays !== null)) rows.push(PLAN_FACTS.toolOutputs);
+    rows.push(PLAN_FACTS.pins);
+    if (anyColumn(columns, (limits) => limits.artifactStorageBytes !== null)) rows.push(PLAN_FACTS.files);
+    const hosted: readonly [PlanFactId, (limits: AccountLimitsV1) => number | null | undefined][] = [
+        ['servers', (limits) => limits.includedManagedServers],
+        ['monitors', (limits) => limits.includedServerMonitors],
+        ['voice', (limits) => limits.voiceMinutesPerMonth],
+        ['voiceSessions', (limits) => limits.voiceConcurrentSessions],
+        ['automationRuns', (limits) => limits.automationConcurrentRuns],
+    ];
+    for (const [id, read] of hosted) {
+        if (anyColumn(columns, (limits) => allowance(read(limits)) > 0)) rows.push(PLAN_FACTS[id]);
+    }
+    return rows;
+}
+
+/** Whether a plan includes hosted Voice or Always-On, the two services that process what the person opts into. */
+export function includesHostedCustody(limits: AccountLimitsV1): boolean {
+    return allowance(limits.voiceMinutesPerMonth) > 0 || allowance(limits.includedManagedServers) > 0;
+}
+
+/** A plan's name without its qualifier after " · " ("Pro · Always-On" → "Pro"), for buttons and sheet titles. */
+export function planShortName(name: string): string {
+    const split = name.indexOf(' · ');
+    return split > 0 ? name.slice(0, split) : name;
+}
+
+export function nextPlanUp(ladder: readonly PlanLadderColumn[]): PlanLadderColumn | null {
+    const currentIndex = ladder.findIndex((column) => column.current);
+    const next = ladder[currentIndex + 1];
+    return next && next.price ? next : null;
+}
+
+export function formatMinorAmount(amountMinor: number, currency: string, locale?: string): string {
+    const whole = amountMinor % 100 === 0;
+    return new Intl.NumberFormat(locale, {
+        style: 'currency',
+        currency: currency.toUpperCase(),
+        minimumFractionDigits: whole ? 0 : 2,
+        maximumFractionDigits: 2,
+    }).format(amountMinor / 100);
+}
+
+export function formatPrice(price: PlanPriceV1 | null, locale?: string): string {
+    return price ? formatMinorAmount(price.amountMinor, price.currency, locale) : formatMinorAmount(0, 'usd', locale);
+}
+
+/** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */
+export function formatStorageBytes(bytes: number, locale?: string): string {
+    return formatHappierDataBytes(bytes, { kind: 'storage', ...(locale ? { locale } : {}) });
+}
+
+/** "60 days", "1 year", or "No limit" for an unlimited period. */
+export function formatRetentionPeriod(days: number | null): string {
+    if (days === null) return t('planSurface.noLimit');
+    if (days % 365 === 0) return t('planSurface.years', { count: days / 365 });
+    return t('planSurface.days', { count: days });
+}
+
+export function formatPinLimit(pins: number | null, locale?: string): string {
+    return pins === null ? t('planSurface.noLimit') : new Intl.NumberFormat(locale).format(pins);
+}
+
+export function formatStorageLimit(bytes: number | null, locale?: string): string {
+    return bytes === null ? t('planSurface.noLimit') : formatStorageBytes(bytes, locale);
+}
+
+export function formatPlanDate(epochMs: number, locale?: string): string {
+    return formatWithCachedDateTimeFormatter(epochMs, locale, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+export function formatMonthYear(epochMs: number, locale?: string): string {
+    return formatWithCachedDateTimeFormatter(epochMs, locale, { month: 'short', year: 'numeric' });
+}
+
+export function formatSupporterTenure(supporter: AccountPlanResponseV1['supporter'], nowMs = Date.now()): string | null {
+    if (!supporter.active) return null;
+    if (supporter.recurringSince !== null) {
+        return t('publicIdentity.page.supportingForMonths', {
+            count: countSupporterMonths(supporter.recurringSince, nowMs),
+            since: formatWithCachedDateTimeFormatter(supporter.recurringSince, getPreferredLanguage(), {
+                month: 'long', year: 'numeric', timeZone: 'UTC',
+            }),
+        });
+    }
+    return supporter.since === null ? null : t('publicIdentity.page.supporterSinceYear', { year: new Date(supporter.since).getUTCFullYear() });
+}
+
+/** Pads a supporter number the way the pass prints it: 42 → "0042". */
+export function formatSupporterNumber(value: number): string {
+    return String(value).padStart(4, '0');
+}
+
+/** Who bills a plan, from the plan's `source` (plan 03 writes polar, app_store, play, manual, team). */
+export function billedByLabel(source: string | null): string | null {
+    switch (source) {
+        case 'polar': return t('planSurface.billedByWeb');
+        case 'app_store': return t('planSurface.billedByAppStore');
+        case 'play': return t('planSurface.billedByPlay');
+        case 'manual': return t('planSurface.billedByHappier');
+        default: return null;
+    }
+}
