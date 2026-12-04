@@ -268,6 +268,112 @@ it.each(['consented', 'unconsented', 'missing-ref'] as const)(
     },
 );
 
+it.each(['complete', 'missing-project'] as const)('provisions Vercel from the admitted %s account binding', async scenario => {
+    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const resourceId = randomUUID(), presetId = randomUUID();
+    const token = 'vercel-hosted-token', teamId = `team-${scenario}`, projectId = 'project-admitted';
+    const value = JSON.stringify({ token, teamId, ...(scenario === 'complete' ? { projectId } : {}) });
+    await db.savedSecretResource.create({ data: {
+        id: resourceId, ownerAccountId: account.id, displayName: 'Vercel', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { v: 1, name: 'Vercel', kind: 'token', value,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
+        }),
+    } });
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Vercel sandbox',
+                    hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                    launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Vercel sandbox', choices: {
+                            image: 'node:22', region: 'iad1', vcpus: 1, timeoutMs: 300_000, snapshotExpirationMs: 0,
+                        } },
+                } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2, templateVersion: 2, triggerEvidence: null,
+        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+        presetTarget: { homeId, presetId },
+    });
+    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Vercel Run',
+        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+    const now = new Date();
+    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+        recipeFeaturePolicy: { workflowsEnabled: true } }));
+    expect(admitted.kind).toBe('admitted');
+    const keys = tweetnacl.sign.keyPair();
+    const calls: string[] = [];
+    const fakeVercelFetch = vi.fn<typeof fetch>(async (url, init) => {
+        const location = new URL(String(url));
+        calls.push(location.href);
+        expect(location.origin).toBe('https://api.vercel.com');
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+        expect(location.searchParams.get('teamId')).toBe(teamId);
+        const managedId = (await db.managedMachine.findFirstOrThrow({ where: { presetId } })).id;
+        const name = `happier-${managedId}`;
+        const session = { id: 'session-1', sourceSandboxName: name, projectId, createdAt: 1 };
+        const sandbox = { name, createdAt: 1, currentSessionId: session.id, persistent: true,
+            status: 'running', tags: { 'happier-managed-id': managedId } };
+        if (location.pathname === `/v2/teams/${teamId}`) return Response.json({ id: teamId, billing: { plan: 'pro' } });
+        if (location.pathname === `/v2/sandboxes/${name}` && init?.method === 'GET')
+            return calls.filter(call => new URL(call).pathname === '/v4/sandboxes').length
+                ? Response.json({ sandbox, session }) : new Response(null, { status: 404 });
+        if (location.pathname === '/v4/sandboxes') {
+            expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).projectId).toBe(projectId);
+            return Response.json({ sandbox, session });
+        }
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd`)
+            return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: null } });
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd/command-1`)
+            return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: 0 } });
+        if (location.pathname.endsWith('/cmd/command-1/logs'))
+            return new Response(JSON.stringify({ stream: 'stdout', data: encodeBase64(keys.publicKey, 'base64url') }) + '\n');
+        throw new Error(`Unexpected Vercel request: ${location.href}`);
+    });
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeVercelFetch, onError });
+    try {
+        await worker.settled();
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, include: { assignments: true } });
+        const vercelCalls = calls.filter(call => { const url = new URL(call); return url.origin === 'https://api.vercel.com'
+            && url.searchParams.get('teamId') === teamId; });
+        if (scenario === 'missing-project') {
+            expect(onError).toHaveBeenCalled();
+            expect(vercelCalls).toHaveLength(0);
+            expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+            expect(run.assignments).toHaveLength(0);
+            return;
+        }
+        expect(vercelCalls).toEqual(expect.arrayContaining([`https://api.vercel.com/v4/sandboxes?teamId=${teamId}`]));
+        expect(run.assignments).toHaveLength(1);
+        const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+        expect(run.assignments[0]?.machineId).toBe(enrolled.id);
+        const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
+            accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+        expect((await db.managedMachine.findFirstOrThrow({ where: { presetId } })).resource).toMatchObject({
+            teamId, projectId, name: `happier-${(await db.managedMachine.findFirstOrThrow({ where: { presetId } })).id}`,
+        });
+    } finally { await worker.stop(); }
+});
+
 it.each([undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')])(
     'fails closed for missing or invalid sandbox installation key %s', async installationPublicKey => {
         const provision = createHostedPresetSandboxProvisioner({ env: {
