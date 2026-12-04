@@ -1479,13 +1479,12 @@ class Sync {
     private teamLabelEnvelopeSync: InvalidateSync;
     private teamResourceEnvelopeSync: InvalidateSync;
     private fetchSessionsInFlight: {
-        serverScopeGeneration: number;
-        snapshotGeneration: number;
-        target: SyncServerTarget;
+        isCurrent: () => boolean;
         promise: Promise<FetchSessionsResult | undefined>;
     } | null = null;
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
     private ordinarySessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
+    private latestOrdinarySessionListHeadRead: object | null = null;
     private sessionListScrollActiveUntilMs = 0;
     private sessionListScrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
     private sessionListScrollIdleResolvers: Array<() => void> = [];
@@ -1896,9 +1895,7 @@ class Sync {
             const shouldRetry = shouldRetrySyncInvalidation;
             this.sessionsSync = new InvalidateSync(async () => {
                 const existing = this.fetchSessionsInFlight;
-                if (existing && existing.serverScopeGeneration === this.serverScopeGeneration
-                    && existing.snapshotGeneration === this.sessionListSnapshotGeneration
-                    && this.isAppliedTransportTargetCurrent(existing.target)) {
+                if (existing?.isCurrent()) {
                     await existing.promise;
                 }
                 await this.fetchSessions();
@@ -3799,6 +3796,7 @@ class Sync {
         this.sessionListPageOne.clear();
         this.fetchMoreSessionsInFlight = null;
         this.ordinarySessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
+        this.latestOrdinarySessionListHeadRead = null;
         this.metadataUpgradeDiscovery = new SessionMetadataUpgradeDiscovery();
         this.clearSessionListScrollActivity();
         this.sessionDataKeys.clear();
@@ -4801,11 +4799,7 @@ class Sync {
         placeSessionListRows({ serverId, sessionIds: sessionIds.filter(id => !unreadableIds.has(id)),
             ordinaryHasMorePages: this.readOrdinarySessionListLifecycle().frontier.hasNext });
         if (unreadable.length === 0) return;
-        await this.fetchSessions({
-            awaitSessionListHydration: true,
-            requiredHydrationSessionIds: unreadable,
-            prioritizeSessionIds: unreadable,
-        });
+        await this.fetchSessionListForCatchUp(unreadable, unreadable);
     };
 
     /** A mounted presenter borrows the Account's complete report while it uses it. */
@@ -7642,26 +7636,24 @@ class Sync {
         if (!appliedTransportTarget) return;
         const serverScopeGeneration = this.serverScopeGeneration;
         const snapshotGeneration = this.sessionListSnapshotGeneration;
-        // A pending append belongs to the frontier that admitted it. After its
-        // page commits, later cursors may advance while its rows finish hydrating.
-        let pendingAppendFrontier = options?.mode === 'append' ? this.ordinarySessionListFrontier : null;
-        const shouldContinue = () => (
+        const shareInFlight = canShareFetchSessionsInFlight(options);
+        const existing = this.fetchSessionsInFlight;
+        if (shareInFlight && existing?.isCurrent()) return existing.promise;
+
+        const startingFrontier = this.ordinarySessionListFrontier;
+        const headRead = options?.mode === 'append' ? null : {};
+        if (headRead) this.latestOrdinarySessionListHeadRead = headRead;
+        const isScopeCurrent = () => (
             this.serverScopeGeneration === serverScopeGeneration
             && this.sessionListSnapshotGeneration === snapshotGeneration
             && this.isAppliedTransportTargetCurrent(appliedTransportTarget)
-            && (pendingAppendFrontier === null || this.ordinarySessionListFrontier === pendingAppendFrontier)
         );
-        if (canShareFetchSessionsInFlight(options)) {
-            const existing = this.fetchSessionsInFlight;
-            if (
-                existing
-                && existing.serverScopeGeneration === serverScopeGeneration
-                && existing.snapshotGeneration === snapshotGeneration
-                && this.isAppliedTransportTargetCurrent(existing.target)
-            ) {
-                return existing.promise;
-            }
-        }
+        const isAcquisitionCurrent = () => isScopeCurrent() && (headRead
+            ? this.latestOrdinarySessionListHeadRead === headRead
+            : this.ordinarySessionListFrontier === startingFrontier);
+        // After a page commits, later acquisitions leave its deferred rows eligible to finish.
+        let frontierCommitted = false;
+        const shouldContinue = () => frontierCommitted ? isScopeCurrent() : isAcquisitionCurrent();
         const activeServerId = appliedTransportTarget.serverId;
         this.publishActiveSessionListObservation(
             !activeServerId || storage.getState().concurrentSessionListCacheByServerId[activeServerId]?.listObservation?.lastSuccessAt == null
@@ -7676,7 +7668,7 @@ class Sync {
             appliedTransportTarget,
             credentials,
             shouldContinue,
-            () => { pendingAppendFrontier = null; },
+            () => { frontierCommitted = true; },
         ).finally(() => {
             this.sessionListSnapshotReadsInFlight -= 1;
         }).catch((error): undefined => {
@@ -7689,21 +7681,31 @@ class Sync {
                 : 'error', undefined, activeServerId, failure);
             throw error;
         });
-        if (canShareFetchSessionsInFlight(options)) {
+        if (shareInFlight) {
             const sharedFetch = runFetch.finally(() => {
                 if (this.fetchSessionsInFlight?.promise === sharedFetch) {
                     this.fetchSessionsInFlight = null;
                 }
             });
             this.fetchSessionsInFlight = {
-                serverScopeGeneration,
-                snapshotGeneration,
-                target: appliedTransportTarget,
+                isCurrent: isAcquisitionCurrent,
                 promise: sharedFetch,
             };
             return sharedFetch;
         }
         return runFetch;
+    }
+
+    private async fetchSessionListForCatchUp(
+        requiredHydrationSessionIds: readonly string[],
+        prioritizeSessionIds: readonly string[],
+    ): Promise<void> {
+        const snapshot = await this.fetchSessions({
+            awaitSessionListHydration: true,
+            requiredHydrationSessionIds,
+            prioritizeSessionIds,
+        });
+        if (!snapshot) throw new SupersededOperationError();
     }
 
     private publishActiveSessionListObservation = (
@@ -8273,7 +8275,7 @@ class Sync {
     public readOrdinarySessionListLifecycle = (): OrdinarySessionListLifecycle => ({
         serverId: this.getAppliedTransportTarget()?.serverId ?? null,
         hasFetchedSnapshot: this.hasFetchedSessionsSnapshotForActiveServer,
-        fetchInFlight: this.fetchSessionsInFlight !== null,
+        fetchInFlight: this.fetchSessionsInFlight?.isCurrent() === true,
         fetchMoreInFlight: this.fetchMoreSessionsInFlight !== null,
         frontier: this.readOrdinarySessionListFrontier(),
     });
@@ -14604,11 +14606,10 @@ class Sync {
                                     .filter(sessionId => this.isSessionHydrationDemanded(sessionId, plannedServerId)));
                                 const projectionSessionIds = (requiredHydrationSessionIds ?? [])
                                     .filter(sessionId => !demandedSessionIds.has(sessionId));
-                                await this.fetchSessions({
-                                    awaitSessionListHydration: true,
-                                    requiredHydrationSessionIds: [...demandedSessionIds],
-                                    prioritizeSessionIds: (prioritizeSessionIds ?? []).filter(sessionId => this.isSessionHydrationDemanded(sessionId, plannedServerId)),
-                                });
+                                await this.fetchSessionListForCatchUp(
+                                    [...demandedSessionIds],
+                                    (prioritizeSessionIds ?? []).filter(sessionId => this.isSessionHydrationDemanded(sessionId, plannedServerId)),
+                                );
                                 if (!shouldContinue()) return;
                                 await this.refreshListedSessionRows(plannedServerId, projectionSessionIds);
                                 refreshedByCatchUp.sessions = true;

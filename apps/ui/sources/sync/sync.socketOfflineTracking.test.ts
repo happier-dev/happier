@@ -1811,22 +1811,23 @@ describe('sync socket offline tracking', () => {
     });
   });
 
-  it('keeps the refreshed ordinary Session-list frontier when an older append returns', async () => {
-    const appendStarted = createDeferred<void>();
-    const releaseAppend = createDeferred<void>();
+  it.each(['append', 'catch-up'] as const)('keeps the refreshed ordinary Session-list frontier when an older %s returns', async (kind) => {
+    const olderReadStarted = createDeferred<void>();
+    const releaseOlderRead = createDeferred<void>();
     let firstPageReads = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
+      if (url.pathname === '/v2/sessions/changed-row') return Response.json({ error: 'Session not found' }, { status: 404 });
       if (url.pathname !== '/v2/sessions') return defaultHomeResponse(url.pathname);
 
       const isAppend = url.searchParams.has('cursor');
+      if (!isAppend) firstPageReads += 1;
       let nextCursor: string | null;
-      if (isAppend) {
-        appendStarted.resolve();
-        await releaseAppend.promise;
+      if (isAppend || (kind === 'catch-up' && firstPageReads === 2)) {
+        olderReadStarted.resolve();
+        await releaseOlderRead.promise;
         nextCursor = null;
       } else {
-        firstPageReads += 1;
         nextCursor = firstPageReads === 1 ? 'original-page-2' : 'refreshed-page-2';
       }
       return new Response(JSON.stringify({ sessions: [], nextCursor, hasNext: nextCursor !== null }), {
@@ -1837,18 +1838,32 @@ describe('sync socket offline tracking', () => {
 
     await (sync as any).fetchSessions();
     expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'original-page-2' });
-    const append = sync.fetchMoreSessions();
+    const startCatchUp = () => {
+      Reflect.set(sync, 'changesCursor', '0');
+      fetchChangesMock.mockImplementation(async (path: string) => {
+        const after = new URL(path, 'http://localhost').searchParams.get('after');
+        return changesResponse({ status: 'ok', nextCursor: '1', changes: after === '1' ? [] : [
+          { cursor: 1, kind: 'share', entityId: 'changed-row', changedAt: 1 },
+        ] });
+      });
+      const resume = Reflect.get(sync, 'resumeViaChanges') as (opts: { accountId: string }) => Promise<unknown>;
+      return resume.call(sync, { accountId: 'test' });
+    };
+    const olderRead = kind === 'append' ? sync.fetchMoreSessions() : startCatchUp();
     onTestFinished(async () => {
-      releaseAppend.resolve();
-      await append;
+      releaseOlderRead.resolve();
+      await olderRead;
     });
-    await appendStarted.promise;
+    await Promise.race([olderReadStarted.promise, olderRead.then(() => {
+      throw new Error('The previous operation returned before starting its list read');
+    })]);
 
     await (sync as any).fetchSessions();
     expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'refreshed-page-2' });
-    releaseAppend.resolve();
-    await append;
-    expect(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'refreshed-page-2', hasNext: true });
+    releaseOlderRead.resolve();
+    await olderRead;
+    expect.soft(sync.readOrdinarySessionListFrontier()).toMatchObject({ nextCursor: 'refreshed-page-2', hasNext: true });
+    if (kind === 'catch-up') expect(Reflect.get(sync, 'changesCursor')).toBe('0');
   });
 
   it.each([
