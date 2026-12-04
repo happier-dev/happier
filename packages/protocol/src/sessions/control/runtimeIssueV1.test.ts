@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   SessionRuntimeIssueV1Schema,
+  SessionRuntimeFailureCauseV1Schema,
   readSessionRuntimeFailureCause,
   projectSessionRuntimeFailureCause,
   projectProviderSessionFailureCause,
@@ -13,6 +14,21 @@ import {
   readSessionStartupFailurePreview,
 } from './runtimeIssueV1.js';
 import { projectSessionRuntimeIssueMetadataV1 } from './runtimeIssueMetadataV1.js';
+
+describe('workspace launch diagnostics', () => {
+  const cause = { phase: 'workspace', code: 'workspace_not_directory', failureReason: 'workspace_preparation_failed' };
+
+  it('accepts a known workspace refusal and rejects unclassified or content-bearing causes', () => {
+    expect(SessionRuntimeFailureCauseV1Schema.parse(cause)).toEqual(cause);
+    for (const candidate of [
+      { ...cause, code: 'unrecognized_os_error' },
+      { ...cause, code: undefined },
+      { ...cause, providerErrorMessage: 'private path' },
+    ]) {
+      expect(SessionRuntimeFailureCauseV1Schema.safeParse(candidate).success).toBe(false);
+    }
+  });
+});
 
 describe('runtime authentication recovery', () => {
   it.each([['/tmp/claude-fixture/payload.json', undefined], ['invalid_api_key', 'invalid_api_key'], [-32603, -32603]] as const)(

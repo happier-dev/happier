@@ -44,6 +44,7 @@ import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connect
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
@@ -2448,7 +2449,7 @@ describe('executeSpawnSessionRequest', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a workspace-creation failure with a bounded log once the Provider decision admits the spawn', async () => {
+  it('keeps the typed workspace cause and path-free log when launch retirement also fails', async () => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
       ok: true,
@@ -2462,15 +2463,9 @@ describe('executeSpawnSessionRequest', () => {
       sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
       catalogAgentId: 'codex',
     });
-    hoisted.ensureSessionDirectory.mockResolvedValueOnce({
-      ok: false,
-      response: {
-        type: 'error',
-        errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-        errorMessage: "Unable to create directory at '/private/customer-workspace'.",
-      },
-    });
-    const release = vi.fn(async () => undefined);
+    const { ensureSessionDirectory } = await vi.importActual<typeof import('./ensureSessionDirectory')>('./ensureSessionDirectory');
+    hoisted.ensureSessionDirectory.mockImplementationOnce(ensureSessionDirectory);
+    const release = vi.fn(async () => { throw new Error('Unable to release registry'); });
     hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
       registry: createAdmittedRuntimeRegistry({ codex: 'happier.agent.codex' }),
       source: 'active',
@@ -2480,24 +2475,24 @@ describe('executeSpawnSessionRequest', () => {
     const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
     const { logger } = await import('@/ui/logger');
 
-    const result = await executeSpawnSessionRequest({
-      ...createParams(),
-      options: { ...createParams().options, resume: undefined },
-    });
-
-    expect(result).toMatchObject({
-      type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-    });
-    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(
-      '[DAEMON RUN] Session directory setup failed',
-      {
-        resultType: 'error',
+    await withTempDir('happier-workspace-refusal-', async root => {
+      const workspace = join(root, 'PRIVATE_WORKSPACE');
+      await (await import('node:fs/promises')).writeFile(workspace, '');
+      const base = createParams();
+      const result = await executeSpawnSessionRequest({
+        ...base,
+        options: { ...base.options, directory: workspace, resume: undefined },
+      });
+      expect(result).toMatchObject({
+        type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-      },
-    );
-    expect(JSON.stringify(vi.mocked(logger.debug).mock.calls))
-      .not.toContain('/private/customer-workspace');
+        errorDetail: { failureCause: { phase: 'workspace', code: 'workspace_not_directory' } },
+      });
+      expect(vi.mocked(logger.infoFile)).toHaveBeenCalledWith(
+        '[DAEMON RUN] Workspace preparation refused', { phase: 'workspace', code: 'workspace_not_directory' },
+      );
+      expect(JSON.stringify([result, vi.mocked(logger.infoFile).mock.calls])).not.toContain('PRIVATE_WORKSPACE');
+    });
     expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
   });

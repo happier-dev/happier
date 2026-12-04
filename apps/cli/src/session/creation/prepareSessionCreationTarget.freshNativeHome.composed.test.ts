@@ -25,6 +25,7 @@ describe('fresh native Session directory preflight', () => {
   it('resolves the UI default in the selected native home while refusing an explicit inaccessible daemon home', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-fresh-native-preflight-'));
     const daemonHome = join(root, 'daemon-home');
+    await fs.mkdir(daemonHome);
     const access = fs.access.bind(fs);
     // Native OS permissions and HOME are the simulated process boundary. The
     // UI default, public RPC, preparation, path resolution and stat stay real.
@@ -46,7 +47,8 @@ describe('fresh native Session directory preflight', () => {
     const ready = { ok: true, directory: root, directoryKind: 'path', directoryCreationRequired: false, checkout: null };
     try {
       expect(await invoke('~')).toEqual(ready);
-      expect(await invoke(daemonHome)).toEqual({ ok: false, code: 'invalid_directory' });
+      expect(await invoke(daemonHome)).toMatchObject({ ok: false, code: 'invalid_directory',
+        launchError: { failureCause: { phase: 'workspace', code: 'workspace_access_denied' } } });
       expect(diagnostics).toHaveBeenCalledWith('[sessionCreation] Directory preflight refused', expect.objectContaining({
         branch: 'directory_readiness', requestedDirectory: daemonHome, directory: daemonHome,
         ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}),

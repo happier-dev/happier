@@ -4,7 +4,7 @@ import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, SCOPED_RPC_SOCKET_CONN
 import { utf8ByteLength } from '../../bugs/reports/utf8.js';
 import { ConnectedServicePoolSelectionV1Schema } from '../../connect/connectedServicePoolSelection.js';
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
-import { SessionRuntimeFailureCauseV1Schema } from '../control/runtimeIssueV1.js';
+import { SESSION_WORKSPACE_FAILURE_PREVIEWS, SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
 import { MachineElevatedNotAppliedResultV1Schema, MachineElevationFailureV1Schema } from '../../machines/adminAccessV1.js';
 import { MachineAgentIsolationProbeFailureV1Schema, MachineAgentIsolationUnavailableStatusV1Schema } from '../../machines/agentIsolationV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
@@ -81,3 +81,12 @@ export const SessionSpawnLaunchErrorV1Schema = lazyZodSchema(() => z.strictObjec
   })),
 }));
 export type SessionSpawnLaunchErrorV1 = z.infer<typeof SessionSpawnLaunchErrorV1Schema>;
+
+export function projectSessionWorkspaceLaunchErrorV1(code: SessionWorkspaceFailureCodeV1): SessionSpawnLaunchErrorV1 {
+  return {
+    kind: 'launch_error',
+    code,
+    message: SESSION_WORKSPACE_FAILURE_PREVIEWS[code],
+    failureCause: { phase: 'workspace', code, failureReason: 'workspace_preparation_failed' },
+  };
+}

@@ -118,7 +118,9 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     });
     input.signal?.throwIfAborted();
     if (!directoryReadiness.ok && directoryReadiness.response.type === 'error') {
-      return invalidDirectory('directory_readiness', canonicalSource.path);
+      const refusal = invalidDirectory('directory_readiness', canonicalSource.path);
+      const launchError = directoryReadiness.response.errorDetail;
+      return launchError?.kind === 'launch_error' ? { ...refusal, launchError } : refusal;
     }
     return SessionCreationTargetPreparationResultV1Schema.parse({
       ok: true,

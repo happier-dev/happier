@@ -76,7 +76,7 @@ describe('native filesystem mounted byte corridor', () => {
     });
   });
 
-  it('returns the worker preflight refusal facts over its private pipe without changing the public result', async () => {
+  it('keeps worker preflight file paths private and returns the typed public cause', async () => {
     await withTempDir('happier-native-preflight-diagnostic-', async root => {
       const folder = join(root, 'not-a-folder');
       await writeFile(folder, 'file');
@@ -86,7 +86,10 @@ describe('native filesystem mounted byte corridor', () => {
         method: RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
         input: { directory: { kind: 'path', path } } });
       try {
-        await expect(invoke(folder)).resolves.toEqual({ ok: false, code: 'invalid_directory' });
+        const refused = await invoke(folder);
+        expect(refused).toMatchObject({ ok: false, code: 'invalid_directory',
+          launchError: { failureCause: { phase: 'workspace', code: 'workspace_not_directory' } } });
+        expect(JSON.stringify(refused)).not.toContain(folder);
         expect(diagnostics).toEqual([{
           branch: 'directory_readiness', directoryKind: 'path', requestedDirectory: folder, directory: folder,
           ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}),

@@ -1,10 +1,10 @@
 import { z } from 'zod/mini';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
-import { SpawnSessionErrorCodeSchema, SpawnSessionErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, SpawnSessionErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import type { AdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
-import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { projectSpawnValidationFailure, projectWorkspaceSpawnFailure } from '@/session/shared/spawnSessionContract';
 import { recordDirectoryPreflightRefusal, type DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 
 /** Host-private pipe: the parent supplies its held runtime's admitted projection,
@@ -60,7 +60,7 @@ export async function executeNativeSessionDirectoryPreparation(
     const canonical = resolveCanonicalAbsolutePath(command.request.directory.path);
     if (!canonical) {
       refused('canonical_path');
-      return { ok: false, result: projectSpawnValidationFailure('invalid_directory') };
+      return { ok: false, result: projectWorkspaceSpawnFailure(SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, 'workspace_path_invalid') };
     }
     directory = canonical.path;
   }

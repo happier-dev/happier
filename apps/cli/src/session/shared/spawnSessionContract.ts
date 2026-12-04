@@ -5,7 +5,8 @@ import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/id
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
-import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeFailureCauseV1Schema, type SessionWorkspaceFailureCodeV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { SessionTurnProviderCheckpointV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { AcpConfigOptionOverridesV1, AgentExecutionTargetV1, AgentSessionStartupInstructionsV1, BackendTargetRefV2, CallerInputConstraintsV1, MachinePoolSelectionOriginV1, ConnectedServiceMaterializationIdentityV1, RuntimeDescriptorV1, SessionAttachMetadataIdentityPolicy, SessionCapabilitySelectionV1, SessionInitialAccessDraftV1, SessionManagerV1, SessionRolesV1, SessionInitialGoalRequestV1, SessionCreateOriginFieldsV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1, SecretReferenceOverlayV1, SpawnSessionExecutionAuthorization, SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
 
@@ -312,6 +313,14 @@ export type SpawnSessionResult =
     /** Host-private probe fact; public spawn transport continues to project its established error shape. */
     runtimeFailureReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationFailureDetailsV1['runtimeReason'];
   };
+
+export function projectWorkspaceSpawnFailure(
+  errorCode: SpawnSessionErrorCode,
+  code: SessionWorkspaceFailureCodeV1,
+): Extract<SpawnSessionResult, { type: 'error' }> {
+  const errorDetail = projectSessionWorkspaceLaunchErrorV1(code);
+  return { type: 'error', errorCode, errorMessage: errorDetail.message, errorDetail };
+}
 
 export function projectSpawnValidationFailure(
   code: SessionSpawnLaunchErrorV1['code'],

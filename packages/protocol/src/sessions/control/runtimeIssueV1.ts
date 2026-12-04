@@ -398,13 +398,27 @@ const MCP_STDIO_STARTUP_REFUSAL_REASONS = [
 ] as const;
 const McpStdioStartupRefusalReasonSchema = lazyZodSchema(() => z.enum(MCP_STDIO_STARTUP_REFUSAL_REASONS));
 
+/** Closed, path-free diagnostics for workspace preparation on the execution host. */
+export const SESSION_WORKSPACE_FAILURE_PREVIEWS = {
+  workspace_path_invalid: 'The working directory path is invalid. Choose another folder.',
+  workspace_not_directory: 'A file already exists at this path or in the parent path. Cannot create a directory here. Please choose a different location.',
+  workspace_access_denied: 'The Agent does not have permission to enter or create this working directory. Choose an accessible folder.',
+  workspace_unavailable: 'The Agent cannot enter this working directory. Choose an accessible folder.',
+  workspace_read_only: 'The working directory is on a read-only file system. Choose a writable location.',
+  workspace_disk_full: 'There is not enough disk space to create the working directory. Free up some space and try again.',
+  workspace_create_failed: 'The working directory could not be created. Check the target folder and try again.',
+  workspace_managed_missing: 'The private Session directory is missing. Confirm creation of a new directory to resume.',
+  workspace_seed_source_missing: 'The source private Session directory is missing. Its files could not be copied.',
+} as const;
+export type SessionWorkspaceFailureCodeV1 = keyof typeof SESSION_WORKSPACE_FAILURE_PREVIEWS;
+
 /** Failure diagnostics, never an authority/retry decision. Provider messages are redacted by their producer. */
 export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictObject({
   actionCause: z.optional(ActionFailureCauseV1Schema),
   code: z.optional(SessionRuntimeFailureCauseCodeV1Schema),
   retryable: z.optional(z.boolean()),
   requestId: z.optional(NonBlankOpaqueIdentifierSchema),
-  phase: z.enum(['authentication', 'client_start', 'thread_open', 'turn_start', 'turn']),
+  phase: z.enum(['authentication', 'client_start', 'thread_open', 'turn_start', 'turn', 'workspace']),
   launchKind: z.optional(z.literal('mcp_stdio')),
   preparationCause: z.optional(RunnerDaemonPluginServicesPreparationCauseV1Schema),
   carrierFailure: z.optional(SessionRuntimeCarrierFailureV1Schema),
@@ -415,7 +429,8 @@ export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictOb
     'account_changed', 'refresh_failed', 'permission_denied', 'plan', 'unknown',
     'authentication_required', 'workspace_routing_unauthorized', 'context_window_exceeded',
     'auth_account_changed', 'unclassified_provider_error', 'model_selection_required',
-    'model_selection_invalid', 'session_configuration_invalid', ...MCP_STDIO_STARTUP_REFUSAL_REASONS,
+    'model_selection_invalid', 'session_configuration_invalid', 'workspace_preparation_failed',
+    ...MCP_STDIO_STARTUP_REFUSAL_REASONS,
   ]),
   providerErrorCode: z.optional(z.union([
     // Native codes are presentation evidence, never an authority or retry decision.
@@ -424,7 +439,11 @@ export const SessionRuntimeFailureCauseV1Schema = lazyZodSchema(() => z.strictOb
   ])),
   httpStatus: z.optional(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
   providerErrorMessage: z.optional(z.string().check(z.trim(), z.minLength(1))),
-}));
+}).check(z.refine(cause => cause.phase === 'workspace'
+  ? cause.failureReason === 'workspace_preparation_failed'
+    && Object.hasOwn(SESSION_WORKSPACE_FAILURE_PREVIEWS, cause.code ?? '')
+    && cause.providerErrorMessage === undefined && cause.providerErrorCode === undefined
+  : cause.failureReason !== 'workspace_preparation_failed')));
 
 export const SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH = 2_000;
 

@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { projectCurrentAgentSessionView } from '@happier-dev/agents';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -28,6 +31,8 @@ import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/erro
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 const sessionChanges = createSessionLiveWorkProducer({
   readSessions: () => [],
@@ -35,6 +40,36 @@ const sessionChanges = createSessionLiveWorkProducer({
 });
 
 describe('Session startup operation custody', () => {
+  it('surfaces a workspace file conflict in the Start Action without disclosing its path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-start-workspace-'));
+    try {
+      const file = join(root, 'PRIVATE_WORKSPACE_FILE');
+      await writeFile(file, '');
+      const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession: async options => {
+        const directory = await ensureSessionDirectory({ directory: options.directory, approvedNewDirectoryCreation: true });
+        if (directory.ok) throw new Error('Expected the file to prevent workspace preparation');
+        return directory.response;
+      } } });
+      const refusal = await handler({
+        directory: join(file, 'child'),
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      });
+      if (!refusal || typeof refusal !== 'object' || !('type' in refusal) || refusal.type !== 'error'
+        || !('errorCode' in refusal) || typeof refusal.errorCode !== 'string' || !('errorMessage' in refusal)) {
+        throw new Error('Expected a workspace refusal');
+      }
+      const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(refusal));
+      if (result.type !== 'error') throw new Error('Expected a launch error');
+      const response = projectSessionSpawnNewRefusalFailureV1(result);
+      expect(response).toMatchObject({ errorCode: 'spawn_failed', details: { launchError: {
+        code: 'workspace_not_directory', failureCause: { code: 'workspace_not_directory', phase: 'workspace' },
+      } } });
+      expect(JSON.stringify(response)).not.toContain('PRIVATE_WORKSPACE_FILE');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { code: 'acp_session_start_failed', message: 'PRIVATE_NATIVE_REFUSAL', expectedCode: 'acp_session_start_failed', reason: 'unclassified_provider_error' },
     { code: 'agent_session_error', message: 'PRIVATE_CONSTRUCTION_BODY', expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },

@@ -140,7 +140,8 @@ export function projectSessionCreationTargetPreparationFailureV1(
   switch (failure.code) {
     case 'invalid_directory':
       return { type: 'error', code: 'spawn_failed', retryable: false,
-        launchError: { kind: 'launch_error', code: failure.code,
+        launchError: failure.launchError?.failureCause?.phase === 'workspace' ? failure.launchError
+          : { kind: 'launch_error', code: failure.code,
           message: 'The working directory cannot be used. Choose an accessible folder.' } };
     case 'checkout_unavailable':
       return { type: 'error', code: 'incompatible_target', retryable: false,

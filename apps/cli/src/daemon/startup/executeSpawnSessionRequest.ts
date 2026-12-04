@@ -63,6 +63,7 @@ import type {
 import {
     SPAWN_SESSION_ERROR_CODES,
     projectSpawnValidationFailure,
+    projectWorkspaceSpawnFailure,
     projectDaemonSpawnUnavailable,
     projectSessionRunnerLaunchAdmissionFailure,
 } from '@/session/shared/spawnSessionContract';
@@ -674,9 +675,21 @@ export async function executeSpawnSessionRequest(
                     { type: 'error' | 'requestToApproveDirectoryCreation' }
                 >,
             ): Promise<SpawnSessionResult> => {
+                const cause = result.type === 'error' && result.errorDetail?.kind === 'launch_error'
+                    ? result.errorDetail.failureCause : undefined;
+                if (cause?.phase === 'workspace') {
+                    logger.infoFile('[DAEMON RUN] Workspace preparation refused', {
+                        ...(diagnosticOperationId ? { operationId: diagnosticOperationId } : {}),
+                        phase: cause.phase, code: cause.code,
+                    });
+                }
                 await rollbackManagedAllocation();
                 const incompleteRetirement =
                     await retireLaunchResources();
+                if (incompleteRetirement && cause?.phase === 'workspace') {
+                    logger.warn('[DAEMON RUN] Workspace refusal cleanup incomplete', { code: incompleteRetirement });
+                    return result;
+                }
                 return incompleteRetirement
                     ? {
                         type: 'error',
@@ -909,10 +922,7 @@ export async function executeSpawnSessionRequest(
                 })
                 : null;
             if (managedDirectory && !managedDirectory.ok) {
-                return await refuseSpawn({
-                    type: 'error', errorCode: managedDirectory.errorCode,
-                    errorMessage: 'The private Session directory is missing. Confirm creation of a new directory to resume.',
-                });
+                return await refuseSpawn(projectWorkspaceSpawnFailure(managedDirectory.errorCode, 'workspace_managed_missing'));
             }
             if (managedDirectory?.ok) {
                 managedAllocation = { allocationId: managedDirectory.allocationId, created: managedDirectory.created === true };
@@ -953,8 +963,7 @@ export async function executeSpawnSessionRequest(
                     seed: options.managedDirectorySeed,
                 });
                 if (!seeded.ok) {
-                    return await refuseSpawn({ type: 'error', errorCode: seeded.errorCode,
-                        errorMessage: 'The source private Session directory is missing; fork files could not be copied.' });
+                    return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
                 }
             }
             if (params.controlPluginDevelopment) {
