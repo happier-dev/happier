@@ -128,6 +128,18 @@ afterEach(async () => { standardCleanup();
     boundary.setTheme.mockClear();
     setReducedMotionPreferenceOverride(null); vi.unstubAllGlobals(); });
 describe('Personalize responsive route', () => {
+    it('previews work rows with the Account status words and follows their changes', async () => {
+        storage.setState({ settings: { ...settingsDefaults, sessionListStatusWords: true }, localSettings: localSettingsDefaults,
+            settingsScope: { serverId: 'home-a', accountId: 'alice' } });
+        const screen = await renderScreen(route(false));
+        const flow = (): PersonalizeFlow => screen.root.findByType(PersonalizeStepBody).props.flow;
+        await act(async () => { flow().open('work'); });
+        const words = () => screen.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'session-row-layout-preview-status-word');
+        expect(words().length).toBeGreaterThan(0);
+        await act(async () => { storage.getState().applySettingsLocal({ sessionListStatusWords: false }); });
+        expect(words()).toHaveLength(0);
+    });
     it('puts desktop starting choices on the stage and their exact changes in narration with one selection owner', async () => {
         storage.setState({ settings: settingsDefaults, localSettings: localSettingsDefaults,
             settingsScope: { serverId: 'home-a', accountId: 'alice' } });

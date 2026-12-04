@@ -2,7 +2,8 @@ import React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { ActivitySpinner, ActivitySpinnerWithPreferences, type ActivitySpinnerPreferences } from '@/components/ui/feedback/ActivitySpinner';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -50,6 +51,11 @@ export const WorkStatusRowMark = React.memo(function WorkStatusRowMark(props: Re
     testIDSuffix: string;
     hasUnreadMessages?: boolean;
     animationEnabled?: boolean;
+    /** Static previews supply their choices instead of subscribing to the Account. */
+    workingIndicator?: Readonly<{
+        style: Settings['sessionListNarrowWorkingIndicatorStyle'];
+        loading: ActivitySpinnerPreferences;
+    }>;
     /**
      * A row that needs the person outside the Needs you shelf: the opt-in highlight "Pulse" lets its amber dot
      * breathe (the shared status-dot pulse) until it is opened. Omitted on every other row, so calm rows never
@@ -72,8 +78,11 @@ export const WorkStatusRowMark = React.memo(function WorkStatusRowMark(props: Re
         >
             <View testID={`session-list-attention-indicator-${props.testIDSuffix}-${props.status.state}`} style={stylesheet.container}>
                 {mark === 'working' ? (
-                    <WorkingRowMark testIDSuffix={props.testIDSuffix} color={workStatusGlyphColor(theme.colors, 'neutral')}
-                        animationEnabled={props.animationEnabled !== false} />
+                    props.workingIndicator ? <WorkingRowMarkPresentation testIDSuffix={props.testIDSuffix}
+                        color={workStatusGlyphColor(theme.colors, 'neutral')} animationEnabled={props.animationEnabled !== false}
+                        style={props.workingIndicator.style} loading={props.workingIndicator.loading} />
+                        : <WorkingRowMark testIDSuffix={props.testIDSuffix} color={workStatusGlyphColor(theme.colors, 'neutral')}
+                            animationEnabled={props.animationEnabled !== false} />
                 ) : mark === 'attention' && props.needsYouHighlight ? (
                     <HighlightedAttentionDot testID={dotTestID} facts={props.needsYouHighlight}
                         color={workStatusGlyphColor(theme.colors, 'attention')} />
@@ -107,12 +116,24 @@ function HighlightedAttentionDot(props: Readonly<{ testID: string; facts: Collec
  */
 function WorkingRowMark(props: Readonly<{ testIDSuffix: string; color: string; animationEnabled: boolean }>) {
     const style = useSetting('sessionListNarrowWorkingIndicatorStyle');
-    if (style === 'pulse') {
+    return <WorkingRowMarkPresentation {...props} style={style} />;
+}
+
+function WorkingRowMarkPresentation(props: Readonly<{
+    testIDSuffix: string; color: string; animationEnabled: boolean;
+    style: Settings['sessionListNarrowWorkingIndicatorStyle'];
+    loading?: ActivitySpinnerPreferences;
+}>) {
+    if (props.style === 'pulse') {
         return <StatusDot testID={`session-row-attention-indicator-pulse-${props.testIDSuffix}`} color={props.color}
             size={NEWS_DOT_SIZE} isPulsing animationEnabled={props.animationEnabled} />;
     }
-    return <ActivitySpinner testID={`session-row-attention-indicator-spinner-${props.testIDSuffix}`} size={WORKING_SPINNER_SIZE}
-        color={props.color} animationEnabled={props.animationEnabled} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} />;
+    const spinnerProps = {
+        testID: `session-row-attention-indicator-spinner-${props.testIDSuffix}`, size: WORKING_SPINNER_SIZE,
+        color: props.color, animationEnabled: props.animationEnabled, variant: WORK_STATUS_WORKING_SPINNER_VARIANT,
+    };
+    return props.loading ? <ActivitySpinnerWithPreferences {...spinnerProps} preferences={props.loading} />
+        : <ActivitySpinner {...spinnerProps} />;
 }
 
 /**

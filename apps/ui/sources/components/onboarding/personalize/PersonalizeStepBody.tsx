@@ -1,5 +1,6 @@
 import { SESSION_ROW_LAYOUT_PRESETS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SessionRowLayoutPreview } from '@/components/sessions/shell/row/SessionRowLayoutPreview';
+import { useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -347,6 +348,7 @@ function ToolsStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
 
 function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
     const { flow } = props;
+    const { mark, words } = useSessionRowDisplay();
     return (
         <>
             <ChoiceSection title={t('personalize.listLayoutLabel')} scope="account" tiles>
@@ -375,7 +377,7 @@ function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
                     options={SESSION_ROW_LAYOUT_PRESETS.map((density) => ({
                         id: density,
                         title: personalizeLabels.listDensity(density),
-                        preview: <SessionRowLayoutPreview layout={{ preset: density }} />,
+                        preview: <SessionRowLayoutPreview layout={{ preset: density }} mark={mark} words={words} />,
                     }))}
                 />
             </ChoiceSection>

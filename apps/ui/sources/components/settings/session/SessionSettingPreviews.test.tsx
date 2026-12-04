@@ -19,6 +19,7 @@ import { installMessageViewCommonModuleMocks } from '@/components/sessions/trans
 const DETAILED_ROW_LAYOUT = { preset: 'detailed' } as const;
 
 const RENDERING_ENVIRONMENT_READS = new Set([
+    'useSetting:preferredLanguage',
     'useLocalSetting:uiFontScale',
     'useLocalSetting:uiContentWidthMode',
     'useSetting:filesDiffTokenizationMaxBytes',
@@ -124,7 +125,7 @@ describe('Session settings previews', () => {
         try {
             await act(async () => { store.getState().applySettingsLocal({ preferredLanguage: 'en' }); });
             const screen = await renderScreen(kind === 'row'
-                ? <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
+                ? <SessionRowLayoutPreview mark="none" words={true} layout={DETAILED_ROW_LAYOUT} />
                 : <SessionListLayoutPreview layout="layout:projects" />);
             // The row preview draws placeholder facts. The arrangement preview draws its sample sessions.
             const probeKey = kind === 'row' ? 'sessionRowLayout.previewTitle' : 'personalize.sampleSessionReconnect';
@@ -147,7 +148,7 @@ describe('Session settings previews', () => {
         // A selection-ring update recreates JSX at both real callers. Observe
         // descendant hooks without replacing their store or presentation logic.
         const preview = () => kind === 'row'
-            ? <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
+            ? <SessionRowLayoutPreview mark="none" words={true} layout={DETAILED_ROW_LAYOUT} />
             : <SessionListLayoutPreview layout="layout:projects" />;
         const screen = await renderScreen(preview());
         expect(readSettingsKeys()).toContain('useLocalSetting:uiFontScale');
@@ -171,7 +172,7 @@ describe('Session settings previews', () => {
         try {
             await act(async () => { getStorage().getState().applyLocalSettings({ uiFontScale: 1 }, { persist: false }); });
             const screen = await renderScreen(<>
-                <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
+                <SessionRowLayoutPreview mark="none" words={true} layout={DETAILED_ROW_LAYOUT} />
                 <SessionListLayoutPreview layout="layout:projects" />
             </>);
             const text = () => screen.findAllByType('Text')[0];
@@ -180,7 +181,7 @@ describe('Session settings previews', () => {
             expect(screen.getTextContent()).toContain('website');
 
             await screen.update(<>
-                <SessionRowLayoutPreview layout={{ preset: 'compact' }} />
+                <SessionRowLayoutPreview mark="none" words={true} layout={{ preset: 'compact' }} />
                 <SessionListLayoutPreview layout="layout:recent_activity" />
             </>);
             expect(screen.getTextContent()).not.toContain('website');
@@ -208,9 +209,9 @@ describe('Session settings previews', () => {
         const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
         const screen = await renderScreen(
             <>
-                <SessionRowLayoutPreview layout={DETAILED_ROW_LAYOUT} />
-                <SessionRowLayoutPreview layout={{ preset: 'calm' }} />
-                <SessionRowLayoutPreview layout={{ preset: 'compact' }} />
+                <SessionRowLayoutPreview mark="none" words={true} layout={DETAILED_ROW_LAYOUT} />
+                <SessionRowLayoutPreview mark="none" words={true} layout={{ preset: 'calm' }} />
+                <SessionRowLayoutPreview mark="none" words={true} layout={{ preset: 'compact' }} />
                 <listPreviews.SessionListLayoutPreview layout="layout:projects" />
                 <listPreviews.SessionListLayoutPreview layout="layout:recent_activity" />
                 <previews.TranscriptLayoutPreview layout="linear" />

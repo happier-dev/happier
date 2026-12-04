@@ -3,6 +3,8 @@ import {
     iconMatchedSpinnerSize,
     resolveHappierSpinnerPresentation,
     type HappierSpinnerStyleId,
+    type HappierSpinnerSpeedId,
+    type HappierSpinnerPauseId,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import {
@@ -48,10 +50,23 @@ export type ActivitySpinnerProps = RNActivityIndicatorProps & Readonly<{
  * native clock and drops the web animation exactly as any other pause does.
  */
 export function ActivitySpinner(props: ActivitySpinnerProps) {
-    const { theme } = useUnistyles();
     const storedStyle = useLocalSetting('loadingIndicatorStyle');
     const storedSpeed = useLocalSetting('loadingIndicatorSpeed');
     const storedPause = useLocalSetting('loadingIndicatorPause');
+    return <ActivitySpinnerWithPreferences {...props} preferences={{
+        style: storedStyle, speed: storedSpeed, pause: storedPause,
+    }} />;
+}
+
+export type ActivitySpinnerPreferences = Readonly<{
+    style: HappierSpinnerStyleId;
+    speed: HappierSpinnerSpeedId;
+    pause: HappierSpinnerPauseId;
+}>;
+
+/** The same host renderer for previews whose appearance comes from explicit choices. */
+export function ActivitySpinnerWithPreferences(props: ActivitySpinnerProps & Readonly<{ preferences: ActivitySpinnerPreferences }>) {
+    const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const hostActivelyViewed = useHostActivelyViewed();
     const {
@@ -62,6 +77,7 @@ export function ActivitySpinner(props: ActivitySpinnerProps) {
         size,
         style,
         variant,
+        preferences,
         ...hostProps
     } = props;
     const { indigo, purple, orange } = theme.colors.accent;
@@ -75,9 +91,9 @@ export function ActivitySpinner(props: ActivitySpinnerProps) {
         defaultColor: theme.colors.text.secondary,
         color,
         size,
-        indicatorStyle: variant ?? storedStyle,
-        indicatorSpeed: storedSpeed,
-        indicatorPause: storedPause,
+        indicatorStyle: variant ?? preferences.style,
+        indicatorSpeed: preferences.speed,
+        indicatorPause: preferences.pause,
         auroraAccents,
         animating,
         animationEnabled: animationEnabled && hostActivelyViewed,

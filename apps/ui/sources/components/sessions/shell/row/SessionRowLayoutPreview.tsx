@@ -8,7 +8,8 @@ import { t, usePreferredLanguage } from '@/text';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionListRowContext } from '@/sync/domains/session/listing/sessionListRowContext';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
-import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { resolveSessionListRowIdentityMetrics } from '../resolveSessionListDensityViewState';
 import { SessionListIdentity } from '../SessionListIdentity';
 import { projectSessionRowStatus, SessionRowLayoutBody } from './SessionRowLayoutBody';
@@ -34,6 +35,15 @@ const PREVIEW_SESSION: SessionListRenderableSession = {
     id: 'layout-preview', seq: 0, createdAt: 0, updatedAt: 0, active: true, activeAt: 0,
     metadataVersion: 0, agentStateVersion: 0, metadata: null, thinking: true, thinkingAt: 0,
 };
+
+const PREVIEW_WORKING_INDICATOR = {
+    style: 'spinner',
+    loading: {
+        style: localSettingsDefaults.loadingIndicatorStyle,
+        speed: localSettingsDefaults.loadingIndicatorSpeed,
+        pause: localSettingsDefaults.loadingIndicatorPause,
+    },
+} as const;
 
 export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPreview({ layout, mark, words }: Readonly<{
     layout: SessionRowLayout;
@@ -64,10 +74,9 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
         /> : null}
         title={<CollectionRowTitle density="compact" touchCompact={touchCompact}>{t('sessionRowLayout.previewTitle')}</CollectionRowTitle>}
         status={showWord || showMark ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            {showWord ? <WorkStatusRowWord status={status} seed={PREVIEW_SESSION.id}>{word => (
-                <SessionRowLineText testID="session-row-layout-preview-status-word" tone="quiet">{word}</SessionRowLineText>
-            )}</WorkStatusRowWord> : null}
-            {showMark ? <WorkStatusRowMark status={status} testIDSuffix={`layout-preview-${layout.preset}`} animationEnabled={false} /> : null}
+            {showWord ? <SessionRowLineText testID="session-row-layout-preview-status-word" tone="quiet">{status.word}</SessionRowLineText> : null}
+            {showMark ? <WorkStatusRowMark status={status} testIDSuffix={`layout-preview-${layout.preset}`}
+                animationEnabled={false} workingIndicator={PREVIEW_WORKING_INDICATOR} /> : null}
         </View> : null}
         parts={{ currentWork: text('currentWork'), progress: text('progress'), project: text('project'), machine: text('machine'),
             branch: text('branch'), engine: text('engine'), pullRequest: text('pullRequest'), changes: text('changes'),
