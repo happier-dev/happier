@@ -251,6 +251,15 @@ describe('local voice engine device STT (experimental)', () => {
         }
         expect(speechRecStart).toHaveBeenCalledTimes(2);
         expect(getLocalVoiceState().status).toBe('recording');
+        const { createLocalConversationVoiceAdapter } = await import('../adapters/localConversation/localConversationAdapter');
+        const adapter = createLocalConversationVoiceAdapter();
+        expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', sessionId: 's1' });
+        if (delivery === 'composer') {
+            speechRecStop.mockImplementationOnce(() => emitSpeechRecEvent('end'));
+            await toggleLocalVoiceTurn('s1');
+            expect(speechRecStart).toHaveBeenCalledTimes(2);
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected', mode: 'idle', sessionId: null });
+        }
     });
 
     it('manual toggle while hands-free recording stops recognition and disables loop', async () => {

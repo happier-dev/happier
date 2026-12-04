@@ -153,12 +153,13 @@ function prepareLocalVoiceTextTurn(sessionId: string) {
   return prepareVoiceTextTurn({ sessionId, playbackController, voiceAgentSessions });
 }
 
-function maybeInsertVoiceTranscript(
+async function maybeFinishComposerDictation(
   sessionId: string,
   settings: Parameters<typeof resolveLocalVoiceAdapterSettings>[0],
   text: string | null,
   signal: AbortSignal,
-): boolean {
+  tryRearm?: () => Promise<void> | undefined,
+): Promise<boolean> {
   const { adapterId, config } = resolveLocalVoiceAdapterSettings(settings);
   if (
     adapterId !== 'local_conversation'
@@ -174,6 +175,11 @@ function maybeInsertVoiceTranscript(
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
   }
   if (text) insertVoiceTranscriptIntoComposer(sessionId, text);
+
+  const afterDelivery = getLocalVoiceState();
+  if (!signal.aborted && afterDelivery.sessionId === sessionId && afterDelivery.status === 'idle') {
+    await (tryRearm?.() ?? stopLocalVoiceSession());
+  }
   return true;
 }
 
@@ -204,15 +210,10 @@ async function finishRecordedTurn(sessionId: string, signal: AbortSignal): Promi
   }
   recorder = null;
 
-  if (!uri) {
-    patchLocalVoiceState({ status: 'idle', sessionId, error: null });
-    return;
-  }
-
   const settings = storage.getState().settings as any;
   let text: string | null = null;
   try {
-    text = await transcribeRecordedAudioWithProvider({ uri, settings });
+    if (uri) text = await transcribeRecordedAudioWithProvider({ uri, settings });
   } catch (error) {
     if (error instanceof MissingSttBaseUrlError) {
       patchLocalVoiceState({ status: 'idle', sessionId, error: 'missing_stt_base_url' });
@@ -226,7 +227,7 @@ async function finishRecordedTurn(sessionId: string, signal: AbortSignal): Promi
     return;
   }
 
-  if (maybeInsertVoiceTranscript(sessionId, settings, text, signal)) return;
+  if (await maybeFinishComposerDictation(sessionId, settings, text, signal)) return;
 
   if (!text) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
@@ -299,21 +300,24 @@ async function finishStreamingSttTurn(
 
   const text = await trackInputShutdown(controller.stop(sessionId));
   const settings = storage.getState().settings as any;
-  const deliveredToComposer = maybeInsertVoiceTranscript(sessionId, settings, text, signal);
+  const tryRearm = () => {
+    if (controller.isHandsFreeSession(sessionId) && isHandsFreeSttEnabled(storage.getState().settings)) {
+      return startLocalVoiceInput(sessionId, provider);
+    }
+  };
 
-  if (!deliveredToComposer && text) {
+  if (await maybeFinishComposerDictation(sessionId, settings, text, signal, tryRearm)) return;
+
+  if (text) {
     await runVoiceTurnWithSendFailureHandling(sessionId, (signal) =>
       dispatch({ settings, userText: text, signal }),
     );
   }
 
-  if (
-    (!deliveredToComposer || (!signal.aborted && getLocalVoiceState().sessionId === sessionId && getLocalVoiceState().status === 'idle'))
-    && controller.isHandsFreeSession(sessionId)
-    && isHandsFreeSttEnabled(storage.getState().settings)
-  ) {
-    await startLocalVoiceInput(sessionId, provider);
-  } else if (!deliveredToComposer && !text) {
+  const rearming = tryRearm();
+  if (rearming) {
+    await rearming;
+  } else if (!text) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
   }
 }

@@ -37,6 +37,7 @@ describe('local voice engine (turn-based) smoke', () => {
 
     it.each([
         { provider: 'openai_compat', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
+        { provider: 'google_gemini', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
         { provider: 'device', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
         { provider: 'local_neural', transcript: '  dictated text  ', expectedDraft: 'existing draft\n  dictated text' },
         { provider: 'openai_compat', transcript: '  ', expectedDraft: 'existing draft\n  ' },
@@ -59,6 +60,7 @@ describe('local voice engine (turn-based) smoke', () => {
                                 stt: {
                                     ...config.stt,
                                     provider,
+                                    googleGemini: { apiKey: 'fixture-key' },
                                     localNeural: { assetId: 'dummy-pack', language: null },
                                 },
                             },
@@ -77,13 +79,14 @@ describe('local voice engine (turn-based) smoke', () => {
             } else {
                 (globalThis.fetch as any).mockResolvedValueOnce({
                     ok: true,
-                    json: async () => ({ text: transcript }),
+                    json: async () => provider === 'google_gemini'
+                        ? { candidates: [{ content: { parts: [{ text: transcript }] } }] }
+                        : { text: transcript },
                 });
             }
 
             await toggleLocalVoiceTurn('s1');
             expect(submitMessage).not.toHaveBeenCalled();
-            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: 's1', error: null });
 
             const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
             let draft = 'existing draft\n  ';
@@ -94,6 +97,11 @@ describe('local voice engine (turn-based) smoke', () => {
             unsubscribe();
             wrongSession();
             expect(draft).toBe(expectedDraft);
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null, error: null });
+            const { createLocalConversationVoiceAdapter } = await import('../adapters/localConversation/localConversationAdapter');
+            expect(createLocalConversationVoiceAdapter().getSnapshot()).toMatchObject({
+                status: 'disconnected', mode: 'idle', sessionId: null,
+            });
         },
     );
 
