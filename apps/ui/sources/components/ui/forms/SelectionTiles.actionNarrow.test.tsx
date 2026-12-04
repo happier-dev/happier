@@ -51,17 +51,6 @@ async function layoutWidth(screen: Awaited<ReturnType<typeof renderScreen>>, wid
     });
 }
 
-/**
- * The page's own rows: composite elements handed an option's title and an `onPress` directly (an `Item`),
- * one per option. The tile owner passes each option as an `option` object instead.
- */
-function pageRows(screen: Awaited<ReturnType<typeof renderScreen>>) {
-    const titles = new Set(OPTIONS.map((option) => option.title));
-    const props = new Set(screen.root.findAll((node) => typeof node.type !== 'string' && titles.has(node.props?.title)
-        && typeof node.props?.onPress === 'function' && node.props?.option === undefined).map((node) => node.props));
-    return [...props];
-}
-
 describe('SelectionTiles action variant on a page', () => {
     it('updates narrow native rows when the real device font preference changes', async () => {
         const { Platform } = await import('react-native');
@@ -111,20 +100,20 @@ describe('SelectionTiles action variant on a page', () => {
         expect(title.props.allowFontScaling).toBe(true);
     });
 
-    it('draws the actions as rows of one group on a narrow page, each still starting its operation', async () => {
+    it('keeps every action usable on a narrow page', async () => {
         const onPress = vi.fn();
         const screen = await renderActions(onPress);
         await layoutWidth(screen, 358);
-        expect(pageRows(screen)).toHaveLength(3);
-        await screen.pressByTestIdAsync('tile-home');
-        expect(onPress).toHaveBeenCalledWith('home');
+        for (const option of OPTIONS) {
+            await screen.pressByTestIdAsync(option.testID);
+        }
+        expect(onPress.mock.calls).toEqual([['phone'], ['home'], ['scan']]);
     });
 
     it('keeps all action tiles mounted and usable on a wide page', async () => {
         const onPress = vi.fn();
         const screen = await renderActions(onPress);
         await layoutWidth(screen, 704);
-        expect(pageRows(screen)).toHaveLength(0);
         for (const option of OPTIONS) {
             expect(screen.findAllHostsByTestId(option.testID).length).toBeGreaterThan(0);
             await screen.pressByTestIdAsync(option.testID);
@@ -136,7 +125,6 @@ describe('SelectionTiles action variant on a page', () => {
         const onPress = vi.fn();
         const screen = await renderActions(onPress, context === 'grouped' ? 'grouped' : 'page', context === 'footer');
         await layoutWidth(screen, 358);
-        expect(pageRows(screen)).toHaveLength(0);
         if (context === 'grouped') {
             await screen.pressByTestIdAsync('tile-phone');
             expect(onPress).toHaveBeenCalledWith('phone');

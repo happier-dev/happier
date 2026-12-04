@@ -41,7 +41,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 installDisconnectedServerSocketBoundary();
 const { DeclarativePluginSurface } = await import('./DeclarativePluginSurface');
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { HappierStateLine } from '@happier-dev/plugin-ui/presentation';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import {
@@ -431,7 +431,7 @@ describe('DeclarativePluginSurface action controls', () => {
             </HappierUiPlatformProvider>,
         );
         const button = screen.findByTestId('plugin-declarative-action:acme.sizes/save');
-        const drawn = button?.props.style({ focused: false, pressed: false, disabled: false });
+        const drawn = flattenTestStyle(button?.props.style({ focused: false, pressed: false, disabled: false }));
         expect(drawn.minHeight).toBe(HAPPIER_PAGE_METRICS.controlHeightPx);
         expect(drawn.minWidth).toBeUndefined();
         const drawnHeight = HAPPIER_PAGE_METRICS.controlHeightPx;
