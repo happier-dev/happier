@@ -7,7 +7,9 @@ import type { WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workfl
 import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery';
 import { legacyAutomationSessionSelectionWhere, legacyAutomationSessionSelectionSelect,
     readLegacyAutomationSessionSelection, migrateLegacyAutomationSessionSelectionsTx } from './automationSessionLifecycleMigration';
-import type { AutomationDefinitionListRequest, AutomationDefinitionPatchRequest, AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationLegacySessionLifecycleSelectionsV1Schema, type AutomationDefinitionListRequest,
+    type AutomationDefinitionPatchRequest, type AutomationDefinitionDetailsResponse } from '@happier-dev/protocol/automations/automationApiV3';
+import { automationActionIndexSelect } from './automationActionIndex';
 import { randomUUID } from "node:crypto";
 import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationInTx,
     type AutomationMutationPublication } from './automationSharedWorkflowSummaries';
@@ -1381,25 +1383,17 @@ export type AutomationAccountEncryptionMigrationPostStateResult =
     | Readonly<{ status: "mismatch" }>;
 
 const automationMigrationDefinitionSelect = {
-    id: true,
-    enabled: true,
-    deletedAt: true,
+    ...automationActionIndexSelect,
     targetType: true,
     templateCiphertext: true,
-    templateVersion: true,
     triggers: {
         where: { deletedAt: null },
         select: {
+            ...automationActionIndexSelect.triggers.select,
             ...automationConsentReferenceSelect,
-            id: true,
-            kind: true,
-            enabled: true,
-            revision: true,
-            deletedAt: true,
             eventPluginId: true,
             eventLocalId: true,
             sourceSelectorId: true,
-            definitionEnvelope: true,
         },
         orderBy: { id: "asc" },
     },
@@ -4820,9 +4814,12 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
         const page = rows.slice(0, limit);
         const last = page[page.length - 1];
         return { automations: [], nextCursor: rows.length > limit && last ? encodeAutomationDefinitionListCursor(last) : null,
-            legacySessionLifecycleSelections: page.map(row => ({ automationId: row.id, expectedTemplateVersion: row.templateVersion,
+            legacySessionLifecycleSelections: page.map(row => AutomationLegacySessionLifecycleSelectionsV1Schema.parse({
+                automationId: row.id,
+                expectedTemplateVersion: row.templateVersion,
                 selections: row.triggers.map(trigger => ({ triggerId: trigger.id, triggerRevision: trigger.revision,
-                    ...readLegacyAutomationSessionSelection(trigger, serverId) })) })) };
+                    ...readLegacyAutomationSessionSelection(trigger, serverId) })),
+            })) };
     }
     const healthSelection = params.healthCheckSources;
     const exactHealthSources = healthSelection && 'sources' in healthSelection ? healthSelection.sources : undefined;

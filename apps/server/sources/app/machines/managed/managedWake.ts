@@ -490,7 +490,7 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
     if (!delivery) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const { guest } = await requireManagedPresetBindAuthorityInTx(tx, {
+    const { guest, guestAccess } = await requireManagedPresetBindAuthorityInTx(tx, {
         custodianAccountId: input.custodianAccountId,
         homeId: input.homeId,
         controller: input.controller,
@@ -502,7 +502,7 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
     });
     if (
         delivery.targetMachineId === input.enrolledMachineId
-        && delivery.targetMachineInstallationId === guest.installationId
+        && delivery.targetMachineInstallationId === guestAccess.installationId
     ) {
         return { bound: true, alreadyBound: true };
     }
@@ -518,7 +518,7 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
         },
         data: {
             targetMachineId: input.enrolledMachineId,
-            targetMachineInstallationId: guest.installationId,
+            targetMachineInstallationId: guestAccess.installationId,
             revision: { increment: 1 },
         },
     });

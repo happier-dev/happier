@@ -180,7 +180,8 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     // Only legacy non-Workflow Automation runs carry an executionInputEnvelope
     // targeting an existingSession/newSession; Workflow V2 runs store large
     // definition envelopes here and never resolve legacy pending input targets.
-    const legacyPendingInputRuns = runs.filter(run => run.workflowCustodyState === null && isAutomationCauseRow(run));
+    const legacyPendingInputRuns = runs.flatMap(run =>
+        run.workflowCustodyState === null && isAutomationCauseRow(run) ? [run] : []);
     if (legacyPendingInputRuns.length > 0) {
         const envelopeByRunId = new Map<string, string | null>();
         for (const ids of portableQueryChunks({ values: legacyPendingInputRuns.map(run => run.id), bindingsPerValue: 1, fixedBindings: 1 })) {
