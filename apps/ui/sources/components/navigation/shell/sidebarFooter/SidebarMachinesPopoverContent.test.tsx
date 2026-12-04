@@ -121,7 +121,7 @@ const fleet = () => [
         role: 'use', resourceMode: 'plain', accessState: 'ready' } as Machine['access'] }),
 ];
 
-async function renderPopover(options?: Parameters<typeof renderScreen>[1]) {
+async function renderPopover(options?: Parameters<typeof renderScreen>[1], onCommit?: () => void) {
     // The inventory fixture feeds both its group projection and the canonical
     // Machine owner. Attention reads current rows there, not retained mock rows.
     for (const group of state.groups) {
@@ -131,7 +131,8 @@ async function renderPopover(options?: Parameters<typeof renderScreen>[1]) {
         publishMachineActivityForTest(group.machines);
     }
     const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
-    return renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />, options);
+    const content = <SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />;
+    return renderScreen(onCommit ? <React.Profiler id="machines-popover" onRender={onCommit}>{content}</React.Profiler> : content, options);
 }
 
 it.each([false, true])('keeps needs-you machines in the open popover demand and releases on background/close (mixed=%s)', async mixed => {
@@ -349,6 +350,44 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}&tab=processes&sort=memory`);
         await act(async () => { screen.findByTestId(`sidebar-machines-needs-you.${HOME}.mine.open`)!.props.onPress(); });
         expect(routerPush).toHaveBeenLastCalledWith(`/machines/mine?serverId=${HOME}`);
+    });
+
+    it('reads meters only for the open Needs you row: a folded row wakes on no summary publication until it opens', async () => {
+        const resources = (cores: number) => ({ v: 1, vitals: { state: 'reporting' }, host: { logicalCores: cores, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
+            attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
+                nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } });
+        const urgent = ['first', 'second', 'third', 'fourth'].map(id => machine(id, { daemonState: { resources: resources(8) } as never }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: urgent }];
+        state.managed = {}; state.pools = []; state.source = source([]);
+        let commits = 0;
+        const screen = await renderPopover(undefined, () => { commits += 1; });
+        await act(async () => {});
+        const readings = () => screen.findAll(node => typeof node.props?.testID === 'string'
+            && /^sidebar-machines-needs-you\..*\.readings$/.test(node.props.testID)).map(node => node.props.testID as string);
+        const opened = new Set(readings());
+        expect(opened.size).toBe(1);
+        const folded = urgent.map(row => row.id).filter(id => !opened.has(`sidebar-machines-needs-you.${HOME}.${id}.readings`));
+        expect(folded).toHaveLength(3);
+        // Another surface reading a folded machine's summary publishes it; no folded row observes meters, so nothing wakes.
+        resourceRpc.mockImplementation(async () => ({ state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+            cpu: { reported: false, reason: 'unavailable' }, memory: { reported: false, reason: 'unavailable' },
+            disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } }));
+        const summaryKey = (id: string) => ({ serverId: HOME, expectedAccountId: SCOPE.accountId, machineId: id, view: 'summary' as const });
+        await act(async () => { await Promise.all(folded.map(id => machineResourceStore.read(summaryKey(id)))); });
+        expect(folded.map(id => machineResourceStore.getState(summaryKey(id)).status)).toEqual(['ready', 'ready', 'ready']);
+        const before = commits;
+        act(() => { for (const id of folded) machineResourceStore.setPublishedHost(summaryKey(id), { logicalCores: 32, memoryTotalBytes: 2 ** 35, bootedAt: 2 }); });
+        expect(folded.every(id => machineResourceStore.getState(summaryKey(id)).host?.logicalCores === 32)).toBe(true);
+        expect(commits - before).toBe(0);
+        // Opening a folded row draws its readings, with its Actions; folding it again puts the meters away.
+        const header = `sidebar-machines-needs-you.${HOME}.${folded[0]}.header`;
+        await act(async () => { screen.findAll(node => node.props?.testID === header && typeof node.props?.onPress === 'function')[0]!.props.onPress(); });
+        expect(readings()).toContain(`sidebar-machines-needs-you.${HOME}.${folded[0]}.readings`);
+        expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.${folded[0]}.open`)).toBeTruthy();
+        await act(async () => { screen.findAll(node => node.props?.testID === header && typeof node.props?.onPress === 'function')[0]!.props.onPress(); });
+        expect(readings()).not.toContain(`sidebar-machines-needs-you.${HOME}.${folded[0]}.readings`);
+        expect(new Set(readings())).toEqual(opened);
     });
 
     it('builds only the rows near its scrolled list for a census-sized fleet, and builds later rows as it scrolls', async () => {
