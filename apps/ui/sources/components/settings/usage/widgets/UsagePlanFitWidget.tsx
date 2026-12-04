@@ -139,10 +139,12 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   if (nothingYet || noPriceOnce) {
     return (
       <View style={styles.body} testID={`${props.testID}.planFit`}>
-        <UsagePlanDisclosure testID={`${props.testID}.plans`} dependency
+        {/* With no price anywhere the line is the price editor's entry, named as the control it is; the explainer went
+            (ruling 1204 22:18Z: controls stay as one line, the sentence goes). */}
+        <UsagePlanDisclosure testID={`${props.testID}.plans`} dependency={nothingYet}
           title={nothingYet ? t(sharedFitReason === 'not_loaded' ? 'usage.board.plans.pastCyclesNotLoaded'
             : sharedFitReason === 'unavailable' ? 'usage.board.plans.pastCyclesUnavailable' : 'usage.board.plans.fitNoneEndedOnce')
-            : t('usage.board.plans.planNoPriceAll')}>
+            : t('usage.board.plans.planPricesAdd')}>
           {nothingYet ? <Text style={[styles.note, text.detail]}>{t('usage.board.plans.fitNoneEndedReason')}</Text> : null}
           {planRows}
           {paceTargetLink}

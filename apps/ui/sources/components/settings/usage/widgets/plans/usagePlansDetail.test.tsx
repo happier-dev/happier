@@ -679,7 +679,7 @@ it('collapses to one line while no plan has a price, even when ended windows wer
   });
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const screen = await renderPlanAccessibility(<UsagePlanFitWidget {...bodyProps(reads)} id="usage_plan_fit" testID="fit" />);
-  expect(screen.getTextContent()).toContain(t('usage.board.plans.planNoPriceAll'));
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.planPricesAdd'));
   expect(screen.findByTestId('fit.plan.first')).toBeFalsy();
   await screen.pressByTestIdAsync('fit.plans-header');
   // The plans' own outcomes stay one press away.

@@ -122,7 +122,8 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
     // Night shift counts and the two hours open from that line.
     return (
       <View style={styles.body} testID={`${props.testID}.empty`}>
-        <UsagePlanDisclosure testID={`${props.testID}.hours`} dependency title={t('usage.board.howYouWork.nightUnknownTitle')}>
+        {/* The line is the hour picker's entry, named as the control (ruling 1204 22:18Z); what it counts opens with it. */}
+        <UsagePlanDisclosure testID={`${props.testID}.hours`} title={t('usage.board.howYouWork.nightHoursSet')}>
           <Text style={styles.reason}>{t('usage.board.howYouWork.nightUnknownReason')}</Text>
           {controls}
         </UsagePlanDisclosure>
