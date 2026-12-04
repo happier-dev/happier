@@ -112,6 +112,33 @@ describe('PlanLadder', () => {
     expect(choose).toHaveBeenCalledWith('pro');
     await screen.pressByTestIdAsync('plan-ladder-move-free');
     expect(move).toHaveBeenCalledTimes(1);
-    expect(screen.getTextContent()).toContain('Free up to 3 members');
+  });
+
+  it('bills every member of a paid Team and keeps Team Free as its own fact', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const render = (seatPrice: { interval: 'month'; amountMinor: number; currency: string } | null) => renderScreen(
+      <PlanLadder
+        columns={ladder(null)}
+        team={{ freeSeats: 3, seatPrice }}
+        compact={false}
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={() => {}}
+        onSetUpTeam={() => {}}
+      />,
+    );
+    // Paid Team bills every active member (teamSeats.ts); the free tier is a separate Team, not seats inside it.
+    const paid = (await render({ interval: 'month', amountMinor: 2400, currency: 'usd' })).getTextContent();
+    expect(paid).toContain('Every member is billed');
+    expect(paid).toContain('Team Free');
+    expect(paid).toContain('Up to 3 members');
+    expect(paid).not.toContain('3 free');
+    expect(paid).not.toContain('Free up to 3 members');
+
+    // Where no paid Team is offered, the card is Team Free alone.
+    const free = (await render(null)).getTextContent();
+    expect(free).toContain('Free up to 3 members');
+    expect(free).not.toContain('Every member is billed');
   });
 });

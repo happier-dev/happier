@@ -22,7 +22,7 @@ import {
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
 
-/** The Team offer as the server sends it: seats free up to `freeSeats`, then the seat price. */
+/** The Team offer as the server sends it: Team Free covers up to `freeSeats` members; a paid Team bills every member at the seat price. */
 export type PlanLadderTeam = Readonly<{
   freeSeats: number;
   seatPrice: PlanPriceV1 | null;
@@ -170,19 +170,22 @@ export const PlanLadder = React.memo(function PlanLadder(
                 price={props.team.seatPrice}
                 unit={t('planSurface.perMemberMonth')}
               />
+              {/* A paid Team bills every active member (teamSeats.ts); Team Free is the separate unpaid tier. */}
               <Text style={styles.cellLine}>
-                {t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
+                {props.team.seatPrice
+                  ? t('planSurface.teamAllSeatsBilled')
+                  : t('planSurface.teamFreeLine', { count: props.team.freeSeats })}
               </Text>
             </View>
-            {props.team.seatPrice ? (
+            {props.team.seatPrice && props.team.freeSeats > 0 ? (
               <HappierMetadata
                 presentation="leaders"
                 theme={pluginTheme}
                 title={t('planSurface.teamTitle')}
                 entries={[
                   {
-                    label: t('planSurface.teamMembers'),
-                    value: t('planSurface.teamFreeMembers', {
+                    label: t('planSurface.teamFreeTier'),
+                    value: t('planSurface.teamFreeTierValue', {
                       count: props.team.freeSeats,
                     }),
                   },
