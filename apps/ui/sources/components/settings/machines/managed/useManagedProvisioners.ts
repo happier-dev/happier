@@ -11,7 +11,35 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
 import { refreshManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { retainDeep, retainShallow } from '@/sync/domains/state/structuralSharing';
-import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+
+const BUNDLED_PROVISIONER_KEYS_BY_PLUGIN_ID: ReadonlyMap<string, readonly Readonly<{ key: string; unconditionallyControllerLocal: boolean }>[]> = (() => {
+    const byPlugin = new Map<string, Array<Readonly<{ key: string; unconditionallyControllerLocal: boolean }>>>();
+    for (const [key, entry] of Object.entries(BUNDLED_MACHINE_PROVISIONER_DECLARATIONS)) {
+        const pluginId = entry.contribution.pluginId;
+        const list = byPlugin.get(pluginId) ?? [];
+        const sp = entry.descriptor.sessionPlacement;
+        list.push({ key, unconditionallyControllerLocal: sp?.kind === 'controller-local' && !('when' in sp && sp.when) });
+        byPlugin.set(pluginId, list);
+    }
+    return byPlugin;
+})();
+
+function hasUncoveredAccountProvisionerCandidate(
+    candidatePluginIds: readonly string[],
+    selectedContributionKeys: ReadonlySet<string>,
+): boolean {
+    for (const pluginId of candidatePluginIds) {
+        const bundled = BUNDLED_PROVISIONER_KEYS_BY_PLUGIN_ID.get(pluginId);
+        // Any non-bundled (custom/Account-installed) plugin cannot be ruled out from bundled metadata alone.
+        if (!bundled || bundled.length === 0) return true;
+        if (bundled.some((entry) => !entry.unconditionallyControllerLocal && !selectedContributionKeys.has(entry.key))) {
+            return true;
+        }
+    }
+    return false;
+}
 const EMPTY_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
 /** The Account's plugin projection is still loading: the Account read has no answer yet (cf. `artifactLease`). */
 function isAccountAvailabilityPending(result: ManagedProvisionerReadResult<unknown>): boolean {
@@ -65,6 +93,17 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
     const controllerRef = React.useRef(controller);
     controllerRef.current = controller;
     const [refreshRevision, refreshCatalog] = React.useReducer(value => value + 1, 0);
+    // Recover from a cold `account_availability_not_loaded` once Account Availability publishes,
+    // without aborting or re-issuing controller reads on ordinary bundled declaration loads.
+    const awaitingAccountAvailabilityRef = React.useRef(false);
+    const [accountAvailabilityRetryRevision, bumpAccountAvailabilityRetry] = React.useReducer(value => value + 1, 0);
+    React.useEffect(() => {
+        if (!awaitingAccountAvailabilityRef.current || !accountReader) return;
+        const candidateCheck = accountReader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
+        if (candidateCheck?.kind === 'unavailable' && candidateCheck.code === 'account_availability_not_loaded') return;
+        awaitingAccountAvailabilityRef.current = false;
+        bumpAccountAvailabilityRetry();
+    }, [accountReader]);
     const refresh = React.useCallback(() => {
         if (binding && homeId) {
             // Publish the read lifecycle with the demand, even when the answer
@@ -135,14 +174,46 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
         }, { signal: abort.signal, onApprovalPending: registration => approvalRef.current?.(registration) })
             .catch(() => ({ kind: 'failed' as const, code: 'unavailable' }));
         const selectedRead = read(selectedController);
-        const accountRead = includeAccount && selectedController && !contribution ? read() : undefined;
         void selectedRead.then(async result => {
-            // A controller failure cannot suppress independently available Account offers.
-            if (result.kind === 'failed') publish(result);
-            publish(result, await accountRead);
+            if (abort.signal.aborted || !binding.isCurrent()) return;
+            if (isAccountAvailabilityPending(result)) awaitingAccountAvailabilityRef.current = true;
+            if (!includeAccount || !selectedController || contribution) {
+                publish(result);
+                return;
+            }
+            const accountPending: ManagedProvisionerReadResult<MachineProvisionersListResultV1> = {
+                kind: 'failed',
+                code: 'account_availability_not_loaded',
+            };
+            if (result.kind === 'succeeded') {
+                const candidateCheck = readPluginAccountAvailability(binding.scope)
+                    .readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
+                if (candidateCheck?.kind === 'unavailable' && candidateCheck.code === 'account_availability_not_loaded') {
+                    awaitingAccountAvailabilityRef.current = true;
+                    publish(result, accountPending);
+                    return;
+                }
+                const selectedKeys = new Set(result.value.provisioners.map(entry => buildQualifiedPluginContributionKey(entry.contribution)));
+                if (candidateCheck?.kind === 'available'
+                    && !hasUncoveredAccountProvisionerCandidate(candidateCheck.pluginIds, selectedKeys)) {
+                    publish(result);
+                    return;
+                }
+                // Publish controller provisioners immediately while keeping any retained Account
+                // offers until the remaining Account declarations settle.
+                if (result.value.provisioners.length > 0) {
+                    publish(result, accountPending);
+                }
+            } else {
+                publish(result, accountPending);
+            }
+            const accountResult = await read();
+            if (abort.signal.aborted || !binding.isCurrent()) return;
+            if (isAccountAvailabilityPending(accountResult)) awaitingAccountAvailabilityRef.current = true;
+            publish(result, accountResult);
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [enabled, binding, client, homeId, requestKey, contributionKey, refreshRevision, lifetime, accountReader, includeAccount]);
+    }, [enabled, binding, client, homeId, requestKey, contributionKey, refreshRevision, lifetime, accountAvailabilityRetryRevision, includeAccount]);
     const boundAccountId = binding?.isCurrent() ? binding.accountId : resolution.kind === 'bound' ? resolution.scope.accountId : null;
     const sameAccount = state.lifetime === lifetime && (boundAccountId !== null ? state.accountId === boundAccountId
         : resolution.kind === 'resolving' && lifetime?.isCurrent() === true && retained === state);

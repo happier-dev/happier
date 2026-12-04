@@ -13,6 +13,7 @@ import { describeArchiveChoiceConsequence } from './managedRetentionPresentation
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import type { PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -85,6 +86,9 @@ export function projectManagedPresetProvisioner(preset: Pick<OpenedManagedMachin
 // presented question. Other Agent, tool and workflow inventories are unrelated.
 const PRESENTATION_SECTIONS = ['familiesById.pluginUi', 'familiesById.machineProvisioners',
     'familiesById.connectedAccounts', 'actionsById', 'resourcesById'] as const;
+// The catalog picker renders marks and localized titles/descriptions without hydrating the
+// full Actions/Resources catalogue until a person invokes a repair action.
+const PICKER_SECTIONS = ['familiesById.pluginUi', 'familiesById.machineProvisioners'] as const;
 // A mark alone reads the provisioner's descriptor (its icon) and its installed package, which every
 // manifest carries: a row or rail mark never hydrates translations, credential titles or repair Actions.
 const MARK_SECTIONS = ['familiesById.machineProvisioners'] as const;
@@ -189,8 +193,8 @@ export function useManagedProvisionerPresentation(input: Readonly<{
     provider?: Provisioner['contribution']; schemaVersion?: number;
     /** Changes when the person asks to read again: the projection is read anew. */
     refreshKey?: number;
-    /** Only repair surfaces activate client Actions; marks demand only the identity sections they draw. */
-    purpose?: 'presentation' | 'mark' | 'offer' | 'repair';
+    /** Only repair surfaces activate client Actions; picker/marks demand only the sections they draw. */
+    purpose?: 'presentation' | 'picker' | 'mark' | 'offer' | 'repair';
     /** Preset authoring consumes the catalog's declarations without demanding executable availability. */
     declarationsOnly?: boolean;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
@@ -207,7 +211,10 @@ export function useManagedProvisionerPresentation(input: Readonly<{
     const { binding: controllerAccountLifetime } = useServerCredentialAccountScopeBinding(controllerAdmitted ? input.serverId : null);
     const projection = useDaemonMergedProjectionInputs({ serverId: input.serverId, machineId: controllerAdmitted ? input.controller?.machineId : undefined, enabled: controllerAdmitted,
         accountLifetime: controllerAccountLifetime,
-        sections: input.purpose === 'mark' ? MARK_SECTIONS : input.purpose === 'offer' ? OFFER_SECTIONS : PRESENTATION_SECTIONS,
+        sections: input.purpose === 'mark' ? MARK_SECTIONS
+            : input.purpose === 'offer' ? OFFER_SECTIONS
+            : input.purpose === 'picker' ? PICKER_SECTIONS
+            : PRESENTATION_SECTIONS,
         ...(input.refreshKey === undefined ? {} : { refreshKey: input.refreshKey }) });
     const uiProjection = input.controller ? projection.inputs?.pluginUiProjection ?? EMPTY_PLUGIN_UI_PROJECTION
         : accountReader?.readAccountUiProjection() ?? EMPTY_PLUGIN_UI_PROJECTION;
@@ -263,7 +270,29 @@ export function useManagedProvisionerPresentation(input: Readonly<{
             && currentController.current?.machineId === controller?.machineId
             && currentController.current?.installationId === controller?.installationId;
         if (!controller || !isCurrent()) return { ok: false as const, code: 'unavailable', reason: 'controller_unavailable' };
-        if (projection.phase !== 'ready') {
+        let repairUiProjection = uiProjection;
+        if (input.purpose === 'picker') {
+            if (projection.phase === 'error' || projection.phase === 'unsupported') {
+                const reason = projection.failureReason ?? 'controller_unavailable';
+                return { ok: false as const, code: 'unavailable', reason,
+                    ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
+            }
+            const loaded = await loadDaemonMergedProjectionCacheEntry({
+                machineId: controller.machineId,
+                serverId: input.serverId,
+                accountLifetime: binding,
+                signal,
+                reuseFreshReady: true,
+                sections: PRESENTATION_SECTIONS,
+            });
+            if (!isCurrent()) return { ok: false as const, code: 'unavailable', reason: 'controller_unavailable' };
+            if (loaded?.kind !== 'ready') {
+                const reason = loaded?.kind === 'error' ? loaded.reason : 'controller_unavailable';
+                return { ok: false as const, code: 'unavailable', reason,
+                    ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
+            }
+            repairUiProjection = loaded.inputs.pluginUiProjection;
+        } else if (projection.phase !== 'ready') {
             const reason = projection.failureReason ?? 'controller_unavailable';
             return { ok: false as const, code: 'unavailable', reason,
                 ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
@@ -274,7 +303,7 @@ export function useManagedProvisionerPresentation(input: Readonly<{
             clientAction: {},
             hostAction: { execute: scopedHomeActionExecutor(binding.scope),
                 context: { serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId } },
-            pluginUiProjection: uiProjection, resolveContributedAction: createPluginUiProjectedActionResolver(uiProjection.actionsById),
+            pluginUiProjection: repairUiProjection, resolveContributedAction: createPluginUiProjectedActionResolver(repairUiProjection.actionsById),
             ...(signal ? { signal } : {}),
             isCurrent,
         });

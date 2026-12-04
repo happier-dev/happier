@@ -1,4 +1,4 @@
-import { MachineAdministrationTargetV1Schema } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
+import { MachineAdministrationTargetV1Schema, type MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import { resolveFleetMachineAvailability } from './fleetUnion';
@@ -121,22 +121,28 @@ export function buildMachineAdministrationCandidateInventoryRowsFromSnapshots(pa
     };
     for (const snapshot of params.snapshots) {
         if (snapshot.kind !== 'resolved') continue;
+        // Validate the Home identity once per snapshot through the canonical schema rather than
+        // re-parsing the same serverIdentityId on every machine in large fleets.
+        const parsedServerIdentity = MachineAdministrationTargetV1Schema.shape.serverIdentityId.safeParse(snapshot.serverIdentityId);
+        if (!parsedServerIdentity.success) continue;
+        const validatedServerIdentityId = parsedServerIdentity.data;
         const displayNameParts = resolveMachineDisplayNameParts(snapshot.machines);
         for (const machine of snapshot.machines) {
-            const parsedTarget = MachineAdministrationTargetV1Schema.safeParse({
-                serverIdentityId: snapshot.serverIdentityId,
-                machineId: machine.id,
+            const normalizedMachineId = typeof machine.id === 'string' ? machine.id.trim() : '';
+            if (normalizedMachineId.length < 1 || normalizedMachineId.length > 256) continue;
+            const target: MachineAdministrationTargetV1 = Object.freeze({
+                serverIdentityId: validatedServerIdentityId,
+                machineId: normalizedMachineId,
             });
-            if (!parsedTarget.success) continue;
             const machineNameParts = displayNameParts.get(machine.id)!;
             const managed = params.managedMachinesByServerId?.[snapshot.profileId]?.[machine.id];
             const availability = managed && isManagedMachineResourceAbsent(managed) ? 'missing'
                 : resolveFleetMachineAvailability(createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId), machine, params.nowMs, resolveScopeId);
             const replacementTarget = availability === 'replaced'
-                ? buildReplacementTarget(snapshot.serverIdentityId, machine)
+                ? buildReplacementTarget(validatedServerIdentityId, machine)
                 : undefined;
             const candidate: MachineAdministrationCandidateV1 = Object.freeze({
-                target: Object.freeze(parsedTarget.data),
+                target,
                 displayName: formatMachineDisplayNameParts(machineNameParts),
                 displayNameParts: machineNameParts,
                 serverLabel: snapshot.serverName,

@@ -486,6 +486,10 @@ export type PluginAccountAvailabilityReader = Readonly<{
     }> | null;
     /** Current enabled declarations, including descriptive Machine-placed sources. */
     readCurrentAccountExecutionDeclarations: () => readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[];
+    /** Candidate plugin ids for a contribution family from the current index, without loading lazy bundles. */
+    readCurrentAccountExecutionCandidatePluginIds?: (selection: Readonly<{ family: 'machineProvisioners' | 'deploymentTargets' | 'machineRecipes' }>) =>
+        Readonly<{ kind: 'available'; pluginIds: readonly string[] }>
+        | Extract<PluginAccountExecutionAdmission, { kind: 'unavailable' }>;
     /** Demand-load exact bundled declarations for an opened contribution family. */
     ensureCurrentAccountExecutionDeclarations: (selection: Readonly<{ family: 'machineProvisioners' | 'deploymentTargets' | 'machineRecipes' }>) => Promise<
         Readonly<{ kind: 'available'; declarations: readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[] }>
@@ -2600,6 +2604,18 @@ function createBoundReader(input: Readonly<{
                 : null;
         },
         readCurrentAccountExecutionDeclarations: () => readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? []),
+        readCurrentAccountExecutionCandidatePluginIds: ({ family }) => {
+            const state = input.readState();
+            if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
+                code: state ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' };
+            const candidates = readAccountExecutionSelections(state, input.scope, input.hostBundledUi ?? [], true)
+                .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
+                    // First paint empties contribution families; the bundle's demand index names the ones it has.
+                    || selection.release === null && input.hostBundledUi?.some(bundle => bundle.pluginId === selection.manifest.id
+                        && (family === 'machineProvisioners' ? bundle.hasMachineProvisioners
+                            : family === 'deploymentTargets' ? bundle.hasDeploymentTargets : bundle.hasMachineRecipes) === true));
+            return { kind: 'available', pluginIds: candidates.map(selection => selection.manifest.id) };
+        },
         ensureCurrentAccountExecutionDeclarations: async ({ family }) => {
             const state = input.readState();
             if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
