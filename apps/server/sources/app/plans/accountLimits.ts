@@ -1,4 +1,5 @@
 import {
+    HAPPIER_CLOUD_FREE_LIMITS_V1,
     SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
     SPEND_BEARING_HOSTED_LIMIT_KEYS_V1,
 } from "@happier-dev/protocol";
@@ -151,20 +152,26 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean): AccountL
     const domains = readRetentionPolicyFromEnv(env).domains;
     const voiceMinutesPerMonth = parseOptionalPositiveIntEnv(env.VOICE_FREE_MINUTES_PER_MONTH);
     const voiceConcurrentSessions = parseOptionalPositiveIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS);
-    const registeredPersistentMachinesMax = parseOptionalNonNegativeIntEnv(env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX);
-    const concurrentInteractiveRuns = parseOptionalNonNegativeIntEnv(env.HAPPIER_RUNS__CONCURRENT_INTERACTIVE_MAX);
+    const registeredPersistentMachinesMax = parseOptionalNonNegativeIntEnv(env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX)
+        ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.registeredPersistentMachinesMax ?? undefined : undefined);
+    const concurrentInteractiveRuns = parseOptionalNonNegativeIntEnv(env.HAPPIER_RUNS__CONCURRENT_INTERACTIVE_MAX)
+        ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.concurrentInteractiveRuns ?? undefined : undefined);
     const automationConcurrentRuns = parseOptionalNonNegativeIntEnv(env.HAPPIER_AUTOMATIONS__CONCURRENT_RUNS_MAX)
-        ?? (hasPaidPlans ? 3 : undefined);
+        ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.automationConcurrentRuns ?? undefined : undefined);
     const hostedIngressEventsPerMonth = parseOptionalNonNegativeIntEnv(env.HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX)
-        ?? (hasPaidPlans ? 1_000 : undefined);
+        ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.hostedIngressEventsPerMonth ?? undefined : undefined);
     return {
         sessionRetentionDays: domains.sessions.mode === "keep_forever" ? null : domains.sessions.inactivityDays,
         subagentRetentionDays: domains.sessionSidechainMessages.mode === "delete_older_than" ? domains.sessionSidechainMessages.days : null,
         toolOutputRetentionDays: domains.toolOutputs.mode === "delete_older_than" ? domains.toolOutputs.days : null,
         pinnedSessions: capPinLimit(readPlansFeatureEnv(env).sessionPinsMax),
         artifactStorageBytes: readServerConfig(env, FEATURE_CONFIG.artifactAccountLimitBytes) ?? null,
-        includedManagedServers: hasPaidPlans ? 0 : UNLIMITED_ACCOUNT_LIMITS.includedManagedServers,
-        includedServerMonitors: hasPaidPlans ? 0 : UNLIMITED_ACCOUNT_LIMITS.includedServerMonitors,
+        includedManagedServers: hasPaidPlans
+            ? (HAPPIER_CLOUD_FREE_LIMITS_V1.includedManagedServers ?? 0)
+            : UNLIMITED_ACCOUNT_LIMITS.includedManagedServers,
+        includedServerMonitors: hasPaidPlans
+            ? (HAPPIER_CLOUD_FREE_LIMITS_V1.includedServerMonitors ?? 0)
+            : UNLIMITED_ACCOUNT_LIMITS.includedServerMonitors,
         ...(registeredPersistentMachinesMax !== undefined ? { registeredPersistentMachinesMax } : {}),
         ...(concurrentInteractiveRuns !== undefined ? { concurrentInteractiveRuns } : {}),
         ...(automationConcurrentRuns !== undefined ? { automationConcurrentRuns } : {}),

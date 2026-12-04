@@ -1,4 +1,5 @@
 import type { Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
 
 export type HostedUsageBucketMetric =
     | 'hosted_ingress_events'
@@ -61,9 +62,12 @@ export async function readHostedUsageBucketInTx(
 }
 
 /**
- * Reserves `delta` units, or settles them immediately if admission itself consumes them.
- * The caller serializes competing admissions for the bucket inside `tx`.
- * Creates the row on first use and refuses if `reserved + settled + delta > limit`.
+ * Atomically reserves `delta` units (or settles them immediately when `settleImmediately: true`)
+ * under `Read Committed` isolation across PostgreSQL, SQLite, and MySQL.
+ *
+ * Uses an idempotent 0/0 row seed followed by a single conditional SQL `UPDATE` whose `WHERE`
+ * clause enforces `(reserved + settled + delta) <= limit` under the row write lock, so concurrent
+ * transactions can never exceed `limit` or lose updates.
  */
 export async function reserveHostedUsageBucketInTx(
     tx: Tx,
@@ -78,51 +82,64 @@ export async function reserveHostedUsageBucketInTx(
         period?: string;
     }>,
 ): Promise<HostedUsageBucketReserveResult> {
+    const now = input.now ?? new Date();
     const delta = Math.max(0, Math.floor(input.delta));
     const limit = Math.max(0, Math.floor(input.limit));
-    const period = input.period ?? formatUtcUsagePeriod(input.now ?? new Date());
+    const period = input.period ?? formatUtcUsagePeriod(now);
     const key: HostedUsageBucketKey = {
         ownerKind: input.ownerKind,
         ownerId: input.ownerId,
         period,
         metric: input.metric,
     };
-    const current = await readHostedUsageBucketInTx(tx, key);
-    const used = current.reserved + current.settled;
-    if (delta === 0) return { ok: true, bucket: current };
-    if (used + delta > limit) {
-        return { ok: false, error: 'bucket_limit_exceeded', limit, used };
+    if (delta === 0) {
+        return { ok: true, bucket: await readHostedUsageBucketInTx(tx, key) };
     }
-    const counter = input.settleImmediately ? 'settled' : 'reserved';
-    const updated = await tx.hostedUsageBucket.upsert({
-        where: {
-            ownerKind_ownerId_period_metric: {
-                ownerKind: key.ownerKind,
-                ownerId: key.ownerId,
-                period: key.period,
-                metric: key.metric,
-            },
-        },
-        create: {
-            ownerKind: key.ownerKind,
-            ownerId: key.ownerId,
-            period: key.period,
-            metric: key.metric,
-            reserved: 0,
-            settled: 0,
-            [counter]: delta,
-        },
-        update: {
-            [counter]: { increment: delta },
-        },
-        select: { reserved: true, settled: true },
-    });
-    return { ok: true, bucket: { ...key, reserved: updated.reserved, settled: updated.settled } };
+    if (delta > limit) {
+        const current = await readHostedUsageBucketInTx(tx, key);
+        return { ok: false, error: 'bucket_limit_exceeded', limit, used: current.reserved + current.settled };
+    }
+
+    const { sql, identifier: id, mysql } = storageSql();
+    // Seed a 0/0 row idempotently so the conditional UPDATE below always has a row to lock.
+    if (mysql) {
+        await tx.$executeRaw(sql.sql`
+            INSERT IGNORE INTO ${id('HostedUsageBucket')}
+                (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}, ${id('reserved')}, ${id('settled')}, ${id('createdAt')}, ${id('updatedAt')})
+            VALUES (${key.ownerKind}, ${key.ownerId}, ${key.period}, ${key.metric}, 0, 0, ${now}, ${now})
+        `);
+    } else {
+        await tx.$executeRaw(sql.sql`
+            INSERT INTO ${id('HostedUsageBucket')}
+                (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}, ${id('reserved')}, ${id('settled')}, ${id('createdAt')}, ${id('updatedAt')})
+            VALUES (${key.ownerKind}, ${key.ownerId}, ${key.period}, ${key.metric}, 0, 0, ${now}, ${now})
+            ON CONFLICT (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}) DO NOTHING
+        `);
+    }
+
+    const counterCol = id(input.settleImmediately ? 'settled' : 'reserved');
+    const updatedCount = await tx.$executeRaw(sql.sql`
+        UPDATE ${id('HostedUsageBucket')}
+        SET ${counterCol} = ${counterCol} + ${delta},
+            ${id('updatedAt')} = ${now}
+        WHERE ${id('ownerKind')} = ${key.ownerKind}
+          AND ${id('ownerId')} = ${key.ownerId}
+          AND ${id('period')} = ${key.period}
+          AND ${id('metric')} = ${key.metric}
+          AND (${id('reserved')} + ${id('settled')} + ${delta}) <= ${limit}
+    `);
+
+    const bucket = await readHostedUsageBucketInTx(tx, key);
+    if (updatedCount === 0) {
+        return { ok: false, error: 'bucket_limit_exceeded', limit, used: bucket.reserved + bucket.settled };
+    }
+    return { ok: true, bucket };
 }
 
 /**
- * Moves `reservedDelta` out of `reserved` and adds `settledDelta` to `settled` atomically.
- * Settlement after erasure leaves the bucket absent.
+ * Moves `reservedDelta` out of `reserved` and adds `settledDelta` to `settled` in one atomic
+ * SQL-side `UPDATE` (no read-modify-write lost updates under `Read Committed`).
+ * Settlement after erasure affects 0 rows and leaves the bucket absent.
  */
 export async function settleHostedUsageBucketInTx(
     tx: Tx,
@@ -136,22 +153,31 @@ export async function settleHostedUsageBucketInTx(
         period?: string;
     }>,
 ): Promise<HostedUsageBucketRecord> {
-    const period = input.period ?? formatUtcUsagePeriod(input.now ?? new Date());
+    const now = input.now ?? new Date();
+    const period = input.period ?? formatUtcUsagePeriod(now);
+    const reservedDelta = Math.max(0, Math.floor(input.reservedDelta));
+    const settledDelta = Math.max(0, Math.floor(input.settledDelta));
     const key: HostedUsageBucketKey = {
         ownerKind: input.ownerKind,
         ownerId: input.ownerId,
         period,
         metric: input.metric,
     };
-    const current = await readHostedUsageBucketInTx(tx, key);
-    if (current.reserved === 0) return current;
-    const reserved = Math.max(0, current.reserved - Math.max(0, Math.floor(input.reservedDelta)));
-    const settled = current.settled + Math.max(0, Math.floor(input.settledDelta));
-    const updated = await tx.hostedUsageBucket.updateMany({
-        where: key,
-        data: { reserved, settled },
-    });
-    return updated.count ? { ...key, reserved, settled } : { ...key, reserved: 0, settled: 0 };
+
+    const { sql, identifier: id } = storageSql();
+    await tx.$executeRaw(sql.sql`
+        UPDATE ${id('HostedUsageBucket')}
+        SET ${id('reserved')} = CASE WHEN ${id('reserved')} > ${reservedDelta} THEN ${id('reserved')} - ${reservedDelta} ELSE 0 END,
+            ${id('settled')} = ${id('settled')} + ${settledDelta},
+            ${id('updatedAt')} = ${now}
+        WHERE ${id('ownerKind')} = ${key.ownerKind}
+          AND ${id('ownerId')} = ${key.ownerId}
+          AND ${id('period')} = ${key.period}
+          AND ${id('metric')} = ${key.metric}
+          AND ${id('reserved')} > 0
+    `);
+
+    return await readHostedUsageBucketInTx(tx, key);
 }
 
 /** Releases previously reserved units without settling (e.g. aborted before work ran). */

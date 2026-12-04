@@ -31,9 +31,9 @@ const CLOUD_ENV: NodeJS.ProcessEnv = {
     HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: "7",
 };
 
-const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
-const LITE_RESOLVED_LIMITS = { ...LITE.limits, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
-const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const FREE_LIMITS = { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: 30, pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0, registeredPersistentMachinesMax: 15, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const LITE_RESOLVED_LIMITS = { ...LITE.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
+const PLUS_RESOLVED_LIMITS = { ...PLUS.limits, concurrentInteractiveRuns: 30, automationConcurrentRuns: 3, hostedIngressEventsPerMonth: 1_000 };
 const ALL_NULL = { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
 
 function at(offsetDays: number): Date {
@@ -52,6 +52,30 @@ describe("resolveAccountPlan truth table", () => {
             .toMatchObject({ includedManagedServers: 0, includedServerMonitors: 0 });
         expect(resolveAccountPlan({ account, table: selfHosted, now: NOW }).limits)
             .toMatchObject({ includedManagedServers: null, includedServerMonitors: null });
+    });
+
+    it("defaults Cloud Free directly from HAPPIER_CLOUD_FREE_LIMITS_V1 with zero env overrides", () => {
+        const cloudOnly = resolveLimitTable({
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [LITE, PLUS], teams: null, supporter: null }),
+        });
+        expect(cloudOnly.ok).toBe(true);
+        const { limits } = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: cloudOnly, now: NOW });
+        expect(limits).toMatchObject({
+            registeredPersistentMachinesMax: 15,
+            concurrentInteractiveRuns: 30,
+            hostedIngressEventsPerMonth: 1_000,
+            automationConcurrentRuns: 3,
+            includedManagedServers: 0,
+            includedServerMonitors: 0,
+        });
+        const selfHosted = resolveLimitTable({});
+        const { limits: selfHostedLimits } = resolveAccountPlan({ account: { plan: null, planEndsAt: null }, table: selfHosted, now: NOW });
+        expect(selfHostedLimits.registeredPersistentMachinesMax).toBeUndefined();
+        expect(selfHostedLimits.concurrentInteractiveRuns).toBeUndefined();
+        expect(selfHostedLimits.hostedIngressEventsPerMonth).toBeUndefined();
+        expect(selfHostedLimits.automationConcurrentRuns).toBeUndefined();
+        expect(selfHostedLimits.includedManagedServers).toBeNull();
+        expect(selfHostedLimits.includedServerMonitors).toBeNull();
     });
 
     it("defaults registeredPersistentMachinesMax to unlimited when unset and honors base env vars and plan overrides", () => {

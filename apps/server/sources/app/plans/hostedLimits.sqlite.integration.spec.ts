@@ -653,5 +653,38 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(rel).toEqual({ ...bucketKey, reserved: 0, settled: 400 });
         const finalBucket = await inTx((tx) => readHostedUsageBucketInTx(tx, bucketKey));
         expect(finalBucket).toEqual({ ...bucketKey, reserved: 0, settled: 400 });
+
+        // 5. Concurrent reserve / settle atomicity and erasure-safety
+        const raceKey = {
+            ownerKind: "account" as const,
+            ownerId: freeAccount.id,
+            period: "2026-12",
+            metric: "analytics_events" as const,
+        };
+        const reserveOutcomes = await Promise.all(
+            Array.from({ length: 10 }, () =>
+                inTx((tx) => reserveHostedUsageBucketInTx(tx, { ...raceKey, delta: 3, limit: 10, now })),
+            ),
+        );
+        const admitted = reserveOutcomes.filter((r) => r.ok);
+        const refused = reserveOutcomes.filter((r) => !r.ok);
+        expect(admitted).toHaveLength(3);
+        expect(refused).toHaveLength(7);
+        expect(await inTx((tx) => readHostedUsageBucketInTx(tx, raceKey))).toEqual({ ...raceKey, reserved: 9, settled: 0 });
+
+        await Promise.all(
+            Array.from({ length: 3 }, () =>
+                inTx((tx) => settleHostedUsageBucketInTx(tx, { ...raceKey, reservedDelta: 3, settledDelta: 2, now })),
+            ),
+        );
+        expect(await inTx((tx) => readHostedUsageBucketInTx(tx, raceKey))).toEqual({ ...raceKey, reserved: 0, settled: 6 });
+
+        // Settlement after erasure must leave the bucket absent
+        await db.hostedUsageBucket.deleteMany({ where: raceKey });
+        const afterErase = await inTx((tx) =>
+            settleHostedUsageBucketInTx(tx, { ...raceKey, reservedDelta: 3, settledDelta: 2, now }),
+        );
+        expect(afterErase).toEqual({ ...raceKey, reserved: 0, settled: 0 });
+        expect(await db.hostedUsageBucket.count({ where: raceKey })).toBe(0);
     });
 });
