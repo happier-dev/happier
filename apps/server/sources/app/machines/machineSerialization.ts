@@ -189,6 +189,7 @@ export function serializeAccessibleMachineRow(
         access: AccessibleMachineAccessV1;
         owned: boolean;
         callerDataEncryptionKey: Uint8Array | null;
+        omitBodies?: boolean;
         recipientWorkPending?: boolean;
         recipientWorkCursor?: number;
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
@@ -196,12 +197,13 @@ export function serializeAccessibleMachineRow(
         recipientAccountStoredContentProtocolVersion?: number | null;
     }>,
 ) {
-    const projection = serializeMachineRow(row, {
+    const serialized = serializeMachineRow(row, {
         storageMode: options.access.resourceMode,
         recipientAccountStoredContentProtocolVersion: options.recipientAccountStoredContentProtocolVersion,
         devcontainerChild: options.devcontainerChild,
         deploymentApp: options.deploymentApp,
     });
+    const projection = options.omitBodies ? { ...serialized, metadata: null, daemonState: null } : serialized;
     const recipientWork = options.access.role === 'manage' && options.recipientWorkPending !== undefined
         ? { recipientWorkPending: options.recipientWorkPending, recipientWorkCursor: options.recipientWorkCursor } : {};
     if (options.owned && options.access.accessState === 'ready') return { ...projection, access: options.access, ...recipientWork };

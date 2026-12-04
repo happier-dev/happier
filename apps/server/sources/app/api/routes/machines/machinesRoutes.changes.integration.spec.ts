@@ -121,6 +121,45 @@ describe("machinesRoutes (AccountChange integration)", () => {
         });
     });
 
+    it("delivers Action admission without Machine display or daemon bodies", async () => {
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const outsider = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const content = {
+            metadata: Buffer.alloc(1024, 1).toString("base64"),
+            daemonState: Buffer.alloc(8192, 2).toString("base64"),
+        };
+        await db.machine.createMany({ data: [
+            { ...content, id: "action-active", accountId: owner.id, active: true, installationId: "action-installation" },
+            { ...content, id: "action-outside", accountId: outsider.id },
+        ] });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const read = (accept: string) => app.inject({ method: "POST", url: "/v1/machines/read-batch",
+                headers: { "x-test-user-id": owner.id, accept },
+                payload: { machineIds: ["action-active", "action-outside", "action-absent"] } });
+            const full = await read(MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
+            const action = await read("application/json;happier-machine-projection=action-bootstrap");
+            expect(full.statusCode).toBe(200);
+            expect(action.statusCode).toBe(200);
+            const [fullRow, ...hidden] = MachineReadBatchResponseV1Schema.parse(full.json()).results;
+            expect(fullRow).toMatchObject({ status: "found", machine: { ...content, installationId: "action-installation" } });
+            expect(hidden).toEqual([
+                { machineId: "action-outside", status: "not_found" },
+                { machineId: "action-absent", status: "not_found" },
+            ]);
+            console.info("Machine Action admission fixture bytes", {
+                full: Buffer.byteLength(full.body), actionBootstrap: Buffer.byteLength(action.body),
+            });
+            expect(MachineReadBatchResponseV1Schema.parse(action.json()).results).toEqual([
+                { machineId: "action-active", status: "found", machine: expect.objectContaining({
+                    id: "action-active", installationId: "action-installation", active: true,
+                    access: expect.objectContaining({ accessState: "ready" }), metadata: null, daemonState: null,
+                }) },
+                ...hidden,
+            ]);
+            expect(Buffer.byteLength(action.body)).toBeLessThan(Buffer.byteLength(full.body) - 10_000);
+        });
+    });
+
     it("compacts offline state on the opted-in roster without changing exact reads or incumbent clients", async () => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const key = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);

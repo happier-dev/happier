@@ -16717,6 +16717,14 @@ content. Older Homes ignore the new selection and may return offline bodies.
 Readers that open offline state use the full census or the exact reads, including
 when they need to distinguish genuine null state from a roster projection.
 
+Action admission can select `Accept: application/json;happier-machine-projection=action-bootstrap`
+on the exact Machine batch. The Home applies the existing access checks and
+returns the same identity, installation and caller-scoped key facts, with
+`metadata` and `daemonState` set to null. The response keeps the exact Machine
+batch envelope, so the Action reader also accepts a full row from a Home that
+ignores the selector. Machine inventory and RPC setup request the default
+projection. The Action's authorization still checks its own current admission.
+
 ## Individual device sign-ins (unreleased 0.3)
 
 Same-ID terminal re-pair is explicit. The existing Machine installation signs the

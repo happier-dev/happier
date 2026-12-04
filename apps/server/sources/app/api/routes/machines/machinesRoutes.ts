@@ -62,7 +62,7 @@ import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRout
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
@@ -86,9 +86,11 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
     return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
 }
 
+type MachineReadProjection = 'hostFacts' | 'actionBootstrap';
+
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
-    input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: 'hostFacts';
+    input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
         compactRevoked?: boolean;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
@@ -106,11 +108,11 @@ async function readAccessibleMachineProjectionsInTx(
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
     const openingRows = [...openings.values()].map(opening => opening.machine);
-    const children = input.projection === 'hostFacts' ? null : await projectMachineDevcontainerChildrenInTx(tx, openingRows);
-    const apps = input.projection === 'hostFacts' ? null : await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
+    const children = input.projection === undefined ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
+    const apps = input.projection === undefined ? await readDeploymentAppEnrollmentsForMachinesInTx(tx, {
         machines: openingRows,
         reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
-    });
+    }) : null;
     return input.machineIds.flatMap(machineId => {
         const opening = openings.get(machineId);
         if (!opening) return [];
@@ -124,6 +126,7 @@ async function readAccessibleMachineProjectionsInTx(
                     ...opening,
                     devcontainerChild: children?.get(machine.id) ?? null,
                     deploymentApp: apps?.get(machine.id) ?? null,
+                    omitBodies: input.projection === 'actionBootstrap',
                     recipientAccountStoredContentProtocolVersion:
                         readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
                 }),
@@ -147,7 +150,7 @@ async function readRequestedMachineProjectionsInTx(
     tx: Tx,
     request: FastifyRequest,
     machineIds: readonly string[],
-    projection?: 'hostFacts',
+    projection?: MachineReadProjection,
 ) {
     let actorAccountId = request.userId;
     let admittedIds = machineIds;
@@ -1059,7 +1062,8 @@ export function machinesRoutes(app: Fastify) {
         schema: { body: MachineReadBatchRequestV1Schema },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
-        const accessible = await inReadSnapshot(tx => readRequestedMachineProjectionsInTx(tx, request, ids));
+        const projection = request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined;
+        const accessible = await inReadSnapshot(tx => readRequestedMachineProjectionsInTx(tx, request, ids, projection));
         if (accessible.some(result => result.access.resourceMode === 'plain')
             && !readAccountStoredContentCompatibilityForHttpRequest(request).supportsCurrentProtocol) {
             await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(request, reply);
