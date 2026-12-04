@@ -20,8 +20,8 @@ export const TERMINAL_HOST_DISPLAY_NAMES = {
 } as const satisfies Record<Exclude<TerminalHost, 'none'>, string>;
 
 type AccountTerminalHostSettings = Pick<Settings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionExtendedTerminalHost'>;
-type TerminalHostSettings = AccountTerminalHostSettings
-    & Pick<Settings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionExtendedTerminalHostByMachineId'>;
+type MachineTerminalHostSettings = Pick<Settings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionExtendedTerminalHostByMachineId'>;
+type TerminalHostSettings = AccountTerminalHostSettings & MachineTerminalHostSettings;
 
 export function buildAccountTerminalSettingsPatch(host: TerminalHost): AccountTerminalHostSettings {
     return {
@@ -31,18 +31,23 @@ export function buildAccountTerminalSettingsPatch(host: TerminalHost): AccountTe
     };
 }
 
-export function resolveTerminalHost(params: { settings: TerminalHostSettings; machineId: string | null }): TerminalHost {
-    const { settings, machineId } = params;
-    const override = machineId ? settings.sessionTmuxByMachineId?.[machineId] : undefined;
+export function readMachineTerminalHostOverride(settings: MachineTerminalHostSettings, machineId: string): TerminalHost | null {
+    const override = settings.sessionTmuxByMachineId?.[machineId];
     // Released UIs can still select tmux on this machine. A false projection
     // also accompanies a non-tmux host, so it must not erase that additive choice.
     if (override?.useTmux) return 'tmux';
-    const host = machineId ? settings.sessionTerminalHostByMachineId?.[machineId] : undefined;
+    const host = settings.sessionTerminalHostByMachineId?.[machineId];
     if (host) return host;
     // Released UIs choosing Herdr or Zellij write the map above, which wins.
-    const extendedHost = machineId ? settings.sessionExtendedTerminalHostByMachineId?.[machineId] : undefined;
+    const extendedHost = settings.sessionExtendedTerminalHostByMachineId?.[machineId];
     if (extendedHost === 'agent_manager') return extendedHost;
-    if (override) return 'none';
+    return override ? 'none' : null;
+}
+
+export function resolveTerminalHost(params: { settings: TerminalHostSettings; machineId: string | null }): TerminalHost {
+    const { settings, machineId } = params;
+    const override = machineId ? readMachineTerminalHostOverride(settings, machineId) : null;
+    if (override !== null) return override;
     if (settings.sessionTerminalHost !== 'legacy') return settings.sessionTerminalHost ?? 'none';
     if (settings.sessionUseTmux) return 'tmux';
     // Older apps see the legacy plain default. Their explicit host selection still wins.

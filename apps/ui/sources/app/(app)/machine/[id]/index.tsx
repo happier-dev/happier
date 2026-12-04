@@ -35,6 +35,7 @@ import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabiliti
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import {
     buildMachineTerminalSettingsPatch,
+    readMachineTerminalHostOverride,
     resolveTerminalHost,
     resolveTerminalSpawnOptions,
     TERMINAL_HOSTS,
@@ -282,11 +283,7 @@ export default function MachineDetailScreen() {
     const selectedMachineTerminalHostLabel = selectedMachineTerminalHost === 'none'
         ? t('settingsSession.terminalHostNone')
         : TERMINAL_HOST_DISPLAY_NAMES[selectedMachineTerminalHost];
-    const tmuxOverrideEnabled = Boolean(
-        tmuxOverride
-        || (machineId && settings.sessionTerminalHostByMachineId?.[machineId])
-        || selectedMachineTerminalHost === 'agent_manager',
-    );
+    const tmuxOverrideEnabled = Boolean(machineId && readMachineTerminalHostOverride(settings, machineId) !== null);
 
     const tmuxAvailable = React.useMemo(() => {
         const snapshot =
