@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Blob as NodeBlob } from 'node:buffer';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { Platform } from 'react-native';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -107,7 +108,7 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
         getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale }),
             getTextContent: async () => ({ items: [] }), render: () => ({ promise: Promise.resolve(), cancel() {} }) }),
         };
-        const ready = Promise.withResolvers<typeof document>();
+        const ready = createDeferred<typeof document>();
         const task = { promise: ready.promise, onPassword: undefined as ((answer: (password: string) => void, reason: number) => void) | undefined,
             destroy: async () => { ready.reject(new Error('Closed PDF')); } };
         const reply = (value: string) => {
@@ -194,7 +195,11 @@ describe('PDF rendered recovery', () => {
         };
         const Viewer = platform === 'web' ? WebPdfViewer : NativePdfViewer;
         const render = () => renderScreen(<Viewer {...base} source={source} onPageInfo={pageInfo} onPreviewChange={preview} />, {
-            createNodeMock: ({ props }) => props.dataSet?.pdfViewer ? document.createElement('div') : null,
+            createNodeMock: ({ props }) => {
+                const { dataSet } = props;
+                return dataSet && typeof dataSet === 'object' && 'pdfViewer' in dataSet && dataSet.pdfViewer
+                    ? document.createElement('div') : null;
+            },
         });
         const bootNative = async (screen: Awaited<ReturnType<typeof render>>) => {
             if (platform !== 'ios') return;

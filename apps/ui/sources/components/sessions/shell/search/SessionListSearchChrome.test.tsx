@@ -1,14 +1,14 @@
 import React from 'react';
-import { Animated, Platform } from 'react-native';
+import { Animated, StyleSheet } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { Text } from '@/components/ui/text/Text';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { installSessionShellCommonModuleMocks } from '../sessionShellTestHelpers';
 
 const dropdownMenuSpy = vi.fn();
-const reducedMotion = vi.hoisted(() => ({ value: false }));
 // The window size is a platform boundary: a test may stand the list on a phone.
 const deviceOverride = vi.hoisted(() => ({ type: null as 'phone' | 'tablet' | null }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => {
@@ -21,10 +21,6 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => {
         },
     };
 });
-
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => reducedMotion.value,
-}));
 
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     DropdownMenu: (props: React.Attributes & Record<string, unknown> & Readonly<{
@@ -68,7 +64,7 @@ function inputOf(root: ReactTestInstance): ReactTestInstance {
 afterEach(() => {
     standardCleanup();
     dropdownMenuSpy.mockClear();
-    reducedMotion.value = false;
+    setReducedMotionPreferenceOverride(null);
     deviceOverride.type = null;
 });
 
@@ -479,7 +475,7 @@ describe('SessionListSearchChrome', () => {
     });
 
     it('makes search expansion immediate when Reduced Motion is enabled', async () => {
-        reducedMotion.value = true;
+        setReducedMotionPreferenceOverride(true);
         const timingSpy = vi.spyOn(Animated, 'timing');
         const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
         const screen = await renderScreen(
@@ -552,22 +548,36 @@ describe('SessionListSearchChrome', () => {
         expect(screen.root.findAllByProps({ testID: 'session-list-quick-filters' })).toHaveLength(0);
     });
 
-    it('ends Find with the funnel that opens the filters, inside the field', async () => {
-        const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
-        const funnel = <Text testID="session-list-filter-open">Filter</Text>;
-        const screen = await renderScreen(
-            <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
-                filterControl={<Text testID="filter-control">My work</Text>}
-                filterButton={{ open: false, onOpen: vi.fn(), menu: funnel }}
-                searchQuery=""
-                onSearchQueryChange={vi.fn()}
-            />,
-        );
-        // At rest the field is closed, and so is the funnel that ends it.
-        expect(screen.root.findAllByProps({ testID: 'session-list-filter-open' })).toHaveLength(0);
-        await screen.pressByTestIdAsync('session-list-search-trigger');
-        const field = firstByTestId(screen.root, 'session-list-search-input.field');
-        expect(field.findAllByProps({ testID: 'session-list-filter-open' }).length).toBeGreaterThan(0);
+    it.each(['ios', 'web'] as const)('ends Find with the funnel that opens the filters on %s', async (platform) => {
+        const { Platform } = await import('react-native');
+        const initialPlatform = Platform.OS;
+        Platform.OS = platform;
+        try {
+            const { SessionListSearchChrome } = await import('./SessionListSearchChrome');
+            const funnel = <Text testID="session-list-filter-open">Filter</Text>;
+            const screen = await renderScreen(
+                <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
+                    filterControl={<Text testID="filter-control">My work</Text>}
+                    filterButton={{ open: false, onOpen: vi.fn(), menu: funnel }}
+                    searchQuery=""
+                    onSearchQueryChange={vi.fn()}
+                />,
+            );
+            if (platform === 'web') {
+                let ancestor = firstByTestId(screen.root, 'session-list-filter-open').parent;
+                while (ancestor && StyleSheet.flatten(ancestor.props.style)?.display !== 'none') {
+                    ancestor = ancestor.parent;
+                }
+                expect(ancestor).not.toBeNull();
+            } else {
+                expect(screen.root.findAllByProps({ testID: 'session-list-filter-open' })).toHaveLength(0);
+            }
+            await screen.pressByTestIdAsync('session-list-search-trigger');
+            const field = firstByTestId(screen.root, 'session-list-search-input.field');
+            expect(field.findAllByProps({ testID: 'session-list-filter-open' }).length).toBeGreaterThan(0);
+        } finally {
+            Platform.OS = initialPlatform;
+        }
     });
 
     it('opens the field its funnel ends when the filters open from elsewhere', async () => {
