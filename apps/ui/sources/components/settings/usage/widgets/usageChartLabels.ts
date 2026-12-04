@@ -53,16 +53,20 @@ export function usagePublicOriginalLabels(query: Pick<UsageQuery, 'timeZoneOffse
 export function usageSkyLabels(input: Readonly<{
   query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>; metricName: string; formatValue: (value: number) => string;
   colourBy: 'intensity' | 'leadingAgent';
+  streakMeasure?: string;
 }>): UsageSkyLabels {
   const dates = usageChartDateLabels(input.query);
+  const nameStreakMeasure = (label: string) => input.streakMeasure ? `${label} · ${input.streakMeasure}` : label;
   return {
     formatValue: input.formatValue, month: dates.month, day: dates.day,
     incomplete: t('usage.board.charts.coveragePartialShort'),
     levels: { quiet: t('usage.board.charts.levelQuiet'), steady: t('usage.board.charts.levelSteady'), busy: t('usage.board.charts.levelBusy'), busiest: t('usage.board.charts.levelBusiest') },
-    streakBestOngoing: (days) => t('usage.board.charts.streakBestOngoing', { count: days }),
-    streakBest: (days) => t('usage.board.charts.streakBest', { count: days }),
-    streakNow: (days) => t('usage.board.charts.streakNow', { count: days }),
-    streakShort: (days, best) => best ? t('usage.board.charts.streakShortBest', { count: days }) : t('usage.board.charts.streakShort', { count: days }),
+    streakBestOngoing: (days) => nameStreakMeasure(t('usage.board.charts.streakBestOngoing', { count: days })),
+    streakBest: (days) => nameStreakMeasure(t('usage.board.charts.streakBest', { count: days })),
+    streakNow: (days) => nameStreakMeasure(t('usage.board.charts.streakNow', { count: days })),
+    streakShort: (days, best) => nameStreakMeasure(t(
+      best ? 'usage.board.charts.streakShortBest' : 'usage.board.charts.streakShort', { count: days },
+    )),
     key: { tie: t('usage.board.charts.tie'), notAttributed: t('usage.board.charts.notAttributed'), noActivity: t('usage.board.charts.noActivity'),
       notRecorded: t('usage.board.charts.notRecorded'), quieter: t('usage.board.charts.quieter'), busier: t('usage.board.charts.busier') },
     caption: (drawn) => input.colourBy === 'leadingAgent' ? t('usage.board.charts.skyCaptionAgent', { metric: input.metricName, ...drawn }) : t('usage.board.charts.skyCaptionIntensity', drawn),

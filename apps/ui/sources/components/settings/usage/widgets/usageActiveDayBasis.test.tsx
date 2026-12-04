@@ -10,6 +10,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
+import { UsageSkyOfDays } from '@happier-dev/plugin-ui/presentation';
 import { UsageCrewBody, UsagePlanetBody, UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageOrbitStyleBody } from './UsagePlanetFamilyBodies';
@@ -70,6 +71,14 @@ it('names no basis in the Period summary frame when it shows Agent time instead 
   const caption = screen.findByType(WidgetFrame).props.source;
   expect(caption).not.toContain(t('usage.board.page.agentTime'));
   expect(caption).not.toContain(t('usage.board.charts.activeBasis_usage'));
+  await screen.unmount();
+});
+
+it('names the measure beside Sky streak counts', async () => {
+  const screen = await renderScreen(<Card body={<UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />} />);
+  const { labels } = screen.findByType(UsageSkyOfDays).props;
+  expect(labels.streakBest(13)).toContain(t('usage.board.charts.metric_busy'));
+  expect(labels.streakShort(13, true)).toContain(t('usage.board.charts.metric_busy'));
   await screen.unmount();
 });
 
