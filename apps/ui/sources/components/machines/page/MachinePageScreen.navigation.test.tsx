@@ -190,7 +190,7 @@ it.each([
 
 // A folded tab is still a column Action target: it opens under the tab that holds it now, never in the bar.
 it.each([
-    ['scheduled', 'machine-scheduled-lede'],
+    ['scheduled', 'machine-scheduled'],
     ['guard', 'machine-page-tab-body.guard'],
     ['setup', 'machine-setup'],
     ['sandboxes', 'machine-sandboxes-tab'],

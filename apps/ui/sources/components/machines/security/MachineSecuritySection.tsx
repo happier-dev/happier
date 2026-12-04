@@ -117,6 +117,8 @@ export function MachineSecuritySection(
     /** Another page asked for Administrator power (its read needs it): bring it into view once, then hand the intent back. */
     revealAdmin?: boolean;
     onRevealHandled?: () => void;
+    /** Where "Agents run as" is chosen (the Settings tab); Security links to it instead of a second control. */
+    onOpenRunAs?: () => void;
   }>,
 ) {
   const router = useRouter();
@@ -257,6 +259,7 @@ export function MachineSecuritySection(
         canManage={props.canManage}
         shared={props.shared}
         onOpenApproval={controls.onOpenApproval}
+        {...(props.onOpenRunAs ? { onOpenRunAs: props.onOpenRunAs } : {})}
       />
       </View>
       {props.reach}

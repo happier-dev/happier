@@ -47,6 +47,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
   const page: SecurityPage | undefined =
     props.params.id === 'security' ? props.params.page : undefined;
   const { setParams } = props;
+  const openRunAs = React.useCallback(() => setParams({ id: 'settings' }), [setParams]);
   const open = React.useCallback(
     (next: SecurityPage) => setParams({ id: 'security', page: next }),
     [setParams],
@@ -140,6 +141,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         // Reveal once the grade above has landed, so the page does not grow above the revealed section afterwards.
         revealAdmin={revealAdmin && security.status !== 'reading'}
         onRevealHandled={clearRevealIntent}
+        onOpenRunAs={openRunAs}
         onOpenRepair={repair => {
           if (repair.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) open('network');
           else if (repair.actionId === MACHINE_AGENT_ISOLATION_ACTION_IDS[1]) open('isolation');

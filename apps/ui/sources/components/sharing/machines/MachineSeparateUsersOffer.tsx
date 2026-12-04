@@ -251,7 +251,7 @@ const CONFIRM_KEYS = {
   daemon: 'machineDetailPage.security.admin.agentsRunAsConfirmDaemon',
 } as const satisfies Record<MachineAgentRunAs, string>;
 
-const REVIEW_TITLE_KEYS = {
+export const REVIEW_TITLE_KEYS = {
   member: 'machineDetailPage.security.admin.agentsRunAsReviewMember',
   sharedAgent: 'machineDetailPage.security.admin.agentsRunAsReviewShared',
   daemon: 'machineDetailPage.security.admin.agentsRunAsReviewDaemon',
@@ -268,6 +268,8 @@ export function SeparateUsersChangeStep(
     machine: string;
     testID: string;
     openApproval?: (artifactId: string) => void;
+    /** A dialog that already says the review's title in its own head: the effects are not titled again. */
+    titled?: boolean;
   }>,
 ) {
   const { change, machine, testID } = props;
@@ -293,7 +295,7 @@ export function SeparateUsersChangeStep(
           enabled={change.enabled}
           plan={preview.plan}
           metadataVersion={preview.metadataVersion}
-          title={t(REVIEW_TITLE_KEYS[change.target], { machine })}
+          {...(props.titled === false ? {} : { title: t(REVIEW_TITLE_KEYS[change.target], { machine }) })}
         />
         <ItemGroup surface="none">
           <RoundButtonSizeScope size="small">

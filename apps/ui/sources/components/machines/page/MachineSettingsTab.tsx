@@ -189,7 +189,7 @@ function MachineSettingsBody(
                   );
                   if (chosen) runAs.onChoose(chosen.id);
                 }}
-                disabled={!online || runAs.busy}
+                disabled={!online}
               />
             ) : undefined
           }
@@ -212,7 +212,6 @@ function MachineSettingsBody(
           onPress={() => setParams({ id: 'security', page: 'sharing' })}
         />
       </ItemGroup>
-      {canManage ? runAs.step : null}
 
       <ItemGroup
         title={t(`${s}.workTitle`)}

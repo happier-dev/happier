@@ -22,6 +22,7 @@ import {
   describeAdminPowerHeadline,
 } from './adminPower';
 import { describeRunsAs } from './MachineAdminPowerSection';
+import { agentsRunAsChoices } from './useMachineAgentsRunAs';
 import type {
   MachineAdminPowerControls,
   MachineAuthorityModel,
@@ -83,6 +84,7 @@ async function render(
     separateUsers?: MachineSeparateUsersControl | null;
     online?: boolean | null;
     preauthorization?: Parameters<typeof import('./MachineAdminPowerSection').MachineAdminPowerView>[0]['preauthorization'];
+    onOpenRunAs?: () => void;
   }> = {},
 ) {
   const { MachineAdminPowerView } = await import('./MachineAdminPowerSection');
@@ -96,6 +98,7 @@ async function render(
       controls: options.control ?? controls(),
       separateUsers: options.separateUsers ?? null,
       preauthorization: options.preauthorization ?? null,
+      ...(options.onOpenRunAs ? { onOpenRunAs: options.onOpenRunAs } : {}),
     }),
   );
 }
@@ -247,7 +250,7 @@ describe('Machine → Security → Administrator power', () => {
       authority({ observation: observation(), desiredAdminAccess: ask }),
       {
         canManage: false,
-        separateUsers: { value: 'sharedAgent', busy: false, onChoose: vi.fn(), onRepair: vi.fn(), step: React.createElement('View', { testID: 'offer' }) },
+        separateUsers: { value: 'sharedAgent', onChoose: vi.fn(), onRepair: vi.fn() },
       },
     );
     expect(segmented(screen)).toBeUndefined();
@@ -268,24 +271,18 @@ describe('Machine → Security → Administrator power', () => {
     ).toBeUndefined();
   });
 
-  it('shows how agents run as one choice (Happier’s user, shared agent user, a user per person); choosing asks for the review', async () => {
-    const onChoose = vi.fn();
+  it('shows Agents run as with its value as a link to the one control in Settings, never a second control', async () => {
+    const onOpenRunAs = vi.fn();
     const model = authority({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
       isolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } });
-    const screen = await render(model, { separateUsers: { value: 'member', busy: false, onChoose, onRepair: null, step: null } });
-    const row = findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: 'machine-security-admin-isolation' });
+    const screen = await render(model, { separateUsers: { value: 'member', onChoose: vi.fn(), onRepair: null }, onOpenRunAs });
+    expect(findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, { testID: 'machine-security-admin-isolation' })).toBeUndefined();
+    const row = findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-admin-isolation' });
     expect(row?.props.title).toBe(t('machineDetailPage.security.admin.isolationTitle'));
     expect(row?.props.subtitle).toBe(t('machineDetailPage.security.admin.isolationMember'));
-    expect(row?.props.value).toBe('member');
-    expect(row?.props.options.map((option: { id: string }) => option.id)).toEqual(['daemon', 'sharedAgent', 'member']);
-    expect(row?.props.disabled).toBe(false);
-    row?.props.onChange('sharedAgent');
-    expect(onChoose).toHaveBeenCalledWith('sharedAgent');
-    // Offline or mid-change, the choice stays visible and can't be changed.
-    const offline = await render(model, { online: false, separateUsers: { value: 'member', busy: false, onChoose, onRepair: null, step: null } });
-    expect(findTestInstanceByTypeWithProps(offline, SegmentedChoiceItem, { testID: 'machine-security-admin-isolation' })?.props.disabled).toBe(true);
-    const busy = await render(model, { separateUsers: { value: 'sharedAgent', busy: true, onChoose, onRepair: null, step: null } });
-    expect(findTestInstanceByTypeWithProps(busy, SegmentedChoiceItem, { testID: 'machine-security-admin-isolation' })?.props.disabled).toBe(true);
+    expect(row?.props.detail).toBe(agentsRunAsChoices().find((choice) => choice.id === 'member')?.label);
+    row?.props.onPress();
+    expect(onOpenRunAs).toHaveBeenCalledOnce();
   });
 
   it('says how Happier itself runs beside its user: service kind, boot start, password and sign-in', () => {
@@ -304,7 +301,7 @@ describe('Machine → Security → Administrator power', () => {
     const model = authority({ platform: 'linux', isolationPolicy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
       isolation: { kind: 'disabled' } });
     expect(model.separateUsers.availability.kind).toBe('repairable');
-    const screen = await render(model, { separateUsers: { value: 'member', busy: false, onChoose: vi.fn(), onRepair, step: null } });
+    const screen = await render(model, { separateUsers: { value: 'member', onChoose: vi.fn(), onRepair } });
     expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-admin-isolation' })?.props.subtitle)
       .toBe(t('machineDetailPage.security.admin.isolationPending'));
     await screen.pressByTestIdAsync('machine-security-separate-users-repair-review');

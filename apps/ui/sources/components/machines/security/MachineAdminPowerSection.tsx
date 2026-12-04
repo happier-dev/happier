@@ -88,6 +88,8 @@ export function MachineAdminPowerSection(
     canManage: boolean;
     shared: boolean;
     onOpenApproval: (artifactId: string) => void;
+    /** Opens where "Agents run as" is chosen; Security shows its value as a link row rather than a second control. */
+    onOpenRunAs?: () => void;
   }>,
 ) {
   const authority = useMachineAuthority({
@@ -180,6 +182,7 @@ export function MachineAdminPowerSection(
         ? { notice: preauthorizationNotice, onCheckAgain: () => void inspect.check() }
         : null}
       separateUsers={separateUsers}
+      {...(props.onOpenRunAs ? { onOpenRunAs: props.onOpenRunAs } : {})}
     />
   );
 }
@@ -202,6 +205,8 @@ export function MachineAdminPowerView(
     controls: MachineAdminPowerControls;
     separateUsers: MachineSeparateUsersControl | null;
     preauthorization: MachineAdminAccessPreauthorization | null;
+    /** Opens where "Agents run as" is chosen (Settings); here its value is a link row, not a second control. */
+    onOpenRunAs?: () => void;
   }>,
 ) {
   const { authority, saved, controls, separateUsers } = props;
@@ -326,16 +331,15 @@ export function MachineAdminPowerView(
           />
         ) : null}
         {separateUsers?.value && props.canManage ? (
-          <SegmentedChoiceItem<MachineAgentRunAs>
+          // One control for one decision (owner, 12-04): it lives in Settings; here its value links there.
+          <Item
             testID="machine-security-admin-isolation"
-            testIDPrefix="machine-security-agents-run-as"
             title={t(`${s}.isolationTitle`)}
             subtitle={describeIsolation(authority)}
             subtitleLines={0}
-            options={runAsOptions}
-            value={separateUsers.value}
-            disabled={props.online !== true || separateUsers.busy}
-            onChange={separateUsers.onChoose}
+            detail={runAsOptions.find((option) => option.id === separateUsers.value)?.label}
+            showChevron={props.onOpenRunAs !== undefined}
+            {...(props.onOpenRunAs ? { onPress: props.onOpenRunAs } : {})}
           />
         ) : (
           <Item
@@ -373,7 +377,6 @@ export function MachineAdminPowerView(
           </SectionButtonRow>
         </ItemGroup>
       ) : null}
-      {props.canManage ? separateUsers?.step : null}
       <AdminAccessSaveFoot
         machineName={machine}
         controls={controls}
