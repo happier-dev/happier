@@ -124,6 +124,27 @@ it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as con
       ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
 });
 
+it('qualifies pool birth under its Account before any Session exists', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const candidate: Parameters<typeof h.daemon.multiProviderPoolLaunch.admitRoute>[0] = {
+    requesterAccountId: 'requester',
+    agentId: 'claude',
+    modelId: 'claude-test',
+    bindings: { v: 2, bindingsByServiceId: {} },
+    creationTag: 'pool-birth',
+  };
+
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute(candidate))
+    .rejects.toThrow('requester_session_custody_runtime_unavailable');
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute({ ...candidate, requesterAccountId: 'custodian' }, h.f.bootstrap))
+    .rejects.toThrow('requester_session_custody_runtime_unavailable');
+
+  // Correct custody reaches the credential admission, where the absence of
+  // a connected-service binding means the candidate cannot be launched.
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute({ ...candidate, requesterAccountId: 'custodian' }))
+    .rejects.toThrow('multi_provider_pool_launch_admission_unavailable');
+});
+
 it('cancels the pool-recovery internal Resume before spawning under the requester', async () => {
   const home = 'srv_requester_recovery_resume';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {

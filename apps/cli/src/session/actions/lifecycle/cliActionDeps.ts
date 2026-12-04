@@ -4,6 +4,7 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import type { ResolvedSessionTransport } from '../cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../cliActionDeps/types';
 import { rejectUndispatchedSessionAgentTransition } from '@happier-dev/protocol/sessions/agentTransitionEffectStage';
+import { SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionFamily';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -240,17 +241,18 @@ export function createCliSessionLifecycleActionDeps(
         callResolvedSessionRpc(sessionId, method, payload, signal)).sessionRestore(args);
     },
     sessionContinuationInspect: async ({ input }) => {
-      if ('selections' in input) {
-        if (!params.credentials) return { status: 'batch', inspections: input.selections.map(() => ({ status: 'answered',
+      const query = SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS['session.continuation.inspect'].parse(input);
+      if ('selections' in query) {
+        if (!params.credentials) return { status: 'batch', inspections: query.selections.map(() => ({ status: 'answered',
           inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
         const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');
         const batch = await inspectSessionContinuations({ credentials: params.credentials,
-          request: { v: 1, sourceSessionId: input.sessionId, selections: input.selections } });
+          request: { v: 1, sourceSessionId: query.sessionId, selections: query.selections } });
         return { status: 'batch', inspections: batch.inspections.map(inspection => ({ status: 'answered', inspection })) };
       }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
-        credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
+        credentials: params.credentials, request: { v: 1, sourceSessionId: query.sessionId, selection: query.selection },
       };
       const { inspectSessionContinuation } = await import('@/session/agentTransition/sessionContinuationInspection');
       return { status: 'answered', inspection: await inspectSessionContinuation(invocation) };

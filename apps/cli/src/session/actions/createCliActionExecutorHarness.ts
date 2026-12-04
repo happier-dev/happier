@@ -497,18 +497,20 @@ export function createCliActionExecutorHarness(
     resolveContext,
     observeRecordedApprovalExecution: async args => {
       const failure = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode });
-      if (!params.credentials || !args.authorizationHeaders
-        && readAccountIdFromToken(params.credentials.token) !== args.expectedOrigin.accountId) return failure('approval_context_unavailable');
+      const { credentials } = params;
+      if (!credentials || !args.authorizationHeaders
+        && readAccountIdFromToken(credentials.token) !== args.expectedOrigin.accountId) return failure('approval_context_unavailable');
       const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
       const authorizedStore = args.authorizationHeaders ? createCliApprovalsArtifactStore({
-        credentials: params.credentials, serverId: params.serverId, serverHttpBaseUrl: serverUrl,
+        credentials, serverId: params.serverId, serverHttpBaseUrl: serverUrl,
         approvalAuthorizationHeaders: args.authorizationHeaders,
         getAccountEncryptionMode: async () => args.accountEncryptionMode ?? 'unknown',
       }) : null;
       const getApproval = authorizedStore?.approvalsGet ?? deps.approvalsGet;
       if (!getApproval) return failure('approval_context_unavailable');
-      const observed: { request: Awaited<ReturnType<typeof getApproval>> } = { request: null };
-      const matchesExpectedOrigin = (request: NonNullable<typeof observed.request>) => {
+      type DeferredApprovalRequest = Exclude<Awaited<ReturnType<typeof getApproval>>, { kind: 'execution_run_host_action' } | null>;
+      const observed: { request: DeferredApprovalRequest | null } = { request: null };
+      const matchesExpectedOrigin = (request: DeferredApprovalRequest) => {
         const origin = 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
         return origin && (request.v === 2 || isTargetApproval(request))
           && Object.entries(args.expectedOrigin).every(([key, value]) => Reflect.get(origin, key) === value)
@@ -522,13 +524,13 @@ export function createCliActionExecutorHarness(
         let generation = 0;
         let wake: (() => void) | undefined;
         let feedFailed = false;
-        let retirement: typeof observed.request = null;
+        const retirement: { request: typeof observed.request } = { request: null };
         const invalidate = () => { generation++; wake?.(); wake = undefined; };
         const local = coordinator.subscribeApprovalChanges(change => {
           if (change.artifactId !== args.artifactId) return;
           const request = change.request;
           if (!change.invalidateOnly && request.v === 2 && isUnansweredSessionSecretTargetFailureV1(request)) {
-            retirement = request;
+            retirement.request = request;
           }
           invalidate();
         });
@@ -536,7 +538,7 @@ export function createCliActionExecutorHarness(
         args.signal.addEventListener('abort', abort, { once: true });
         let accountChanges: ReturnType<ReturnType<typeof subscribeCliApprovalChanges>> | undefined;
         try {
-          if (!args.authorizationHeaders) accountChanges = subscribeCliApprovalChanges({ token: params.credentials!.token,
+          if (!args.authorizationHeaders) accountChanges = subscribeCliApprovalChanges({ token: credentials.token,
             serverHttpBaseUrl: serverUrl, artifactId: args.artifactId })(invalidate,
             () => { feedFailed = true; invalidate(); });
           while (true) {
@@ -544,14 +546,17 @@ export function createCliActionExecutorHarness(
             if (args.signal.aborted) return failure('cancelled');
             if (!args.signal.aborted && !await current() && !args.signal.aborted) return failure('approval_stale');
             const prior = observed.request;
-            const localResult = prior?.v === 2 && retirement?.v === 2
-              && decideApprovalRequestTransition(prior, retirement, { expectedStatus: 'open' }).ok ? retirement : null;
-            if (prior) retirement = null;
+            const retired = retirement.request;
+            const localResult = prior?.v === 2 && retired?.v === 2
+              && decideApprovalRequestTransition(prior, retired, { expectedStatus: 'open' }).ok ? retired : null;
+            if (prior) retirement.request = null;
             if (feedFailed && !localResult) return failure('approval_context_unavailable');
             // Cancellation before the first read still withdraws this exact child.
             const request = localResult ?? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
-            if (!matchesExpectedOrigin(request)) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
+            if (('kind' in request && request.kind === 'execution_run_host_action') || !matchesExpectedOrigin(request)) {
+              return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
+            }
             observed.request = request;
             if (!await current()) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
             const result = buildActionExecuteResultFromRecordedApprovalExecution(request);
@@ -571,10 +576,10 @@ export function createCliActionExecutorHarness(
             const workflow = args.workflowTarget;
             if (workflow && request.status === 'open' && isTargetApproval(request)
               && request.approvalInputCustody === 'live_only' && !request.replayPlacement
-              && request.executionOriginV1.caller.kind === 'workflowRun' && request.executionOriginV1.caller.runId === workflow.runId
+              && request.executionOriginV1?.caller.kind === 'workflowRun' && request.executionOriginV1.caller.runId === workflow.runId
               && request.qualifiedActionId === workflow.qualifiedActionId
               && coordinator.getLiveWaiterCount(args.artifactId) === 0) {
-              const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials: params.credentials!,
+              const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials,
                 serverId: params.serverId, serverHttpBaseUrl: serverUrl });
               const updated = await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsUpdate({
                 artifactId: args.artifactId,

@@ -388,6 +388,7 @@ function buildTargetCurrentViewProjection(params: Readonly<{
 
     if (params.poolLeg) {
       next = applyPermissionModeIntentSessionMetadata({ ...next, multiProviderPoolPinV1: params.poolLeg.pin }, {
+        v: 1,
         permissionMode: params.poolLeg.permission,
         updatedAt: params.updatedAtMs,
       });

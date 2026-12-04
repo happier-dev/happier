@@ -8891,7 +8891,7 @@ export async function startDaemonSessionControlRuntime(
                   executionAuthority: 'account_automation',
                   signal,
                   operationContext: accountContext.bootstrap.savedSecretOperationContext,
-                  connectedServiceAdmission: await resolveTransitionConnectedServiceAdmission(credentials, accountContext, {
+                  connectedServiceAdmission: await resolveConnectedServiceAdmission(credentials, accountContext, {
                     sessionId: input.sessionId, signal,
                   }),
                   runtimeRecovery: {
@@ -12214,9 +12214,11 @@ export async function startDaemonSessionControlRuntime(
             : {}),
         }
       : undefined;
-  const resolveTransitionConnectedServiceAdmission: NonNullable<
-    Parameters<typeof createDaemonExternalActionExecution>[0]['resolveTransitionConnectedServiceAdmission']
-  > = async (credentials, requester, request) => {
+  const resolveConnectedServiceAdmission = async (
+    credentials: StoredCredentials,
+    requester: RequesterSessionRuntimeContext | null,
+    request: Readonly<{ sessionId: string | null; signal?: AbortSignal }>,
+  ) => {
     const requesterId = readPreviewAccountIdFromToken(credentials.token);
     const installedAccount = credentials.token === params.credentials.token || (
       requesterId !== null && requesterId === params.externalActionAccountId
@@ -12232,8 +12234,8 @@ export async function startDaemonSessionControlRuntime(
         ? requester.connectedServiceRefreshCoordinator : params.getConnectedServiceRefreshCoordinator(),
       authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(selection =>
         createSessionQualifiedAuthGroupSwitchCoordinator({
-          ...selection, sessionId: request.sessionId ?? null, accountContext: requester,
-          ...(!request.sessionId && requester ? {
+          ...selection, sessionId: request.sessionId, accountContext: requester,
+          ...(request.sessionId === null && requester ? {
             assertCurrent: async signal => {
               if (!await requester.isCurrent(signal)) throw new Error('requester_session_not_current');
             },
@@ -12243,7 +12245,8 @@ export async function startDaemonSessionControlRuntime(
   };
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
     openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
-    resolveTransitionConnectedServiceAdmission,
+    resolveTransitionConnectedServiceAdmission: (credentials, requester, { sessionId, signal }) =>
+      sessionId ? resolveConnectedServiceAdmission(credentials, requester, { sessionId, signal }) : Promise.resolve(undefined),
     readGuestHomeHostIdentity,
     params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry,
   };
@@ -12259,7 +12262,7 @@ export async function startDaemonSessionControlRuntime(
       if (bootstrap && !requester) throw new Error('requester_session_custody_runtime_unavailable');
       try {
         const credentials = bootstrap?.credentials ?? params.credentials;
-        const ports = await resolveTransitionConnectedServiceAdmission(credentials, requester, { signal });
+        const ports = await resolveConnectedServiceAdmission(credentials, requester, { sessionId: null, signal });
         if (!ports) throw new Error('requester_session_custody_runtime_unavailable');
         const { admitMultiProviderPoolLaunchRoute: admitRoute } =
           await import('@/session/creation/admitMultiProviderPoolLaunchRoute');

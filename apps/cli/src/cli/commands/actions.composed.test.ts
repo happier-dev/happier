@@ -68,6 +68,37 @@ import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@hap
 
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
 
+it('answers each target in a Session continuation batch through the CLI Action port', async () => {
+  const sessionId = 'c111111111111111111111111';
+  const baseUrl = 'https://continuation-home.example';
+  const credentials: StoredCredentials = { token: 'continuation-fixture', encryption: null };
+  const sessionUrl = `${baseUrl}/v2/sessions/${sessionId}`;
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url === `${baseUrl}/v1/account/encryption/currentness`) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+    if (url === sessionUrl) return { status: 200, data: { session: createSessionRecordFixture({
+      id: sessionId, active: false, encryptionMode: 'plain', machineId: 'machine-1', metadata: '{}',
+    }) } };
+    throw new Error(`Unexpected Home read: ${url}`);
+  });
+  const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId,
+    mode: 'plain', ctx: null, serverId: 'continuation-home', serverHttpBaseUrl: baseUrl });
+  const { sessionContinuationInspect } = deps;
+  if (!sessionContinuationInspect) throw new Error('Missing continuation inspection port');
+
+  const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+  const result = await runWithServerHttpBaseUrl(baseUrl, () => sessionContinuationInspect({
+    input: { sessionId, selections: [{ v: 1, agentId: 'claude' }, { v: 1, agentId: 'codex' }] },
+    context: { surface: 'cli' },
+  }));
+  expect(result).toEqual({ status: 'batch', inspections: Array.from({ length: 2 }, () => ({
+    status: 'answered',
+    inspection: { type: 'unavailable', reason: 'unsupported_session' },
+  })) });
+  expect(get.mock.calls.filter(([url]) => url === sessionUrl)).toHaveLength(1);
+});
+
 it('preserves invitation token guidance at actions invoke dispatch', async () => {
   const token = 'a'.repeat(43);
   const output: string[] = [];
