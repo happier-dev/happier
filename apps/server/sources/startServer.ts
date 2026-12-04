@@ -60,8 +60,9 @@ import { createRedisStreamsRoomEmitter } from '@/app/events/createRedisStreamsRo
 import { registerSessionHumanPresenceAccessChangePublisher } from '@/app/session/humanPresence/sessionHumanPresenceService';
 import { eventRouter } from '@/app/events/eventRouter';
 import { getRedisClient } from '@/storage/redis/redis';
-import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { shouldConsumePresenceFromRedis } from '@/app/presence/presenceMode';
 import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
@@ -475,15 +476,19 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('home-monitor-worker', homeMonitorWorker.stop);
         }
+        if (workerRoles.has('growth_worker')) {
+            const growthWorker = startGrowthWorker();
+            onShutdown('growth-worker', growthWorker.stop);
+        }
         if (workerRoles.has('deployment_worker')) {
             const deploymentWorker = startDeploymentWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('deployment_worker', deploymentWorker.stop);
         }
         if (workerRoles.has('runtime_worker')) {
             const hostedPresetWorker = startHostedPresetWorker({
+                provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
                 redisEnabled: shouldEnableRedisAdapter,
                 serverRole: role,
-                provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
             });
             onShutdown('hosted-preset-worker', hostedPresetWorker.stop);
             const enterpriseIdentitySyncWorker = startEnterpriseIdentitySyncWorker({ env: process.env });
