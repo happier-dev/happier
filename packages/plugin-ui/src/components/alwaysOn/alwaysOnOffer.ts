@@ -33,6 +33,18 @@ export type AlwaysOnOffer =
       includedManagedServers: number;
       includedServerMonitors: number;
       managedServerCapacity: number;
+      /** The plan that carries Always-On ("Pro"), as the Home names it; null when the Home names none. */
+      planName: string | null;
+      /** Machines the Home looks after for this Account now; null when the Home does not report it. */
+      activeManagedServers: number | null;
+      /** One more managed server per month, from the Home's add-on config; null when not sold. */
+      extraServerPrice: AlwaysOnPrice | null;
+      /** One pack of cloud checks per month, from the Home's add-on config; null when not sold. */
+      checkPack: Readonly<{ checks: number; price: AlwaysOnPrice }> | null;
+      /** The plan's other advantages, from its limits; a fact the plan does not set is left out. */
+      voiceMinutesPerMonth: number | null;
+      machines: number | null;
+      agentsAtOnce: number | null;
     }>
   | Readonly<{ kind: 'selfHosted'; homeName: string }>;
 
@@ -55,6 +67,15 @@ function includesAlwaysOn(limits: Limits): boolean {
     allowance(limits.includedManagedServers) > 0 ||
     allowance(limits.includedServerMonitors) > 0
   );
+}
+
+function positive(value: number | null | undefined): number | null {
+  return typeof value === 'number' && value > 0 ? value : null;
+}
+
+function minorPrice(amountMinor: number | null | undefined, currency: string | null | undefined, locale: string | undefined): AlwaysOnPrice | null {
+  if (amountMinor == null || amountMinor <= 0 || !currency) return null;
+  return { amount: formatMinorAmount(amountMinor, currency, locale), amountMinor, currency };
 }
 
 function monthlyPrice(
@@ -101,38 +122,44 @@ export function resolveAlwaysOnOffer(
   if (plan === null) return ALWAYS_ON_OFFER_UNAVAILABLE;
   const homeOffer = plan.offers?.alwaysOn;
   const homeName = homeOffer?.homeName ?? input.homeName;
+  if (homeOffer?.homeKind === 'self_hosted') return { kind: 'selfHosted', homeName };
   const plans = plan.offers?.plans ?? [];
-  if (homeOffer?.homeKind === 'self_hosted' || (!homeOffer && plans.length === 0)) {
-    return { kind: 'selfHosted', homeName };
-  }
+  if (!homeOffer && plans.length === 0) return { kind: 'selfHosted', homeName };
   // Older Homes publish the plan catalog without the typed offer.
-  const offered = plans.find((definition) => includesAlwaysOn(definition.limits));
+  const offered = plans.find((definition) =>
+    includesAlwaysOn(definition.limits),
+  );
+  // `included` (a Team or grant carries it) reads as Active: nothing is for sale.
   const active = homeOffer ? homeOffer.alwaysOn.status !== 'available' : includesAlwaysOn(plan.limits);
   if (!homeOffer && !offered && !active) return ALWAYS_ON_OFFER_UNAVAILABLE;
   const allowances = active ? plan.limits : offered?.limits;
-  const includedManagedServers = allowance(active
-    ? homeOffer?.managedServers.included ?? allowances?.includedManagedServers
-    : allowances?.includedManagedServers);
-  const includedServerMonitors = allowance(active
-    ? homeOffer?.serverMonitors.included ?? allowances?.includedServerMonitors
-    : allowances?.includedServerMonitors);
+  const includedManagedServers = allowance(active ? homeOffer?.managedServers.included ?? allowances?.includedManagedServers : allowances?.includedManagedServers);
+  const includedServerMonitors = allowance(active ? homeOffer?.serverMonitors.included ?? allowances?.includedServerMonitors : allowances?.includedServerMonitors);
   const amountMinor = homeOffer?.alwaysOn.monthlyPriceCents;
   const currency = homeOffer?.alwaysOn.currency;
   const price = homeOffer
-    ? amountMinor != null && currency
-      ? { amount: formatMinorAmount(amountMinor, currency, input.locale), amountMinor, currency }
-      : null
+    ? amountMinor != null && currency ? { amount: formatMinorAmount(amountMinor, currency, input.locale), amountMinor, currency } : null
     : offered ? monthlyPrice(offered, input.locale) : null;
   return {
     kind: 'hosted',
     homeName,
     status: active ? 'active' : 'available',
     price,
+    includedManagedServers,
+    includedServerMonitors,
     managedServerCapacity: active
       ? plan.limits.managedServers ?? includedManagedServers + (homeOffer?.managedServers.addOnUnits ?? 0)
       : 0,
-    includedManagedServers,
-    includedServerMonitors,
+    planName: (active ? plan.plan?.name : offered?.name) ?? offered?.name ?? null,
+    activeManagedServers: homeOffer ? homeOffer.managedServers.active : null,
+    extraServerPrice: minorPrice(homeOffer?.managedServers.unitPriceCents, currency, input.locale),
+    checkPack: (() => {
+      const packPrice = minorPrice(homeOffer?.serverMonitors.packPriceCents, currency, input.locale);
+      return homeOffer && packPrice ? { checks: homeOffer.serverMonitors.addOnPackSize, price: packPrice } : null;
+    })(),
+    voiceMinutesPerMonth: positive(allowances?.voiceMinutesPerMonth),
+    machines: positive(allowances?.registeredPersistentMachinesMax),
+    agentsAtOnce: positive(allowances?.concurrentInteractiveRuns),
   };
 }
 
@@ -179,6 +206,6 @@ export function resolveManagedServerBilling(
     kind: 'extraServer',
     included: offer.includedManagedServers,
     nextOrdinal: input.activeManagedServers + 1,
-    addOnPrice: input.extraServerPrice ?? null,
+    addOnPrice: input.extraServerPrice === undefined ? offer.extraServerPrice : input.extraServerPrice,
   };
 }

@@ -5,8 +5,11 @@ import {
   AlwaysOnPlacementChoice,
   AlwaysOnWakeView,
   CloudCheckPackDetail,
+  HomeTokenInformation,
+  LookedAfterByField,
   ManagedServerBillingBlock,
   resolveAlwaysOnOffer,
+  resolveLookedAfterByOptions,
   resolveManagedServerBilling,
   type AlwaysOnOffer,
 } from '@happier-dev/plugin-ui/components';
@@ -266,70 +269,129 @@ describe('Always-On placement choice', () => {
   });
 });
 
+/** A Home on the final plan config: Pro at $19 with 3 servers (+$4 each) and 25 checks (+25 for $5). */
+function homePlan(input: Readonly<{ status: 'available' | 'active'; activeServers?: number }>): AccountPlanResponseV1 {
+  const pro = { ...PLAN_DEFINITION, name: 'Pro', limits: { ...ALWAYS_ON_LIMITS, voiceMinutesPerMonth: 60,
+    registeredPersistentMachinesMax: 50, concurrentInteractiveRuns: 250 } };
+  const base = planResponse({ plans: [pro], active: input.status === 'active' });
+  return {
+    ...base,
+    plan: base.plan ? { ...base.plan, name: 'Pro' } : null,
+    limits: input.status === 'active' ? { ...pro.limits, managedServers: 3, serverMonitors: 25 } : base.limits,
+    offers: { ...base.offers!, alwaysOn: {
+      homeKind: 'cloud', homeName: 'Fathom Cloud',
+      alwaysOn: { status: input.status, monthlyPriceCents: 1900, currency: 'USD' },
+      managedServers: { active: input.activeServers ?? 0, included: 3, addOnUnits: 0, unitPriceCents: 400 },
+      serverMonitors: { active: 0, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 },
+    } },
+  };
+}
+const PRO_FREE = resolveAlwaysOnOffer({ plan: homePlan({ status: 'available' }), homeName: 'Profile name', locale: 'en-US' });
+const PRO_TWO_USED = resolveAlwaysOnOffer({ plan: homePlan({ status: 'active', activeServers: 1 }), homeName: 'x', locale: 'en-US' });
+const PRO_FULL = resolveAlwaysOnOffer({ plan: homePlan({ status: 'active', activeServers: 3 }), homeName: 'x', locale: 'en-US' });
+
 describe('Managed-server billing block', () => {
-  it('Free: requires Always-On with its price on the title line and advantages only', () => {
-    const view = mount(
-      <ManagedServerBillingBlock
-        offer={FREE}
-        activeManagedServers={0}
-        locale="en"
-      />,
-    );
-    const block = view.container.querySelector(
-      '[data-testid="managed-server-billing"]',
-    )!;
-    expect(block.textContent).toContain('Managed servers require Always-On');
+  it('Free: the Home needs its plan, priced once from plan config, six advantages in the quiet box, the lapse line under it', () => {
+    const view = mount(<ManagedServerBillingBlock offer={PRO_FREE} locale="en" />);
+    const block = view.container.querySelector('[data-testid="managed-server-billing"]')!;
+    expect(block.textContent).toContain('Fathom Cloud needs Pro · Always-On');
     expect(block.textContent?.match(/\$19/g)).toHaveLength(1);
-    expect(
-      view.container.querySelector(
-        '[data-testid="managed-server-billing-facts"]',
-      )?.textContent,
-    ).toContain('Free · Unlimited');
+    expect(block.textContent).toContain('Looking after servers around the clock needs Always-On.');
+    const facts = view.container.querySelector('[data-testid="managed-server-billing-facts"]')!.textContent;
+    for (const value of ['3 included, +$4 each extra', '25, around the clock', '24/7, even when your devices are off',
+      'Vercel, Railway, Cloudflare', '60 min a month', '50 machines · 250 agents at once']) expect(facts).toContain(value);
+    expect(block.textContent).toContain('If Pro ends, Fathom Cloud stops looking after it. Your servers keep running.');
+    expect(block.textContent?.toLowerCase()).not.toContain('unlimited');
     view.unmount();
   });
 
-  it('Over cap: adds the next server with its add-on price and no pricing table', () => {
-    const view = mount(
-      <ManagedServerBillingBlock
-        offer={ACTIVE}
-        activeManagedServers={3}
-        locale="en"
-        extraServerPrice={{ amount: '$4', amountMinor: 400, currency: 'USD' }}
-      />,
-    );
-    const block = view.container.querySelector(
-      '[data-testid="managed-server-billing"]',
-    )!;
+  it('Over capacity: adds the next server at the Home’s add-on price, no facts, the same lapse line', () => {
+    const view = mount(<ManagedServerBillingBlock offer={PRO_FULL} locale="en" />);
+    const block = view.container.querySelector('[data-testid="managed-server-billing"]')!;
     expect(block.textContent).toContain('Add a 4th managed server');
     expect(block.textContent).toContain('+$4');
-    expect(
-      view.container.querySelector(
-        '[data-testid="managed-server-billing-facts"]',
-      ),
-    ).toBeNull();
+    expect(block.textContent).toContain('Your 3 servers included in Always-On are in use.');
+    expect(block.textContent).toContain('If Pro ends');
+    expect(view.container.querySelector('[data-testid="managed-server-billing-facts"]')).toBeNull();
     view.unmount();
   });
 
-  it('draws nothing under the allowance or on a self-hosted Home', () => {
-    const under = mount(
-      <ManagedServerBillingBlock offer={ACTIVE} activeManagedServers={2} />,
-    );
-    expect(
-      under.container.querySelector('[data-testid="managed-server-billing"]'),
-    ).toBeNull();
-    under.unmount();
-    const selfHosted = mount(
-      <ManagedServerBillingBlock
-        offer={SELF_HOSTED}
-        activeManagedServers={9}
-      />,
-    );
-    expect(
-      selfHosted.container.querySelector(
-        '[data-testid="managed-server-billing"]',
-      ),
-    ).toBeNull();
+  it('draws nothing with spare capacity or on a self-hosted Home', () => {
+    const spare = mount(<ManagedServerBillingBlock offer={PRO_TWO_USED} />);
+    expect(spare.container.querySelector('[data-testid="managed-server-billing"]')).toBeNull();
+    spare.unmount();
+    const selfHosted = mount(<ManagedServerBillingBlock offer={SELF_HOSTED} activeManagedServers={9} />);
+    expect(selfHosted.container.querySelector('[data-testid="managed-server-billing"]')).toBeNull();
     selfHosted.unmount();
+  });
+});
+
+describe('Looked after by', () => {
+  const machines = [{ id: 'm1', name: 'maya-mbp', online: true }, { id: 'm2', name: 'omar-thinkpad', online: false }];
+  const t = ((_key: string, fallback?: string, values?: Record<string, string | number>) =>
+    (fallback ?? '').replace(/\{(\w+)\}/g, (_, name: string) => String(values?.[name] ?? ''))) as Parameters<typeof resolveLookedAfterByOptions>[0]['t'];
+  const options = (offer: AlwaysOnOffer, canControlPower = true) =>
+    resolveLookedAfterByOptions({ offer, machines, canControlPower, unit: '/mo', t });
+
+  it('Free: machines show no price and say what they do; the Home shows its plan price', () => {
+    const [mine, offline, home] = options(PRO_FREE);
+    expect(mine).toMatchObject({ label: 'maya-mbp', price: null, fieldFact: null, glyph: 'laptop',
+      description: 'Starts, stops and checks it while it is online' });
+    expect(offline!.description).toBe('Offline · checks wait for it');
+    expect(home).toMatchObject({ label: 'Fathom Cloud', price: '$19/mo with Pro', fieldFact: null, glyph: 'cloud',
+      description: 'Starts, reboots and watches it around the clock, even when your devices are off' });
+  });
+
+  it('Pro: the Home shows how much of the allowance it uses, then the add-on price once full', () => {
+    // The allowance is a quiet fact, not a price; the add-on is a price.
+    expect(options(PRO_TWO_USED)[2]).toMatchObject({ price: null, fieldFact: 'Uses 2 of 3' });
+    expect(options(PRO_FULL)[2]).toMatchObject({ price: '+$4/mo', fieldFact: null });
+  });
+
+  it('promises no start or reboot when the server cannot be powered, and a self-hosted Home has no prices', () => {
+    const [mine, , home] = options(SELF_HOSTED, false);
+    expect(mine).toMatchObject({ description: 'Checks it while it is online', price: null });
+    expect(home).toMatchObject({ label: 'home.fathom.dev', price: null,
+      description: 'Watches it around the clock and alerts you' });
+  });
+
+  it('the closed field names the caretaker with its one fact', () => {
+    const view = mount(<LookedAfterByField offer={PRO_TWO_USED} machines={machines} canControlPower
+      value={{ kind: 'home' }} onChange={() => undefined} />);
+    expect(view.container.textContent).toContain('Looked after by');
+    // The name reads alone; its fact stands quietly before the chevron.
+    const trigger = view.container.querySelector<HTMLElement>('[data-testid="looked-after-by"]')!;
+    expect(trigger.querySelector('[data-testid="looked-after-by.fact"]')?.textContent).toBe('Uses 2 of 3');
+    expect(trigger.getAttribute('aria-label')).toBe('Looked after by: Fathom Cloud · Uses 2 of 3');
+    view.unmount();
+  });
+
+  it('a one-off machine takes no managed-server slot: the Home shows no count and no add-on, only a missing plan', () => {
+    const oneOff = (offer: AlwaysOnOffer) => resolveLookedAfterByOptions({ offer, machines, canControlPower: true, unit: '/mo', t, consumesManagedServer: false })[2];
+    expect(oneOff(PRO_TWO_USED)).toMatchObject({ price: null, fieldFact: null });
+    expect(oneOff(PRO_FULL)).toMatchObject({ price: null, fieldFact: null });
+    expect(oneOff(PRO_FREE)).toMatchObject({ price: '$19/mo with Pro' });
+  });
+
+  it('a machine reads alone, with no price, under the consumer\'s own label', () => {
+    const view = mount(<LookedAfterByField label="Managed from" offer={PRO_FREE} machines={machines} canControlPower
+      value={{ kind: 'machine', machineId: 'm1' }} onChange={() => undefined} />);
+    expect(view.container.textContent).toContain('Managed from');
+    expect(view.container.textContent).not.toContain('Looked after by');
+    const trigger = view.container.querySelector<HTMLElement>('[data-testid="looked-after-by"]')!;
+    expect(trigger.querySelector('[data-testid="looked-after-by.fact"]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toBe('Managed from: maya-mbp');
+    view.unmount();
+  });
+
+  it('token information is information only: the Home, the provider, what it is used for, no switch', () => {
+    const view = mount(<HomeTokenInformation offer={PRO_TWO_USED} providerName="Hetzner" machineName="vps-1" canControlPower />);
+    const block = view.container.querySelector('[data-testid="home-token-information"]')!;
+    expect(block.textContent).toContain('How Fathom Cloud protects this Hetzner token');
+    expect(block.textContent).toContain('start, reboot and checks for vps-1');
+    expect(block.textContent).toContain('Settings → Secrets');
+    expect(view.container.querySelector('[role="switch"], input[type="checkbox"]')).toBeNull();
+    view.unmount();
   });
 });
 

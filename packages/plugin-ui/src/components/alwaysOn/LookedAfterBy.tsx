@@ -1,0 +1,323 @@
+import { useState, type ReactElement } from 'react';
+
+import { HappierMetadata } from '../../presentation/content/Foundation.js';
+import { HappierDecisionBlock } from '../../presentation/form/DecisionBlock.js';
+import { Field } from '../Form.js';
+import { PluginUiIconGlyph, type IconName } from '../Icon.js';
+import { HAPPIER_FIELD_BOX_GEOMETRY } from '../../presentation/form/fieldBoxMetrics.js';
+import { LeaderGlyph } from './LeaderGlyph.js';
+import { Dropdown, type MenuGroup } from '../Overlay.js';
+import { OverlayFieldTriggerContext } from '../overlayFieldTrigger.js';
+import {
+  usePluginTheme,
+  usePluginTranslation,
+  type PluginTranslate,
+} from '../PluginUiProvider.js';
+import { useAlwaysOnPriceUnit } from './AlwaysOnPlacementChoice.js';
+import type { AlwaysOnOffer } from './alwaysOnOffer.js';
+
+const K = 'happier.plugin-ui.alwaysOn.lookedAfterBy';
+
+/** Who looks after a server: one of the person's own machines, or the active Home (Always-On). */
+export type LookedAfterByChoice =
+  | Readonly<{ kind: 'machine'; machineId: string }>
+  | Readonly<{ kind: 'home' }>;
+
+export type LookedAfterByMachine = Readonly<{
+  id: string;
+  name: string;
+  online: boolean;
+}>;
+
+export type LookedAfterByOption = Readonly<{
+  id: string;
+  choice: LookedAfterByChoice;
+  label: string;
+  /** What this caretaker can do for the server, and nothing the server does not allow. */
+  description: string;
+  glyph: IconName;
+  /** What choosing it costs, at the menu row's end: "Free", the Home's plan price, or the add-on price. */
+  price: string | null;
+  /**
+   * The fact the closed field keeps beside the chosen name ("Free", "Uses 2 of 3"); a row without a price shows it
+   * quietly in the menu too. Prices of a plan or add-on stay in the menu.
+   */
+  fieldFact: string | null;
+}>;
+
+export function lookedAfterByChoiceId(choice: LookedAfterByChoice): string {
+  return choice.kind === 'home' ? 'home' : `machine:${choice.machineId}`;
+}
+
+/**
+ * The choices and their words, decided once for the field, its menu and the machine page.
+ * `canControlPower` is the server's own capability (a provider-backed machine can be started and rebooted); without it
+ * no caretaker promises a start or reboot.
+ */
+export function resolveLookedAfterByOptions(
+  input: Readonly<{
+    offer: AlwaysOnOffer;
+    machines: readonly LookedAfterByMachine[];
+    canControlPower: boolean;
+    /** The server is already looked after by the Home, so choosing the Home adds nothing to the count. */
+    alreadyLookedAfterByHome?: boolean;
+    /**
+     * False when what the Home looks after takes no managed-server slot (a one-off machine: the hosted acquire consumes
+     * none), so the Home's row shows no "Uses N of M" and no add-on price; only a missing plan is priced.
+     */
+    consumesManagedServer?: boolean;
+    unit: string;
+    t: PluginTranslate;
+  }>,
+): LookedAfterByOption[] {
+  const { offer, t } = input;
+  const hosted = offer.kind === 'hosted' ? offer : null;
+  // A machine costs nothing extra, so its row shows no price at all: only a priced choice (the Home's plan or add-on)
+  // names one (owner ruling 2026-12-04).
+  const options: LookedAfterByOption[] = input.machines.map((machine) => ({
+    id: lookedAfterByChoiceId({ kind: 'machine', machineId: machine.id }),
+    choice: { kind: 'machine', machineId: machine.id },
+    label: machine.name,
+    description: !machine.online
+      ? t(`${K}.machine.offline`, 'Offline · checks wait for it')
+      : input.canControlPower
+        ? t(
+            `${K}.machine.power`,
+            'Starts, stops and checks it while it is online',
+          )
+        : t(`${K}.machine.checks`, 'Checks it while it is online'),
+    glyph: 'laptop',
+    price: null,
+    fieldFact: null,
+  }));
+  if (offer.kind === 'unavailable') return options;
+  let homeUses: string | null = null;
+  const homePrice = (() => {
+    if (!hosted) return null;
+    if (hosted.status === 'available') {
+      if (!hosted.price) return null;
+      return hosted.planName
+        ? t(`${K}.home.withPlan`, '{price}{unit} with {plan}', {
+            price: hosted.price.amount,
+            unit: input.unit,
+            plan: hosted.planName,
+          })
+        : `${hosted.price.amount}${input.unit}`;
+    }
+    if (input.consumesManagedServer === false) return null;
+    const uses =
+      (hosted.activeManagedServers ?? 0) +
+      (input.alreadyLookedAfterByHome ? 0 : 1);
+    if (uses <= hosted.managedServerCapacity) {
+      homeUses = t(`${K}.home.uses`, 'Uses {count} of {capacity}', {
+        count: uses,
+        capacity: hosted.managedServerCapacity,
+      });
+      return null;
+    }
+    return hosted.extraServerPrice
+      ? `+${hosted.extraServerPrice.amount}${input.unit}`
+      : null;
+  })();
+  options.push({
+    id: lookedAfterByChoiceId({ kind: 'home' }),
+    choice: { kind: 'home' },
+    label: offer.homeName,
+    description: input.canControlPower
+      ? t(
+          `${K}.home.power`,
+          'Starts, reboots and watches it around the clock, even when your devices are off',
+        )
+      : t(`${K}.home.watches`, 'Watches it around the clock and alerts you'),
+    glyph: 'cloud',
+    price: homePrice,
+    fieldFact: homeUses,
+  });
+  return options;
+}
+
+export type LookedAfterByFieldProps = Readonly<{
+  offer: AlwaysOnOffer;
+  machines: readonly LookedAfterByMachine[];
+  canControlPower: boolean;
+  value: LookedAfterByChoice;
+  onChange: (choice: LookedAfterByChoice) => void;
+  alreadyLookedAfterByHome?: boolean;
+  disabled?: boolean;
+  testID?: string;
+  label?: string;
+  consumesManagedServer?: boolean;
+}>;
+
+/**
+ * "Looked after by" (or the consumer's `label`, the one-off machine flow's "Managed from"): the field box naming the chosen caretaker, opening the shared menu with the person's machines
+ * under "One of your machines", then the Home. Each row says what that caretaker does and what it costs.
+ */
+export function LookedAfterByField(
+  props: LookedAfterByFieldProps,
+): ReactElement {
+  const t = usePluginTranslation();
+  const unit = useAlwaysOnPriceUnit();
+  const [open, setOpen] = useState(false);
+  const options = resolveLookedAfterByOptions({
+    offer: props.offer,
+    machines: props.machines,
+    canControlPower: props.canControlPower,
+    unit,
+    t,
+    ...(props.alreadyLookedAfterByHome === undefined
+      ? {}
+      : { alreadyLookedAfterByHome: props.alreadyLookedAfterByHome }),
+    ...(props.consumesManagedServer === undefined
+      ? {}
+      : { consumesManagedServer: props.consumesManagedServer }),
+  });
+  const selectedId = lookedAfterByChoiceId(props.value);
+  const chosen = options.find((option) => option.id === selectedId) ?? null;
+  const label = props.label ?? t(`${K}.label`, 'Looked after by');
+  const item = (option: LookedAfterByOption, radioGroupId: string) => ({
+    id: option.id,
+    label: option.label,
+    subtitle: option.description,
+    icon: option.glyph,
+    kind: 'radio' as const,
+    radioGroupId,
+    ...(option.price ? { price: option.price } : option.fieldFact ? { meta: option.fieldFact } : {}),
+  });
+  const machineOptions = options.filter(
+    (option) => option.choice.kind === 'machine',
+  );
+  const homeOptions = options.filter((option) => option.choice.kind === 'home');
+  const groups: MenuGroup[] = [
+    ...(machineOptions.length
+      ? [
+          {
+            id: 'machines',
+            accessibilityLabel: t(
+              `${K}.group.machines`,
+              'One of your machines',
+            ),
+            // The person's machines are a kind of choice and say so; the Home names itself in its one row.
+            showLabel: true,
+            items: machineOptions.map((option) => item(option, 'machines')),
+          },
+        ]
+      : []),
+    ...(homeOptions.length
+      ? [
+          {
+            id: 'home',
+            accessibilityLabel: homeOptions[0]!.label,
+            items: homeOptions.map((option) => item(option, 'home')),
+          },
+        ]
+      : []),
+  ];
+  // The closed field names the caretaker with its mark, and keeps its one fact quietly before the chevron.
+  const reading = chosen ? chosen.label : null;
+  return (
+    <Field label={label}>
+      <OverlayFieldTriggerContext.Provider
+        value={{
+          value: reading,
+          placeholder: t('happier.plugin-ui.select.choose', 'Choose…'),
+          ...(chosen ? { leading: <PluginUiIconGlyph name={chosen.glyph} size={HAPPIER_FIELD_BOX_GEOMETRY.leadingGlyphPx} tone="neutral" /> } : {}),
+          fact: chosen?.fieldFact ? { text: chosen.fieldFact } : null,
+          // Every caretaker row says what it does below its name, so the menu opens at the width that reads it.
+          menuWidth: 'content',
+        }}
+      >
+        <Dropdown
+          open={open}
+          onOpenChange={setOpen}
+          trigger={reading ?? label}
+          triggerAppearance="control"
+          triggerAccessibilityLabel={
+            chosen
+              ? `${label}: ${chosen.fieldFact ? `${chosen.label} · ${chosen.fieldFact}` : chosen.label}`
+              : label
+          }
+          {...(props.disabled ? { disabled: true } : {})}
+          testID={props.testID ?? 'looked-after-by'}
+          groups={groups}
+          radioGroups={groups.map((group) => ({
+            id: group.id,
+            accessibilityLabel: group.accessibilityLabel,
+            selectedId: group.items.some((entry) => entry.id === selectedId)
+              ? selectedId
+              : null,
+          }))}
+          onSelect={(id) => {
+            const option = options.find((candidate) => candidate.id === id);
+            if (option) props.onChange(option.choice);
+          }}
+        />
+      </OverlayFieldTriggerContext.Provider>
+    </Field>
+  );
+}
+
+export type HomeTokenInformationProps = Readonly<{
+  offer: AlwaysOnOffer;
+  /** The provider whose token the Home keeps ("Hetzner"). */
+  providerName: string;
+  /** The server it is kept for ("vps-1"). */
+  machineName: string;
+  canControlPower: boolean;
+  testID?: string;
+}>;
+
+/**
+ * How the Home protects the provider token when it looks after a server: information, not a switch. Choosing the Home
+ * and pressing the primary is the consent. Draws nothing unless the offer is the Home's.
+ */
+export function HomeTokenInformation(
+  props: HomeTokenInformationProps,
+): ReactElement | null {
+  const theme = usePluginTheme();
+  const t = usePluginTranslation();
+  if (props.offer.kind === 'unavailable') return null;
+  const T = 'happier.plugin-ui.alwaysOn.token';
+  const glyph = (name: IconName) => <LeaderGlyph name={name} />;
+  return (
+    <HappierDecisionBlock
+      frame="quiet"
+      theme={theme}
+      testID={props.testID ?? 'home-token-information'}
+      title={t(`${T}.title`, 'How {home} protects this {provider} token', {
+        home: props.offer.homeName,
+        provider: props.providerName,
+      })}
+    >
+      <HappierMetadata
+        presentation="leaders"
+        theme={theme}
+        entries={[
+          {
+            label: t(`${T}.usedFor`, 'used for'),
+            glyph: glyph('run'),
+            value: props.canControlPower
+              ? t(
+                  `${T}.usedFor.power`,
+                  'start, reboot and checks for {machine}',
+                  { machine: props.machineName },
+                )
+              : t(`${T}.usedFor.checks`, 'checks for {machine}', {
+                  machine: props.machineName,
+                }),
+          },
+          {
+            label: t(`${T}.sessions`, 'your sessions'),
+            glyph: glyph('conversations'),
+            value: t(`${T}.sessions.value`, 'stay end-to-end encrypted'),
+          },
+          {
+            label: t(`${T}.remove`, 'remove anytime'),
+            glyph: glyph('refresh'),
+            value: t(`${T}.remove.value`, 'Settings → Secrets'),
+          },
+        ]}
+      />
+    </HappierDecisionBlock>
+  );
+}

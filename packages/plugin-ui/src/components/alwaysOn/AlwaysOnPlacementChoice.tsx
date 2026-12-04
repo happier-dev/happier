@@ -9,6 +9,7 @@ import {
   type HappierRadioChoiceOption,
 } from '../../presentation/form/RadioChoiceList.js';
 import { Icon } from '../Icon.js';
+import { LeaderGlyph } from './LeaderGlyph.js';
 import {
   usePluginTheme,
   usePluginTranslation,
@@ -44,7 +45,7 @@ export function alwaysOnPerkEntries(
       value: options.compact
         ? t(`${K}.perk.channels.valueShort`, 'always listening')
         : t(`${K}.perk.channels.value`, 'listen around the clock'),
-      glyph: <Icon name="conversations" size="small" tone="secondary" />,
+      glyph: <LeaderGlyph name="conversations" />,
       ...(options.focus === 'channels' ? { tone: 'neutral' as const } : {}),
     },
   ];
@@ -54,7 +55,7 @@ export function alwaysOnPerkEntries(
       value: t(`${K}.perk.included`, '{count} included', {
         count: offer.includedServerMonitors,
       }),
-      glyph: <Icon name="pulse" size="small" tone="secondary" />,
+      glyph: <LeaderGlyph name="pulse" />,
     });
   }
   if (offer.includedManagedServers > 0) {
@@ -63,7 +64,7 @@ export function alwaysOnPerkEntries(
       value: t(`${K}.perk.included`, '{count} included', {
         count: offer.includedManagedServers,
       }),
-      glyph: <Icon name="database" size="small" tone="secondary" />,
+      glyph: <LeaderGlyph name="database" />,
     });
   }
   entries.push(
@@ -72,14 +73,14 @@ export function alwaysOnPerkEntries(
       value: options.compact
         ? t(`${K}.perk.deploys.valueShort`, 'no machine')
         : t(`${K}.perk.deploys.value`, 'no machine needed'),
-      glyph: <Icon name="rocket" size="small" tone="secondary" />,
+      glyph: <LeaderGlyph name="rocket" />,
     },
     {
       label: options.compact
         ? t(`${K}.perk.machines.short`, 'machines')
         : t(`${K}.perk.machines`, 'machines & sandboxes'),
       value: t(`${K}.perk.machines.value`, 'Free · Unlimited'),
-      glyph: <Icon name="desktop" size="small" tone="secondary" />,
+      glyph: <LeaderGlyph name="desktop" />,
     },
   );
   return entries;

@@ -1204,6 +1204,8 @@ Declaration: `dist/index.d.ts`
 - type `HeadingProps` from `dist/index.d.ts`
 - value `Heatmap` from `dist/index.d.ts`
 - type `HeatmapProps` from `dist/index.d.ts`
+- value `HomeTokenInformation` from `dist/index.d.ts`
+- type `HomeTokenInformationProps` from `dist/index.d.ts`
 - value `HorizontalScrollEdgeMask` from `dist/index.d.ts`
 - type `HorizontalScrollEdgeMaskProps` from `dist/index.d.ts`
 - type `HostPeopleDirectory` from `dist/index.d.ts`
@@ -1270,6 +1272,11 @@ Declaration: `dist/index.d.ts`
 - value `LocalDateTimeField` from `dist/index.d.ts`
 - type `LocalDateTimeFieldProps` from `dist/index.d.ts`
 - type `LocalDateTimeValue` from `dist/index.d.ts`
+- type `LookedAfterByChoice` from `dist/index.d.ts`
+- value `LookedAfterByField` from `dist/index.d.ts`
+- type `LookedAfterByFieldProps` from `dist/index.d.ts`
+- type `LookedAfterByMachine` from `dist/index.d.ts`
+- type `LookedAfterByOption` from `dist/index.d.ts`
 - value `Markdown` from `dist/index.d.ts`
 - value `MarkdownEditor` from `dist/index.d.ts`
 - type `MarkdownEditorProps` from `dist/index.d.ts`
@@ -1721,6 +1728,7 @@ Declaration: `dist/index.d.ts`
 - type `WorkflowRunFoldHeaderProps` from `dist/index.d.ts`
 - value `admitPluginListFilterFieldV1` from `dist/index.d.ts`
 - value `admitPluginListFilterFieldValueV1` from `dist/index.d.ts`
+- value `alwaysOnPlanAdvantages` from `dist/index.d.ts`
 - value `applyCollectionConditionEdit` from `dist/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/index.d.ts`
@@ -1807,6 +1815,7 @@ Declaration: `dist/index.d.ts`
 - value `layoutHappierSunburst` from `dist/index.d.ts`
 - value `layoutHappierTreemap` from `dist/index.d.ts`
 - value `leadHappierListRows` from `dist/index.d.ts`
+- value `lookedAfterByChoiceId` from `dist/index.d.ts`
 - value `matchEntityFilterExtensionV1` from `dist/index.d.ts`
 - value `matchEntityFilterKnownV1` from `dist/index.d.ts`
 - value `matchEntityFilterSetV1` from `dist/index.d.ts`
@@ -1954,6 +1963,7 @@ Declaration: `dist/index.d.ts`
 - value `resolveHappierWorkStatusWordColor` from `dist/index.d.ts`
 - value `resolveHappierWorkTextStep` from `dist/index.d.ts`
 - value `resolveHappierWorkTheme` from `dist/index.d.ts`
+- value `resolveLookedAfterByOptions` from `dist/index.d.ts`
 - value `resolveWidgetGroupCells` from `dist/index.d.ts`
 - value `resolveWidgetGroupColumns` from `dist/index.d.ts`
 - value `reviewPublicationFindingTitle` from `dist/index.d.ts`
@@ -3296,6 +3306,8 @@ Declaration: `dist/components/index.d.ts`
 - type `HeadingProps` from `dist/components/index.d.ts`
 - value `Heatmap` from `dist/components/index.d.ts`
 - type `HeatmapProps` from `dist/components/index.d.ts`
+- value `HomeTokenInformation` from `dist/components/index.d.ts`
+- type `HomeTokenInformationProps` from `dist/components/index.d.ts`
 - value `HorizontalScrollEdgeMask` from `dist/components/index.d.ts`
 - type `HorizontalScrollEdgeMaskProps` from `dist/components/index.d.ts`
 - value `HostedAnchoredMenu` from `dist/components/index.d.ts`
@@ -3357,6 +3369,11 @@ Declaration: `dist/components/index.d.ts`
 - value `LocalDateTimeField` from `dist/components/index.d.ts`
 - type `LocalDateTimeFieldProps` from `dist/components/index.d.ts`
 - type `LocalDateTimeValue` from `dist/components/index.d.ts`
+- type `LookedAfterByChoice` from `dist/components/index.d.ts`
+- value `LookedAfterByField` from `dist/components/index.d.ts`
+- type `LookedAfterByFieldProps` from `dist/components/index.d.ts`
+- type `LookedAfterByMachine` from `dist/components/index.d.ts`
+- type `LookedAfterByOption` from `dist/components/index.d.ts`
 - value `Markdown` from `dist/components/index.d.ts`
 - value `MarkdownEditor` from `dist/components/index.d.ts`
 - type `MarkdownEditorProps` from `dist/components/index.d.ts`
@@ -3770,6 +3787,7 @@ Declaration: `dist/components/index.d.ts`
 - type `WorkflowRunFoldHeaderProps` from `dist/components/index.d.ts`
 - value `admitPluginListFilterFieldV1` from `dist/components/index.d.ts`
 - value `admitPluginListFilterFieldValueV1` from `dist/components/index.d.ts`
+- value `alwaysOnPlanAdvantages` from `dist/components/index.d.ts`
 - value `applyCollectionConditionEdit` from `dist/components/index.d.ts`
 - value `buildCollectionConditionEditorLabels` from `dist/components/index.d.ts`
 - value `buildCollectionConditionMenu` from `dist/components/index.d.ts`
@@ -3853,6 +3871,7 @@ Declaration: `dist/components/index.d.ts`
 - value `layoutHappierSunburst` from `dist/components/index.d.ts`
 - value `layoutHappierTreemap` from `dist/components/index.d.ts`
 - value `leadHappierListRows` from `dist/components/index.d.ts`
+- value `lookedAfterByChoiceId` from `dist/components/index.d.ts`
 - value `matchEntityFilterExtensionV1` from `dist/components/index.d.ts`
 - value `matchEntityFilterKnownV1` from `dist/components/index.d.ts`
 - value `matchEntityFilterSetV1` from `dist/components/index.d.ts`
@@ -3998,6 +4017,7 @@ Declaration: `dist/components/index.d.ts`
 - value `resolveHappierWorkStatusWordColor` from `dist/components/index.d.ts`
 - value `resolveHappierWorkTextStep` from `dist/components/index.d.ts`
 - value `resolveHappierWorkTheme` from `dist/components/index.d.ts`
+- value `resolveLookedAfterByOptions` from `dist/components/index.d.ts`
 - value `resolveWidgetGroupCells` from `dist/components/index.d.ts`
 - value `resolveWidgetGroupColumns` from `dist/components/index.d.ts`
 - value `reviewPublicationFindingTitle` from `dist/components/index.d.ts`

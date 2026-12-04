@@ -1933,9 +1933,21 @@ export {
 export {
   CloudCheckPackDetail,
   ManagedServerBillingBlock,
+  alwaysOnPlanAdvantages,
   type CloudCheckPackDetailProps,
   type ManagedServerBillingBlockProps,
 } from './alwaysOn/ManagedServerBillingBlock.js';
+export {
+  HomeTokenInformation,
+  LookedAfterByField,
+  lookedAfterByChoiceId,
+  resolveLookedAfterByOptions,
+  type HomeTokenInformationProps,
+  type LookedAfterByChoice,
+  type LookedAfterByFieldProps,
+  type LookedAfterByMachine,
+  type LookedAfterByOption,
+} from './alwaysOn/LookedAfterBy.js';
 export {
   ALWAYS_ON_WAKE_STEPS,
   AlwaysOnWakeView,
