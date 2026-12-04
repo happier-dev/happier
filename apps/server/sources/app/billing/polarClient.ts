@@ -45,8 +45,8 @@ const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarSubscriptionSchema = z.object({
     id: z.string(),
     status: z.string(),
-    recurring_interval: z.nullish(z.string()),
     product_id: z.optional(z.string()),
+    recurring_interval: z.nullish(z.string()),
     units: z.nullish(z.int().check(z.minimum(1))),
     current_period_end: z.nullish(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
@@ -64,6 +64,7 @@ const PolarUnitSubscriptionSchema = z.object({
 });
 export type PolarUnitSubscription = z.infer<typeof PolarUnitSubscriptionSchema>;
 const PolarCheckoutSchema = z.object({ url: z.url({ protocol: /^https$/ }) });
+const PolarPortalSchema = z.object({ customer_portal_url: z.url({ protocol: /^https$/ }) });
 const MissingCustomerSchema = z.object({
     detail: z.array(z.object({
         loc: z.tuple([z.literal("body"), z.literal("external_customer_id")]),
@@ -117,7 +118,8 @@ export type PolarTeamClient = Readonly<{
 
 type PolarAccountSessionClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
-    createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; units?: number }>): Promise<string>;
+    createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number }>): Promise<string>;
+    createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
 }>;
@@ -201,15 +203,22 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForTeam: async (teamId) => await listAll(
             "/v1/subscriptions/", [["metadata[team_id]", teamId]], PolarUnitSubscriptionSchema, POLAR_API_VERSION,
         ),
-        async createCheckout({ accountId, productId, successUrl, units }) {
+        async createCheckout({ accountId, productId, successUrl, amountCents, units }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 method: "POST",
                 ...(units === undefined ? {} : { version: POLAR_API_VERSION }),
                 body: { products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
-                    success_url: successUrl, units },
+                    success_url: successUrl, amount: amountCents, units },
             }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout response", null);
             return parsed.data.url;
+        },
+        async createCustomerSession(accountId) {
+            const parsed = PolarPortalSchema.safeParse(await request("/v1/customer-sessions/", {
+                method: "POST", body: { external_customer_id: accountId },
+            }));
+            if (!parsed.success) throw new PolarRequestError("Invalid Polar customer session response", null);
+            return parsed.data.customer_portal_url;
         },
         async createTeamCheckout({ teamId, productId, units, customerIp }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {

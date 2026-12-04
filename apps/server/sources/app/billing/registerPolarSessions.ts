@@ -1,47 +1,98 @@
+import type { PlansConfigV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
+import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
+import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 
+const checkoutRequest = z.strictObject({
+    product: z.string().check(z.minLength(1)),
+    amountCents: z.optional(z.int().check(z.positive())),
+    returnUrl: z.optional(z.string()),
+});
+const billingSessionResponse = {
+    200: z.object({ url: z.url({ protocol: /^https$/ }) }),
+    503: z.object({ error: z.literal("provider_unavailable") }),
+};
+
+function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
+    if (product === "supporter:monthly" || product === "supporter_monthly") {
+        return { productId: config.supporter?.polarProductIds?.monthly, minimumMinor: config.supporter?.minimumMinor };
+    }
+    if (product === "supporter:once" || product === "supporter_once") {
+        return { productId: config.supporter?.polarProductIds?.once, minimumMinor: config.supporter?.minimumMinor };
+    }
+    const selector = product === "lite" || product === "plus" || product === "pro" ? `plan:${product}:month` : product;
+    // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.
+    const match = /^plan:(.+):month$/.exec(selector);
+    const plan = match ? config.plans.find(({ id }) => id === match[1]) : undefined;
+    return { productId: plan?.prices.find(({ interval }) => interval === "month")?.polarProductId };
+}
+
 export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | undefined, polar: ReturnType<typeof createPolarClient> | null): void {
-    app.post("/v1/billing/checkout", {
+    app.post("/v1/billing/portal", {
         preHandler: app.authenticate,
-        schema: {
-            body: z.strictObject({
-                product: z.string().check(z.minLength(1)),
-                amountCents: z.optional(z.int().check(z.positive())),
-                returnUrl: z.optional(z.string()),
-            }),
-            response: {
-                200: z.object({ url: z.url({ protocol: /^https$/ }) }),
-                400: z.object({ error: z.string() }),
-                404: z.object({ error: z.literal("checkout_unavailable") }),
-                503: z.object({ error: z.literal("provider_unavailable") }),
-            },
-        },
+        schema: { response: {
+            ...billingSessionResponse,
+            404: z.object({ error: z.literal("customer_not_found") }),
+        } },
     }, async (request, reply) => {
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
-        const { product, amountCents, returnUrl } = request.body;
-        if (!product.startsWith("voice_pack:")) return reply.code(404).send({ error: "checkout_unavailable" });
-        if (!returnUrl) return reply.code(400).send({ error: "web_checkout_required" });
-        const destination = parsePlanReturnUrl(returnUrl);
-        if (!destination) return reply.code(400).send({ error: "invalid_return_url" });
-        if (destination.protocol !== "https:" && destination.protocol !== "http:") {
-            return reply.code(400).send({ error: "web_checkout_required" });
-        }
-        const requestEnv = env ?? await readRequestHomeEnv(request);
-        const packs = readVoicePacksConfig(requestEnv);
-        if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
-        const pack = packs.config?.packs.find(({ minutes }) => product === `voice_pack:${minutes}`);
-        if (!pack) return reply.code(404).send({ error: "checkout_unavailable" });
-        if (amountCents !== undefined) return reply.code(400).send({ error: "invalid_amount" });
         try {
-            const url = await polar.createCheckout({ accountId: request.userId, productId: pack.polarProductId, successUrl: destination.href });
+            const url = await polar.createCustomerSession(request.userId);
+            return reply.header("cache-control", "no-store").send({ url });
+        } catch (error) {
+            if (!(error instanceof PolarRequestError)) throw error;
+            if (error.status === 404) return reply.code(404).send({ error: "customer_not_found" });
+            log({ module: "billing", level: "warn" }, `Polar portal session failed: ${error.message}`);
+            return reply.code(503).send({ error: "provider_unavailable" });
+        }
+    });
+
+    app.post("/v1/billing/checkout", {
+        preHandler: app.authenticate,
+        schema: { body: checkoutRequest, response: {
+            ...billingSessionResponse,
+            400: z.object({
+                error: z.string(),
+                code: z.optional(z.string()),
+                message: z.optional(z.string()),
+                statusCode: z.optional(z.number()),
+            }),
+            404: z.object({ error: z.literal("checkout_unavailable") }),
+        } },
+    }, async (request, reply) => {
+        const requestEnv = env ?? await readRequestHomeEnv(request);
+        if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
+        const { product, amountCents, returnUrl } = request.body;
+        const destination = parsePlanReturnUrl(returnUrl ?? DEFAULT_PLAN_RETURN_URL);
+        if (!destination) return reply.code(400).send({ error: "invalid_return_url" });
+        const isWebDestination = destination.protocol === "https:" || destination.protocol === "http:";
+        let productId: string | undefined;
+        let minimumMinor: number | undefined;
+        if (product.startsWith("voice_pack:")) {
+            if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
+            const packs = readVoicePacksConfig(requestEnv);
+            if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
+            productId = packs.config?.packs.find(pack => product === `voice_pack:${pack.minutes}`)?.polarProductId;
+        } else {
+            const config = readPlansConfig(requestEnv);
+            if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
+            ({ productId, minimumMinor } = resolveCheckoutProduct(config.config, product));
+        }
+        if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
+        if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
+            return reply.code(400).send({ error: "invalid_amount" });
+        }
+        // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
+        const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
+        try {
+            const url = await polar.createCheckout({ accountId: request.userId, productId, successUrl, amountCents });
             return reply.header("cache-control", "no-store").send({ url });
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
