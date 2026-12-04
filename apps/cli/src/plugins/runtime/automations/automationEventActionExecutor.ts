@@ -130,6 +130,35 @@ function isSameAdmissionSelector(
     && left.sourceSelectorId === right.sourceSelectorId;
 }
 
+function statusReportCallerKey(caller: AutomationEventActionHttpCallerV1): string {
+  return createCanonicalJsonSigningInput({
+    ...(caller.requesterOperation ? { requesterOperation: caller.requesterOperation } : {}),
+    pluginId: caller.pluginId,
+    materialization: caller.materialization,
+    occurrenceId: caller.occurrenceId,
+    sourceCustody: caller.sourceCustody,
+  });
+}
+
+async function awaitWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return await promise;
+  signal.throwIfAborted();
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 function createDefaultTransport(credentials: Pick<StoredCredentials, 'token'>): AutomationEventActionTransport {
   return Object.freeze({
     async execute(actionId, request, signal) {
@@ -196,6 +225,8 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       ...(signal ? { signal } : {}),
     }));
   const randomBytes = params.randomBytes ?? nodeRandomBytes;
+  const inFlightStatusReports = new Map<string, Promise<unknown>>();
+  const acknowledgedCatalogStatuses = new Map<string, string>();
 
   return async (args) => {
     const admissionFailure = (errorCode: string, error?: string) => {
@@ -623,6 +654,69 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         caller,
         input: parsedStatusInput?.success ? parsedStatusInput.data : args.input,
       });
+      const callerKey = statusReportCallerKey(caller);
+      if (request.input.kind === 'catalogReconciliation') {
+        const catalogScopeKey = createCanonicalJsonSigningInput({
+          callerKey,
+          scope: request.input.scope,
+        });
+        const acknowledgedSignature = createCanonicalJsonSigningInput({
+          observedRevision: request.input.observedRevision,
+          adoptedRevision: request.input.adoptedRevision,
+          state: request.input.state,
+          nextRetryAt: request.input.nextRetryAt,
+        });
+        if (acknowledgedCatalogStatuses.get(catalogScopeKey) === acknowledgedSignature) {
+          return {};
+        }
+        const inFlightKey = createCanonicalJsonSigningInput({
+          catalogScopeKey,
+          observedRevision: request.input.observedRevision,
+          adoptedRevision: request.input.adoptedRevision,
+          state: request.input.state,
+        });
+        const existingInFlight = inFlightStatusReports.get(inFlightKey);
+        if (existingInFlight) {
+          return await awaitWithAbortSignal(existingInFlight, transportSignal);
+        }
+        const inFlight = executeTransport('automation.event.source.status.report', request)
+          .then((response) => {
+            if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== false) {
+              acknowledgedCatalogStatuses.set(catalogScopeKey, acknowledgedSignature);
+            }
+            return response;
+          })
+          .finally(() => {
+            if (inFlightStatusReports.get(inFlightKey) === inFlight) {
+              inFlightStatusReports.delete(inFlightKey);
+            }
+          });
+        inFlightStatusReports.set(inFlightKey, inFlight);
+        return await inFlight;
+      }
+      if (
+        request.input.kind === 'source'
+        && request.input.observedDelta === 0
+        && request.input.admittedDelta === 0
+        && request.input.skippedDelta === 0
+      ) {
+        const inFlightKey = createCanonicalJsonSigningInput({
+          callerKey,
+          input: request.input,
+        });
+        const existingInFlight = inFlightStatusReports.get(inFlightKey);
+        if (existingInFlight) {
+          return await awaitWithAbortSignal(existingInFlight, transportSignal);
+        }
+        const inFlight = executeTransport('automation.event.source.status.report', request)
+          .finally(() => {
+            if (inFlightStatusReports.get(inFlightKey) === inFlight) {
+              inFlightStatusReports.delete(inFlightKey);
+            }
+          });
+        inFlightStatusReports.set(inFlightKey, inFlight);
+        return await inFlight;
+      }
       const result = await executeTransport('automation.event.source.status.report', request);
       return result;
     } catch (error) {

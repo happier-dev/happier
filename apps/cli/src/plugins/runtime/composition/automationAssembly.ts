@@ -316,8 +316,10 @@ export function assembleAutomationRuntime(input: Readonly<{
                     || entry.owner.readPublicProjection().kind !== 'initializing';
             });
             await Promise.all(targets.map(async (entry) => {
-                await entry.owner.reconcileCatalog(input.resolveConsumerLifecycle(entry.caller.pluginId).retirementSignal);
-                await reportNativePresenceObservation(entry);
+                const refreshed = await entry.owner.reconcileCatalog(input.resolveConsumerLifecycle(entry.caller.pluginId).retirementSignal);
+                if (refreshed.kind === 'adopted') {
+                    await reportNativePresenceObservation(entry);
+                }
             }));
             watcherBroker?.reconcileAdopted();
         },

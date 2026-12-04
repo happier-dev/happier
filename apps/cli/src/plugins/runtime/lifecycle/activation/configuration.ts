@@ -135,6 +135,7 @@ export async function observePluginConfigurationActivation(params: Readonly<{
         disposers.push(params.subscribeAutomationEventSources(event => enqueue(targets.filter(target => {
             const configuration = target.manifest.activation?.configuration;
             return configuration?.automationEventSources
+                && event.definitionsChanged !== false
                 && (event.pluginIds === undefined || event.pluginIds.includes(target.pluginId))
                 || configuration?.artifactKinds?.length && event.reason === 'reconnect';
         }))));

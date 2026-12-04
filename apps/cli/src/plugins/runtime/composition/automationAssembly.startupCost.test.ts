@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { PLUGIN_MANIFEST as MACHINE_SERVICES_MANIFEST } from '@happier-dev/plugins-machine-services';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -110,4 +113,128 @@ it('defers non-presence plugin stored-definition reads until demand while keepin
     assembly.invalidateSourceDefinitions(['happier.telemetry']);
     await assembly.refreshSourceDefinitions(['happier.telemetry']);
     expect(readPluginIds).toEqual(['happier.telemetry']);
+});
+
+it('skips redundant native presence source-status/report when refreshSourceDefinitions observes an unchanged catalog', async () => {
+    const servicesTarget = createEventPluginTarget('happier.machine.services');
+    const pluginId = servicesTarget.pluginId;
+    const caller = { pluginId, machineId: 'observer', materializationId: `mat-${pluginId}` };
+    const keys = tweetnacl.sign.keyPair();
+    const release = {
+        release: { pluginId, version: '1.0.0' },
+        archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+    };
+    const binding = {
+        v: 1 as const,
+        automationId: 'presence',
+        triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+        triggerRevision: 1,
+        triggerKind: 'pluginEvent' as const,
+        eventRef: { pluginId, localId: 'machine-offline' },
+        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05'),
+    };
+    const definition = {
+        automationId: binding.automationId,
+        triggerId: binding.triggerId,
+        triggerRevision: binding.triggerRevision,
+        eventRef: binding.eventRef,
+        sourceSelectorId: binding.sourceSelectorId,
+        sourceContractVersion: 1,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+        payloadSchema: { type: 'object', additionalProperties: true },
+        storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: 'plain',
+            binding,
+            definition: {
+                v: 1,
+                sourceInstanceId: 'presence-source',
+                sourceConfig: { v: 1, serverId: 'home', machineId: 'producer', afterRevision: 1 },
+                displayLabel: 'Producer',
+                filter: null,
+                maximumObservationAgeMs: null,
+            },
+        }),
+    };
+
+    vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({
+        machineId: caller.machineId,
+        identity: {
+            version: 1,
+            installationId: 'installation',
+            createdAt: 1,
+            publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            privateKey: encodeBase64(keys.secretKey, 'base64url'),
+        },
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({
+        status: 200,
+        data: String(url).endsWith('/v1/account/profile')
+            ? { id: 'startup-owner' }
+            : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+    }));
+
+    let revision = '7';
+    let statusReportCount = 0;
+    let storedDefinitionReadCount = 0;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/source-status/report')) {
+            statusReportCount += 1;
+            return { status: 200, data: {} };
+        }
+        if (String(url).endsWith('/stored-definitions/read')) {
+            storedDefinitionReadCount += 1;
+            const knownRevision = (body as { input?: { knownRevision?: string } })?.input?.knownRevision;
+            if (knownRevision === revision) {
+                return {
+                    status: 200,
+                    data: {
+                        kind: 'unchanged',
+                        revision,
+                        eventDeclarationRelease: release,
+                    },
+                };
+            }
+            return {
+                status: 200,
+                data: {
+                    kind: 'page',
+                    revision,
+                    eventDeclarationRelease: release,
+                    definitions: [definition],
+                    nextCursor: null,
+                },
+            };
+        }
+        return { status: 200, data: {} };
+    });
+
+    const assembly = assembleAutomationRuntime({
+        credentials: { token: 'token', encryption: null },
+        activationTargets: [servicesTarget],
+        activatedPluginIds: new Set([pluginId]),
+        resolveCurrentMaterialization: () => caller,
+        readPluginOccurrenceId: () => 'occ-1',
+        readPluginSourceCustody: () => ({ kind: 'managed', immutableGenerationId: 'gen-1', installSource: 'archive' }),
+        resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: new AbortController().signal }),
+        revalidateCallerMaterialization: async () => true,
+        revalidateCallerOccurrence: async () => true,
+    });
+
+    // Initial adoption reports observing status once.
+    await assembly.refreshActivatedPlugin();
+    expect(storedDefinitionReadCount).toBe(1);
+    expect(statusReportCount).toBe(1);
+
+    // Unchanged catalog refresh does not re-post identical zero-delta observing status.
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(storedDefinitionReadCount).toBe(2);
+    expect(statusReportCount).toBe(1);
+
+    // A genuine revision advance re-adopts and reports observing status.
+    revision = '8';
+    assembly.invalidateSourceDefinitions();
+    await assembly.refreshSourceDefinitions();
+    expect(storedDefinitionReadCount).toBe(3);
+    expect(statusReportCount).toBe(2);
 });
