@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createRepositoryWorkflowDefinitions } from './repositoryWorkflowDefinitions';
@@ -146,5 +147,23 @@ describe('repository Workflow save', () => {
     expect(listed.entries[4]?.status).toBe('invalid');
     expect(listed.entries[7]).toMatchObject({ status: 'unavailable', errorCode: 'EACCES' });
     expect(listed.entries[0]?.status).toBe('available');
+  });
+
+  it('refuses invalid YAML and invalid UTF-8 in get() and returns the strict DTO for valid files', async () => {
+    const { open, rootPath } = await fixture();
+    const valid = await open('author', person).get(workflow);
+    expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(valid)).toEqual(valid);
+
+    await writeFile(join(rootPath, path), 'not: [valid: yaml');
+    await expect(open('author', person).get(workflow)).rejects.toMatchObject({
+      code: 'invalid_input',
+      details: { code: 'workflow_document_invalid_yaml' },
+    });
+
+    await writeFile(join(rootPath, path), Buffer.from([0xff, 0xfe]));
+    await expect(open('author', person).get(workflow)).rejects.toMatchObject({
+      code: 'invalid_input',
+      details: { code: 'workflow_document_invalid_yaml', issues: [] },
+    });
   });
 });

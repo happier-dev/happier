@@ -2,7 +2,12 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { createCliBoundSessionMetadataReader, resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
+import {
+  createCliBoundSessionMetadataReader,
+  projectCliRawSessionCallerFacts,
+  resolveCliActionCallerSession,
+  resolveCliActionCallerWorkflowTarget,
+} from './resolveCliActionCallerSession';
 
 describe('Account Action caller Session metadata authority', () => {
   it('uses the bound Session Machine workspace for caller admission', async () => {
@@ -198,5 +203,39 @@ describe('Account Action caller Session metadata authority', () => {
       })).rejects.toMatchObject({ code: 'session_detail_invalid_response',
         issues: [expect.objectContaining({ path: ['session', 'id'] })] });
     } finally { get.mockRestore(); }
+  });
+
+  it('projects workDepth, machineId, and workspace directory from a raw session and owner metadata', () => {
+    const rawSession = {
+      ...createSessionRecordFixture({ id: 'c333333333333333333333333', workDepth: 3 }),
+      machineId: '   ',
+      path: '/wire/fallback',
+    };
+    const projected = projectCliRawSessionCallerFacts(rawSession, {
+      machineId: 'meta-machine',
+      path: '  ',
+      sessionWorkspaceLocationV1: {
+        v: 1,
+        machineId: 'meta-machine',
+        agentPath: '/wire/fallback',
+        machinePath: '/host/resolved',
+      },
+    });
+    expect(projected).toEqual({
+      metadata: {
+        machineId: 'meta-machine',
+        path: '  ',
+        sessionWorkspaceLocationV1: {
+          v: 1,
+          machineId: 'meta-machine',
+          agentPath: '/wire/fallback',
+          machinePath: '/host/resolved',
+        },
+      },
+      workDepth: 3,
+      botPausedAt: undefined,
+      machineId: 'meta-machine',
+      directory: '/host/resolved',
+    });
   });
 });

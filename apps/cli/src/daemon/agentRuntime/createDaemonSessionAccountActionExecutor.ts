@@ -26,7 +26,7 @@ import { isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildA
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -40,7 +40,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
+import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -228,7 +228,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // The same owner read admits the Session's approval profile once; the executor's
     // profile reader does not read the Session again for this Action.
     const admitted: {
-      sessionOwnerRead?: AdmittedSessionOwnerRead;
+      sessionOwnerRead?: AdmittedSessionOwnerRead & Readonly<{ session: RawSessionRecord }>;
       sessionOwnerMetadata?: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
@@ -505,11 +505,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
               const metadata = admitted.sessionOwnerMetadata;
               if (!session || !metadata) return null;
               return {
-                metadata,
-                workDepth: session.workDepth,
+                ...projectCliRawSessionCallerFacts(session, metadata),
                 backendTarget: undefined,
-                machineId: session.machineId?.trim() || (typeof metadata.machineId === 'string' ? metadata.machineId.trim() : null),
-                directory: typeof metadata.path === 'string' ? metadata.path : session.path ?? null,
               };
             },
           } : {}),

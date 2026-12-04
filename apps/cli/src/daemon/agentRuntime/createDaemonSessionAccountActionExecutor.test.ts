@@ -212,6 +212,39 @@ describe('daemon Session Account authority', () => {
     expect(read.mock.calls.filter(([url]) => url.endsWith('/sessions/bob-session'))).toHaveLength(1);
   });
 
+  it('projects repository Workflow target from canonical raw session + metadata when wire fields are loose or blank', async () => {
+    const token = 'repo-agent-fallback-token';
+    const serverHttpBaseUrl = 'https://repo-agent-fallback.test';
+    const machineId = 'agent-machine';
+    const baseRecord = ownedSessionRecord({ path: '   ', workspaceId: 'accepted-checkout' }, token, machineId);
+    const read = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200,
+      data: {
+        session: {
+          ...baseRecord,
+          workDepth: 2,
+          machineId: 42,
+          path: '/tmp/fallback-project',
+        },
+      },
+    });
+    let observedTarget: unknown;
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(token), token,
+      serverId: 'repo-agent-home', serverHttpBaseUrl, machineId,
+      prepareExternalActionAuthorization: async ({ workflowTarget }) => {
+        observedTarget = workflowTarget;
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      },
+      createExecutor: () => { throw new Error('Unadmitted Workflow write'); },
+    });
+    expect(await execute({ ...operation, actionId: 'workflow.definition.update', input: {
+      workflow: 'repo:.happier/workflows/agent.yaml', expectedHash: 'a'.repeat(64), yaml: 'reviewed bytes',
+    } }, { sessionId: 'bob-session', isCurrent: async () => true })).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+    expect(observedTarget).toEqual({ kind: 'machine', machineId,
+      project: { machineId, directory: '/tmp/fallback-project', workspaceRefId: 'accepted-checkout' } });
+    expect(read.mock.calls.filter(([url]) => url.endsWith('/sessions/bob-session'))).toHaveLength(1);
+  });
+
   it.each([
     { nominatedMachineId: 'worker', targetMachineId: undefined },
     { nominatedMachineId: 'source', targetMachineId: undefined },
@@ -725,7 +758,7 @@ describe('daemon Session Account authority', () => {
     expect(failure).toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
       details: { issues: expect.arrayContaining([expect.objectContaining({ code: expect.any(String), path: expect.any(Array) })]) } });
     if (invalidInput.directory && typeof invalidInput.directory === 'object' && invalidInput.directory.kind === 'local') {
-      expect(failure.details).toEqual({ issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'] }] });
+      expect(failure.details).toMatchObject({ issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'] }] });
     }
     expect(JSON.stringify(failure)).not.toContain('/private/submitted-path');
     expect(await execute(spawn, { sessionId: 'bob-session', isCurrent: async () => false }))

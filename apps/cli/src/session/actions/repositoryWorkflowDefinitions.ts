@@ -5,7 +5,8 @@ import { WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { FilesystemListDirectoryOutputSchema, FilesystemReadFileOutputSchema,
   FilesystemWriteFileOutputSchema, isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { WorkflowRepositoryDefinitionUpdateResultV1Schema, type WorkflowRepositoryDefinitionSummaryV1,
+import { WorkflowRepositoryDefinitionUpdateResultV1Schema, type WorkflowRepositoryDefinitionGetResultV1,
+  type WorkflowRepositoryDefinitionSummaryV1,
   type WorkflowRepositoryDefinitionUpdateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1,
   WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -73,9 +74,9 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
     return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, failure: parsed };
   };
-  const get = async (workflow: string) => {
+  const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
     const file = await read(workflow);
-    if (file.failure) return refuse('invalid_input', file.failure);
+    if ('failure' in file) return refuse('invalid_input', { code: file.failure.code, issues: file.failure.issues });
     const trust = await readTrust();
     return { ...file, consent: readConsent(trust.digestsByPath, file.path, file.digest) };
   };
@@ -109,7 +110,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
           const workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path });
           try {
             const file = await read(workflow);
-            entries[index] = file.failure
+            entries[index] = 'failure' in file
               ? { workflow, path, status: 'invalid', failure: file.failure }
               : { workflow, path, status: 'available', digest: file.digest, consent: 'review_required' };
           } catch (error) {
@@ -134,7 +135,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       const identity = repositoryIdentity(input.workflow);
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1, definition: input.definition }, params.ingress);
-      if (!parsed.ok) return refuse('invalid_input', parsed);
+      if (!parsed.ok) return refuse('invalid_input', { code: parsed.code, issues: parsed.issues });
       const bytes = Buffer.from('yaml' in input ? input.yaml : await serializeWorkflowDocumentYamlV1(parsed.document), 'utf8');
       // Grant refresh belongs to the present user's Workflow authoring Action.
       // A delegated effect retains its original authority even after a write approval.

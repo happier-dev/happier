@@ -457,8 +457,14 @@ export function createCliWorkflowFamily(
       const workflowRunStorage = createWorkflowRunStorage(combinedRun ? { ...combinedRun, context: args.context }
         : combined ? { parent: combined.parent, context: args.context } : args, retainedRequesterContext, readCombinedRunHost);
       const [{ createWorkflowActionExecutor }, { logger }, { createWorkflowRunActionOwner }, { createCommittedInputTypeDeps }, { doesWorkflowImmediateEligibleStepTargetSession }] = await Promise.all([import("./workflowActionExecutor"), import("@/ui/logger"), import("./workflowRunActions"), import("@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps"), import("@/daemon/workflows/coordinator")]);
+      type AdmitProjectInput = Omit<
+        Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0],
+        'executionTargetKind'
+      > & Readonly<{
+        executionTargetKind?: Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0]['executionTargetKind'];
+      }>;
       const admitProject = async ({ projectTarget, executionTargetKind, accountId, signal }:
-        Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0]): ReturnType<typeof admitWorkflowProjectWorkspace> => {
+        AdmitProjectInput): ReturnType<typeof admitWorkflowProjectWorkspace> => {
         const { admitWorkflowProjectWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
         const placement = projectTarget.sessionPlacement;
         if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place') {

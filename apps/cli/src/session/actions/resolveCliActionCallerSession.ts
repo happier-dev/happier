@@ -2,7 +2,7 @@ import type { ActionExecutorContext, ExternalActionTargetV1, PersistedBackendTar
 import type { StoredCredentials } from '@/persistence';
 import type { ResolveSessionTransportContextResult } from '@/session/services/resolveSessionTransportContext';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -69,6 +69,23 @@ type CallerSessionFacts = Readonly<{
   readAppliedChildSelection?: () => Promise<ExecutionRunAppliedParentSelection>;
 }>;
 
+export function projectCliRawSessionCallerFacts(
+  rawSession: RawSessionRecord,
+  metadata: Readonly<Record<string, unknown>>,
+): Pick<CallerSessionFacts, 'metadata' | 'workDepth' | 'botPausedAt' | 'machineId' | 'directory'> {
+  const readString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
+  const machineId = readString(rawSession.machineId) ?? readString(metadata.machineId);
+  const candidatePath = readString(metadata.path) ?? readString(rawSession.path) ?? '';
+  return {
+    metadata,
+    workDepth: rawSession.workDepth,
+    botPausedAt: rawSession.botPausedAt,
+    machineId,
+    directory: machineId ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath || null
+      : candidatePath || null,
+  };
+}
+
 /** Resolves Session caller facts, including the approved Session selector for Artifact publication. */
 export async function resolveCliActionCallerSession(params: Readonly<{
   context: ActionExecutorContext;
@@ -102,7 +119,6 @@ export async function resolveCliActionCallerSession(params: Readonly<{
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
     accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
   if (!metadata) return null;
-  const readString = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null;
   const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
   const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
   const source = params.context.sessionInputSource;
@@ -127,13 +143,8 @@ export async function resolveCliActionCallerSession(params: Readonly<{
       return parsed.data.selection;
     } catch { params.context.signal?.throwIfAborted(); return { status: 'unavailable' }; }
   };
-  const machineId = readString(transport.rawSession.machineId) ?? readString(metadata?.machineId);
-  const candidatePath = readString(metadata?.path) ?? readString(transport.rawSession.path) ?? '';
-  return { sessionId, metadata, workDepth: transport.rawSession.workDepth, botPausedAt: transport.rawSession.botPausedAt,
-    backendTarget, ...(!isBoundSession && params.context.actionCaller?.kind === 'session' ? { readAppliedChildSelection } : {}),
-    machineId,
-    directory: machineId ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath || null
-      : candidatePath || null };
+  return { sessionId, ...projectCliRawSessionCallerFacts(transport.rawSession, metadata),
+    backendTarget, ...(!isBoundSession && params.context.actionCaller?.kind === 'session' ? { readAppliedChildSelection } : {}) };
 }
 
 /** The caller's workspace is resolved before signing, never from the relay host. */
