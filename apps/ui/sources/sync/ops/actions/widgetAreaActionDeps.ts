@@ -9,6 +9,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { describeBuiltinWidgetInstance, readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import { readAdmittedWidgetAreaPresetEdited } from '@/components/widgets/area/useWidgetAreaLayout';
 
 /** Share names, never executable definitions. Exact header demand uses the Account's existing batch reader. */
 export async function readWidgetAreaTitles(account: LazyActionAccountContext, instances: readonly WidgetInstanceV1[], signal?: AbortSignal): Promise<ReadonlyMap<string, string>> {
@@ -66,6 +67,7 @@ function createDashboardLayoutPort(account: LazyActionAccountContext, projectRow
     if (typeof list !== 'function' || typeof remove !== 'function') throw new WidgetAreaMutationErrorV1('widget_layouts_unavailable');
     if (!areServerProfileIdentifiersEquivalent(surface.serverId, account.serverId) || surface.accountId !== account.accountId && !(surface.owner.kind === 'project' && surface.artifactId)) throw new WidgetAreaMutationErrorV1('widget_area_owner_mismatch');
     return createWidgetAreaLayoutArtifactPortV1({ ...account.homeHubArtifactTransport, list, delete: remove }, { surface, presets,
+        readAdmittedPresetEdited: (target, revision) => readAdmittedWidgetAreaPresetEdited(target, revision, account.accountLifetime.scope, presets),
         readProjectReference: async (project, signal) => {
             try { return await projectRows.readProjectReference(project, signal, context); }
             catch (error) {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { buildWidgetSurfaceArtifactIdV1, createUsageWidgetPresets, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, createUsageWidgetPresets, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
@@ -39,8 +39,10 @@ let beforeInventoryRead: (() => Promise<void>) | undefined;
 let layoutReadRequests = 0;
 let layoutInventoryRequests = 0;
 let layoutReadPaths: string[] = [];
+let audienceReadPaths: string[] = [];
 async function artifactHttp(url: RequestInfo | URL, init?: RequestInit, boundary = artifacts) {
     const path = new URL(String(url)).pathname;
+    if (path.endsWith('/access/grants') && (init?.method ?? 'GET') === 'GET') audienceReadPaths.push(path);
     if ((path === '/v1/artifacts/read' && init?.method === 'POST')
         || (/^\/v1\/artifacts\/[^/]+$/.test(path) && (init?.method ?? 'GET') === 'GET')) {
         layoutReadRequests++;
@@ -111,11 +113,66 @@ beforeEach(() => {
     layoutReadRequests = 0;
     layoutInventoryRequests = 0;
     layoutReadPaths = [];
+    audienceReadPaths = [];
     // These layout-owner scenarios exercise acknowledged edits under the user's explicit policy.
     setActionPolicy(normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { 'widgets.item.rename': ['ui'], 'widgets.item.move': ['ui'],
             'widgets.area.layout.create': ['ui'], 'widgets.area.layout.reset': ['ui'], 'widgets.area.layout.undo': ['ui'] },
     }));
+});
+
+it('reads each audience once when Overview mounts before the saved-view inventory settles', async () => {
+    const presets = createUsageWidgetPresets();
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets };
+    const inventoryReady = createDeferred<void>();
+    beforeInventoryRead = () => inventoryReady.promise;
+    const seeded = presets.slice(0, 2).map(preset => {
+        const surface = { serverId: runtime.serverId, accountId: 'account-a', owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: preset.id } };
+        const layout = { v: 1 as const, surface, name: preset.name, items: preset.items };
+        const row = createPlainArtifactHttpFixture({ id: buildWidgetSurfaceArtifactIdV1(surface), isDecrypted: true,
+            rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), header: { title: preset.name }, title: preset.name,
+            body: JSON.stringify(layout), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a');
+        artifacts.replaceStoredRow(row);
+        return { row, layout };
+    });
+    // The profiled Account already has these rows. Hydrate them through the real
+    // Artifact reader before measuring mount, rather than injecting an admission.
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(runtime.serverId);
+    try { for (const { row } of seeded) await account.homeHubArtifactTransport.read(row.id); }
+    finally { account.dispose(); }
+    audienceReadPaths = [];
+    const hook = await renderHook(() => {
+        const binding = useCorePageWidgetAreaBinding(input);
+        const area = useWidgetAreaLayout(binding.port!, input.context);
+        const bar = useCorePageWidgetAreaLayoutBar({ binding, area, presets });
+        return { binding, area, bar };
+    });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().area.state.status).toBe('ready'));
+        expect(Object.fromEntries(seeded.map(({ row, layout }) => [layout.surface.owner.layoutId,
+            audienceReadPaths.filter(path => path === `/v1/artifacts/${row.id}/access/grants`).length]))).toEqual({ overview: 1, costs: 0 });
+        inventoryReady.resolve();
+        await vi.waitFor(() => expect(hook.getCurrent().bar.inventoryStatus).toBe('ready'));
+        for (const { row } of seeded) expect(audienceReadPaths.filter(path => path === `/v1/artifacts/${row.id}/access/grants`), row.id).toHaveLength(1);
+        expect(hook.getCurrent().bar.layouts.find(row => row.id === 'overview')?.edited).toBe(false);
+        // A newer inventory revision must not borrow the old selected body's comparison.
+        const selected = seeded[0]!;
+        const updated = createPlainArtifactHttpFixture({ id: selected.row.id, isDecrypted: true,
+            rawHeader: buildWidgetSurfaceArtifactHeaderV1(selected.layout), header: { title: selected.layout.name }, title: selected.layout.name,
+            body: JSON.stringify({ ...selected.layout, items: [] }), headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 }, 'account-a');
+        artifacts.replaceStoredRow(updated);
+        await act(async () => {
+            const result = await hook.getCurrent().binding.executeLayoutAction('widgets.area.layout.list', {
+                surface: { ...selected.layout.surface, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } },
+            });
+            expect(result.ok).toBe(true);
+            const listed = WidgetInstanceActionOutputSchemasV1['widgets.area.layout.list'].parse(result.ok ? result.result : null);
+            expect(listed.layouts.find(row => row.artifactId === selected.row.id)?.isEdited).toBe(true);
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().bar.layouts.find(row => row.id === 'overview')?.edited).toBe(true));
+        expect(audienceReadPaths.filter(path => path === `/v1/artifacts/${selected.row.id}/access/grants`).length).toBeGreaterThan(1);
+    } finally { inventoryReady.resolve(); await hook.unmount(); }
 });
 
 it('admits every Usage view through the real layout and inventory owners', async () => {

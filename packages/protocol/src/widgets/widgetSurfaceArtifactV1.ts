@@ -978,6 +978,8 @@ export function createWidgetAreaLayoutArtifactPortV1(
     presets?: readonly WidgetAreaPresetV1[];
     isCurrent(): boolean;
     readProjectReference?: (project: QualifiedProjectKeyV1, signal?: AbortSignal) => Promise<'referenced' | 'unreferenced'>;
+    /** Inventory may consume the owner's admitted preset comparison at the listed revision. Never used for mutations. */
+    readAdmittedPresetEdited?: (surface: WidgetSurfaceRefV1, revision: WorkBoardArtifactRevisionV1) => boolean | undefined;
   }>,
 ) {
   const scope = WidgetAreaSurfaceRefV1Schema.parse(options.surface);
@@ -1147,6 +1149,11 @@ export function createWidgetAreaLayoutArtifactPortV1(
                 }
               : null;
           if (presetFor(header.surface)) {
+            const admitted = revision ? options.readAdmittedPresetEdited?.(header.surface, revision) : undefined;
+            if (admitted !== undefined) {
+              entries.set(item.artifactId, { ...summarize(header.surface, header.title, header.sortKey ?? 'a0', revision), isEdited: admitted });
+              return;
+            }
             const row = await fetch(header.surface, signal);
             // A concurrently removed personal copy returns to the host preset projection.
             if (row) entries.set(item.artifactId, rowSummary(row));
