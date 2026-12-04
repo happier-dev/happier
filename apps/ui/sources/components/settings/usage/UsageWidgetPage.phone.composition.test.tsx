@@ -300,7 +300,9 @@ it('folds every card into one Error state with Retry when nothing of the page wa
 
 // r230 #79: while the page reads, the phone's header line says the short word on one line, so the page does not
 // drop when the one-line "As of … · Partial" arrives; Details holds the sentence.
-it('holds the phone header to one line while the page reads', async () => {
+it.each([390, 1440])('holds the header to one line while the page reads at %i', async (width) => {
+  Object.assign(viewport, { width });
+  if (width === 1440) vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 });
   let release = () => {};
   const promise = new Promise<Response>(resolve => { release = () => resolve(Response.json({ error: 'unavailable' }, { status: 503 })); });
   readHeld = { promise, release };

@@ -698,8 +698,6 @@ type UsagePageNotice = Readonly<{
   tone: 'neutral' | 'warning';
   busy?: boolean;
   action?: Readonly<{ label: string; onPress: () => void; testID: string }>;
-  /** The one word a phone's single header line shows in its place, with the sentence one press away. */
-  short?: string;
   /** The reasons behind the line's words, said when Details opens. */
   more?: readonly string[];
 }>;
@@ -744,6 +742,8 @@ function resolveUsagePageNotice(
       ...(startSession ? { action: { label: t('usage.board.coach.firstUseAction'), onPress: startSession,
         testID: 'usage-page.header.nothingRecordedAction' } } : {}) };
   }
+  if (pending) return { testID: 'usage-page.header.reading', reason: t('usage.board.page.loading'), tone: 'neutral', busy: true,
+    more: [pending, ...(partial ?? []), ...facts.historyReasons] };
   if (newerServer) return { testID: 'usage-page.header.newerServer', reason: newerServer, tone: 'neutral' };
   // Offline Machines and partial history are said together, each once, and their reasons are one press away (design
   // clarity 1203 §3.1): cards carry a mark or "at least", never the words again.
@@ -755,9 +755,6 @@ function resolveUsagePageNotice(
         .filter(Boolean).join(' · '),
       ...(partialHistory ? { more } : {}) };
   }
-  // On a phone the reading line is the short word with Details, one line like the partial line that replaces it, so the
-  // page does not drop when the read lands (r230 #79).
-  if (pending) return { testID: 'usage-page.header.reading', reason: pending, tone: 'neutral', busy: true, short: t('usage.board.page.loading') };
   return null;
 }
 
@@ -822,16 +819,14 @@ function UsagePageHeader(
     );
     if (!scopeRefusal && !showFreshness) return null;
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
-    // The short word stands in only when the sentence is longer; Details is offered only when opening adds text.
-    const shortened = phone && resolved?.short && resolved.short !== resolved.reason ? resolved.short : null;
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
-    const detail = !props.pageUnread && (shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 || dependencies.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
+    const detail = !props.pageUnread && (resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 || dependencies.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
     // At rest the line is "As of … · Partial · Details"; opened, each reason is its own short line beneath it (82B N-F).
     const lead = [
-      shortened && !expanded ? shortened : resolved?.reason ?? counts.map(count => count.text).join(' · '),
+      resolved?.reason ?? counts.map(count => count.text).join(' · '),
       !props.pageUnread && olderReadAtMs !== null && !resolved?.more ? t('usage.board.coach.staleEvidence') : null,
     ].filter(Boolean).join(' · ');
     const details = expanded ? [
@@ -852,7 +847,7 @@ function UsagePageHeader(
           // A phone's notice is a line, never an ellipsis: its date (and "older reading") and the words share one
           // line when they fit and stack when they do not, so nothing is cut before Details and Retry (#9, 11-21 #17).
           presentation={phone || expanded ? 'line' : 'inline'}
-          {...(expanded ? { glyph: 'clock' as const } : {})}
+          {...(expanded && !resolved?.busy ? { glyph: 'clock' as const } : {})}
           testID={testID}
           asOf={props.facts.failure?.retainedQuotaAsOfMs ?? props.facts.observedAtMs}
           reason={reason}

@@ -104,6 +104,15 @@ describe('the page failure fact', () => {
     expect(failure?.reason).toContain(reason);
     expect(failure?.reason).toContain(t('usage.board.page.coverageFailed', { sources: usageSourceTitle('quota') }));
   });
+  it('counts an unread allowance once when other accounts have answered', () => {
+    const quota = [
+      { source: 'quota', status: 'partial', asOfMs: 100 },
+      { source: 'quota:one', status: 'available', asOfMs: 100 },
+      { source: 'quota:two', status: 'error', errorCode: 'provider_account_usage_read_failed' },
+    ] as const;
+    const failure = readUsagePageFailure([{ sources: [...quota] }, { sources: [...quota] }]);
+    expect(failure).toMatchObject({ unreadQuotaAccountCount: 1, pageUnread: false, retryable: true });
+  });
   it('yields only the ownership causes Limits already presents', () => {
     const shown = { source: 'quota:work', status: 'error', errorCode: 'ownership_unproven' } as const;
     const other = { ...shown, source: 'quota:personal' };

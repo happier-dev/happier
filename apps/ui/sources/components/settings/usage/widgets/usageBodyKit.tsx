@@ -1223,19 +1223,28 @@ export function readUsagePageFailure(
     && !slices.some(slice => slice.accounting !== undefined || slice.sources.some(source => isUsagePageReadSource(source)
       && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')));
   const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
-  const names = [...new Set(retryable.map(source => usageSourceTitle(usagePageReadFamily(source.source))))].join(', ');
+  const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>
+    source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'
+      && (source.status === 'available' || source.status === 'stale' || source.asOfMs !== undefined) ? [source.source] : [])));
+  const unreadQuotaAccountCount = answeredQuota.size === 0 ? 0 : new Set(retryable.flatMap(source =>
+    source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'
+      && source.status === 'error' && !answeredQuota.has(source.source) ? [source.source] : [])).size;
+  const families = new Set(retryable.map(source => usagePageReadFamily(source.source)));
+  const names = [...families].map(source => usageSourceTitle(source)).join(', ');
   const witnessed = readUsagePageWitnessedNames(slices);
   // "Not available" only while nothing of Work is shown; a failed reread over retained links says what arrived.
   const nothingShown = retryable.every(source => source.status === 'error');
   const reason = [
-    ...(names ? [quiet && nothingShown && !witnessed.length ? t('usage.board.page.workNotRead') : witnessed.length
+    ...(unreadQuotaAccountCount > 0 && families.size === 1
+      ? [t('usage.board.plans.capacityNotRead', { count: unreadQuotaAccountCount })]
+      : names ? [quiet && nothingShown && !witnessed.length ? t('usage.board.page.workNotRead') : witnessed.length
       ? t('usage.board.page.coverageFailedWitnessed', { sources: names, witnessed: witnessed.join(', ') })
       : t('usage.board.page.coverageFailed', { sources: names })]
       : workPartlyRead ? [t('usage.board.page.coverageWitnessed', { sources: witnessed.join(', ') })] : []),
     ...(ownershipUnproven ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
   ].join(' · ');
   const quotaTimes = retryable.flatMap(source => usagePageReadFamily(source.source) === 'quota' && source.asOfMs !== undefined ? [source.asOfMs] : []);
-  return { scopeRefusal, reason, quiet, pageUnread, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
+  return { scopeRefusal, reason, quiet, pageUnread, unreadQuotaAccountCount, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
 }
 
 /**
