@@ -861,6 +861,7 @@ function MachineProcessesTree(
       <ProcessesStateCard
         status={processes.status}
         reason={processes.answer?.reason ?? processes.reason}
+        failure={processes.failure}
         online={online}
         machineName={machineName}
         onRetry={processes.retry}

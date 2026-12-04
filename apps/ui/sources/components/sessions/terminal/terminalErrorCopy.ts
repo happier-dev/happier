@@ -50,5 +50,5 @@ export function resolveTerminalErrorCopy(errorCode: string | null): TerminalErro
 export function resolveTerminalFailureMessage(failure: ActionExecuteFailure): string {
     const copy = resolveTerminalErrorCopy(resolveTerminalAdmissionErrorCode(failure));
     const fallback = t('machines.terminals.unavailable');
-    return copy ? t(copy.bodyKey) : resolveActionExecutionFailureMessage(failure, fallback) ?? fallback;
+    return copy ? t(copy.bodyKey) : resolveActionExecutionFailureMessage(failure, fallback, { closedCodesOnly: true }) ?? fallback;
 }

@@ -127,7 +127,7 @@ export function ProcessesOwnerPage(
     return (
       <View style={styles.page}>
         {backLink}
-        <ProcessesStateCard status={processes.status} reason={processes.reason}
+        <ProcessesStateCard status={processes.status} reason={processes.reason} failure={processes.failure}
           online={online} machineName={machineName} onRetry={processes.retry} />
       </View>
     );

@@ -1859,6 +1859,21 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.unmount();
   });
 
+  it('settles the Setup read when the Home lacks a portable identity', async () => {
+    const home = await harness.addHome({
+      name: 'Build', serverUrl: 'https://setup-unidentified.example', accountId: 'owner', currentAccount: true,
+    });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    const { MachineSetupTab } = await import('./MachineSetupTab');
+    const screen = await renderScreen(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online
+      params={{ id: 'setup' }} setParams={vi.fn()} />);
+    onTestFinished(() => screen.unmount());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-error')).not.toBeNull());
+    expect(screen.findByTestId('machine-setup-loading')).toBeNull();
+    expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.plan')).toBe(false);
+  });
+
   it('says an offline Machine cannot be checked instead of loading forever', async () => {
     const home = await harness.addHome({
       name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,

@@ -629,6 +629,23 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-checking')).toBeNull();
   });
 
+  it('shows the typed Process read refusal on the error card', async () => {
+    await import('@/sync/ops/actions/defaultActionExecutor');
+    const { screen, serverId } = await mount({ waitForRows: false, reply: (rpc) => {
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_LIST) {
+        return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
+      }
+    } });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    await act(async () => { await vi.waitFor(() => {
+      const card = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'machine-processes-error');
+      expect(card?.props.diagnosticCode).toBe('permission_denied');
+    }); });
+  });
+
   it('lists each owner with its own totals, opens one in place, and closes on Happier in total', async () => {
     const { screen } = await mount();
     // Owners carry their totals; what they started stays folded until the owner is opened.

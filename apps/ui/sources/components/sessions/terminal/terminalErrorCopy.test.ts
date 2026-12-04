@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveTerminalAdmissionErrorCode, resolveTerminalErrorCopy } from './terminalErrorCopy';
+import { t } from '@/text';
+import { resolveTerminalAdmissionErrorCode, resolveTerminalErrorCopy, resolveTerminalFailureMessage } from './terminalErrorCopy';
 
 describe('terminal error copy', () => {
+    it('uses the shell-unavailable copy for an unclassified fetch failure', () => {
+        expect(resolveTerminalFailureMessage({ ok: false, errorCode: 'action_failed', error: 'Failed to fetch' }))
+            .toBe(t('machines.terminals.unavailable'));
+    });
+
     it('presents an operation-scoped daemon update result through the terminal envelope', () => {
         const code = resolveTerminalAdmissionErrorCode({
             errorCode: 'terminal_invalid_request', error: 'cli_update_required',

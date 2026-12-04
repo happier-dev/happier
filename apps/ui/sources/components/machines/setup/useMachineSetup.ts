@@ -108,7 +108,7 @@ export function useMachineSetup(
     enabled: input.active,
   });
   const retainedSetup = useMachineField(machineId, 'metadata', 'setup', { serverId, enabled: input.active });
-  const { binding } = useServerCredentialAccountScopeBinding(serverId);
+  const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
   const homeId = getServerProfileById(serverId)?.serverIdentityId ?? null;
   const presetUpdates = useMachinePresetUpdates({ serverId, machineId, active: input.active });
   const scopeKey = JSON.stringify([
@@ -473,6 +473,10 @@ export function useMachineSetup(
     setFailure((previous) => (previous?.during === 'check' ? previous : null));
   }, []);
 
+  const checkUnavailable = input.active && input.online !== false && input.canCheck
+    ? binding ? homeId ? null : 'server_identity_unavailable'
+      : resolution.kind === 'resolving' || resolution.kind === 'bound' ? null : resolution.kind
+    : null;
   return {
     observation,
     presetUpdates,
@@ -481,7 +485,7 @@ export function useMachineSetup(
     checkedAt: current?.key === scopeKey ? current.checkedAt : null,
     checkedAfterOperationId: current?.key === scopeKey ? current.checkedAfterOperationId : null,
     checking,
-    failure,
+    failure: checkUnavailable ? { code: checkUnavailable, during: 'check' as const } : failure,
     review,
     pending,
     approvalId: approval.approvalId,

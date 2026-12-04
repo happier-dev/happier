@@ -92,6 +92,7 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     enabled: boolean;
     offline: boolean;
     accountBinding: ServerCredentialAccountScopeBinding | null;
+    credentialResolution: ServerCredentialAccountScopeResolution['kind'];
     /** Settled identity may retain content during a profile recheck, never across credential mutation. */
     accountMatches: boolean;
     daemonStateVersion: number | null | undefined;
@@ -107,7 +108,8 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     const reportedVersion = storage(selectVersion, input.observeDaemonStateVersion === false ? undefined : subscription);
     const online = input.online !== false && input.online !== null && presence.reachability === 'reachable';
     const enabled = identity.enabled && online;
-    return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding, accountMatches: identity.accountMatches,
+    return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding,
+        credentialResolution: identity.credentialResolution, accountMatches: identity.accountMatches,
         daemonStateVersion: input.daemonStateVersion ?? reportedVersion };
 }
 
