@@ -416,7 +416,7 @@ export const ExecutionRunWaitResultSchema = lazyZodSchema(() => z.union([
     if (value.result.run.status !== value.status) ctx.addIssue({ code: "custom",
       path: ['result', 'run', 'status'], message: 'timeout status must match the observed run status' });
   })),
-  z.strictObject({ ok: z.literal(false), code: z.literal('cancelled') }),
+  z.strictObject({ ok: z.literal(false), code: z.enum(['cancelled', 'observation_timeout']) }),
   z.strictObject({ ok: z.literal(false), code: ExecutionRunTransportErrorCodeSchema }),
 ]));
 export type ExecutionRunWaitResult = z.infer<typeof ExecutionRunWaitResultSchema>;

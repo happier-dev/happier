@@ -2845,9 +2845,6 @@ export type ActionDtoShape_0d7ec7165fda1726 = [
         finalOutput?: ActionDtoShape_f745c123e53ced94;
     }
 ][0];
-export type ActionDtoShape_0d80ae38f4f529c0 = [
-    undefined | ActionDtoShape_39767c198606bd4e | ActionDtoShape_4a3d6091f858590e | ActionDtoShape_8ed58a2b74318c15 | ActionDtoShape_e992c4e909456785 | ActionDtoShape_32b894a5b4f2d49d | ActionDtoShape_502d8384519d9e5d | ActionDtoShape_9e34d7847ad3ee00
-][0];
 export type ActionDtoShape_0d8255bc42b37514 = [
     {
         kind: 'daemon.replaceRemoteBackgroundServices';
@@ -11579,12 +11576,6 @@ export type ActionDtoShape_396e1cc72ba0762e = [
         observed: ActionDtoShape_7a8943d5fcf9a25e;
     }
 ][0];
-export type ActionDtoShape_39767c198606bd4e = [
-    {
-        ok: false;
-        code: 'cancelled';
-    }
-][0];
 export type ActionDtoShape_397c2a06f685a5ae = [
     undefined | ActionDtoShape_80a0338b8e594c47 | ActionDtoShape_c27e66d7f97b7c46
 ][0];
@@ -17243,6 +17234,12 @@ export type ActionDtoShape_5871e17eaabfe60a = [
     {
         recipeKind: 'workflow-v2';
         workflowRunId: string;
+    }
+][0];
+export type ActionDtoShape_587b0017e6a006a0 = [
+    {
+        ok: false;
+        code: 'cancelled' | 'observation_timeout';
     }
 ][0];
 export type ActionDtoShape_5885b485d2e7b1b6 = [
@@ -25924,20 +25921,6 @@ export type ActionDtoShape_86200ec0d2a0f8ec = [
 export type ActionDtoShape_8620f3cccada2b82 = [
     ActionDtoShape_4dc29a3ff4873149 | ActionDtoShape_4dc9b1bd12f62f5d | ActionDtoShape_6b284fd4308cd20b
 ][0];
-export type ActionDtoShape_8626b3f7a0519847 = [
-    {
-        [x: string]: unknown;
-        runId: string;
-        callId: string;
-        sidechainId: string;
-        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
-        resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
-        wait?: ActionDtoShape_0d80ae38f4f529c0;
-        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
-        voiceReady?: ActionDtoShape_f2e82aa80474f552;
-        actionInvocation?: ActionDtoShape_8ecc8324f5a17592;
-    }
-][0];
 export type ActionDtoShape_86353b6d1f293e08 = [
     {
         kind: 'approve' | 'reject';
@@ -27963,6 +27946,9 @@ export type ActionDtoShape_90b1ab24ffb68e4b = [
 ][0];
 export type ActionDtoShape_90b861d015d745ac = [
     undefined | ActionDtoShape_feada395e461128e
+][0];
+export type ActionDtoShape_90bd5f831caf387c = [
+    undefined | ActionDtoShape_587b0017e6a006a0 | ActionDtoShape_4a3d6091f858590e | ActionDtoShape_8ed58a2b74318c15 | ActionDtoShape_e992c4e909456785 | ActionDtoShape_32b894a5b4f2d49d | ActionDtoShape_502d8384519d9e5d | ActionDtoShape_9e34d7847ad3ee00
 ][0];
 export type ActionDtoShape_90cba93f270fbecf = [
     {
@@ -41580,6 +41566,20 @@ export type ActionDtoShape_d8987fc45f413c3e = [
     {
         relation: 'manager';
         attachedAt: number;
+    }
+][0];
+export type ActionDtoShape_d8993f5946ec4018 = [
+    {
+        [x: string]: unknown;
+        runId: string;
+        callId: string;
+        sidechainId: string;
+        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
+        resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
+        wait?: ActionDtoShape_90bd5f831caf387c;
+        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
+        voiceReady?: ActionDtoShape_f2e82aa80474f552;
+        actionInvocation?: ActionDtoShape_8ecc8324f5a17592;
     }
 ][0];
 export type ActionDtoShape_d89e9a50f9e7f9fd = [

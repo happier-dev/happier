@@ -3603,6 +3603,12 @@ conditions instead. Stopping or timing out an observation neither stops the Run
 nor supplies a successful result. See [runtime ownership](runtime-core.md) for
 retained input and completion-barrier semantics.
 
+In 0.3 development, `execution.run.start` with `waitForCompletion` returns the
+admitted Run handle even when the observation expires. A client deadline with
+no readable Run snapshot returns `wait.code = observation_timeout`. An owner
+snapshot can report its observed status with `wait.disposition = observation_timeout`.
+Use the same Run ID for a later wait.
+
 The published [Roles](../apps/docs/content/docs/agents/roles.mdx),
 [Work](../apps/docs/content/docs/sessions/work.mdx) and
 [approval reviewer](../apps/docs/content/docs/sessions/approval-reviewer.mdx)

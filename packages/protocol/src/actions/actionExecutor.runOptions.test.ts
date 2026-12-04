@@ -1035,6 +1035,25 @@ describe('createActionExecutor run options parity (model + effort)', () => {
     );
   });
 
+  it('preserves a client observation timeout and lets a later wait read the same admitted Run', async () => {
+    const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
+    const executionRunWait = vi.fn()
+      .mockResolvedValueOnce({ ok: false, code: 'observation_timeout', message: 'Execution-run observation deadline reached' })
+      .mockResolvedValueOnce(EXECUTION_RUN_WAIT_SUCCEEDED);
+    const executor = createActionExecutor(createDeps({ executionRunStart, executionRunWait }));
+    const caller = { ...UI_CALLER, defaultSessionId: 's1' };
+
+    await expect(executor.execute('execution.run.start', {
+      ...RUN_START_BASE, waitForCompletion: true, waitTimeoutSeconds: 1,
+    }, caller)).resolves.toMatchObject({
+      ok: true,
+      result: { runId: 'run_1', wait: { ok: false, code: 'observation_timeout' } },
+    });
+    await expect(executor.execute('execution.run.wait', { sessionId: 's1', runId: 'run_1' }, caller))
+      .resolves.toEqual({ ok: true, result: EXECUTION_RUN_WAIT_SUCCEEDED });
+    expect(executionRunStart).toHaveBeenCalledOnce();
+  });
+
   it('keeps a successful start identity when caller cancellation ends only its composed wait', async () => {
     const caller = new AbortController();
     const executionRunStart = vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }));
