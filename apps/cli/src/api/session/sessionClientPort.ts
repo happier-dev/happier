@@ -107,7 +107,7 @@ export interface SessionClientPort {
       meta?: Record<string, unknown>;
     }>,
   ): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
-  recordClaudeJsonlMessageConsumed?(message: RawJSONLines, meta?: Record<string, unknown>): void;
+  recordClaudeJsonlMessageConsumed?(identity: import('@/backends/claude/utils/claudeJsonlMessageKey').ClaudeJsonlMessageIdentity, meta?: Record<string, unknown>): void;
   setSessionRuntimeControls?(controls: SessionRuntimeControls | null): void;
   registerSessionRuntimeControls?(controls: Partial<SessionRuntimeControls> | null): () => void;
   wakePendingMaterialization?(): void;

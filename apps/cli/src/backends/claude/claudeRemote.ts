@@ -161,6 +161,7 @@ export async function claudeRemote(opts: {
     onSessionReset?: () => void,
     setUserMessageSender?: (sender: ((message: SDKUserMessage) => void) | null) => void,
     onPromptAcceptedByProvider?: ClaudeRemoteProviderPromptAcceptedHandler | null,
+    onHostPromptSubmitted?: ((uuid: string) => void) | null,
     onPromptTransportFailure?: ClaudeRemoteProviderPromptTransportFailureHandler | null,
     onProviderActivityObservationLost?: (() => void) | null,
     runtimeActivityAdapter?: ReturnType<typeof createClaudeProviderRuntimeActivityAdapter> | null,
@@ -208,6 +209,7 @@ export async function claudeRemote(opts: {
 
     const promptSettlements = createClaudeRemotePromptSettlementTracker({
         onAccepted: opts.onPromptAcceptedByProvider,
+        onHostPromptSubmitted: opts.onHostPromptSubmitted,
         onTransportFailure: opts.onPromptTransportFailure,
     });
     promptSettlements.track(initial);
