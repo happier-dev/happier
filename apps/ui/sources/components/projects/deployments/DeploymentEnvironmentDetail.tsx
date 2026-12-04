@@ -28,7 +28,11 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { DeploymentEnvironmentPluginPages } from './DeploymentEnvironmentPluginPages';
+import {
+    DeploymentEnvironmentPluginPages, DeploymentEnvironmentSelectedPluginPage,
+    useDeploymentEnvironmentPluginPages, useSelectedDeploymentEnvironmentPluginPage,
+} from './DeploymentEnvironmentPluginPages';
+import { resolvePluginPageForRoute } from '@/components/plugins/pages/pluginPages';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -411,6 +415,16 @@ export const DeploymentEnvironmentDetail = React.memo(
     const targetPluginIdsKey = [...new Set(detail?.targetLinks.flatMap(({ targetLink }) => targetLink.source.kind === 'plugin'
       && targetLink.state !== 'detached' && targetLink.detachedAtMs === undefined && targetLink.deletedAtMs === undefined
       ? [targetLink.source.contribution.pluginId] : []) ?? [])].sort().join('\n');
+    const canPresentPluginPage = detail?.environment.deletedAtMs === undefined && environment.snapshot.status !== 'unavailable'
+      && props.demand.mounted && props.demand.visible && props.demand.focused;
+    const pluginPageSelection = useSelectedDeploymentEnvironmentPluginPage();
+    const pluginPageCatalog = useDeploymentEnvironmentPluginPages({
+      target: canPresentPluginPage && (detail?.content || pluginPageSelection.destination) ? pluginTarget : null,
+      lifetime: props.lifetime,
+      targetPluginIdsKey: detail?.content ? targetPluginIdsKey : '',
+    });
+    const selectedPluginPage = pluginPageSelection.destination
+      ? resolvePluginPageForRoute({ pages: pluginPageCatalog.pages, ...pluginPageSelection.destination }) : null;
     const buildMachineId = detail?.environment.buildMachineId ?? null;
     const namedMachineIds = React.useMemo(
       () => [...new Set([...machineIds, ...(controllerMachineId ? [controllerMachineId] : []), ...(buildMachineId ? [buildMachineId] : [])])],
@@ -598,6 +612,11 @@ export const DeploymentEnvironmentDetail = React.memo(
           )}
         </ItemList>
       );
+    }
+
+    if (selectedPluginPage && props.lifetime && pluginTarget) {
+      return <DeploymentEnvironmentSelectedPluginPage lifetime={props.lifetime} target={pluginTarget}
+        catalog={pluginPageCatalog} page={selectedPluginPage} selection={pluginPageSelection} />;
     }
 
     // Link-only Guest redacted view (Q020 M1): private Environment content is withheld,
@@ -1674,9 +1693,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                 onOpen={props.onOpenDatabase}
                 onBackups={() => openTab('settings', 'backups')}
                 onAdd={() => openAddDatabase?.()} />
-              {props.lifetime && pluginTarget && environment.snapshot.status !== 'unavailable'
-                && props.demand.mounted && props.demand.visible && props.demand.focused ? (
-                <DeploymentEnvironmentPluginPages lifetime={props.lifetime} target={pluginTarget} targetPluginIdsKey={targetPluginIdsKey} />
+              {canPresentPluginPage && props.lifetime && pluginTarget ? (
+                <DeploymentEnvironmentPluginPages lifetime={props.lifetime} target={pluginTarget} catalog={pluginPageCatalog} />
               ) : null}
               {/* A stored definition's own section already says previews follow a repository: one cause, said once
                   (PAGE-ACCEPT-176 R10-D9). */}

@@ -5,9 +5,14 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('@/modal', async () => {
@@ -158,6 +163,124 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             : { ok: true, result: response });
         expect(mintCalls).toBe(1);
         expect(relayCalls).toBe(1);
+    });
+
+    it('opens the mounted Console and carries the Guest’s Run control only as far as the selected Link allows', async () => {
+        await loadSyncSingletonForTests();
+        const restoreActionLoader = await installRealActionExecutorModuleLoader();
+        const { openEnvironmentWorkbenchPage } = await import('@happier-dev/plugins-database-workbench/navigation');
+        const { createPluginPageOpenSurfaceHandler } = await import('@/components/plugins/pages/pluginPageNavigation');
+        const { resolvePluginPages } = await import('@/components/plugins/pages/pluginPages');
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const { createPluginSurfaceActionDispatchHandler } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+        const { createPluginSurfaceActionControls } = await import('@/components/plugins/surfaces/pluginSurfaceActionControls');
+        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const { action, input: { target } } = makeDatabaseStatementInput();
+        const describeAction = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
+        const environmentDatabaseTarget = { kind: 'deploymentEnvironment' as const, ...target.environment, controllerMachineId: hostMachineId };
+        const scope = account!.accountLifetime.scope;
+        const hostAction = { execute: scopedHomeActionExecutor(scope), context: { serverId, expectedAccountId: guestAccountId } };
+        const bootstrap = createPluginSurfaceActionDispatchHandler({
+            pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-environment-workbench', environmentDatabaseTarget,
+            hostAction, actionAccountLifetime: account!.accountLifetime, isCurrent: account!.accountLifetime.isCurrent,
+        });
+        const controls = createPluginSurfaceActionControls({
+            pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'environment-console', environmentDatabaseTarget, hostAction,
+            signal: new AbortController().signal, captureCurrentBinding: () => account!.accountLifetime.isCurrent,
+            isCurrent: account!.accountLifetime.isCurrent, canManageActions: () => false,
+        });
+        let reads = 0;
+        const descriptor = { ...createDatabaseDescriptorV1Fixture(), target, label: 'Shared database',
+            placement: { serverId, accountId: ownerAccountId, machineId: hostMachineId, installationId } };
+        const placement = { ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
+            localId: 'database-environment-workbench', title: 'Database', targetKind: 'deploymentEnvironment' }),
+            hostAccountOrigin: { ...scope, custodyId: 'database-bundled', sourceCustody: { kind: 'bundled_first_party' as const,
+                packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } } };
+        const placements = [placement];
+        const routes: string[] = [];
+        const open = createPluginPageOpenSurfaceHandler({
+            placements, target: environmentDatabaseTarget, accountLifetime: account!.accountLifetime,
+            pages: resolvePluginPages({ placements, target: environmentDatabaseTarget }),
+            navigate: route => { routes.push(route); }, stageLaunchInput: () => false,
+        });
+        homes.answer(serverId, `/v1/machines/${hostMachineId}`, { status: 404, body: { error: 'machine_not_found' } });
+        homes.answer(serverId, '/v1/machines', { body: { machines: [] } });
+        homes.answer(serverId, '/v1/actions/action.invoke/execution-authorization', {
+            select: body => {
+                const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const admission = projectDeploymentReadAdmissionV1('action.invoke', req.envelope.input);
+                expect(admission && 'databaseTarget' in admission).toBe(true);
+                if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
+                if (admission.targetLinkId !== target.targetLinkId) {
+                    return { status: 403, body: { error: 'credential_scope_denied' } };
+                }
+                return { body: {
+                    v: 1, token: 'ui-home-signed-console-carrier',
+                    binding: {
+                        serverIdentityId, accountId: guestAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                        actionId: 'action.invoke', contributedActionId: admission.action.localId === describeAction.localId
+                            ? DATABASE_DESCRIBE_ACTION_ID_V1 : DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+                        requestId: req.envelope.requestId, target: { kind: 'machine', machineId: hostMachineId },
+                        machineId: hostMachineId, custodianAccountId: ownerAccountId, installationId,
+                        accountEncryptionMode: 'plain', admittedMachineRole: 'use', deploymentReadAdmission: admission,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
+                    },
+                    deploymentReadCarrierInstallationPublicKey: encodeBase64(daemonSignKey.publicKey, 'base64url'),
+                } };
+            },
+        });
+        homes.answer(serverId, '/v1/actions/action.invoke', {
+            select: body => {
+                const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(openExternalActionRequesterAccountContextV1({
+                    authorization: req.executionAuthorization!, purpose: { kind: 'external_action' },
+                    machineId: hostMachineId, installationId, serverIdentityId, installationPrivateKey: daemonSignKey.secretKey,
+                })).not.toBeNull();
+                const admission = projectDeploymentReadAdmissionV1('action.invoke', req.envelope.input);
+                if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
+                expect(admission.targetLinkId).toBe(target.targetLinkId);
+                const execution = admission.access === 'write'
+                    ? { ok: false, errorCode: 'database_not_an_editor', error: 'database_not_an_editor', effectAttempted: false }
+                    : admission.action.localId === describeAction.localId
+                        ? { ok: true, result: { ok: true, operation: 'describe', descriptor } }
+                        : { ok: true, result: { rows: [[++reads]] } };
+                return { body: { v: 1, actionId: 'action.invoke', requestId: req.envelope.requestId, execution } };
+            },
+        });
+        const press = (operands: unknown) => controls.commit({
+            action, prepare: value => ({ input: projectNativeJsonValueForTransport(value) }), onSettled: outcome => outcome,
+        }, operands);
+        try {
+            await expect(openEnvironmentWorkbenchPage({
+                async openSurface(view, input, options) {
+                    const result = await open({ destination: qualifyPluginContributionReferenceV1(view, DATABASE_PLUGIN_ID_V1),
+                        input, subPath: options?.subPath });
+                    expect(result).toEqual({ ok: true });
+                },
+            }, descriptor, { mode: 'console' })).resolves.toMatchObject({ status: 'opened' });
+            const route = new URL(routes[0]!, 'https://workbench.test');
+            expect(route.searchParams.get('deploymentEnvironment')).toBe(target.environment.environmentId);
+            expect(route.searchParams.get('deploymentPluginPage')).toBe('database-environment-workbench');
+            expect(route.searchParams.get('deploymentPluginPath')).toMatch(/^target\/[^/]+\/console$/);
+            await expect(bootstrap({
+                version: 1, requestId: 'console-describe', method: 'executeAction',
+                surface: { pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-environment-workbench',
+                    surfaceId: 'environment-console', placement: 'deploymentEnvironmentSurface', platform: 'web', channel: 'internal',
+                    resourceScope: [], diagnostics: [] },
+                payload: { action: describeAction, input: { operation: 'describe', target } },
+            })).resolves.toMatchObject({ ok: true, descriptor });
+            const read = { operation: 'statement.run', mode: 'read', target, statement: { sql: 'SELECT 1', parameters: [] } };
+            await expect(press(read)).resolves.toMatchObject({ ok: true, result: { rows: [[1]] } });
+            await expect(press({ ...read, target: { ...target, targetLinkId: 'sibling-link' } }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            await expect(press({ operation: 'statement.run', mode: 'write', target, executionMode: 'transaction',
+                statements: [{ sql: 'UPDATE test_rows SET active = 1', parameters: [] }] }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'database_not_an_editor', effectAttempted: false });
+            expect(reads).toBe(1);
+        } finally {
+            controls.dispose();
+            restoreActionLoader();
+        }
     });
 
     it('still refuses non-Link-carrier actions with access_denied when Machine read returns 404', async () => {

@@ -99,8 +99,7 @@ import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
-import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { useDeploymentEnvironmentPluginPages } from './DeploymentEnvironmentPluginPages';
 
 type Detail = DeploymentEnvironmentReadDetailV1;
 type TemplateData = NonNullable<
@@ -212,7 +211,14 @@ export function DeploymentDatabasePage(
     'project-deployments.database.back',
     props.onBack,
   );
-  const workbenchNavigation = usePluginSurfaceDestinationNavigationBinding();
+  const environment = detail?.environment;
+  const workbenchTargetScope = React.useMemo(() => environment && environment.deletedAtMs === undefined ? {
+    kind: 'deploymentEnvironment' as const, serverId: environment.serverId, projectSourceId: environment.projectSourceId,
+    environmentId: environment.id, controllerMachineId: environment.controllerMachineId,
+  } : null, [environment?.serverId, environment?.projectSourceId, environment?.id, environment?.controllerMachineId, environment?.deletedAtMs]);
+  const { binding: workbenchNavigation } = useDeploymentEnvironmentPluginPages({
+    target: workbenchTargetScope, lifetime, targetPluginIdsKey: '',
+  });
   const id = 'project-deployments.database';
   const { theme } = useUnistyles();
 
@@ -464,19 +470,16 @@ export function DeploymentDatabasePage(
       && dataItem?.databaseSizes === undefined
       && dataRead.value?.coverage !== 'partial');
   const openWorkbench = () => consoleOpen.press(async () => {
-    if (!lifetime || !workbenchNavigation) return { ok: false, error: 'plugin_surface_open_unavailable' };
+    if (!lifetime) return { ok: false, error: 'plugin_surface_open_unavailable' };
     if (!workbenchTarget) return { ok: false, error: dataRead.failure?.code ?? 'database_target_unavailable' };
     if (!workbenchTarget.ok) {
       const { code, details, failureCause, effectAttempted } = workbenchTarget.failure;
       return { ok: false, error: code, details, failureCause, effectAttempted };
     }
-    const { openWorkbenchPage } = await import(
+    const { openEnvironmentWorkbenchPage } = await import(
       '@happier-dev/plugins-database-workbench/navigation'
     );
-    const descriptor = workbenchTarget.value;
-    const { placement } = descriptor;
-    const serverId = resolvePortableServerIdentityForRoutingId(placement.serverId) ?? placement.serverId;
-    const opened = await openWorkbenchPage({
+    const opened = await openEnvironmentWorkbenchPage({
       async openSurface(view, input, options) {
         if (!lifetime.isCurrent()) throw new PluginError({ code: 'action_account_scope_changed' });
         const result = await workbenchNavigation.openSurface({
@@ -487,7 +490,7 @@ export function DeploymentDatabasePage(
         });
         if (!result.ok) throw new PluginError({ code: result.reason });
       },
-    }, { ...descriptor, placement: { ...placement, serverId } }, { mode: 'console' });
+    }, workbenchTarget.value, { mode: 'console' });
     return opened.status === 'opened' ? { ok: true } : { ok: false, error: 'plugin_surface_open_unavailable' };
   });
   const automationSubject = dataItem?.databaseSubjects?.[props.database];

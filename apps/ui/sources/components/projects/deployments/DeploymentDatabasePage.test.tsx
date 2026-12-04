@@ -59,9 +59,7 @@ import { publishCommittedAppShellPluginUiProjection } from '@/components/appShel
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { createPluginPagePlacementFixture } from '@/dev/testkit/fixtures/pluginPageProjectionFixture';
-import { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider }
-  from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
-import type { PluginSurfaceOpenRequest } from '@/components/plugins/surfaces/openPluginSurface';
+import { createPluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -570,7 +568,6 @@ async function renderDatabase(
         ? [{ ...descriptor, target: { ...descriptor.target, database: 'other' } }] : [])], completeness: { complete: true } };
     },
   });
-  const opened: PluginSurfaceOpenRequest[] = [];
   // The AppShell's observed daemon declaration is a real boundary, alongside the answered Home HTTP transport.
   const localId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
   const metadata = databaseActionMetadata[DATABASE_TARGETS_LIST_ACTION_ID_V1];
@@ -581,20 +578,21 @@ async function renderDatabase(
     placementBindings: metadata.placementBindings, scopes: ['global'], surfaces: ['ui', 'cli', 'plugin'],
     execution: { target: 'daemon' }, occurrenceId: 'database:current', available: true }), executionOrigin,
     hostOrigin: { serverId, machineId, executionOrigin, phase: 'current' as const, interactionEnabled: true } };
+  const placement = { ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
+    localId: 'database-environment-workbench', title: 'Database', targetKind: 'deploymentEnvironment' }),
+    hostAccountOrigin: { ...account.accountLifetime.scope, custodyId: 'database-bundled',
+      sourceCustody: { kind: 'bundled_first_party' as const,
+        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-database-workbench' } } } };
   const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
-    actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${localId}`]: projectedAction } };
+    actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${localId}`]: projectedAction },
+    surfacePlacementsById: { [placement.id]: placement } };
   const withdrawProjection = publishCommittedAppShellPluginUiProjection(() => projection);
   const unregisterActionPort = registerCurrentUiContextActionPort((surface, hostAction) => createCurrentUiContextVoiceToolPort({
     invocationSurface: surface, hostAction, readProjection: () => projection, readNavigationBinding: () => navigation,
     reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
   }));
   const navigation = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app',
-    accountLifetime: account.accountLifetime,
-    placements: [{ ...createPluginPagePlacementFixture({ pluginId: DATABASE_PLUGIN_ID_V1,
-      localId: 'database-workbench', title: 'Database', targetKind: 'app' }), occurrenceId: projectedAction.occurrenceId,
-      executionOrigin, hostOrigin: projectedAction.hostOrigin }] });
-  const unregisterNavigation = navigation.registerOwner({ container: 'appPage',
-    handler: resolution => { opened.push(resolution.request); return { ok: true }; } });
+    accountLifetime: account.accountLifetime, placements: [] });
   let setBindings = input.setBindings ?? null;
   if (input.moveDestination) {
     await answerExternalActionAccountForHome(homes, serverId, {
@@ -724,8 +722,12 @@ async function renderDatabase(
     } });
     routerMock.module.router.setParams({ deploymentEnvironment: environmentId, deploymentService: 'postgres' });
   }
+  const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+  const routeStart = routerMock.spies.push.mock.calls.length;
   const screen = await renderScreen(
-    <ModalProvider><PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
+    <ModalProvider><AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, pluginBrowserProjection: null,
+      phase: 'current', interactionEnabled: true, machineId, serverId, platform: 'web', accountLifetime: account.accountLifetime,
+      reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} }}>
       {ProjectDeploymentsView ? <ProjectDeploymentsView controller={controller} sourceId={detail.environment.projectSourceId}
         demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} /> : <DeploymentDatabasePage
         controller={controller}
@@ -742,7 +744,7 @@ async function renderDatabase(
         onNavigate={navigate}
         {...(input.onOpenReceipt ? { onOpenReceipt: input.onOpenReceipt } : {})}
       />}
-    </PluginSurfaceDestinationNavigationBindingProvider></ModalProvider>,
+    </AppShellPluginUiProjectionValueProvider></ModalProvider>,
   );
   const settle = async (testID: string) => {
     await act(async () => {
@@ -761,7 +763,11 @@ async function renderDatabase(
     screen,
     settle,
     effects,
-    opened, descriptor, scope,
+    get opened() {
+      return routerMock.spies.push.mock.calls.slice(routeStart).flatMap(([href]) =>
+        typeof href === 'string' && href.includes('deploymentPluginPage=') ? [new URL(href, 'https://workbench.test')] : []);
+    },
+    descriptor, scope,
     environmentId,
     serverIdentityId,
     machineId,
@@ -783,7 +789,6 @@ async function renderDatabase(
     dispose: async () => {
       await screen.unmount();
       controller.retire();
-      unregisterNavigation();
       unregisterActionPort();
       withdrawProjection();
       account.dispose();
@@ -849,17 +854,14 @@ describe('Environment → Database → Private console', () => {
 
 function expectOpenedDatabaseConsole(view: Awaited<ReturnType<typeof renderDatabase>>) {
   const [request] = view.opened;
-  expect(request?.destination).toEqual({ pluginId: DATABASE_PLUGIN_ID_V1, localId: 'database-workbench' });
-  expect(request).not.toHaveProperty('input');
-  const [prefix, serverId, machineId, installationId, kind, selector, mode] = request?.subPath?.split('/') ?? [];
-  expect([prefix, serverId, machineId, installationId, kind, mode]).toEqual([
-    '~run-on', view.serverIdentityId, view.machineId, view.descriptor.placement.installationId, 'target', 'console',
-  ]);
-  const { target, engine, label, origin } = view.descriptor;
+  expect(request?.searchParams.get('deploymentPlugin')).toBe(DATABASE_PLUGIN_ID_V1);
+  expect(request?.searchParams.get('deploymentPluginPage')).toBe('database-environment-workbench');
+  expect(request?.searchParams.get('deploymentEnvironment')).toBe(view.environmentId);
+  const [kind, selector, mode] = request?.searchParams.get('deploymentPluginPath')?.split('/') ?? [];
+  expect([kind, mode]).toEqual(['target', 'console']);
+  const { target } = view.descriptor;
   const selected = JSON.parse(new TextDecoder().decode(decodeBase64(selector!, 'base64url')));
-  expect(selected).toEqual(target.kind === 'managed_deployment'
-    ? { target, display: { engine, label, origin: origin.label } }
-    : target);
+  expect(selected.target ?? selected).toEqual(target);
 }
 
 describe('Environment → Database → Workbench', () => {
@@ -1035,7 +1037,6 @@ describe('Environment → Database → Workbench', () => {
       await view.screen.pressByTestIdAsync(`${page}.query`);
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(view.opened).toHaveLength(1); });
       expectOpenedDatabaseConsole(view);
-      expect(view.opened[0]).not.toHaveProperty('input');
       expect(view.readRetainedReceipt).not.toHaveBeenCalled();
       expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([
         expect.objectContaining({ input: expect.objectContaining({ input: { scope: {
@@ -1091,7 +1092,6 @@ describe('Environment → Database → Workbench', () => {
       await view.screen.pressByTestIdAsync(`${page}.query`);
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(view.opened).toHaveLength(1); });
       expectOpenedDatabaseConsole(view);
-      expect(view.opened[0]).not.toHaveProperty('input');
       expect(view.readRetainedReceipt).not.toHaveBeenCalled();
       expect(view.effects.filter(effect => effect.actionId === 'action.invoke')).toEqual([
         expect.objectContaining({ input: expect.objectContaining({ input: { scope: {

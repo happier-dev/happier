@@ -647,6 +647,24 @@ describe('plugin surface execution requirement', () => {
                 declaredExecution: { daemonActions: false, contributionPoints: true } } } },
             surface: { renderer: { ...surface.renderer, requiredHostMethods: ['context'] } } })).toBe(true);
     });
+    it('presents the bundled Environment Workbench before the Home selects its Action carrier', () => {
+        const pluginId = 'happier.database';
+        const installed = { id: pluginId, displayName: 'Database', enabled: true,
+            source: { kind: 'bundled', locator: 'app-bundle:happier.database' },
+            declaredExecution: { daemonActions: true, contributionPoints: false } } satisfies PluginUiInstalledPackageProjection;
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [pluginId]: installed } };
+        const surface = {
+            pluginId,
+            binding: { targetKind: 'deploymentEnvironment', destination: { pluginId, localId: 'database-environment-workbench' } },
+            renderer: { kind: 'reactNative', contributionId: 'database-workbench-native', requiredHostMethods: ['executeAction', 'actionControl'] },
+            hostAccountOrigin: { accountId: 'guest', serverId: 'home', custodyId: 'database-bundled',
+                sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-database-workbench' } } },
+        };
+        expect(readPluginSurfaceMachineDemand({ pluginId, projection, surface })).toBe('none');
+        expect(readPluginSurfaceMachineDemand({ pluginId, projection,
+            surface: { ...surface, binding: { ...surface.binding, targetKind: 'app' } } })).toBe('actions');
+    });
+
     it('recognizes daemon-projected declaresDaemonActions when actionsById is stripped (warm cache)', () => {
         const surface = { renderer: { kind: 'reactNative', contributionId: 'tickets', requiredHostMethods: ['context', 'executeAction'] } };
         const installed = { id: 'fixture.other-external-tickets', displayName: 'Other Tickets', enabled: true,

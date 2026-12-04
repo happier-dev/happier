@@ -1426,10 +1426,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : createFrontDoorActionExecute(undefined, binding?.scopeActionOwner ? { scopeActionOwner: binding.scopeActionOwner } : undefined)),
         get context() { return readHostActionContext(); },
     };
+    const environmentDatabaseTarget = homeFamilyScope && input.facts.pluginId === DATABASE_PLUGIN_ID_V1
+        && input.facts.accountExecutionOrigin?.sourceCustody.kind === 'bundled_first_party'
+        && input.facts.surfaceTarget?.kind === 'deploymentEnvironment'
+        ? input.facts.surfaceTarget : undefined;
     const actionControls = callerBinding && homeFamilyScope && !isOpenableContentViewer
         ? createPluginSurfaceActionControls({
             pluginId: surfaceContext.pluginId, surfaceId: surfaceContext.surfaceId, hostAction,
             resolveContributedAction: resolveCurrentContributedAction,
+            environmentDatabaseTarget,
             // AppShell discovery can lag a targeted mount. Carry the mount's
             // exact source into the existing Machine Action acquisition.
             readMountedActionMachineId: occurrenceId => {
@@ -1695,6 +1700,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         isCurrent,
         resourceLifetimeSignal: mountLifetime.signal,
         hostAction,
+        environmentDatabaseTarget,
         ...(hostReadResourceStore ? { hostResourceStore: hostReadResourceStore } : {}),
         ...(!isOpenableContentViewer
             ? { resourceInvalidation: { deliver: deliverResourceInvalidation,

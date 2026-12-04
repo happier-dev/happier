@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -40,6 +41,15 @@ type PluginSurfaceMachineDemandInput = Readonly<{
     projection: PluginUiProjectionModel | null | undefined;
 }>;
 
+/** The bundled Environment page invokes Home Actions; a Machine installation retains its own renderer and Resources. */
+export function isBundledEnvironmentDatabasePlacement(
+    pluginId: string,
+    placement: Readonly<{ binding?: Readonly<{ targetKind: string }> }>,
+): boolean {
+    return pluginId === DATABASE_PLUGIN_ID_V1 && placement.binding?.targetKind === 'deploymentEnvironment'
+        && readPluginUiAccountExecutableOrigin(placement)?.sourceCustody.kind === 'bundled_first_party';
+}
+
 /**
  * Why a surface reads a Machine. `data`: it reads data there (a daemon Resource, a Machine-only read
  * method, or Resources its widget declares). `actions`: it can run its plugin's daemon Actions.
@@ -55,6 +65,8 @@ export function isPluginSurfaceMachineBound(params: PluginSurfaceMachineDemandIn
 }
 
 export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDemandInput): PluginSurfaceMachineDemand {
+    if (params.contextualTarget?.installationId === undefined
+        && isBundledEnvironmentDatabasePlacement(params.pluginId, params.surface)) return 'none';
     const { renderer } = params.surface;
     const family = renderer.kind === 'reactNative' ? 'reactNativeBundle'
         : renderer.kind === 'hostedWeb' ? 'hostedWeb' : null;

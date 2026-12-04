@@ -1,3 +1,4 @@
+import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { fingerprintPluginAccountActionConfirmation, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -3004,6 +3005,7 @@ export type CreatePluginSurfaceActionDispatchHandlerInput = Readonly<{
     /** Exact declaring contribution from the bound mount's validated context. */
     contributionId?: string;
     callerBinding?: PluginSurfaceActionMountedBinding;
+    environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     hostAction?: PluginSurfaceHostActionBinding;
     contributedAction?: PluginSurfaceContributedActionBinding;
     clientAction?: PluginSurfaceClientActionBinding;
@@ -3074,6 +3076,31 @@ export function createPluginSurfaceActionDispatchHandler(
                     ? { expectedAccountId: input.actionAccountLifetime.scope.accountId } : {}) } }
             : input.hostAction;
         const cancellation = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
+        if (input.environmentDatabaseTarget && hostAction && !targetedOperation && !payload.data.sessionAddress) {
+            const action = qualifyPluginContributionReferenceV1(payload.data.action, input.pluginId);
+            const externalActionTarget = action.pluginId === input.pluginId
+                ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, action, payload.data.input, 'pageRead')
+                : undefined;
+            if (externalActionTarget) {
+                try {
+                    if (input.isCurrent?.() === false || cancellation.signal?.aborted) {
+                        return createPluginSurfaceHostApiError('stale_surface', ['plugin_ui_generation_retired']);
+                    }
+                    const result = await hostAction.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input: payload.data.input }, {
+                        ...hostAction.context, signal: cancellation.signal, actionRequestId: request.requestId,
+                        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                        externalActionTarget, bypassApprovals: false,
+                    });
+                    return result.ok ? projectNativeJsonValueForTransport(result.result)
+                        : createPluginSurfaceActionFailurePayload(projectPluginActionFailure({
+                            ...result, code: result.errorCode, message: result.error,
+                            details: result.details === undefined ? undefined : projectNativeJsonValueForTransport(result.details), requestId: result.requestId ?? request.requestId,
+                        }));
+                } finally {
+                    cancellation.dispose();
+                }
+            }
+        }
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
@@ -3144,6 +3171,7 @@ export type PluginSurfaceMachineHostApiBindings = Readonly<{
 }>;
 
 export function createPluginSurfaceActionHostApi(input: Readonly<{
+    environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     surfaceContext: PluginUiSurfaceContextV1;
     /** Account retirement settles this mount's host calls independently of Action routing. */
     accountLifetime?: ActiveServerAccountScopeLifetime;
@@ -3305,6 +3333,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const resourceDisposeHostResource = resourceWatch?.disposeHostResource;
     const createExecuteAction = (machine: PluginSurfaceMachineHostApiBindings) => createPluginSurfaceActionDispatchHandler({
         pluginId: input.surfaceContext.pluginId,
+        environmentDatabaseTarget: input.environmentDatabaseTarget,
         ...(input.actionAccountLifetime ? { actionAccountLifetime: input.actionAccountLifetime } : {}),
         ...(input.resourceLifetimeSignal ? { lifetimeSignal: input.resourceLifetimeSignal } : {}),
         ...(input.callerSourceCustody

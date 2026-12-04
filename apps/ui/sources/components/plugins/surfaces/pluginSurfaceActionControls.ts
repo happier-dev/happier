@@ -1,3 +1,4 @@
+import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { invokePluginUiActionBinding } from '@happier-dev/cli-common/plugins/ui';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
@@ -123,6 +124,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     hostAction: PluginSurfaceHostActionBinding;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     readMountedActionMachineId?(occurrenceId?: string): string | undefined;
+    environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     projectionScope?: ServerAccountScope;
     signal: AbortSignal;
     isCurrent(): boolean;
@@ -239,7 +241,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             // Account declaration and Administration selection can find its Machine.
             // The Action front door still admits the exact contributor and occurrence.
             let machineId: string | undefined;
-            if (foreignContribution) {
+            const carrierTarget = contributed && !foreignContribution
+                ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, contributed, preparation.input, 'pressedControl')
+                : undefined;
+            if (carrierTarget) {
+                machineId = carrierTarget.machineId;
+                occurrenceId = undefined;
+            } else if (foreignContribution) {
                 const origin = occurrenceId ? readPluginUiContributionOrigin(declaration) : null;
                 if (origin && areServerProfileIdentifiersEquivalent(origin.serverId, hostContext?.serverId)) machineId = origin.machineId;
                 if (!declaration && scope) {

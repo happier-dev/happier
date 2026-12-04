@@ -264,17 +264,17 @@ export function resolvePluginPageForReference(input: Readonly<{
 }
 
 /** A mounted owner carries one prior catalog, scoped by the incumbent Account and locale. */
-export function usePluginPages(input: Parameters<typeof resolvePluginPages>[0]): readonly PluginPage[] {
+export function usePluginPages(input: Omit<Parameters<typeof resolvePluginPages>[0], 'target'> & { target: PluginPageTarget | null }): readonly PluginPage[] {
     const authority = captureActiveServerAccountScopeLifetime();
     const locale = getPreferredLanguage();
-    const targetKey = pluginPageTargetKey(input.target);
+    const targetKey = input.target ? pluginPageTargetKey(input.target) : null;
     const previous = React.useRef<Readonly<{
-        authority: typeof authority; locale: string; targetKey: string; pages: readonly PluginPage[];
+        authority: typeof authority; locale: string; targetKey: string | null; pages: readonly PluginPage[];
     }> | null>(null);
     return React.useMemo(() => {
         const baseline = previous.current?.authority === authority && previous.current.locale === locale
             && previous.current.targetKey === targetKey ? previous.current.pages : undefined;
-        const pages = resolvePluginPages({ ...input, baseline });
+        const pages = input.target ? resolvePluginPages({ ...input, target: input.target, baseline }) : [];
         previous.current = { authority, locale, targetKey, pages };
         return pages;
     }, [authority, input.localize, input.placements, input.policyContext, locale, targetKey]);
