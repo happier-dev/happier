@@ -10,6 +10,9 @@ import { HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { hitAreaClippingAncestors, readHitAreaReach } from '../presentation/interaction/hitArea.testSupport.js';
 import { HAPPIER_TYPE_SCALE, resolveHappierTypeScale, type HappierTypeRole } from '../presentation/text/typeScale.js';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '../presentationHost/scrollActivity.js';
+import { HappierUiPaletteProvider } from '../environment/context.js';
+import { resolveHappierUiPalette } from '../environment/hostedRealmPalette.js';
+import { HAPPIER_RADIO_MARK_METRICS } from '../presentation/form/RadioMark.js';
 
 const ACTION_OPTIONS = [
   { id: 'phone', title: 'Add your phone', subtitle: 'Show a QR code', testID: 'action:phone' },
@@ -93,6 +96,22 @@ async function pressKey(target: HTMLElement, key: string): Promise<void> {
 }
 
 describe('SelectionTiles', () => {
+  it.each(['light', 'dark'] as const)('draws the chosen card check in the on-ink colour at control glyph size (%s)', (mode) => {
+    const context = createSurfaceContext();
+    const palette = { ...resolveHappierUiPalette(context.theme), switchThumb: mode === 'light' ? '#fbfbfb' : '#1b1a19' };
+    const mount = mountTiles(<HappierUiPaletteProvider palette={palette}>
+      <HappierSelectionTiles variant="card" accessibilityLabel="Amount" options={[{ id: 'ten', title: '$10' }]}
+        value="ten" onChange={() => {}} colors={{ ...TILE_COLORS, tileBackground: '#777777' }}
+        renderText={({ text }) => <span>{text}</span>}
+        renderGlyph={({ glyph, size, color }) => <span data-glyph={glyph.kind} data-size={size} style={{ color }} />} />
+    </HappierUiPaletteProvider>);
+    try {
+      const check = mount.container.querySelector<HTMLElement>('[data-glyph="check"]')!;
+      expect(check).not.toBeNull();
+      expect(check.style.color).toBe(mode === 'light' ? 'rgb(251, 251, 251)' : 'rgb(27, 26, 25)');
+      expect(Number(check.dataset.size)).toBe(HAPPIER_RADIO_MARK_METRICS.size);
+    } finally { mount.unmount(); }
+  });
   it('keeps a visual tile accessory outside the choice so its operation does not select the theme', async () => {
     const onChange = vi.fn();
     const onMenu = vi.fn();

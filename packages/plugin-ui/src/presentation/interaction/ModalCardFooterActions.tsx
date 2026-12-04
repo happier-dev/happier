@@ -42,8 +42,8 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
     </View>;
   }
   return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
-    {props.cancel}
     <View style={styles.lead}>{props.note}</View>
+    {props.cancel}
     {props.children}
   </View>;
 }

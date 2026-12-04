@@ -1033,6 +1033,7 @@ function CardChoiceMark<I extends string>(props: Readonly<{
   renderGlyph: HappierSelectionTilesGlyphRenderer<I>;
 }>): ReactElement {
   const { size } = HAPPIER_RADIO_MARK_METRICS;
+  const palette = useOptionalHappierUiPalette();
   return (
     <View style={[
       resolveHappierRadioMarkStyle({ selected: false, ink: props.colors.selection, quiet: props.colors.actionBorderHovered }),
@@ -1040,7 +1041,7 @@ function CardChoiceMark<I extends string>(props: Readonly<{
       props.selected ? { borderColor: props.colors.selection, backgroundColor: props.colors.selection } : null,
       { alignItems: 'center', justifyContent: 'center' },
     ]}>
-      {props.selected ? props.renderGlyph({ glyph: { kind: 'check' }, size: Math.round(size * 0.625), color: props.colors.tileBackground }) : null}
+      {props.selected ? props.renderGlyph({ glyph: { kind: 'check' }, size, color: palette?.switchThumb ?? props.colors.tileBackground }) : null}
     </View>
   );
 }

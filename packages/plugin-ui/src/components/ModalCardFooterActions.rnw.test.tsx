@@ -13,6 +13,7 @@ import {
 } from '../presentationHost/context.js';
 import { ModalCardFooterActions } from './ModalCardFooterActions.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { HappierModalCardFooterActions } from '../presentation/interaction/ModalCardFooterActions.js';
 
 function mountFooter(children: ReactNode, phoneSheet: boolean) {
   const context = createSurfaceContext();
@@ -30,6 +31,19 @@ function mountFooter(children: ReactNode, phoneSheet: boolean) {
 
 // R19-D5: a typed save refusal rendered at the foot of a long form sat below the fold, so Add looked dead.
 describe('ModalCardFooterActions note', () => {
+  it.each([true, false])('keeps dismissal after the expanding note, beside the primary (note=%s)', (withNote) => {
+    const mount = mountThroughReactNativeWeb(<HappierModalCardFooterActions gap={8}
+      note={withNote ? <View testID="note" /> : null} cancel={<View testID="cancel" />}>
+      <View testID="primary" />
+    </HappierModalCardFooterActions>);
+    try {
+      const cancel = mount.container.querySelector('[data-testid="cancel"]')!;
+      const primary = mount.container.querySelector('[data-testid="primary"]')!;
+      expect(cancel.nextElementSibling).toBe(primary);
+      expect(cancel.previousElementSibling).not.toBeNull();
+      if (withNote) expect(cancel.previousElementSibling!.querySelector('[data-testid="note"]')).not.toBeNull();
+    } finally { mount.unmount(); }
+  });
   it('announces a refusal in the footer, and keeps it on a phone sheet instead of dropping it', () => {
     for (const phoneSheet of [false, true]) {
       const mount = mountFooter(
