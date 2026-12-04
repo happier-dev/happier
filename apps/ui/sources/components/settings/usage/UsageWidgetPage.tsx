@@ -46,6 +46,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
+import { omitUsagePlanDependentPlacements, readUsagePageNoPlansConnected } from './widgets/plans/usagePlansPagePlacements';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -241,9 +242,14 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
     : undefined, [admittedContext]);
   const inventoryQuery = props.sessionId === undefined ? admittedQuery : undefined;
   const readyItems = layout.state.status === 'ready' ? layout.state.items : null;
-  const queryWidgetIds = React.useMemo(() => readyItems ? flattenWidgetLayoutWidgetsV1(readyItems)
-    .filter(row => row.instance.definition.kind === 'builtin' && isUsageQueryWidget(row.instance.definition.id))
-    .map(row => row.instance.id) : undefined, [readyItems]);
+  // Cards the shown view leaves out (Plans with no plan connected) are not part of the batch's cohort.
+  const [omittedWidgets, setOmittedWidgets] = React.useState('');
+  const queryWidgetIds = React.useMemo(() => {
+    const omitted = new Set(omittedWidgets ? omittedWidgets.split('\n') : []);
+    return readyItems ? flattenWidgetLayoutWidgetsV1(readyItems)
+      .filter(row => row.instance.definition.kind === 'builtin' && isUsageQueryWidget(row.instance.definition.id) && !omitted.has(row.instance.id))
+      .map(row => row.instance.id) : undefined;
+  }, [readyItems, omittedWidgets]);
   const inventoryOnly = queryWidgetIds?.length === 0;
   // The pending context still renders the admitted layout. Its cached batch must
   // not consume the new selection's caller before that context is admitted.
@@ -255,13 +261,16 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   return <UsageWidgetBatchProvider enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
-    <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period} /></UsageSessionPageHost>
+    <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
+      onOmittedWidgets={setOmittedWidgets} /></UsageSessionPageHost>
   </UsageWidgetBatchProvider>;
 }
 
 function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   layout: ReturnType<typeof useWidgetAreaLayout>;
   admittedPeriod?: UsageWidgetPageContextState['scope']['period'];
+  /** The ids the shown view leaves out, newline-joined, so the batch stops waiting for them. */
+  onOmittedWidgets: (ids: string) => void;
 }>) {
   const { binding, page } = props;
   const layout = props.layout;
@@ -310,6 +319,24 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
   [needsFilterFallback, leaderBySource, appsShown]);
   const pageRead = useUsageWidgetBatchSelection(selectPageFacts, sameUsagePageFacts);
+  // With no plan connected, Limits says so once with its connect scene; the cards that depend on a plan leave the view
+  // instead of standing as title-only cards (82 follow-up). Only a settled fact skips them, and only beside a Limits that
+  // keeps reading the quota the fact comes from. A settled answer holds while the batch re-plans without the left cards.
+  const plansReading = useUsageWidgetBatchSelection(readUsagePageNoPlansConnected, Object.is);
+  const [noPlansConnected, setNoPlansConnected] = React.useState(false);
+  if (plansReading !== 'unknown' && (plansReading === 'none') !== noPlansConnected) setNoPlansConnected(plansReading === 'none');
+  const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
+  const shownLayout = React.useMemo(() => {
+    if (!noPlansConnected || !holdsLimits || layout.state.status !== 'ready') return layout;
+    const items = omitUsagePlanDependentPlacements(layout.state.items);
+    return flattenWidgetLayoutWidgetsV1(items).length === rows.length ? layout : { ...layout, state: { ...layout.state, items } };
+  }, [noPlansConnected, holdsLimits, layout, rows.length]);
+  // The batch admits the cards the view shows, so it never waits for one that left (it would hold its cohort open).
+  const shownIds = shownLayout === layout || shownLayout.state.status !== 'ready' ? null
+    : new Set(flattenWidgetLayoutWidgetsV1(shownLayout.state.items).map(row => row.instance.id));
+  const omittedKey = shownIds ? rows.filter(row => !shownIds.has(row.instance.id)).map(row => row.instance.id).join('\n') : '';
+  const { onOmittedWidgets } = props;
+  React.useEffect(() => { onOmittedWidgets(omittedKey); }, [onOmittedWidgets, omittedKey]);
   const { facts, agentIds: resultAgents } = pageRead;
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
   const session = props.sessionId !== undefined;
@@ -586,7 +613,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
             <WidgetArea
               port={props.port}
               context={props.context}
-              layout={layout}
+              layout={shownLayout}
               bodyInputOverrides={visitMetricBindings}
               geometry="grid"
               title={selected?.name ?? t('usage.board.page.title')}

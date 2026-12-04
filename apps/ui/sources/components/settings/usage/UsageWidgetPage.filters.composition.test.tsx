@@ -171,6 +171,35 @@ function RoutedUsagePage({ sessionId, initialParams }: Readonly<{ sessionId?: st
 
 
 /** The page scope one filter shows: its chip's selection, which the bar reads from the mounted page context. */
+/**
+ * One connected plan with a settled, empty allowance read: the Plans cards that depend on a plan stay on the page
+ * (with none connected the page leaves them out, 82 follow-up).
+ */
+function connectedPlanFixture() {
+    const nowMs = Date.now();
+    const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
+    const source = { bindingKind: 'account' as const, ref };
+    const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
+        staleAfterMs: 600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
+    return {
+        profile: { connectedAccountsV4: [{ ref, status: 'connected' as const, authenticationModeId: 'manual', revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] },
+        route(path: string): Response | undefined {
+            if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)
+                return Response.json({ status: 'deleted', revision: 1 });
+            if (path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({ source,
+                recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
+            if (path === '/v4/connect/qualified/provider-account-usage/record')
+                return Response.json({ content: { t: 'plain', v: record }, metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
+            if (path === '/v4/connect/qualified/provider-account-usage/history') return Response.json({ entries: [], nextCursor: null });
+            if (path === '/v4/connect/qualified/provider-account-usage/day-summaries') return Response.json({ summaries: [], missingDays: [] });
+            return undefined;
+        },
+    };
+}
+
 function shownScope(filters: React.ComponentProps<typeof UsageFilterBar>['scopeFilters'], field: string): readonly string[] {
     return filters.find((filter) => filter.field === field)?.selected ?? [];
 }
@@ -1313,9 +1342,15 @@ describe('mounted Usage page scope commands', () => {
         // arrived with the first read and pushed the whole page down a phone line (42 px). On Plans, the allowance-only
         // widgets (Capacity, Projections, Resets) said "accounting answered" before Plan fit's accounting had: the row
         // dropped 40 px and came back with the choices. The choices' own owner decides both.
-        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: `https://usage-basis-hold-${layoutId}.test`, accountId: 'account-a' }],
+        const plan = connectedPlanFixture();
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: `https://usage-basis-hold-${layoutId}.test`, accountId: 'account-a',
+            profile: plan.profile }],
             route: request => {
-                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                    features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+                }));
+                const planResponse = plan.route(request.path);
+                if (planResponse) return planResponse;
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v2/usage/query') return new Promise<Response>(() => {});
                 return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
@@ -1990,6 +2025,46 @@ describe('mounted Usage page scope commands', () => {
         });
     });
 
+    it('shows Plans with no connected service as one connect scene: Projections, Plan fit and Resets leave the view', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-none.test', accountId: 'account-a',
+            profile: { connectedAccountsV4: [] } }],
+            route: request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                    features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+                }));
+                if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (request.path === '/v2/usage/query') return Response.json(accounting);
+                if (request.path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || request.path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1)
+                    return Response.json({ status: 'deleted', revision: 1 });
+                if (request.path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+                return artifacts.handle(request.url.toString(), { method: request.method })
+                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            } });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        publishAppliedActiveServerRuntimeAvailability(true);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'plans', period: '7days', metric: 'tokens', costMode: 'auto', focus: null }} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>, 1440);
+        const widget = (index: number) => screen.findHostByTestId(`usage-area.widget.plans:group:0:widget:${index}`);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(t('usage.board.plans.capacitySignInTitle'));
+            expect(widget(0)).not.toBeNull();
+            // Projections, Plan fit and Resets would only stand as title-only cards under the one connect scene.
+            expect([widget(1), widget(2), widget(3)]).toEqual([null, null, null]);
+        });
+        // Settled: the page stays this way rather than bringing the cards back while its reads finish.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+        expect([widget(1), widget(2), widget(3)]).toEqual([null, null, null]);
+    });
+
     it('keeps populated Usage values through an offline refresh and warm return, then refreshes on recovery', async () => {
         let offline = false;
         let response = accounting;
@@ -2121,10 +2196,16 @@ describe('mounted Usage page scope commands', () => {
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
         const reads: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>[] = [];
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'e2ee' });
+        const plan = connectedPlanFixture();
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-sources.test', accountId: 'account-a',
-            credentials, accountMode: 'e2ee', encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) }],
+            credentials, accountMode: 'e2ee', encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            profile: plan.profile }],
             route: request => {
-                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                    features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+                }));
+                const planResponse = plan.route(request.path);
+                if (planResponse) return planResponse;
                 if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
                 if (request.path === '/v2/usage/query') {
                     const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
@@ -2655,7 +2736,8 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const evidenceReads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
         try {
-            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(7));
+            // With no plan connected, Projections leaves Overview beside the one Limits connect scene (82 follow-up).
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(connected ? 7 : 6));
             if (connected) {
                 await accountingStarted.promise;
                 await quotaStarted.promise;
@@ -2758,7 +2840,8 @@ describe('mounted Usage page scope commands', () => {
             </InjectedAuthProvider>);
             const { sync } = await import('@/sync/sync');
             await sync.awaitBootstrapForegroundAcquisition();
-            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(phase === 'summary' ? 7 : 1));
+            // No plan is connected here, so Projections leaves Overview beside the Limits connect scene (82 follow-up).
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WidgetSurface)).toHaveLength(phase === 'summary' ? 6 : 1));
             await vi.waitFor(() => expect(home!.httpRequests.some(request => request.path === USAGE_SESSION_EVIDENCE_PATH
                 && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence === (phase === 'transcript')))).toBe(true));
             await firstRecord.promise;
