@@ -2,7 +2,7 @@ import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { PluginDiagnosticDataV1Schema, PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { normalizeLegacyConnectedServiceUxDiagnosticCode } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -16,6 +16,7 @@ type ErrorLike = Readonly<{
     generation?: unknown;
     resetAtMs?: unknown;
     diagnostic?: unknown;
+    details?: unknown;
     requestId?: unknown;
     failureCause?: unknown;
 }>;
@@ -102,8 +103,10 @@ function formatResetAt(error: unknown): string {
  * this display contract, and a message that only repeats its code, or that the host itself wrote, stays in Details.
  */
 function readAuthenticationCauseMessage(errorLike: ErrorLike): string | null {
-    if (errorLike.status !== 'rejected' && errorLike.status !== 'unavailable') return null;
-    const diagnostic = errorLike.diagnostic;
+    const details = errorLike.details;
+    const actionDiagnostic = PluginDiagnosticDataV1Schema.safeParse(details && typeof details === 'object' && 'diagnostic' in details ? details.diagnostic : undefined);
+    if (!actionDiagnostic.success && errorLike.status !== 'rejected' && errorLike.status !== 'unavailable') return null;
+    const diagnostic = actionDiagnostic.success ? actionDiagnostic.data : errorLike.diagnostic;
     if (diagnostic === null || typeof diagnostic !== 'object' || !('message' in diagnostic) || typeof diagnostic.message !== 'string') return null;
     const message = diagnostic.message.trim();
     if (!message || 'code' in diagnostic && message === diagnostic.code) return null;

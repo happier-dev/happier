@@ -5271,6 +5271,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     setupStartDevice: '你会得到一个代码，在浏览器中输入。在那里登录后，这里会自动完成。',
     setupStartBrowser: '在那里登录并批准访问。完成后会回到这里；Happier 永远看不到你的密码。',
     setupStartBrowserPaste: '在那里登录，然后把显示的代码粘贴到这里。Happier 永远看不到你的密码。',
+    keyNamePlaceholder: '在选择密钥时显示',
     importLogin: '导入登录信息',
     setupImportLead: ({ service }: { service: string }) => `复制所选机器上已登录的 ${service} 登录信息。`,
     setupConnectedCount: ({ count }) => `已连接 ${count} 个`,

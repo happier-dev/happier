@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierBodyEdgeContext, HappierField, HappierFieldBoxTrigger, HappierRadioChoiceList, HappierSegmentedChoice, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierField, HappierFieldBoxTrigger, HappierPressable, HappierRadioChoiceList, HappierSegmentedChoice, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
 
 import {
   RoundButton,
@@ -16,7 +16,12 @@ import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/ho
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { useProfile } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { readConnectedServiceSettingsErrorDetailsCode, resolveConnectedServiceSettingsErrorMessage } from '../connectedServiceSettingsErrors';
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
@@ -405,6 +410,7 @@ function ConnectAccountSheetLeaf(
             serviceTitle={serviceTitle}
             value={selectedAccountId}
             onChange={setChosenAccountId}
+            onReconnect={(account) => setTarget({ kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(account.service), accountId: account.accountId })}
           />
           {purposeChoosers.length > 0 ? <ItemGroup>{purposeChoosers}</ItemGroup> : null}
           {hosted ? null : <RoundButtonSizeScope size="normal" presentation="uniform">
@@ -440,6 +446,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
   serviceTitle: string;
   value: string | null;
   onChange: (accountId: string) => void;
+  onReconnect: (account: ConnectSheetAccountModel['savedAccounts'][number]['ref']) => void;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
@@ -470,7 +477,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
           ...(signedOut ? { trailingTone: 'warning' as const } : {}),
           ...(description ? { description } : {}),
           ...(profile.scopeSelection && profile.scopeSelection.scopes.length > 1
-            ? { detail: <ConnectSheetSavedTeam selection={profile.scopeSelection} mark={mark} /> } : {}),
+            ? { detail: <ConnectSheetSavedTeam account={profile.ref} selection={profile.scopeSelection} mark={mark} onReconnect={() => props.onReconnect(profile.ref)} /> } : {}),
         };
       })}
       value={props.value}
@@ -479,34 +486,90 @@ function ConnectSheetSavedChoices(props: Readonly<{
   );
 }
 
-/**
- * The chosen saved account's Team (lab saved-teams): which of the Teams its credential reached it works in
- * (`scopeSelection`, discovered at sign-in). Shown only when it reached several; an account without the fact has no field.
- * It names the selected Team; choosing another needs a writer for `selectedScopeId`, which the producer does not offer yet.
- */
+/** The saved account's scope projection is the selection authority; configuration Actions own the change. */
 function ConnectSheetSavedTeam(props: Readonly<{
+  account: ConnectSheetAccountModel['savedAccounts'][number]['ref'];
   selection: NonNullable<ConnectSheetAccountModel['savedAccounts'][number]['scopeSelection']>;
   mark: React.ReactNode;
+  onReconnect: () => void;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const colors = resolveFieldBoxColors(theme);
+  const execution = useMountedActionExecution(useActiveServerAccountScope());
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [failure, setFailure] = React.useState<unknown>(null);
   const chosen = props.selection.scopes.find((scope) => scope.id === props.selection.selectedScopeId);
+  const changeTeam = async (teamId: string) => {
+    if (busy || teamId === props.selection.selectedScopeId) return;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const target = { kind: 'account' as const, account: props.account };
+      const description = await execution.executeForPresentation('connectedServices.configuration.get', { target });
+      if (!description) return;
+      if (!description.ok) throw createActionExecuteFailureError(description);
+      const configuration = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.get'].parse(description.result);
+      const replacement = await execution.executeForPresentation('connectedServices.configuration.replace', {
+        target, expectedRevision: configuration.configuration.revision, values: { teamId }, secretValues: {},
+      });
+      if (!replacement) return;
+      if (!replacement.ok) throw createActionExecuteFailureError(replacement);
+      // The settled Action publishes the profile; never substitute an optimistic local Team.
+      CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace'].parse(replacement.result);
+    } catch (error) {
+      if (execution.isCurrent()) setFailure(error);
+    } finally {
+      if (execution.isCurrent()) setBusy(false);
+    }
+  };
   if (!chosen) return null;
+  const failureCode = readConnectedServiceSettingsErrorDetailsCode(failure);
   return (
     <View testID="connect-sheet:saved-team">
       <HappierField label={t('connectedServicesSetup.savedTeam')} theme={pluginTheme}>
-        <HappierFieldBoxTrigger
-          colors={colors}
-          span="row"
-          leading={props.mark}
-          trailing={chosen.detail ? <Text variant="meta" numberOfLines={1} style={styles.teamDetail}>{chosen.detail}</Text> : undefined}
-        >
-          <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: chosen.label, placeholder: chosen.label, colors }).style, styles.teamValue]}>
-            {chosen.label}
-          </Text>
-        </HappierFieldBoxTrigger>
+        <DropdownMenu
+          open={open}
+          onOpenChange={setOpen}
+          popoverAccessibilityLabel={t('connectedServicesSetup.savedTeam')}
+          selectedId={props.selection.selectedScopeId}
+          items={props.selection.scopes.map(scope => ({ id: scope.id, title: scope.label, subtitle: scope.detail, checked: scope.id === props.selection.selectedScopeId,
+            testID: `connect-sheet:saved-team:option:${scope.id}`, icon: props.mark }))}
+          onSelect={teamId => { void changeTeam(teamId); }}
+          variant="selectable"
+          search={false}
+          matchTriggerWidth
+          connectToTrigger
+          trigger={({ toggle }) => <HappierPressable
+            testID="connect-sheet:saved-team:select"
+            accessibilityRole="button"
+            accessibilityLabel={`${t('connectedServicesSetup.savedTeam')}: ${chosen.label}`}
+            expanded={open}
+            hasPopup="menu"
+            onPress={toggle}
+            disabled={busy}
+          ><HappierFieldBoxTrigger
+            colors={colors}
+            span="row"
+            leading={props.mark}
+            trailing={<View style={styles.teamTrailing}>
+              {chosen.detail ? <Text variant="meta" numberOfLines={1} style={styles.teamDetail}>{chosen.detail}</Text> : null}
+              <Icon name="chevron-down" size={14} color={theme.colors.text.secondary} />
+            </View>}
+          >
+            <Text testID="connect-sheet:saved-team:value" numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: chosen.label, placeholder: chosen.label, colors }).style, styles.teamValue]}>
+              {chosen.label}
+            </Text>
+          </HappierFieldBoxTrigger></HappierPressable>}
+        />
       </HappierField>
+      <ConnectedAccountActionApprovalNotice execution={execution} testID="connect-sheet:saved-team:approval" />
+      {failure ? <SurfaceStateCard testID="connect-sheet:saved-team:failure" size="line" kind="error"
+        title={resolveConnectedServiceSettingsErrorMessage(failure)} diagnosticCode={failureCode}
+        action={failureCode === 'scope_switch_requires_reconnect' ? {
+          label: t('connectedServices.detail.actions.reconnect'), testID: 'connect-sheet:saved-team:reconnect', onPress: props.onReconnect,
+        } : undefined} /> : null}
     </View>
   );
 }
@@ -554,6 +617,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   teamValue: {
     flex: 1,
+  },
+  teamTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
   },
   teamDetail: {
     flexShrink: 0,

@@ -402,6 +402,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             {guided && inSheet ? (
                 <HappierField theme={pluginTheme} label={t('connectedServicesSettings.keyName')} aside={t('common.optional')}>
                     <FieldTextInput testID="connected-account-manual:name" value={displayName} onChangeText={setDisplayName}
+                        placeholder={t('connectedServicesSettings.keyNamePlaceholder')}
                         accessibilityLabel={t('connectedServicesSettings.keyName')} editable={!props.submitting} style={styles.field} />
                 </HappierField>
             ) : guided ? (

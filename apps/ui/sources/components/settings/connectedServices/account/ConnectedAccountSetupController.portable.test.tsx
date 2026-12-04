@@ -18,7 +18,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, type ProviderSettingsHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -211,7 +211,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
 
 async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'guests' | 'mixed' = false, offlineMachineId?: string, vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
-    providerRpc?: ProviderSettingsHarness, vercelProjects = false) {
+    providerRpc?: ProviderSettingsHarness, vercelProjects = false, vercelTeamStatus = 200) {
     const accountId = 'portable-controller';
     const credentials = { token: createAccountTokenForTests(accountId) };
     const serverUrl = 'https://portable-controller.test';
@@ -315,7 +315,8 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                         id: 'prj_fixture', accountId: 'team_fixture', name: 'Fixture project',
                     });
                     expect(request.pathname).toBe('/v2/teams/team_fixture');
-                    return Response.json({ id: 'team_fixture', name: 'Fixture team' });
+                    return vercelTeamStatus === 200 ? Response.json({ id: 'team_fixture', name: 'Fixture team' })
+                        : Response.json({ error: { code: 'forbidden' } }, { status: vercelTeamStatus });
                 }
                 await vendorResponseReady;
                 return new Response(null, { status: vendorStatus });
@@ -1408,6 +1409,81 @@ it('shows the chosen saved account\'s Team only when its credential reached seve
         await screen.pressByTestIdAsync('connect-sheet:saved:older');
         await vi.waitFor(() => expect(team()).toBeNull());
     } finally { await screen.unmount(); }
+}));
+
+it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team selector through configuration Actions: %s', outcome => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, false, undefined, false, undefined, 503, undefined, undefined,
+        undefined, undefined, false, outcome === 'refused' ? 403 : 200);
+    const account = { service: vercel, accountId: 'scope-switch' };
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const configurationRevision = 'scope-before';
+    const seal = (kind: 'credential' | 'configuration', payload: unknown) => sealQualifiedConnectedAccountContentEnvelope({
+        kind, accountMode: 'plain', payload, randomBytes: size => new Uint8Array(size),
+    });
+    let profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected', authenticationModeId: 'token',
+        revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision,
+        scopeSelection: { selectedScopeId: 'team_old', scopes: [
+            { id: 'team_old', label: 'Original Team' }, { id: 'team_fixture', label: 'Fixture team' },
+        ] } });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { select: () => ({ body: { service: vercel, accounts: [profile] } }) });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { select: () => ({ body: {
+        ref: account, authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision, configurationRevision: profile.configurationRevision,
+        metadata: { kind: 'token', scopes: [], scopeSelection: profile.scopeSelection },
+        content: seal('credential', { v: 1, values: { token: 'fixture-scope-token' } }),
+    } }) });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/configuration', { select: () => ({ body: {
+        target: { kind: 'account', ref: account }, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision, configurationRevision: profile.configurationRevision,
+        configurationContent: seal('configuration', { values: { teamId: profile.scopeSelection!.selectedScopeId }, secretRefs: {} }),
+    } }) });
+    let release!: () => void;
+    const holdWrite = new Promise<void>(resolve => { release = resolve; });
+    let writes = 0;
+    homes.answer(fixture.serverId, 'PATCH /v4/connect/qualified/configuration', { select: async input => {
+        const patch = QualifiedConnectedAccountConfigurationPatchV4Schema.parse(input);
+        expect(patch).toMatchObject({ target: { kind: 'account', ref: account }, expectedConfigurationRevision: configurationRevision,
+            scopeChange: { selectedScopeId: 'team_fixture' } });
+        writes += 1;
+        await holdWrite;
+        if (outcome === 'conflict') return { status: 409, body: { error: 'connected_account_configuration_changed' } };
+        profile = { ...profile, configurationRevision: 'scope-after', scopeSelection: { ...profile.scopeSelection!, selectedScopeId: 'team_fixture' } };
+        await publishPortableProfile(fixture.serverId, [profile]);
+        return { body: { success: true, credentialRevision, configurationRevision: 'scope-after' } };
+    } });
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><PortableSetup credentials={fixture.credentials} service={vercel} connectSheet linkExistingAccount onCancel={() => {}} /></ModalProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved:scope-switch')).not.toBeNull());
+        await screen.pressByTestIdAsync('connect-sheet:saved:scope-switch');
+        await screen.pressByTestIdAsync('connect-sheet:saved-team:select');
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 400, height: 140 }); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:option:team_fixture')).not.toBeNull());
+        await screen.pressByTestIdAsync('connect-sheet:saved-team:option:team_fixture');
+        await vi.waitFor(() => expect(screen.findHostByTestId('actions.confirmation-review.decision-approve'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        if (outcome === 'refused') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:reconnect'), screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
+            expect(writes).toBe(0);
+            expect(profile.scopeSelection?.selectedScopeId).toBe('team_old');
+            await screen.pressByTestIdAsync('connect-sheet:saved-team:reconnect');
+            await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team')).toBeNull());
+            expect(screen.getTextContent()).not.toContain('Fixture team');
+        } else {
+            await vi.waitFor(() => expect(writes, screen.getTextContent()).toBe(1), { timeout: 10_000 });
+            expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Original Team');
+            release();
+            if (outcome === 'conflict') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:failure-details-toggle'), screen.getTextContent()).not.toBeNull());
+                await screen.pressByTestIdAsync('connect-sheet:saved-team:failure-details-toggle');
+                expect(screen.getTextContent()).toContain('connected_account_configuration_changed');
+                expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Original Team');
+            } else {
+                await vi.waitFor(() => expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Fixture team'));
+                expect(screen.findHostByTestId('connect-sheet:saved-team:failure'), screen.getTextContent()).toBeNull();
+            }
+        }
+    } finally { release(); await screen.unmount(); }
 }));
 
 it('shows a fresh Connect as in progress while the Account description loads, then connects once', () => withPortableSheetBrowser(async () => {

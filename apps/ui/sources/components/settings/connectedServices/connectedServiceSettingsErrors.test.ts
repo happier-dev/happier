@@ -19,6 +19,11 @@ const neonConfigurationValues: ConnectedAccountAuthenticationContext['configurat
 const supabaseConfigurationValues: ConnectedAccountAuthenticationContext['configuration']['values'] = { organizationSlug: 'org-example' };
 
 describe('connected-service settings errors', () => {
+  it('retains the scope-change refusal carried by the public Action result', () => {
+    const message = 'Reconnect Vercel to grant access to this team.';
+    expect(resolveConnectedServiceSettingsErrorMessage({ code: 'scope_switch_requires_reconnect',
+      details: { diagnostic: { code: 'scope_switch_requires_reconnect', severity: 'error', message } } })).toBe(message);
+  });
   it('names app-side artifact failure without blaming the selected Machine', () => {
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'connected_account_app_service_unavailable' }))
       .toBe(t('connectedServices.errors.accountAppServiceUnavailable'));

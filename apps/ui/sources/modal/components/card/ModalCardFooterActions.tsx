@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HappierModalCardFooterActions, resolveHappierModalCardFooterNoteLines, type HappierModalCardFooterNote } from '@happier-dev/plugin-ui/presentation';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -80,9 +80,9 @@ export function ModalCardFooterActions(props: Readonly<{
     : wideLead && leadFit.stacked ? <View testID="modal-card-footer:lead-line" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>{wideLead}</View>
     : phoneSheet && note && !noteAction ? note : null;
   const leadSlot = wideLead === null ? props.lead
-    : leadFit.stacked ? <View testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ alignSelf: 'stretch' }} />
-    : <View testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ flexDirection: 'row', overflow: 'hidden' }}>
-        <View testID="modal-card-footer:lead-natural" onLayout={leadFit.onNaturalLayout} style={{ flexShrink: 0 }}>{wideLead}</View>
+    : leadFit.stacked ? <View ref={leadFit.roomRef} testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ alignSelf: 'stretch' }} />
+    : <View ref={leadFit.roomRef} testID="modal-card-footer:lead-room" onLayout={leadFit.onRoomLayout} style={{ flexDirection: 'row', overflow: 'hidden' }}>
+        <View ref={leadFit.naturalRef} testID="modal-card-footer:lead-natural" onLayout={leadFit.onNaturalLayout} style={{ flexShrink: 0 }}>{wideLead}</View>
       </View>;
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
@@ -108,6 +108,8 @@ export function ModalCardFooterActions(props: Readonly<{
 function useWideLeadFit(active: boolean) {
   const [stacked, setStacked] = React.useState(false);
   const sizes = React.useRef({ natural: 0, room: 0 });
+  const roomRef = React.useRef<View>(null);
+  const naturalRef = React.useRef<View>(null);
   const decide = React.useCallback(() => {
     const { natural, room } = sizes.current;
     if (natural > 0 && room > 0) setStacked(natural > room + 0.5);
@@ -120,5 +122,15 @@ function useWideLeadFit(active: boolean) {
     sizes.current.natural = event.nativeEvent.layout.width;
     decide();
   }, [decide]);
-  return { stacked: active && stacked, onRoomLayout, onNaturalLayout };
+  React.useLayoutEffect(() => {
+    if (!active || Platform.OS !== 'web') return;
+    // React Native Web's onLayout arrives after paint. Measure each commit, including a loaded primary's new width.
+    type WebView = Readonly<{ getBoundingClientRect?: () => Readonly<{ width: number }> }>;
+    const room = (roomRef.current as WebView | null)?.getBoundingClientRect?.().width;
+    const natural = (naturalRef.current as WebView | null)?.getBoundingClientRect?.().width;
+    if (room === undefined) return;
+    sizes.current = { room, natural: natural ?? sizes.current.natural };
+    decide();
+  });
+  return { stacked: active && stacked, roomRef, naturalRef, onRoomLayout, onNaturalLayout };
 }

@@ -26,8 +26,7 @@ export function ConnectedAccountFormSection(props: Readonly<{
     }
     if (!props.embedded || contained) {
         return (
-            <ItemGroup title={props.title} description={props.description} surface={contained ? 'none' : undefined}
-                {...(contained && !props.title && !props.description ? { header: 'none' as const } : {})}>
+            <ItemGroup title={props.title} description={props.description} surface={contained ? 'none' : undefined}>
                 {props.children}
             </ItemGroup>
         );

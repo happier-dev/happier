@@ -7,6 +7,8 @@ import { lightTheme } from '@/theme';
 import { ModalCardFooterActions } from './ModalCardFooterActions';
 import { SheetDismissProvider } from './sheetDragDismiss';
 
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
 describe('ModalCardFooterActions', () => {
   it('keeps the note and continues it with the quiet way out on one line when both are given (f-e5 reopen)', async () => {
     const startOver = vi.fn();
@@ -95,4 +97,39 @@ describe('ModalCardFooterActions', () => {
     expect(ownLine()).toBeNull();
     expect(screen.findByTestId('lead')).not.toBeNull();
   });
+  it('settles an overflowing web lead before asynchronous layout events arrive', async () => {
+    const { Text, View } = await import('react-native');
+    const screen = await renderScreen(
+      <ModalCardFooterActions lead={<Text>Only your machines use it.</Text>}>
+        <View testID="primary" />
+      </ModalCardFooterActions>,
+      { createNodeMock: element => {
+        // Browser element geometry is the platform boundary; no onLayout event has arrived yet.
+        const width = element.props.testID === 'modal-card-footer:lead-room' ? 110
+          : element.props.testID === 'modal-card-footer:lead-natural' ? 168 : 0;
+        return { getBoundingClientRect: () => ({ width }) };
+      } },
+    );
+    expect(screen.findByTestId('modal-card-footer:lead-line')).not.toBeNull();
+    await screen.unmount();
+  });
+
+  it('settles the lead before paint when the loaded account widens the primary', async () => {
+    const { Text, View } = await import('react-native');
+    const { act } = await import('react');
+    let room = 240;
+    const footer = (loaded: boolean) => <ModalCardFooterActions lead={<Text>Only your machines use it.</Text>}>
+      <View testID={loaded ? 'primary-use-long-account-name' : 'primary-loading'} />
+    </ModalCardFooterActions>;
+    const screen = await renderScreen(footer(false), { createNodeMock: element => ({
+      // The DOM changes with the button; its asynchronous onLayout has not arrived.
+      getBoundingClientRect: () => ({ width: element.props.testID === 'modal-card-footer:lead-room' ? room : 168 }),
+    }) });
+    expect(screen.findByTestId('modal-card-footer:lead-line')).toBeNull();
+    room = 110;
+    await act(async () => { screen.update(footer(true)); });
+    expect(screen.findByTestId('modal-card-footer:lead-line')).not.toBeNull();
+    await screen.unmount();
+  });
+
 });

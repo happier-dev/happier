@@ -26,6 +26,7 @@ export const setupFidelityCopy = {
     keySave: 'Save key',
     keyRedirectUrl: 'Redirect URL',
     keyName: 'Name',
+    keyNamePlaceholder: 'Shown wherever the key is chosen',
     keyNameOptional: 'Optional. Shown wherever the key is chosen.',
     keyAdd: 'Add key',
     keyReveal: 'Show key',
