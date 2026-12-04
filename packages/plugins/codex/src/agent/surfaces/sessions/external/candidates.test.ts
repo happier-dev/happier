@@ -170,14 +170,13 @@ describe('Codex external-session candidate helpers', () => {
         ? '33333333-3333-3333-3333-333333333333'
         : '22222222-2222-2222-2222-222222222222';
       await writeFile(
-        join(sessionsDir, `rollout-2026-07-23T08-28-05-${remoteSessionId}.jsonl`),
+        join(sessionsDir, `rollout-${remoteSessionId}.jsonl`),
         [
           jsonl({
             type: 'session_meta',
             timestamp: '2026-07-23T08:28:05.000Z',
             payload: {
               id: remoteSessionId,
-              timestamp: '2026-07-23T08:28:05.000Z',
               cwd: '/repo/codex',
             },
           }),
@@ -213,6 +212,7 @@ describe('Codex external-session candidate helpers', () => {
         remoteSessionId,
         activity: 'unknown',
         title: expectedTitle,
+        createdAtMs: Date.parse('2026-07-23T08:28:05.000Z'),
       });
 
       // The exact-id search route hydrates the same row through the same title
@@ -225,6 +225,7 @@ describe('Codex external-session candidate helpers', () => {
       expect(page.candidates[0]).toMatchObject({
         remoteSessionId,
         title: expectedTitle,
+        createdAtMs: Date.parse('2026-07-23T08:28:05.000Z'),
         activity: 'unknown',
         details: {
           cwd: '/repo/codex',

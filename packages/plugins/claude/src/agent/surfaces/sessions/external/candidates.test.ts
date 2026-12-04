@@ -162,6 +162,7 @@ async function createCandidate(params: Readonly<{
     remoteSessionId: string;
     title?: string;
     cwd?: string;
+    startedAt?: Date;
     updatedAt?: Date;
 }>): Promise<string> {
     const projectDir = join(params.configDir, 'projects', params.projectId);
@@ -172,6 +173,7 @@ async function createCandidate(params: Readonly<{
         jsonlLine({
             type: 'user',
             uuid: `${params.projectId}-${params.remoteSessionId}`,
+            ...(params.startedAt ? { timestamp: params.startedAt.toISOString() } : {}),
             ...(params.cwd !== undefined ? { cwd: params.cwd } : {}),
             message: { content: params.title ?? params.remoteSessionId },
         }),
@@ -543,6 +545,7 @@ describe('Claude external-session candidate listing', () => {
             remoteSessionId: 'indexed-row',
             title: 'indexed title',
             cwd: '  /repo/my project  ',
+            startedAt: new Date('2025-12-30T09:00:00.000Z'),
         });
 
         const legacyHost = await listClaudeExternalSessionCandidates({
@@ -562,8 +565,8 @@ describe('Claude external-session candidate listing', () => {
         expect(indexedHost.candidates[0]).toMatchObject({
             title: 'indexed title',
             cwd: '/repo/my project',
+            createdAtMs: Date.parse('2025-12-30T09:00:00.000Z'),
             candidateIndexState: {
-                v: 1,
                 kind: 'claude_title_index',
                 fallbackTitle: 'indexed title',
                 cwd: '/repo/my project',
@@ -582,6 +585,7 @@ describe('Claude external-session candidate listing', () => {
         expect(warm.candidates[0]).toMatchObject({
             title: 'indexed title',
             cwd: '/repo/my project',
+            createdAtMs: Date.parse('2025-12-30T09:00:00.000Z'),
             candidateIndexState: persistedState,
         });
         expect(transcriptPaths(fsMockState.openCalls)).toEqual([]);
@@ -596,6 +600,7 @@ describe('Claude external-session candidate listing', () => {
             configDir,
             projectId: 'project-order',
             remoteSessionId: 'aaa-newest',
+            startedAt: new Date('2025-12-30T09:00:00.000Z'),
             updatedAt: new Date('2026-01-03T00:00:00.000Z'),
         });
         await createCandidate({
@@ -629,6 +634,8 @@ describe('Claude external-session candidate listing', () => {
             'project-order/aaa-newest',
             'project-other/bbb-second',
         ]);
+        expect(result.candidates[0]?.createdAtMs).toBe(Date.parse('2025-12-30T09:00:00.000Z'));
+        expect(result.candidates[1]).not.toHaveProperty('createdAtMs');
         expect(transcriptPaths(fsMockState.openCalls).map((path) => basename(path)).sort())
             .toEqual(['aaa-newest.jsonl', 'bbb-second.jsonl']);
         expect(result.nextCursor).toEqual(expect.any(String));

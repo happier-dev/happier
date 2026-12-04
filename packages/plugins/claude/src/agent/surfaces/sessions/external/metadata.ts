@@ -12,6 +12,7 @@ import {
     type JsonlScannerFileSystem,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
+import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import {
     resolveClaudeJsonlSessionFile,
 } from './files.js';
@@ -21,7 +22,7 @@ const TITLE_SCAN_CHUNK_MAX_BYTES = 1024 * 1024;
 const TITLE_SCAN_CHUNK_MAX_ITEMS = 2_048;
 
 export type ClaudeTitleIndexState = Readonly<{
-    v: 1;
+    v: 2;
     kind: 'claude_title_index';
     device: string;
     inode: string;
@@ -33,6 +34,7 @@ export type ClaudeTitleIndexState = Readonly<{
     aiTitle: string | null;
     fallbackTitle: string | null;
     cwd: string | null;
+    createdAtMs: number | null;
 }>;
 
 export type ClaudeTitleAccumulator = Readonly<{
@@ -111,7 +113,7 @@ function coerceTextContent(content: unknown): string | null {
 function readClaudeTitleIndexState(value: unknown): ClaudeTitleIndexState | null {
     if (!isRecord(value)) return null;
     if (
-        value.v !== 1
+        value.v !== 2
         || value.kind !== 'claude_title_index'
         || typeof value.device !== 'string'
         || typeof value.inode !== 'string'
@@ -125,13 +127,14 @@ function readClaudeTitleIndexState(value: unknown): ClaudeTitleIndexState | null
         || (value.fallbackTitle !== null && typeof value.fallbackTitle !== 'string')
         // A title-only checkpoint has no cwd knowledge and must be re-derived.
         || (value.cwd !== null && typeof value.cwd !== 'string')
+        || (value.createdAtMs !== null && (typeof value.createdAtMs !== 'number' || !Number.isSafeInteger(value.createdAtMs) || value.createdAtMs < 0))
     ) return null;
     // Older checkpoints treated a host prompt echo as the first user title.
     // Re-derive it from the same native file, including the unchanged-EOF path.
     if (typeof value.fallbackTitle === 'string'
         && coerceTextContent(value.fallbackTitle) !== value.fallbackTitle) return null;
     return Object.freeze({
-        v: 1,
+        v: 2,
         kind: 'claude_title_index',
         device: value.device,
         inode: value.inode,
@@ -143,6 +146,7 @@ function readClaudeTitleIndexState(value: unknown): ClaudeTitleIndexState | null
         aiTitle: value.aiTitle,
         fallbackTitle: value.fallbackTitle,
         cwd: value.cwd,
+        createdAtMs: value.createdAtMs,
     });
 }
 
@@ -365,6 +369,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
 }>): Promise<Readonly<{
     title: string | null;
     cwd: string | null;
+    createdAtMs: number | null;
     indexState: ClaudeTitleIndexState;
 }>> {
     let previousState = readClaudeTitleIndexState(params.previousState);
@@ -383,6 +388,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
             return Object.freeze({
                 title: resolveClaudeTitle(previousState),
                 cwd: previousState.cwd,
+                createdAtMs: previousState.createdAtMs,
                 indexState: previousState,
             });
         }
@@ -393,6 +399,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
         let offsetBytes = canResume && previousState ? previousState.verifiedThroughBytes : 0;
         let accumulator = readTitleAccumulatorFromState(canResume ? previousState : null);
         let cwd = canResume && previousState ? previousState.cwd : null;
+        let createdAtMs = canResume && previousState ? previousState.createdAtMs : null;
         let stoppedAtIncompleteTail = false;
         if (canResume) {
             while (offsetBytes < before.sizeBytes) {
@@ -413,6 +420,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                         break;
                     }
                     cwd ??= readWorkingDirectory(line.value);
+                    if (isRecord(line.value)) createdAtMs ??= readClaudeJsonlRowTimestampMs(line.value);
                     accumulator = applyClaudeTitleRecord(
                         accumulator,
                         line.value,
@@ -441,6 +449,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                 for (const line of page.items) {
                     if (line.startOffsetBytes >= tail.verifiedThroughBytes) break headScan;
                     cwd ??= readWorkingDirectory(line.value);
+                    if (isRecord(line.value)) createdAtMs ??= readClaudeJsonlRowTimestampMs(line.value);
                     head = applyClaudeTitleRecord(head, line.value, params.remoteSessionId);
                     if (head.fallbackTitle !== null && cwd !== null) break headScan;
                 }
@@ -468,7 +477,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
             )
         ) {
             const indexState: ClaudeTitleIndexState = Object.freeze({
-                v: 1,
+                v: 2,
                 kind: 'claude_title_index',
                 device: after.device,
                 inode: after.inode,
@@ -480,10 +489,12 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                 aiTitle: accumulator.aiTitle,
                 fallbackTitle: accumulator.fallbackTitle,
                 cwd,
+                createdAtMs,
             });
             return Object.freeze({
                 title: resolveClaudeTitle(indexState),
                 cwd: indexState.cwd,
+                createdAtMs: indexState.createdAtMs,
                 indexState,
             });
         }

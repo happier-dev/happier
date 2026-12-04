@@ -12,6 +12,7 @@ import {
   type CodexExternalSessionInvocationBounds,
 } from '../../surfaces/sessions/external/invocationBounds.js';
 import { mapCodexRolloutEventToActions } from '../projection/actions.js';
+import { readCodexRolloutLineTimestampMs } from '../projection/transcript.js';
 import { classifyCodexSessionThread, type CodexSessionThread } from './sessionThread.js';
 import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from './compressed.js';
 
@@ -52,6 +53,7 @@ function readTitleFromCodexTitleToolInput(input: unknown): string | null {
 export type CodexRolloutHead = Readonly<{
   title: string | null;
   cwd?: string;
+  createdAtMs?: number;
   /** From line 1's `session_meta`, which this read traverses anyway. */
   thread: CodexSessionThread | null;
 }>;
@@ -98,6 +100,7 @@ export async function readCodexRolloutHead(
   }
   let thread: CodexSessionThread | null = null;
   let cwd: string | undefined;
+  let createdAtMs: number | null = null;
   let firstRecord = true;
   let fallbackUserText: string | null = null;
   let offsetBytes = 0;
@@ -136,20 +139,22 @@ export async function readCodexRolloutHead(
       if (line.value === null) continue;
       if (firstRecord) {
         firstRecord = false;
+        createdAtMs = readCodexRolloutLineTimestampMs(line.value);
         if (isRecord(line.value) && line.value.type === 'session_meta') {
+          createdAtMs = readCodexRolloutLineTimestampMs(line.value.payload) ?? createdAtMs;
           thread = classifyCodexSessionThread(line.value.payload);
           if (isRecord(line.value.payload) && typeof line.value.payload.cwd === 'string' && line.value.payload.cwd.trim()) cwd = line.value.payload.cwd;
         }
         // Index ingestion needs source classification, not a display title.
         // Keep the same decoder and native head budget for large metadata rows.
         if (bounds.includeTitles === false || (thread && bounds.includeThreadTitles === false)) {
-          return { title: null, thread, ...(cwd ? { cwd } : {}) };
+          return { title: null, thread, ...(cwd ? { cwd } : {}), ...(createdAtMs !== null ? { createdAtMs } : {}) };
         }
       }
       for (const action of mapCodexRolloutEventToActions(line.value, { debug: false })) {
         if (action.type === 'tool-call' && isChangeTitleToolNameAlias(action.name)) {
           const title = readTitleFromCodexTitleToolInput(action.input);
-          if (title) return { title, thread, ...(cwd ? { cwd } : {}) };
+          if (title) return { title, thread, ...(cwd ? { cwd } : {}), ...(createdAtMs !== null ? { createdAtMs } : {}) };
         }
         if (action.type === 'user-text' && fallbackUserText === null) {
           fallbackUserText = readCodexExternalSessionTitleCandidate(action.text, { source: 'prompt' });
@@ -162,7 +167,7 @@ export async function readCodexRolloutHead(
     offsetBytes = page.nextOffsetBytes;
   }
 
-  return { title: fallbackUserText, thread, ...(cwd ? { cwd } : {}) };
+  return { title: fallbackUserText, thread, ...(cwd ? { cwd } : {}), ...(createdAtMs !== null ? { createdAtMs } : {}) };
 }
 
 /**
@@ -175,7 +180,7 @@ export async function readCodexRolloutHead(
  * its size and mtime are unchanged.
  */
 export type CodexRolloutHeadIndexState = Readonly<{
-  v: 1;
+  v: 2;
   kind: 'codex_rollout_head';
   device: string;
   inode: string;
@@ -184,16 +189,18 @@ export type CodexRolloutHeadIndexState = Readonly<{
   mtimeNs: string;
   title: string | null;
   cwd: string | null;
+  createdAtMs: number | null;
   thread: CodexSessionThread | null;
 }>;
 
 function readCodexRolloutHeadIndexState(value: unknown): CodexRolloutHeadIndexState | null {
-  if (!isRecord(value) || value.v !== 1 || value.kind !== 'codex_rollout_head') return null;
-  const { device, inode, birthtimeNs, sizeBytes, mtimeNs, title, cwd, thread } = value;
+  if (!isRecord(value) || value.v !== 2 || value.kind !== 'codex_rollout_head') return null;
+  const { device, inode, birthtimeNs, sizeBytes, mtimeNs, title, cwd, createdAtMs, thread } = value;
   if (typeof device !== 'string' || typeof inode !== 'string' || typeof birthtimeNs !== 'string'
     || typeof mtimeNs !== 'string' || !Number.isSafeInteger(sizeBytes) || (sizeBytes as number) < 0) return null;
   if (title !== null && typeof title !== 'string') return null;
   if (cwd !== null && typeof cwd !== 'string') return null;
+  if (createdAtMs !== null && (typeof createdAtMs !== 'number' || !Number.isSafeInteger(createdAtMs) || createdAtMs < 0)) return null;
   if (thread !== null && (!isRecord(thread)
     || (thread.kind !== 'reviewer' && thread.kind !== 'subagent')
     || (thread.parentRemoteSessionId !== null && typeof thread.parentRemoteSessionId !== 'string'))) return null;
@@ -239,6 +246,7 @@ export async function readCodexRolloutHeadWithIndexState(
         title: previous.title,
         thread: previous.thread,
         ...(previous.cwd ? { cwd: previous.cwd } : {}),
+        ...(previous.createdAtMs !== null ? { createdAtMs: previous.createdAtMs } : {}),
       },
       indexState: previous,
     };
@@ -247,11 +255,12 @@ export async function readCodexRolloutHeadWithIndexState(
   return {
     head,
     indexState: Object.freeze({
-      v: 1,
+      v: 2,
       kind: 'codex_rollout_head',
       ...current,
       title: head.title,
       cwd: head.cwd ?? null,
+      createdAtMs: head.createdAtMs ?? null,
       thread: head.thread,
     }),
   };

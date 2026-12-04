@@ -407,7 +407,7 @@ describe('Usage shared outside-session candidates', () => {
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.outside')).toBeTruthy(); });
         expect(rpc.mock.calls.every(([call]) => !String(call.method).includes('consent'))).toBe(true);
     });
-    it('folds a consented Source\'s outside sessions behind their count, and names each by its title or as untitled, never by id', async () => {
+    it('folds a consented Source\'s outside sessions behind their count, and names each by its title or by first activity date and folder, never by id', async () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) };
         const source = { serverId, machineId: 'machine-1', sourceId: 'source', agent: { pluginId: 'acme.review', localId: 'archive' },
@@ -417,7 +417,7 @@ describe('Usage shared outside-session candidates', () => {
         const transport = rpc.getMockImplementation();
         rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
             ? { ok: true, candidates: [{ remoteSessionId: 'outside', title: 'Native work', updatedAtMs: 100, messageCount: 12 },
-                { remoteSessionId: untitled, updatedAtMs: 90 }], nextCursor: null } : transport?.(call));
+                { remoteSessionId: untitled, cwd: '/root/fixture-project', createdAtMs: Date.UTC(2026, 9, 14, 12), updatedAtMs: Date.UTC(2026, 9, 15, 12) }], nextCursor: null } : transport?.(call));
         const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.more.toggle')).toBeTruthy(); });
         expect(screen.findByTestId('outside.continue.outside')).toBeNull();
@@ -425,7 +425,7 @@ describe('Usage shared outside-session candidates', () => {
         expect(screen.findByTestId('outside.continue.outside')).toBeTruthy();
         expect(screen.findByTestId(`outside.continue.${untitled}`)).toBeTruthy();
         const texts = screen.findByTestId('outside')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
-        expect(texts).toEqual(expect.arrayContaining(['Native work', 'session.untitled']));
+        expect(texts).toEqual(expect.arrayContaining(['Native work', expect.stringMatching(/Oct 14, 2026.*fixture-project/)]));
         expect(texts.some(text => text.includes(untitled))).toBe(false);
     });
     it('retains page Browse intent for an offscreen Source without mounting its controls', async () => {

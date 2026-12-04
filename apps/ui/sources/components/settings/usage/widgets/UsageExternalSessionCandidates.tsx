@@ -12,7 +12,6 @@ import { resolveExternalSessionBrowseTargetForQualifiedSource } from '@/componen
 import { useExternalSessionBrowseCandidates, readExternalSessionBrowseCandidateKey, readExternalSessionBrowseCandidatePath,
     type ExternalSessionBrowseCandidate } from '@/components/sessions/external/browse/useExternalSessionBrowseCandidates';
 import { resolveExternalSessionBrowseCandidateIdentityPresentation } from '@/components/sessions/presentation/externalSessionIdentityPresentation';
-import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { UsageAgentMark, UsageShowAllRows, usageAgentTitle, useUsagePluginTheme } from './usageBodyKit';
 import { cancelExternalSessionCandidateOpen, openExternalSessionCandidate, type ExternalSessionCandidateOpenState } from '@/components/sessions/external/browse/openExternalSessionCandidate';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -197,9 +196,9 @@ function UsageOutsideCandidateList(props: Readonly<{
                 {open ? props.candidates.map(candidate => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
                     const identity = resolveExternalSessionBrowseCandidateIdentityPresentation({ remoteSessionId: candidate.remoteSessionId,
-                        title: candidate.title, path: readExternalSessionBrowseCandidatePath(candidate), homeDir: props.homeDir });
-                    const subtitle = [candidate.updatedAtMs > 0 ? formatShortRelativeTime(candidate.updatedAtMs) : null,
-                        candidate.messageCount ? t('externalSessions.browseContentMessageCount', { count: candidate.messageCount }) : null,
+                        title: candidate.title, path: readExternalSessionBrowseCandidatePath(candidate), homeDir: props.homeDir,
+                        firstActivityAtMs: candidate.sourceDates?.createdAtMs });
+                    const subtitle = [candidate.messageCount ? t('externalSessions.browseContentMessageCount', { count: candidate.messageCount }) : null,
                         identity.secondaryLabel].filter(Boolean).join(' · ');
                     return <HappierListItem key={key} theme={theme} testID={`${props.testID}.row.${key}`} density="compact"
                         title={identity.title} titleNumberOfLines={1} subtitle={subtitle || undefined} subtitleNumberOfLines={1}

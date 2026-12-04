@@ -170,7 +170,7 @@ function toCodexAppServerCandidate(
   return {
     remoteSessionId: thread.id,
     ...(title ? { title } : {}),
-    createdAtMs,
+    ...(createdAtMs !== undefined ? { createdAtMs } : {}),
     updatedAtMs,
     activity: deriveExternalSessionActivity({ updatedAtMs, env: processEnv }),
     archived,
@@ -405,7 +405,7 @@ async function buildRolloutCandidate(params: Readonly<{
 }> & CodexExternalSessionInvocationBounds): Promise<CodexExternalSessionCandidate> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const sameFile = params.group.latestFilePath === params.group.earliestFilePath;
-  const [latestMeta, earliestMetaOrUndefined, { title, thread }] = await Promise.all([
+  const [latestMeta, earliestMetaOrUndefined, { title, thread, createdAtMs }] = await Promise.all([
     readCodexSessionMetaFromRollout(params.group.latestFilePath, params),
     sameFile
       ? Promise.resolve(undefined)
@@ -426,17 +426,12 @@ async function buildRolloutCandidate(params: Readonly<{
   const cwd = latestMeta && typeof latestMeta.cwd === 'string' && latestMeta.cwd.trim()
     ? latestMeta.cwd.trim()
     : undefined;
-  const createdAtMs = (() => {
-    const ts = earliestMeta && typeof earliestMeta.timestamp === 'string' ? Date.parse(earliestMeta.timestamp) : NaN;
-    if (Number.isFinite(ts) && ts >= 0) return Math.trunc(ts);
-    return Math.trunc(params.group.earliestMtimeMs);
-  })();
   const updatedAtMs = Math.trunc(params.group.updatedAtMs);
   return {
     remoteSessionId: canonicalRemoteSessionId,
     ...(title ? { title } : {}),
     ...(thread ? { thread } : {}),
-    createdAtMs,
+    ...(createdAtMs !== undefined ? { createdAtMs } : {}),
     updatedAtMs,
     archived: params.group.archived,
     activity: deriveExternalSessionActivity({ updatedAtMs, env: params.env }),
@@ -695,23 +690,20 @@ async function buildCodexMergedOrderingPage(
 }
 
 /**
- * Page rows carry identity, timestamps (stat), archive state and the head the
+ * Page rows carry identity, file recency, archive state and the head the
  * page read for this exact row. Rows the page only ordered are never opened.
  */
 function buildRolloutScanCandidate(params: Readonly<{
   entry: CodexRolloutCandidateEntry;
   env: NodeJS.ProcessEnv;
 }>): CodexExternalSessionCandidate {
-  const { group, title, thread } = params.entry;
+  const { group, title, thread, createdAtMs } = params.entry;
   const updatedAtMs = Math.trunc(group.updatedAtMs);
-  const createdAtMs = Math.trunc(
-    Number.isFinite(group.earliestSortMs) ? group.earliestSortMs : group.earliestMtimeMs,
-  );
   return {
     remoteSessionId: params.entry.remoteSessionId,
     ...(title ? { title } : {}),
     ...(thread ? { thread } : {}),
-    createdAtMs,
+    ...(createdAtMs !== undefined ? { createdAtMs } : {}),
     updatedAtMs,
     archived: group.archived,
     activity: deriveExternalSessionActivity({ updatedAtMs, env: params.env }),

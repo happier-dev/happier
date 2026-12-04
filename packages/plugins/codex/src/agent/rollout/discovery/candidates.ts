@@ -25,7 +25,6 @@ export type CodexRolloutCandidateGroup = Readonly<{
   archived: boolean;
   latestFilePath: string;
   earliestFilePath: string;
-  earliestMtimeMs: number;
   latestSortMs: number;
   earliestSortMs: number;
 }>;
@@ -33,6 +32,7 @@ export type CodexRolloutCandidateGroup = Readonly<{
 export type CodexRolloutCandidateEntry = Readonly<{
   remoteSessionId: string;
   cwd?: string;
+  createdAtMs?: number;
   source: CodexExternalSessionHomeEntry['source'];
   group: CodexRolloutCandidateGroup;
   /**
@@ -177,7 +177,6 @@ function mergeRolloutCandidateFile(params: Readonly<{
         archived: params.archived,
         latestFilePath: params.filePath,
         earliestFilePath: params.filePath,
-        earliestMtimeMs: params.mtimeMs,
         latestSortMs: entrySortMs,
         earliestSortMs: entrySortMs,
       },
@@ -195,7 +194,6 @@ function mergeRolloutCandidateFile(params: Readonly<{
       earliestFilePath: entrySortMs <= existing.group.earliestSortMs
         ? params.filePath
         : existing.group.earliestFilePath,
-      earliestMtimeMs: Math.min(existing.group.earliestMtimeMs, params.mtimeMs),
       latestSortMs: Math.max(existing.group.latestSortMs, entrySortMs),
       earliestSortMs: Math.min(existing.group.earliestSortMs, entrySortMs),
     },
@@ -706,13 +704,14 @@ export async function withRolloutCandidateTitles(params: Readonly<{
     resolveCodexRolloutSearchBuildConcurrency(params.env),
     async (entry) => {
       // A row the host already checkpointed is not re-read while its rollout is unchanged.
-      const { head: { title, thread, cwd }, indexState } = readHeadIndexState
+      const { head: { title, thread, cwd, createdAtMs }, indexState } = readHeadIndexState
         ? await readCodexRolloutHeadWithIndexState(entry.group.earliestFilePath, params, readHeadIndexState(entry))
         : { head: await readCodexRolloutHead(entry.group.earliestFilePath, params), indexState: undefined };
       return {
         ...entry,
         ...(title ? { title } : {}),
         ...(cwd ? { cwd } : {}),
+        ...(createdAtMs !== undefined ? { createdAtMs } : {}),
         ...(thread ? { thread } : {}),
         ...(indexState ? { headIndexState: indexState } : {}),
       };

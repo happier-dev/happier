@@ -298,6 +298,7 @@ async function buildCandidate(
     remoteSessionId: params.session.remoteSessionId,
     ...(indexedTitle?.title ? { title: indexedTitle.title } : {}),
     ...(indexedTitle?.cwd ? { cwd: indexedTitle.cwd } : {}),
+    ...(indexedTitle?.createdAtMs != null ? { createdAtMs: indexedTitle.createdAtMs } : {}),
     updatedAtMs: params.session.updatedAtMs,
     activity: deriveExternalSessionActivity({
       updatedAtMs: params.session.updatedAtMs,
