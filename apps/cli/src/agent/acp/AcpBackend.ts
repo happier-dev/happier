@@ -86,7 +86,7 @@ import { LegacyAcpToolRuntime } from './toolCalls/legacy/runtime';
 import type { MergedAcpToolResult } from './toolCalls/types';
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
 import { recoverMcpSessionStart } from './connection/recoverMcpSessionStart';
-import { nodeToWebStreams } from './nodeToWebStreams';
+import { isClosedNodeStreamWriteError, nodeToWebStreams } from './nodeToWebStreams';
 import { buildAcpSpawnSpec } from './acpSpawn';
 import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
 import { AcpReplayCapture, type AcpReplayEvent } from './history/acpReplayCapture';
@@ -1474,11 +1474,11 @@ export class AcpBackend implements CatalogAcpBackend {
       '[AcpBackend] Initialization failed; cleaning up process/connection',
       createAcpRequestFailureLogRecord({ operation: 'Initialize', error }),
     );
-    // The connection owner knows that the native transport closed. Preserve
-    // explicit RPC/auth refusals and cancellation instead of parsing their text.
+    // A native write can report the closed pipe before the ACP peer aborts.
+    // Preserve explicit RPC/auth refusals and cancellation.
     const nativeOsError = /\(os error (\d+)\)/u.exec(this.recentStderrDiagnostics.join(' | '))?.[1];
-    const failure = !this.disposed && this.connection?.signal.aborted
-      && error instanceof Error && error.name !== 'AbortError' && !('code' in error)
+    const failure = !this.disposed && error instanceof Error && error.name !== 'AbortError'
+      && (isClosedNodeStreamWriteError(error) || (this.connection?.signal.aborted && !('code' in error)))
       ? Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.agent_startup_transport_failed, { cause: error }),
         { code: 'agent_startup_transport_failed' as const,
           // The closed connection loses the process's native refusal. Reuse the

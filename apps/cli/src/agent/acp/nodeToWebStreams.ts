@@ -6,6 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
 import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
 
+export function isClosedNodeStreamWriteError(error: unknown): boolean {
+    if (!(error instanceof Error) || !('code' in error)) return false;
+    return error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED';
+}
+
 /**
  * Convert Node.js streams to Web Streams for ACP SDK.
  */
@@ -14,11 +19,9 @@ export function nodeToWebStreams(
     stdout: Readable,
 ): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
     const isBenignWriteError = (error: unknown): boolean => {
-        const e = error as { code?: unknown; message?: unknown };
-        const code = typeof e?.code === 'string' ? e.code : '';
+        const e = error as { message?: unknown };
         const message = typeof e?.message === 'string' ? e.message : '';
-        // Normal shutdown / race conditions can surface as EPIPE or destroyed stream writes.
-        return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED' || /stream was destroyed/i.test(message);
+        return isClosedNodeStreamWriteError(error) || /stream was destroyed/i.test(message);
     };
 
 

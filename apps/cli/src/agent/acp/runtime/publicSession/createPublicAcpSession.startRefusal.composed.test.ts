@@ -55,6 +55,7 @@ it('retains a non-ACP executable transport refusal in the public startup diagnos
       expect(refusal).toMatchObject({ code: 'agent_startup_transport_failed' });
       expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refusal })).toMatchObject({
         code: 'agent_startup_transport_failed', source: 'agent_session_error', status: 'failed',
+        failureCause: { phase: 'client_start' },
       });
     } finally { lifetime.abort(); publications.dispose(); }
   });
@@ -112,7 +113,7 @@ it('retains a native ACP authentication refusal through host publication, attest
         throw new Error('Native authentication refusal unexpectedly opened a Session');
       }, error => error);
       expect(refusal).toMatchObject({ code: -32000, diagnostic: { details: { requestErrorCode: -32000,
-        v: 1, source: 'auth_error', failureCause: { phase: 'turn', providerErrorCode: -32000 },
+        v: 1, source: 'auth_error', failureCause: { phase: 'authentication', providerErrorCode: -32000 },
       } } });
       expect(JSON.parse(await readFile(join(directory, 'refused.json'), 'utf8'))).toEqual(['initialize', 'session/new']);
       const home = 'srv_native_start_refusal';
@@ -126,11 +127,14 @@ it('retains a native ACP authentication refusal through host publication, attest
         });
       const control = boundary.control;
       if (!control) throw new Error('Installed daemon control boundary was not started');
+      const agent = h.plugin.registry.contributes.agentDefinitionsById.get(h.retainedAgent.agentId);
+      if (!agent?.identity) throw new Error('Missing installed ACP Agent identity');
       await assertStartupFailureThroughCli({ preparationCode: 'provider_endpoint_auth_required', settlementKind: 'returned',
+        agent: { id: agent.id, identity: agent.identity },
         expectedRetryable: false,
         sessionId: h.sessionId,
         // The public ACP diagnostic owns this phase; strict startup attestation preserves it.
-        expectedFailureCause: { phase: 'turn', failureReason: 'authentication_required', providerErrorCode: -32000 },
+        expectedFailureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: -32000 },
         publishFailure: async persist => {
           const runtime = await runInstalledFirstConversationRuntime({ fixture: h, homeServerIdentityId: home, control,
             persistTurnMutation: persist });

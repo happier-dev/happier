@@ -614,10 +614,15 @@ export function classifyPrimarySessionRuntimeIssue(
   // Closed Provider refusals use their static policy; native prose is not a structured cause.
   const nativeStartupDetail = input.startupPhase === 'client_start' && !teamCredentialDenial && !providerCode?.success
     ? readNativeStartupFailureDetail(input.error) : {};
+  const nativeAuthFailureReason = declaredSource === 'auth_error' && failureCause.success
+    && failureCause.data.phase === 'authentication' ? failureCause.data.failureReason : null;
   const nativeConstructionFailure = input.startupPhase === 'client_start' && !teamCredentialDenial
     && !providerCode?.success && !(errorCode.kind === 'string' && readAgentStartupFailureCode(errorCode.value))
-    && (!failureCause.success || failureCause.data.failureReason === 'unclassified_provider_error')
-    ? readNativeConstructionFailure(input.error) : null;
+    ? nativeAuthFailureReason === 'authentication_required' || nativeAuthFailureReason === 'auth_expired'
+      ? { code: 'provider_endpoint_auth_required' as const, failureReason: nativeAuthFailureReason }
+      : !failureCause.success || failureCause.data.failureReason === 'unclassified_provider_error'
+        ? readNativeConstructionFailure(input.error) : null
+    : null;
   // Reconstruct only the closed code's policy; binding context and upstream prose stay private.
   const providerFailure = providerCode?.success ? createProviderErrorV1(providerCode.data)
     : nativeConstructionFailure?.code === 'provider_endpoint_auth_required'
