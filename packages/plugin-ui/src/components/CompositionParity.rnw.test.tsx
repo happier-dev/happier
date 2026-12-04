@@ -46,13 +46,14 @@ describe('shared host/plugin compositions', () => {
     } finally { mount.unmount(); }
   });
 
-  it('keeps cancel, consequence and actions in reading order with working dismissal', async () => {
+  it('keeps the consequence before the grouped cancel and primary with working dismissal', async () => {
     let cancelled = false;
     const mount = mountThroughReactNativeWeb(surface(<ModalCardFooterActions
       cancel={{ onPress: () => { cancelled = true; }, testID: 'cancel' }} cancelLabel="Dismiss"
       note="Nothing starts yet" noteTestID="note"><Button title="Continue" /></ModalCardFooterActions>));
     try {
-      expect(mount.container.textContent).toBe('DismissNothing starts yetContinue');
+      // Flow grammar (2026-12-03): note left, dismissal beside the primary on the right.
+      expect(mount.container.textContent).toBe('Nothing starts yetDismissContinue');
       await act(async () => { mount.container.querySelector<HTMLElement>('[data-testid="cancel"]')!.click(); });
       expect(cancelled).toBe(true);
     } finally { mount.unmount(); }

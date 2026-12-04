@@ -31,10 +31,10 @@ function mountFooter(children: ReactNode, phoneSheet: boolean) {
 
 // R19-D5: a typed save refusal rendered at the foot of a long form sat below the fold, so Add looked dead.
 describe('ModalCardFooterActions note', () => {
-  it.each([true, false])('keeps dismissal after the expanding note, beside the primary (note=%s)', (withNote) => {
+  it.each([[true, true], [false, true], [false, false]])('keeps dismissal after the expanding note (note=%s, primary=%s)', (withNote, withPrimary) => {
     const mount = mountThroughReactNativeWeb(<HappierModalCardFooterActions gap={8}
       note={withNote ? <View testID="note" /> : null} cancel={<View testID="cancel" />}>
-      <View testID="primary" />
+      {withPrimary ? <View testID="primary" /> : null}
     </HappierModalCardFooterActions>);
     try {
       const cancel = mount.container.querySelector('[data-testid="cancel"]')!;

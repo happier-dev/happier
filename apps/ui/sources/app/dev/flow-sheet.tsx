@@ -39,7 +39,8 @@ import { BrandMark } from './flow-parts';
  * with the flow step dots. `?step=start|setup|result` opens on that step. No sign-in.
  */
 export default function FlowSheetScreen() {
-  const { step } = useLocalSearchParams<{ step?: string }>();
+  const { step, footer } = useLocalSearchParams<{ step?: string; footer?: string }>();
+  const cancelOnly = footer === 'cancel-only';
   const initialStep: Step =
     step === 'setup' || step === 'result' ? step : 'start';
   const open = React.useCallback(() => {
@@ -55,9 +56,9 @@ export default function FlowSheetScreen() {
         dimensions: { size: 'md' },
         testID: 'flow-sheet',
       },
-      props: { initialStep },
+      props: { initialStep, cancelOnly },
     });
-  }, [initialStep]);
+  }, [initialStep, cancelOnly]);
   React.useEffect(() => {
     if (isDevRouteEnabled()) open();
   }, [open]);
@@ -74,7 +75,7 @@ const STEPS: readonly Step[] = ['start', 'setup', 'result'];
 type Source = 'storefront' | 'billing' | 'docs';
 
 function FlowSheet(
-  props: CustomModalInjectedProps & Readonly<{ initialStep: Step }>,
+  props: CustomModalInjectedProps & Readonly<{ initialStep: Step; cancelOnly?: boolean }>,
 ) {
   const [step, setStep] = React.useState<Step>(props.initialStep);
   const [source, setSource] = React.useState<Source>('storefront');
@@ -134,22 +135,22 @@ function FlowSheet(
           />
         ),
       footer: (
-        <ModalCardFooterActions note={chrome.note}>
-          {step === 'result' ? (
+        <ModalCardFooterActions note={chrome.note} cancel={props.cancelOnly ? { onPress: onClose } : undefined}>
+          {!props.cancelOnly && step === 'result' ? (
             <RoundButton
               display="inverted"
               title="Open environment"
               onPress={onClose}
             />
           ) : null}
-          <RoundButton
+          {!props.cancelOnly ? <RoundButton
             testID="flow-sheet.primary"
             {...chrome.primary}
-          />
+          /> : null}
         </ModalCardFooterActions>
       ),
     });
-  }, [index, onClose, setChrome, step]);
+  }, [index, onClose, setChrome, step, props.cancelOnly]);
 
   return (
     <CorePluginUiPresentationScope>
