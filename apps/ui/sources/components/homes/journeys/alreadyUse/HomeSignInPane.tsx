@@ -194,7 +194,7 @@ export function HomeSignInPane(props: Readonly<{
                     keyChallengeV2Available={catalog.keyChallengeV2Available}
                     homeLabel={label}
                     returnTo="/"
-                    onAuthenticated={props.onDone}
+                    onAuthenticated={() => props.onDone()}
                     onBack={() => setChosen(null)}
                     showBackAction={false}
                 />
