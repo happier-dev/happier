@@ -1143,6 +1143,14 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
   return names.length ? t('usage.board.page.coverageNeedsNewerServer', { sources: names.join(', ') }) : null;
 }
 
+/**
+ * The view says once what an unrecorded measure needs (81 R4): a body whose measure has no admitted population ("busy
+ * time" without read Happier sessions) registers that dependency here and keeps only its quiet axes. Off the page a body
+ * says its own sentence.
+ */
+export type UsagePageDependency = 'busy';
+export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency) => () => void) | null>(null);
+
 /** The page assigns each qualified ownership cause to one eligible Limits placement. */
 export const UsagePagePlanOwnershipNoticeContext = React.createContext<Readonly<{
   registerLimits(instanceId: string, sources: readonly string[]): () => void;

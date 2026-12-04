@@ -18444,6 +18444,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} der aktiven Zeit fiel in dein Nachtfenster, eingestellt unter Nachtschicht.`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} ist für diesen Zeitraum noch nicht erfasst`,
             metricNotRecordedHint: "Es erscheint, sobald die Sitzungen darin gelesen sind.",
+            busyFromHappierSessionsHint: "Sie stammt aus Happier-Sitzungen, sobald diese gelesen sind.",
             dayTitle: "Ein Tag mit Agents",
             shareOf: ({ metric }: { metric: string }) => `Anteil an ${metric}`,
             constellationSubtitle: "wie Agents zusammengearbeitet haben",

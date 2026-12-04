@@ -18402,6 +18402,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} do tempo ativo caiu na sua janela noturna, definida em Turno da noite.`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} ainda não está registrado neste período`,
             metricNotRecordedHint: "Aparece quando as sessões dele forem lidas.",
+            busyFromHappierSessionsHint: "Vem das sessões do Happier depois de lidas.",
             dayTitle: "Um dia de agentes",
             shareOf: ({ metric }: { metric: string }) => `participação em ${metric}`,
             runSubtitle: "turnos concluídos por agente",

@@ -17315,6 +17315,7 @@ settingsSession: {
       daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} czasu pracy przypadło na Twoje godziny nocne ustawione w Nocnej zmianie.`,
       metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric}: brak zapisów w tym okresie`,
       metricNotRecordedHint: "Pojawi się po odczytaniu sesji z tego okresu.",
+      busyFromHappierSessionsHint: "Pochodzi z sesji Happier po ich odczytaniu.",
       dayTitle: "Dzień z agentami",
       shareOf: ({ metric }: { metric: string }) => `udział w ${metric}`,
       runSubtitle: "zakończone tury według agenta",

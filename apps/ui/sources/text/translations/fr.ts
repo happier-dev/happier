@@ -18168,6 +18168,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} du temps actif est tombé dans ta plage de nuit, réglée dans Travail de nuit.`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} n'est pas encore enregistré pour cette période`,
             metricNotRecordedHint: "Il apparaît une fois ses sessions lues.",
+            busyFromHappierSessionsHint: "Il provient des sessions Happier une fois lues.",
             dayTitle: "Une journée d'agents",
             shareOf: ({ metric }: { metric: string }) => `part de ${metric}`,
             runSubtitle: "tours terminés par agent",

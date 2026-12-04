@@ -17938,6 +17938,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} 的忙碌时间落在你的夜间时段内（在夜班中设置）。`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `此期间的${metric}尚未记录`,
             metricNotRecordedHint: "读取其中的会话后就会显示。",
+            busyFromHappierSessionsHint: "读取 Happier 会话后就会显示。",
             dayTitle: "智能体的一天",
             shareOf: ({ metric }: { metric: string }) => `${metric}占比`,
             runSubtitle: "每个智能体完成的回合",

@@ -16372,6 +16372,7 @@ settingsSession: {
           daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} del temps ocupat ha caigut dins del teu horari nocturn, configurat a Torn de nit.`,
           metricNotRecordedTitle: ({ metric }: { metric: string }) => `Encara no s’ha registrat ${metric} per a aquest període`,
           metricNotRecordedHint: "Apareix un cop s’han llegit les sessions del període.",
+          busyFromHappierSessionsHint: "Prové de les sessions de Happier un cop llegides.",
           dayTitle: "Un dia amb agents",
           shareOf: ({ metric }: { metric: string }) => `proporció de ${metric}`,
           runSubtitle: "torns tancats per agent",

@@ -18241,6 +18241,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} активного времени пришлось на ваше ночное окно, заданное в «Ночной смене».`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `Показатель «${metric}» за этот период пока не записан`,
             metricNotRecordedHint: "Он появится, когда сеансы будут прочитаны.",
+            busyFromHappierSessionsHint: "Оно берётся из сеансов Happier, когда они прочитаны.",
             dayTitle: "День агентов",
             shareOf: ({ metric }: { metric: string }) => `доля показателя «${metric}»`,
             runSubtitle: "завершённые ходы по агентам",

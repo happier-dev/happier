@@ -21598,6 +21598,7 @@ const enUsage = {
       daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} of busy time fell in your night window, set in Night shift.`,
       metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} isn't recorded for this period yet`,
       metricNotRecordedHint: "It appears once sessions in it have been read.",
+      busyFromHappierSessionsHint: "It comes from Happier sessions once they've been read.",
       dayTitle: "A day in agents",
       shareOf: ({ metric }: { metric: string }) => `share of ${metric}`,
       runSubtitle: "closed turns per agent",

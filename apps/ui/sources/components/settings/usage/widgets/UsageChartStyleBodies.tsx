@@ -17,8 +17,9 @@ import {
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
 import {
   UsageBodyInsufficient, UsageBodyNothingYet, UsageBodyPageLine, UsageBodyReadFailed, UsageBodyReading, UsageCoverageLine, isUsageReadFailed, isUsageReadOutstanding, usageAdmittedAccountingCoverage, type UsageBodyProps,
-  joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline,
+  joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline, UsagePageDependencyNoticeContext, type UsagePageDependency,
 } from './usageBodyKit';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import {
   formatUsageChartMetric, usageActiveDayBasis, usageChartClock, usageChartDateLabels, usageChartMetricName, usageChartPercent, usageChartValuesLabels,
@@ -40,16 +41,26 @@ export type UsageChartStyleBodyProps = UsageBodyProps;
  * Reading, then "needs data" with its reason; one cause, one line — over the chart's empty frame when it has one.
  * While activity is still being read the chart says it is reading, even when accounting has already answered.
  */
-export function UsageChartPending(props: Readonly<{ slice: UsageBodyProps['slice']; testID: string; title: string; reason: string; ghost?: React.ReactNode; onRetry: () => void }>) {
+export function UsageChartPending(props: Readonly<{ slice: UsageBodyProps['slice']; testID: string; title: string; reason: string; ghost?: React.ReactNode; onRetry: () => void;
+  /** The measure is unrecorded for this dependency: on a page the view says it once (81 R4). */
+  dependency?: UsagePageDependency;
+}>) {
   const sources = readUsageChartSources(props.slice);
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
-  if (isUsageReadOutstanding(props.slice, sources) || isUsageReadOutstanding(props.slice, [...sources, 'accounting']))
-    return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources }} />;
+  const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const presented = useLayoutPresentationActive();
+  const outstanding = isUsageReadOutstanding(props.slice, sources) || isUsageReadOutstanding(props.slice, [...sources, 'accounting']);
+  const failed = !outstanding && isUsageReadFailed(props.slice, sources);
+  const dependency = !outstanding && !failed && !pageNothingRecorded && presented ? props.dependency : undefined;
+  // Registered before paint, so the view's line and this quiet body arrive together.
+  React.useLayoutEffect(() => dependency ? registerDependency?.(dependency) : undefined, [dependency, registerDependency]);
+  if (outstanding) return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources }} />;
   // A failed read is unknown, never "needs data".
-  if (isUsageReadFailed(props.slice, sources))
-    return <UsageBodyReadFailed slice={props.slice} sources={sources} testID={props.testID} onRetry={props.onRetry} />;
+  if (failed) return <UsageBodyReadFailed slice={props.slice} sources={sources} testID={props.testID} onRetry={props.onRetry} />;
   // Nothing was recorded in the period: the page says so once; the chart keeps one quiet line.
   if (pageNothingRecorded) return <UsageBodyNothingYet testID={props.testID} />;
+  // The view names the dependency once; the chart keeps its quiet axes (or one quiet line without them).
+  if (dependency && registerDependency) return props.ghost ? <>{props.ghost}</> : <UsageBodyNothingYet testID={props.testID} />;
   const state = <UsageBodyInsufficient testID={`${props.testID}.needsData`} title={props.title} reason={props.reason} replacesContent={!props.ghost} />;
   return props.ghost ? <View style={{ gap: 12 }}>{state}{props.ghost}</View> : state;
 }
@@ -76,6 +87,11 @@ type UsageAgentCalendarCoverage = NonNullable<ReturnType<typeof useCalendar>>['c
 function isMeasureUnrecorded(coverage: UsageAgentCalendarCoverage, metric: UsageChartMetric): boolean {
   const owner = metric === 'busy' || metric === 'peakParallel' ? coverage.busy : metric === 'steering' ? coverage.steering : coverage.accounting;
   return owner === 'unavailable';
+}
+
+/** Busy time comes only from read Happier sessions: its absence is the view's one dependency line, not each card's (81 R4). */
+function busyDependency(coverage: UsageAgentCalendarCoverage, metric: UsageChartMetric): Readonly<{ dependency?: UsagePageDependency }> {
+  return (metric === 'busy' || metric === 'peakParallel') && isMeasureUnrecorded(coverage, metric) ? { dependency: 'busy' } : {};
 }
 
 /** The frame names the Style and its measure; the definition title alone ("Rhythm") does not say which chart this is. */
@@ -125,7 +141,7 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   if (calendar && (isMeasureUnrecorded(calendar.coverage, metric) || !model.days.some((day) => day.state !== 'unknown')))
     return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.metricNotRecordedTitle', { metric: metricName })} reason={t('usage.board.charts.metricNotRecordedHint')}
-      ghost={ghost('sky', props.testID, { count: model.days.length, ticks: [] })} />;
+      ghost={ghost('sky', props.testID, { count: model.days.length, ticks: [] })} {...busyDependency(calendar.coverage, metric)} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.sky`}>
     <UsageSkyOfDays theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.skyChart`}
       label={t('usage.board.charts.skyA11y', { metric: metricName, count: model.days.length })}
@@ -142,7 +158,7 @@ export function UsageWeekTideStyleBody(props: UsageChartStyleBodyProps) {
   const ghost = useChartGhost(props.serverId);
   useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.weekTide), usageChartMetricName(metric));
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
-    ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
+    ghost={calendar ? ghost('tide', props.testID, { rows: usageChartWeekdays() }) : undefined} {...(calendar ? busyDependency(calendar.coverage, metric) : {})} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric) })} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.tide`}>
@@ -160,7 +176,7 @@ export function UsageDaylightStyleBody(props: UsageChartStyleBodyProps) {
   const ghost = useChartGhost(props.serverId);
   useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.daylight), usageChartMetricName(metric));
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, metric))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
-    ghost={calendar ? ghost('daylight', props.testID) : undefined} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
+    ghost={calendar ? ghost('daylight', props.testID) : undefined} {...(calendar ? busyDependency(calendar.coverage, metric) : {})} title={calendar && isMeasureUnrecorded(calendar.coverage, metric) ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName(metric) }) : t('usage.board.charts.needsDataTitle')}
     reason={!calendar ? t('usage.board.charts.needsCalendarReason') : isMeasureUnrecorded(calendar.coverage, metric)
       ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.metricNotByHourReason', { metric: usageChartMetricName(metric) })} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.daylight`}>
@@ -208,6 +224,7 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const caption = joinUsageCaption(period, model?.byWeekday ? t('usage.board.charts.scoreByWeekday') : null);
   useWidgetFrameBodyCaption(caption);
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, 'busy'))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
+    {...(calendar ? busyDependency(calendar.coverage, 'busy') : {})}
     title={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }) : t('usage.board.charts.needsDataTitle')}
     reason={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedHint') : t('usage.board.charts.needsCalendarReason')} />;
   const start = Date.parse(`${model.weekStart}T12:00:00Z`);

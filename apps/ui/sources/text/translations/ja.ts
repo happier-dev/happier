@@ -18577,6 +18577,7 @@ settingsSession: {
             daylightCaptionNightOnly: ({ share }: { share: string }) => `稼働時間の${share}は夜間枠（夜勤で設定）に入りました。`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `この期間の${metric}はまだ記録されていません`,
             metricNotRecordedHint: "セッションを読み込むと表示されます。",
+            busyFromHappierSessionsHint: "Happier セッションを読み込むと表示されます。",
             dayTitle: "エージェントの1日",
             shareOf: ({ metric }: { metric: string }) => `${metric}の割合`,
             runSubtitle: "エージェントごとの完了したターン",

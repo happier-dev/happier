@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
 import { UsageChartPending, UsageCrewBody } from './UsageChartStyleBodies';
+import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -171,6 +172,26 @@ describe('Usage chart bodies while activity is still being read', () => {
     expect(screen.findByTestId('sky.needsData')).toBeNull();
     expect(screen.findByTestId('sky.unavailable')).not.toBeNull();
     expect(screen.findByTestId('sky.loading')).toBeNull();
+  });
+});
+
+describe('a measure its view says is unrecorded once (81 R4)', () => {
+  it('reports the dependency to its page and keeps its axes quiet; off a page it says the sentence itself', async () => {
+    const query = normalizeUsageQuery({ period: { relative: '30days' } });
+    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
+    const slice: UsageQueryResultSlice = { ...base, sources: [
+      { source: 'accounting', status: 'available', asOfMs: 1 }, { source: 'how_you_work', status: 'available', asOfMs: 1 }] };
+    const reported: string[] = [];
+    const register = (dependency: string) => { reported.push(dependency); return () => {}; };
+    const pending = <UsageChartPending slice={slice} testID="sky" title="Busy time isn't recorded" reason="later" dependency="busy"
+      ghost={<View testID="sky.ghost" />} onRetry={() => {}} />;
+    const onPage = await renderScreen(<UsagePageDependencyNoticeContext.Provider value={register}>{pending}</UsagePageDependencyNoticeContext.Provider>);
+    expect(reported).toEqual(['busy']);
+    expect(onPage.findByTestId('sky.needsData')).toBeNull();
+    expect(onPage.findByTestId('sky.ghost')).not.toBeNull();
+    await onPage.unmount();
+    const offPage = await renderScreen(pending);
+    expect(offPage.findByTestId('sky.needsData')).not.toBeNull();
   });
 });
 

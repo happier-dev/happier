@@ -22,6 +22,7 @@ import {
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { usageChartMetricName } from './widgets/usageChartHost';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -83,7 +84,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usagePartialHistoryLabel, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -293,6 +294,17 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     return leaders;
   }, [instances, limitsSources]);
   const planOwnershipNotice = React.useMemo(() => ({ registerLimits, leaderBySource }), [registerLimits, leaderBySource]);
+  // Cards whose measure needs read Happier sessions say so once, as the view's one line (81 R4).
+  const [dependencies, setDependencies] = React.useState<ReadonlyMap<UsagePageDependency, number>>(() => new Map());
+  const registerDependency = React.useCallback((dependency: UsagePageDependency) => {
+    setDependencies(current => new Map(current).set(dependency, (current.get(dependency) ?? 0) + 1));
+    return () => setDependencies(current => {
+      const next = new Map(current);
+      const count = (next.get(dependency) ?? 1) - 1;
+      if (count > 0) next.set(dependency, count); else next.delete(dependency);
+      return next;
+    });
+  }, []);
   const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
     readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
   [needsFilterFallback, leaderBySource, appsShown]);
@@ -544,6 +556,11 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
           />
         </View>
       ) : null}
+      {!cardsWithdrawn && dependencies.has('busy') ? <View style={styles.textLine}>
+        <SurfaceFreshnessLine testID="usage-page.dependency.busy" tone="neutral" glyph="info"
+          reason={[t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }),
+            t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ')} />
+      </View> : null}
       {appsNothing ? <UsageAppsNothingRecorded /> : null}
       {pageUnread && !homeUnavailable ? <SurfaceStateCard testID="usage-page.unread" kind="error" title={t('usage.board.page.readFailedTitle')}
         reason={[t('usage.board.page.readFailedReason'), layoutsFact ? t('usage.board.page.viewsReadFailed') : null]
@@ -559,6 +576,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
               period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
           <UsagePageCaptionHost period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}>
           <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
+          <UsagePageDependencyNoticeContext.Provider value={registerDependency}>
             <WidgetArea
               port={props.port}
               context={props.context}
@@ -570,6 +588,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
               dashboard={dashboard}
               testID="usage-area"
             />
+          </UsagePageDependencyNoticeContext.Provider>
           </UsagePagePlanOwnershipNoticeContext.Provider>
           </UsagePageCaptionHost>
         </UsageDrillProvider>
