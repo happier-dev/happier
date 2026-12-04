@@ -49,7 +49,7 @@ const LINKED = {
   error: 'We couldn’t verify your GitHub sponsorship. Please try again from Plans & Supporter.',
 };
 const DISCORD_LINKED = {
-  supporter: 'Your Supporter role is ready in Discord.',
+  supporter: 'Your Supporter account is linked.',
   contributor: 'Your Contributor role is ready in Discord.',
   none: 'Link a verified GitHub account in Discord to check for the Contributor role, or open Plans & Supporter in Happier to link your Supporter account.',
   error: 'We couldn’t verify your Discord roles. Please start again from Discord or Happier.',

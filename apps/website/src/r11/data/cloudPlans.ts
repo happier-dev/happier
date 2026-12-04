@@ -136,11 +136,28 @@ export interface PlanFact {
   value: (column: CloudPlanColumn) => PlanFactValue;
 }
 
+interface AnalyticsAllowance {
+  eventsPerMonth: number;
+  retentionDays: number;
+}
+
+export type CloudAnalyticsAllowances = Record<Exclude<CloudPlanId, 'team'> | 'teamFree', AnalyticsAllowance> & {
+  team: { eventsPerMonthPooled: number; retentionDays: number };
+};
+
 const selfHost = { value: 'Self-host' };
 const extraServer = money(CATALOG.addOns.extraManagedServer.amountMinor);
 
+function analyticsFact(events: number, days: number, pooled = false): PlanFactValue {
+  if (events === 0) return { value: '—' };
+  return {
+    value: `${count(events)} ${pooled ? 'pooled events' : 'events'} / month`,
+    sub: `${retention(days)} retention`,
+  };
+}
+
 /** The rows every column prints, in the app's order (planPrintFacts, then planCompareRows). */
-export const PLAN_FACTS: readonly PlanFact[] = [
+export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFact[] => [
   {
     id: 'history',
     label: 'Session history',
@@ -231,6 +248,21 @@ export const PLAN_FACTS: readonly PlanFact[] = [
             const runs = c.limits.automationConcurrentRuns;
             return { value: runs === null || runs === undefined ? 'No limit' : count(runs) };
         },
+  },
+  {
+    id: 'analytics',
+    label: 'Hosted analytics',
+    core: false,
+    value: (c) => {
+      const allowance = analytics[c.id];
+      if ('eventsPerMonth' in allowance) {
+        return analyticsFact(allowance.eventsPerMonth, allowance.retentionDays);
+      }
+      const paid = analyticsFact(allowance.eventsPerMonthPooled, allowance.retentionDays, true);
+      const free = analyticsFact(analytics.teamFree.eventsPerMonth, analytics.teamFree.retentionDays);
+      const freeDetail = free.sub ? `${free.value}, ${free.sub}` : free.value;
+      return { value: paid.value, sub: [paid.sub, `Team Free ${freeDetail}`].filter(Boolean).join(' · ') };
+    },
   },
 ];
 

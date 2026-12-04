@@ -14,9 +14,9 @@
 .cloudband b { font-weight: 500; font-size: 15px; letter-spacing: -.01em; color: var(--fg); }
 
 /* The ladder, as the app draws it: row names once at the left, then one column per plan. Every column is a subgrid over
-   the same 14 rows (mark and name, price, sentence, button, ten facts), so each fact sits on one line across all plans
-   and the hairlines run unbroken. The last five facts wait behind "Compare every limit". */
-.cloud { --cx: clamp(14px, 1.3vw, 20px); display: grid; grid-template-columns: minmax(150px, 1.05fr) repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(14, auto); padding-inline: calc(clamp(26px, 2.8vw, 40px) - var(--cx)); }
+   the same header and fact rows, so each fact sits on one line across all plans and the hairlines run unbroken.
+   The fact count comes from the same list that renders the rows. */
+.cloud { --cx: clamp(14px, 1.3vw, 20px); display: grid; grid-template-columns: minmax(150px, 1.05fr) repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(4, auto) repeat(var(--cloud-facts), auto); padding-inline: calc(clamp(26px, 2.8vw, 40px) - var(--cx)); }
 .cc { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; row-gap: 0; min-width: 0; position: relative; }
 .cc > *, .cc__row, .cl__row { padding-inline: var(--cx); }
 .cc__facts, .cl__rows { display: contents; }

@@ -8,7 +8,9 @@ import {
     COMPANY_PASS,
     CURRENCY_NAME_PLURAL,
     EXTRA_SERVER,
-    PLAN_FACTS,
+    planFacts,
+    type CloudAnalyticsAllowances,
+    type PlanFact,
     PRO_PLAN_NAME,
     SUPPORTER_FROM,
     TEAM_LIMITS_PLAN_NAME,
@@ -52,31 +54,29 @@ const CTA: Record<CloudPlanColumn['id'], { label: string; href: string; ask?: st
     team: { label: 'Set up a Team', href: WEB_PLAN_URL },
 };
 
-const factRows = (c: CloudPlanColumn) =>
-    PLAN_FACTS.map((f) => {
+const factRows = (c: CloudPlanColumn, facts: readonly PlanFact[]) =>
+    facts.map((f) => {
         const v = f.value(c);
         return `<div class="cc__row" data-fact="${f.id}"${f.core ? '' : ' data-extra'}><dt>${f.label}</dt><dd>${v.value}${v.sub ? `<small>${v.sub}</small>` : ''}</dd></div>`;
     }).join('');
 
-const column = (c: CloudPlanColumn) => {
+const column = (c: CloudPlanColumn, facts: readonly PlanFact[]) => {
     const cta = CTA[c.id];
     return `<article class="cc cc--${c.id}" data-plan-col="${c.id}" aria-labelledby="cc-${c.id}">
       <div class="cc__head"><canvas class="cc__mark" data-plan="${c.id}" aria-hidden="true"></canvas><h3 id="cc-${c.id}">${c.name}${c.qualifier ? ` <span class="cc__q">· ${c.qualifier}</span>` : ''}</h3></div>
       <p class="cc__price"><span data-price>${money(c.priceMinor)}</span><small>${c.per}</small></p>
       <p class="cc__blurb">${BLURB[c.id]}</p>
       <div class="cc__cta">${cta.ask ? `<p class="cc__ask">${cta.ask}</p>` : ''}<a class="btn btn--${c.id === 'free' ? 'solid' : 'ghost'}" href="${cta.href}"${ext(cta.href)}>${cta.label}</a></div>
-      <dl class="cc__facts">${factRows(c)}</dl>
+      <dl class="cc__facts">${factRows(c, facts)}</dl>
     </article>`;
 };
 
 /* The label column: on wide screens the row names stand once, at the left, and "Export or self-host anytime" sits beside the buttons. */
-const LABELS = `<div class="cc cc--labels">
+const labels = (facts: readonly PlanFact[]) => `<div class="cc cc--labels">
       <span class="cl__gap" aria-hidden="true"></span><span class="cl__gap" aria-hidden="true"></span><span class="cl__gap" aria-hidden="true"></span>
       <p class="cl__exit">Export or self-host anytime.</p>
-      <div class="cl__rows" aria-hidden="true">${PLAN_FACTS.map((f) => `<div class="cl__row" data-fact="${f.id}"${f.core ? '' : ' data-extra'}><b>${f.label}</b>${f.sub ? `<small>${f.sub}</small>` : ''}</div>`).join('')}</div>
+      <div class="cl__rows" aria-hidden="true">${facts.map((f) => `<div class="cl__row" data-fact="${f.id}"${f.core ? '' : ' data-extra'}><b>${f.label}</b>${f.sub ? `<small>${f.sub}</small>` : ''}</div>`).join('')}</div>
     </div>`;
-
-const LADDER = `${LABELS}${CLOUD_PLAN_COLUMNS.map(column).join('')}`;
 
 /* ── Beside the Cloud plans: Self-hosted and the Supporter Pack work with any server ── */
 const PAIR = [
@@ -187,7 +187,10 @@ const RIBBONS = (['free', 'lite', 'plus'] as const).map((id) => {
 }).join('');
 
 export const STYLE = '';
-export const HTML = `
+export function renderPlans(analytics: CloudAnalyticsAllowances): string {
+    const facts = planFacts(analytics);
+    const ladder = `${labels(facts)}${CLOUD_PLAN_COLUMNS.map((c) => column(c, facts)).join('')}`;
+    return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
     <h1>Every feature, free. <span class="soft">Pay only for what we run for you.</span></h1>
     <p class="lede">Set your own limits on a self-hosted server, or use Happier Cloud for free. Paid plans keep more of your history and run Always-On, managed servers and Happier Voice for you. The Supporter Pack is for anyone, on any server.</p>
@@ -211,7 +214,7 @@ export const HTML = `
         </ul>
       </div>
       <div class="cloudband" id="cloud"><b>Happier Cloud</b><span>We run the server. Every plan has every feature.</span></div>
-      <div class="cloud" id="cloud-plans" data-cloud>${LADDER}</div>
+      <div class="cloud" id="cloud-plans" data-cloud style="--cloud-facts:${facts.length}">${ladder}</div>
       <div class="cloudmore">
         <button type="button" class="cloudmore__btn" data-compare aria-controls="cloud-plans" aria-expanded="false"><span data-compare-label>Compare every limit</span>${CHEVRON}</button>
         <p class="cloudmore__exit">Export or self-host anytime.</p>
@@ -311,3 +314,6 @@ export const HTML = `
     </div>
   </section>
 `;
+}
+
+export const HTML = renderPlans(CATALOG.analytics);
