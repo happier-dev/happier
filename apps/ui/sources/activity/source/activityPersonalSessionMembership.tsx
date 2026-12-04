@@ -1,4 +1,4 @@
-import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { supportsSessionListAccountFollowCandidatesV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import * as React from 'react';
 
 import {
@@ -11,6 +11,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { buildSessionListQueryKey } from '@/sync/domains/session/listing/sessionListQueryKey';
 import { HOME_PERSONAL_SESSION_LIST_QUERY } from '@/sync/engine/sessions/sessionListPageOneRead';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
@@ -32,7 +33,7 @@ export type ActivityPersonalSessionMembership = Readonly<{
     statesByServerId: Readonly<Record<string, SessionListQueryHomeState | undefined>>;
     coverageComplete: boolean;
     followRulesByServerId?: Readonly<Record<string, SessionFollowRulesSnapshot>>;
-    /** Existing all-accessible query candidates, not personal relevance or enrollment. */
+    /** Candidates for private Account rules, independent of personal relevance or enrollment. */
     ruleSessionMembershipByServerId?: Readonly<Record<string, readonly string[]>>;
     receiverRuleEvaluationByServerId?: ActivityReceiverRuleEvaluationByServerId;
     accountDeliveryMutesByServerId?: Readonly<Record<string, Readonly<{
@@ -323,20 +324,26 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         enabled: props.enabled,
         homes,
     });
-    // Authored personal rules need original catch-up beyond the private my-work
-    // page, including a first foreign source created while this app was closed.
-    // This borrows the list owner's existing paging/cancellation; it stores no
-    // delivery cursor or membership/enrollment edge.
     const activeRules = activeServer.serverId ? personalInputs.rules[activeServer.serverId] : undefined;
     const acquired = activeRules?.status === 'ready' ? activeRules : null;
     const receiverEnabled = props.enabled && acquired?.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled) === true;
-    const receiverHomes = React.useMemo(() => !receiverEnabled || !activeServer.serverId ? [] : [{
-        serverId: activeServer.serverId, query: { ...ACTIVITY_PERSONAL_SESSION_QUERY, scope: 'all_accessible' as const, includeAttention: false },
+    const receiverServerIds = React.useMemo(() => activeServer.serverId ? [activeServer.serverId] : [], [activeServer.serverId]);
+    const receiverFeatures = useServerFeaturesMainSelectionSnapshot(receiverServerIds, { enabled: receiverEnabled });
+    const receiverFeature = activeServer.serverId ? receiverFeatures.snapshotsByServerId[activeServer.serverId] : undefined;
+    const candidateSupport = receiverFeature?.status === 'ready'
+        ? supportsSessionListAccountFollowCandidatesV1(receiverFeature.features)
+        : null;
+    const receiverHomes = React.useMemo(() => !receiverEnabled || !activeServer.serverId || candidateSupport === null ? [] : [{
+        serverId: activeServer.serverId,
+        query: {
+            ...ACTIVITY_PERSONAL_SESSION_QUERY, scope: 'all_accessible' as const, includeAttention: false,
+            ...(candidateSupport ? { accountFollowCandidates: true as const } : {}),
+        },
         queryMembership: 'rowOnly' as const,
-        // Replacement pages describe one census. Publishing a prefix would
-        // make the retained suffix look like newly admitted sources later.
+        // A complete candidate answer protects offscreen originals and keeps
+        // a replaced prefix from being mistaken for newly admitted sources.
         readMode: 'complete' as const,
-    }], [activeServer.serverId, receiverEnabled]);
+    }], [activeServer.serverId, candidateSupport, receiverEnabled]);
     const receiverCorpus = useSessionListQueryHomeStates({ enabled: receiverEnabled, homes: receiverHomes });
     const receiverRuleEvaluationByServerId = usePersonalReceiverEvaluation({
         enabled: receiverEnabled, generation: activeServer.generation, acquired,

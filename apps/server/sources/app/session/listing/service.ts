@@ -58,7 +58,7 @@ import type { createV2SessionListServerTiming } from "./timing";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
-import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
+import { readAccountFollowRuleProjectionRowsInTx, resolveAccountFollowCandidateWhereInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mapV2SessionCompactListRow } from './rows';
@@ -580,6 +580,10 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             accountId: params.userId, authentication: params.authentication,
             collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,
         });
+        if (query.accountFollowCandidates) {
+            const candidates = await resolveAccountFollowCandidateWhereInTx(tx, params.userId, ruleRows);
+            if (candidates) scopeWhere = conjoinSessionListWhereInputs(scopeWhere, candidates);
+        }
         const ruleReceiverCounts = projectAccountFollowRuleReceiverCounts(ruleRows);
         const admitCoordinators: SessionListRowAdmission = async rows => {
             const projected = await projectSessionManagerForRowsInTx(tx, {

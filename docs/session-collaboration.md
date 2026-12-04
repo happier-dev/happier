@@ -864,6 +864,13 @@ filter and delivery policy, without creating an explicit relation or a read-stat
 Explicit Follow remains a separate choice, and an existing opt-out or retained read frontier
 is not replaced when defaults change. Owner tracking remains implicit.
 
+Activity on a Home advertising Account Follow candidates pages through readable
+Sessions with retained Account Changes since rule inception or possible open
+requests in the live published view. Only a Session's owning Account can match
+through its private Agent state. The device applies its private rule selectors
+to those rows. A Home that lacks the candidate query or can no longer prove its
+retained Changes coverage serves the ordinary readable corpus for catch-up.
+
 In current development source, a newly committed direct grant and an assignment by another
 Account publish a content-free `session-personal-event` to the named recipient. The shared
 post-commit publisher uses the existing socket router's current credential-qualified Session

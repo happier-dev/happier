@@ -8,7 +8,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import {
     createSessionListScopeWhere,
@@ -201,36 +200,47 @@ describe("Session listing predicate composition (SQLite)", () => {
 
     it('finishes its captured Session page and observes revocation and replacement on the next request', async () => {
         const { viewer, owner, shared } = await fixture();
-        const input = { userId: viewer.id, authentication, orderBy: V2_SESSION_LIST_ORDER_BY, take: 1 };
-        expect((await findV2SessionListRows(input)).map(row => row.id)).toEqual([shared.id]);
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findMany.bind(delegate);
+        const anchor = await db.session.create({ data: { accountId: viewer.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', meaningfulActivityAt: new Date(3_000) } });
+        const read = async (cursor?: string) => SessionListQueryResponseV1Schema.parse(await listSessionsForAccount({
+            userId: viewer.id, authentication, rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+            source: { kind: 'query', query: { v: 1, storage: 'active', scope: 'all_accessible', includeInactive: true,
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+                includeAttention: false, limit: 1, cursor } },
+        }));
+        const first = await read();
+        expect(first.sessions.map(row => row.id)).toEqual([anchor.id]);
+        const cursor = first.nextCursor;
+        if (!cursor) throw new Error('Expected a continuation before the shared Session');
         let enter!: () => void;
         let resume!: () => void;
         const reached = new Promise<void>(resolve => { enter = resolve; });
         const release = new Promise<void>(resolve => { resume = resolve; });
         let paused = false;
-        Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                const rows = await original(...args);
-                if (!paused && args[0]?.select?.metadataVersion) { paused = true; enter(); await release; }
-                return rows;
-            } });
-        const response = findV2SessionListRows(input);
+        const stop = observeSqliteRequests({ after: async (request, rows) => {
+            if (paused || !request.transactionId || request.model !== 'Session' || request.action !== 'findMany'
+                || !Array.isArray(rows) || !rows.some(row => row?.id === shared.id)) return;
+            paused = true;
+            enter();
+            await release;
+        } });
+        const response = read(cursor);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
             await db.sessionGrant.delete({ where: { principalKind: 'account', sessionId_accountId: { sessionId: shared.id, accountId: viewer.id } } });
             // A concurrently admitted row must not replace or broaden the captured page.
-            const replacement = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+            const replacement = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+                metadata: '{"v":1}', encryptionMode: 'plain', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', meaningfulActivityAt: new Date(1_000) } });
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: replacement.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
             resume();
             const result = await response;
-            expect((await findV2SessionListRows(input)).map(row => row.id)).toEqual([replacement.id]);
-            expect(result.map(row => row.id)).toEqual([shared.id]);
+            expect(result.sessions.map(row => row.id)).toEqual([shared.id]);
+            expect((await read(cursor)).sessions.map(row => row.id)).toEqual([replacement.id]);
         } finally {
-            resume(); await response;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+            resume();
+            stop();
+            await response;
         }
     });
 

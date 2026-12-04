@@ -34,6 +34,7 @@ export type SessionTargetingActionInputById = {
             attentionCursor?: string | undefined;
             limit?: number | undefined;
             includeAttention?: boolean | undefined;
+            accountFollowCandidates?: true | undefined;
             ordinaryPage?: undefined | {
                 limit?: number | undefined;
                 includeAttention?: boolean | undefined;

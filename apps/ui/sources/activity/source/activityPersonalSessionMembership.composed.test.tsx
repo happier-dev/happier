@@ -673,16 +673,17 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
 
 });
 
-it('reads the Follow candidate census once, and a second open of Activity reads none', async () => {
+it.each([false, true])('reads only supported Follow candidates before opening Activity (capable Home: %s)', async (capableHome) => {
     const serverId = await homes.addHome({ name: 'Census Home', serverUrl, accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
+    if (capableHome) Object.assign(features.features.sessions.filteredListing, { accountFollowCandidatesVersion: 1 });
     homes.answer(serverId, '/v1/features', { body: features });
     homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const machines = [createPlainMachineRowFixture({ id: 'machine-0', accountId: 'alice' })];
-    const rows = Array.from({ length: 120 }, (_, index) => createSessionFixture({
+    const rows = Array.from({ length: 2 * SESSION_LIST_PAGE_MAX_LIMIT + 1 }, (_, index) => createSessionFixture({
         id: `census-${index}`, serverId, ownerAccountId: 'alice', metadata: { machineId: 'machine-0' }, encryptionMode: 'plain',
         access: createSessionAccessFixture('owner'), viewer: createSessionViewerFixture(),
     })).map(session => ({ ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId: 'alice', viewer: session.viewer }));
@@ -693,9 +694,12 @@ it('reads the Follow candidate census once, and a second open of Activity reads 
     homes.answer(serverId, '/v2/sessions/active', { body: emptySessionPage });
     homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
     homes.answer(serverId, '/v2/changes', { body: { changes: [], nextCursor: 0 } });
+    const candidates = [rows[0]!, rows.at(-1)!];
     homes.answer(serverId, '/v2/sessions/query', { select: input => {
         const query = SessionListQueryV1Schema.parse(input);
-        const corpus = query.scope === 'all_accessible' && query.storage !== 'archived' ? rows : [];
+        const narrowed = (input as { accountFollowCandidates?: true }).accountFollowCandidates === true;
+        if (narrowed && !capableHome) throw new Error('Older strict endpoint received an unsupported selector');
+        const corpus = query.scope === 'all_accessible' && query.storage !== 'archived' ? narrowed ? candidates : rows : [];
         const previousId = query.cursor ? decodeV2SessionListCursorV1(query.cursor) : null;
         const offset = previousId ? corpus.findIndex(row => row.id === previousId) + 1 : 0;
         const page = corpus.slice(offset, offset + (query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT));
@@ -720,15 +724,16 @@ it('reads the Follow candidate census once, and a second open of Activity reads 
     });
     const candidateReads = () => homes.requests.filter(request => request.path === '/v2/sessions/query'
         && (request.input as { scope?: string } | undefined)?.scope === 'all_accessible').length;
+    const expected = (capableHome ? candidates : rows).map(row => row.id);
     const first = await mount();
-    await vi.waitFor(() => expect(first.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toHaveLength(rows.length), { timeout: 10_000 });
+    await vi.waitFor(() => expect(first.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
     const coldReads = candidateReads();
-    expect(coldReads).toBe(Math.ceil(rows.length / SESSION_LIST_PAGE_MAX_LIMIT));
+    expect(coldReads).toBe(Math.ceil(expected.length / SESSION_LIST_PAGE_MAX_LIMIT));
     await first.unmount();
 
     // Activity opens again on the same device and Account, with nothing changed on the Home.
     const second = await mount();
-    await vi.waitFor(() => expect(second.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toHaveLength(rows.length), { timeout: 10_000 });
+    await vi.waitFor(() => expect(second.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
     expect(candidateReads() - coldReads).toBe(0);
     await second.unmount();
 });

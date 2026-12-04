@@ -5,12 +5,17 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { databaseQueryDurationHistogram } from '@/app/monitoring/metrics/databaseDriverMetrics';
 import { db } from '@/storage/db';
+import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGrantService';
 import { inTx, type Tx } from '@/storage/inTx';
 import { readSessionFollowRuleProgressInTx, writeSessionFollowRuleProgressInTx } from './sessionFollowRuleProgress';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { getAccountFollowRule, listAccountFollowRules, removeAccountFollowRule, setAccountFollowRule } from './accountFollowRuleService';
 import { createSessionMessage } from '@/app/session/sessionWriteService';
+import { listSessionsForAccount } from '@/app/session/listing/service';
+import { createV2SessionListServerTiming } from '@/app/session/listing/timing';
 import { buildSessionFollowRulePhysicalKeyV1, ListSessionFollowRulesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { encodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
 import { decodeBase64 } from 'privacy-kit';
 import { updateAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
@@ -27,6 +32,80 @@ describe('private Follow rule service (SQLite)', () => {
         await harness?.close();
         if (previousStoragePolicy === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
         else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previousStoragePolicy;
+    });
+
+    it.each(['plain', 'e2ee'] as const)('scopes %s Account receiver coverage and reports a pruned frontier', async (encryptionMode) => {
+        const binding = encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {};
+        const recipient = await db.account.create({ data: { ...binding, encryptionMode } });
+        const publisher = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const scope = { accountId: recipient.id, authentication: createPresentUserSessionAccessAuthentication(), ruleId: randomUUID() };
+        const create = (accountId: string, pendingBlockedCount = 0) => db.session.create({
+            data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{"v":1}',
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', pendingBlockedCount },
+        });
+        await create(recipient.id);
+        const quietForeign = await create(publisher.id);
+        const oldBlocked = await create(publisher.id, 1);
+        await create(publisher.id, 1);
+        const sharedLater = await create(publisher.id);
+        async function grant(sessionId: string, accessLevel: 'view' | 'edit' = 'view') {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: publisher.id,
+                accountId: recipient.id, accessLevel } });
+        }
+        await grant(quietForeign.id);
+        await grant(oldBlocked.id, 'edit');
+        const opaqueHosted = await create(publisher.id);
+        await db.session.update({ where: { id: opaqueHosted.id }, data: { agentState: '{}', agentStateVersion: 1 } });
+        await grant(opaqueHosted.id, 'edit');
+        const hiddenFinite = await create(publisher.id, 1);
+        await db.session.update({ where: { id: hiddenFinite.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: 1n, publishedThroughServerSeq: 0, active: true,
+        } });
+        await grant(hiddenFinite.id);
+        const receiver = { kind: 'account' } as const;
+        const content = sealSessionFollowRuleContentV1({ ruleId: scope.ruleId, receiver, mode: encryptionMode,
+            material: encryptionMode === 'e2ee' ? { type: 'legacy', secret: new Uint8Array(32).fill(7) } : null,
+            definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ scope: 'all_accessible' }),
+                policy: { preset: 'everything' } } });
+        const rule = await setAccountFollowRule({ ...scope, mutation: { receiver, expectedVersion: -1, content } });
+        if (!rule.ok) throw new Error(rule.error);
+        const cursor = rule.value.rule.inception?.accountChangeCursor;
+        if (cursor === undefined) throw new Error('Rule did not record its Account Changes inception');
+        const offline = await create(publisher.id);
+        await grant(offline.id);
+        const original = await createSessionMessage({ actorUserId: publisher.id, sessionId: offline.id, inputAdmission: 'transcriptOnly',
+            localId: randomUUID(), messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: {
+                type: 'event', id: randomUUID(), data: { type: 'worker-report', summary: 'while the recipient was closed' },
+            } } } });
+        expect(original.ok).toBe(true);
+        await db.userRelationship.create({ data: { fromUserId: publisher.id, toUserId: recipient.id, status: 'friend' } });
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
+            actorAccountId: publisher.id, sessionId: sharedLater.id, subject: { kind: 'account', accountId: recipient.id },
+            grant: { accessLevel: 'view', canApprovePermissions: false }, authentication: scope.authentication,
+        }))).toMatchObject({ ok: true, changed: true });
+
+        const query = { v: 1, storage: 'active', scope: 'all_accessible', includeInactive: true, attention: 'any',
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
+            accountFollowCandidates: true } as const;
+        const read = (scoped = true, page?: { limit: number; cursor?: string }) =>
+            listSessionsForAccount({ userId: recipient.id, authentication: scope.authentication,
+                source: { kind: 'query', query: { ...query, ...page, accountFollowCandidates: scoped || undefined } },
+                rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}) });
+        const ordinary = (await read(false))?.sessions;
+        expect(ordinary?.map(session => session.id)).toContain(quietForeign.id);
+        expect(ordinary?.find(session => session.id === hiddenFinite.id)).toMatchObject({ active: false });
+        expect(ordinary?.find(session => session.id === opaqueHosted.id)).toMatchObject({ agentStateDocument: 'redacted' });
+        const candidates = (await read())?.sessions.map(session => session.id);
+        expect(candidates?.slice().sort()).toEqual([oldBlocked.id, sharedLater.id, offline.id].sort());
+        const first = await read(true, { limit: 1 });
+        expect(first?.hasNext).toBe(true);
+        expect(first?.nextCursor).toBeTruthy();
+        const rest = await read(true, { limit: 2, cursor: first?.nextCursor ?? undefined });
+        expect(rest?.hasNext).toBe(false);
+        expect([...first?.sessions ?? [], ...rest?.sessions ?? []].map(session => session.id)).toEqual(candidates);
+        await db.account.update({ where: { id: recipient.id }, data: { changesFloor: cursor + 1 } });
+        expect((await read())?.sessions.map(session => session.id)).toContain(quietForeign.id);
     });
 
     it('uses the same statement budget for one or twelve source ranges of one rule', async () => {
@@ -162,6 +241,16 @@ describe('private Follow rule service (SQLite)', () => {
         expect(await listAccountFollowRules(demand)).toMatchObject({ ok: true, value: { sourceRanges: { status: 'available', sources: expect.arrayContaining([
             expect.objectContaining({ sourceSessionId: source.id, delivered: expect.objectContaining({ transcriptSeq: 1 }), throughSeq: 3 }),
         ]) } } });
+        if (placement === 'foreign') {
+            await db.session.update({ where: { id: source.id }, data: { currentStorageState: 'snapshot_complete',
+                materializationPublicationId: randomUUID(), materializedThroughSourceAt: 1n, publishedThroughServerSeq: 2 } });
+            await db.sessionMessage.updateMany({ where: { sessionId: source.id, seq: 3 }, data: { createdAt: new Date(0) } });
+            expect(await listAccountFollowRules({ ...demand, sourceSessionId: source.id })).toMatchObject({
+                ok: true, value: { sourceRanges: { status: 'available', sources: [{
+                    sourceSessionId: source.id, throughSeq: 2, delivered: { transcriptSeq: 1 },
+                }] } },
+            });
+        }
         expect(await db.sessionFollowEdge.count()).toBe(0);
     });
 
@@ -208,6 +297,10 @@ describe('private Follow rule service (SQLite)', () => {
             version: 4, createdAt: new Date(50), value: decodeBase64(encoded) } });
         const read = await getAccountFollowRule(scope);
         expect(read).toMatchObject({ ok: true, value: { rule: { inception: { createdAt: 50 }, sources } } });
+        const demand = { ...scope, destinationSessionId: destination.id };
+        expect(await listAccountFollowRules(demand)).toMatchObject({ ok: true, value: { sourceRanges: { status: 'available' } } });
+        await db.account.update({ where: { id: account.id }, data: { changesFloor: 1 } });
+        expect(await listAccountFollowRules(demand)).toMatchObject({ ok: true, value: { sourceRanges: { status: 'unavailable' } } });
         const edited = await setAccountFollowRule({ ...scope, mutation: { receiver, content, expectedVersion: 0 } });
         expect(edited).toMatchObject({ ok: true, value: { rule: { version: 1, inception: { createdAt: 50 }, sources } } });
     });

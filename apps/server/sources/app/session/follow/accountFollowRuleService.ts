@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema, buildSessionFollowRulePhysicalKeyV1,
@@ -13,6 +14,8 @@ import { listReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
 import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
+import { createSessionTranscriptPublicationLiveFactsWhere, resolveSessionTranscriptPublicationCeiling,
+    SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionCollectiveAccessSnapshot } from '@/app/session/access/sessionAccessWhere';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -116,6 +119,55 @@ function projectRule(ruleId: string, row: SessionFollowRuleStoredRowV1): Session
         ...(row.sources ? { sources: row.sources } : {}) };
 }
 
+type RuleSourceInception = SessionFollowRuleV1['inception'];
+
+/** Both receiver kinds discover Session changes from the same retained Account frontier. */
+async function readRuleSourceChangeWindowInTx(tx: Tx, accountId: string, rules: readonly { inception?: RuleSourceInception }[]) {
+    const { changesFloor } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { changesFloor: true } });
+    const inceptions = rules.flatMap(rule => rule.inception ? [rule.inception] : []);
+    const cursors = inceptions.flatMap(inception => inception.accountChangeCursor === undefined ? [] : [inception.accountChangeCursor]);
+    const dates = inceptions.filter(inception => inception.accountChangeCursor === undefined).map(inception => inception.createdAt);
+    const earliestCursor = cursors.reduce((first, cursor) => Math.min(first, cursor), Infinity);
+    const earliestDate = dates.reduce((first, date) => Math.min(first, date), Infinity);
+    return {
+        // A legacy timestamp cannot certify completeness after any pruning.
+        covered: inceptions.length === rules.length && earliestCursor >= changesFloor
+            && (dates.length === 0 || changesFloor === 0),
+        where: { accountId, kind: 'session', OR: [
+            ...(cursors.length ? [{ cursor: { gt: earliestCursor } }] : []),
+            ...(dates.length ? [{ changedAt: { gte: new Date(earliestDate) } }] : []),
+        ] } satisfies Prisma.AccountChangeWhereInput,
+    };
+}
+
+/** A coarse candidate filter. The containing list independently admits effective transcript access. */
+export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: string, listed: AccountFollowRuleProjectionRows): Promise<Prisma.SessionWhereInput | undefined> {
+    if (listed?.status !== 'listed') return undefined;
+    const rules = listed.rows.flatMap(row => {
+        if (row.envelope?.receiver.kind !== 'account' || parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) return [];
+        const { content } = row.envelope;
+        // E2EE rule selectors and enabled state remain private to the client.
+        return content.t === 'plain' && !content.v.enabled ? [] : [row.envelope];
+    });
+    if (!rules.length) return { id: { in: [] } };
+    const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules);
+    if (!window.covered) return undefined;
+    return { OR: [
+        { accountChanges: { some: window.where } },
+        { AND: [createSessionTranscriptPublicationLiveFactsWhere(), { OR: [
+            // Older active runtimes can expose transcript-only pending requests.
+            { active: true },
+            { pendingBlockedCount: { gt: 0 } },
+            { pendingPermissionRequestCount: { gt: 0 } },
+            { pendingUserActionRequestCount: { gt: 0 } },
+            { pendingSharedActionConfirmationCount: { gt: 0 } },
+            // Opaque Agent state can contain a retained request on an inactive
+            // Session. Only its owning Account can read this document.
+            { accountId, OR: [{ agentState: { not: null } }, { agentStateBytes: { not: null } }] },
+        ] }] },
+    ] };
+}
+
 /**
  * Demand-driven first ranges come from the Account's existing coalesced change
  * frontier, never a Session census or a rule membership writer. Original rows
@@ -127,8 +179,8 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
     if (!relevant.length) return { status: 'available', sources: [] };
     const destination = await tx.session.findUnique({ where: { id: input.destinationSessionId }, select: { accountId: true, archivedAt: true } });
     if (destination?.accountId !== input.accountId || destination.archivedAt !== null) return { status: 'unavailable', sources: [] };
-    const account = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { changesFloor: true } });
-    let available = true;
+    const window = await readRuleSourceChangeWindowInTx(tx, input.accountId, relevant);
+    let available = window.covered;
     const candidates = new Map<string, SessionFollowRuleV1[]>();
     const add = (sourceSessionId: string, rule: SessionFollowRuleV1) => {
         if (sourceSessionId === input.destinationSessionId || input.sourceSessionId !== undefined && sourceSessionId !== input.sourceSessionId) return;
@@ -137,28 +189,27 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
         candidates.set(sourceSessionId, routes);
     };
     for (const rule of relevant) for (const source of rule.sources ?? []) add(source.sourceSessionId, rule);
-    const inceptions = relevant.flatMap(rule => rule.inception ? [rule.inception] : []);
-    if (inceptions.length !== relevant.length) available = false;
-    if (inceptions.length) {
-        const cursors = inceptions.flatMap(inception => inception.accountChangeCursor === undefined ? [] : [inception.accountChangeCursor]);
-        const retainedDates = inceptions.filter(inception => inception.accountChangeCursor === undefined).map(inception => inception.createdAt);
-        const changes = await tx.accountChange.findMany({ where: { accountId: input.accountId, kind: 'session',
-            ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}), OR: [
-            ...(cursors.length ? [{ cursor: { gt: Math.min(...cursors) } }] : []),
-            ...(retainedDates.length ? [{ changedAt: { gte: new Date(Math.min(...retainedDates)) } }] : []),
-        ] }, select: { entityId: true, cursor: true, changedAt: true } });
+    if (window.where.OR.length) {
+        const changes = await tx.accountChange.findMany({ where: { ...window.where,
+            ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}),
+        }, select: { entityId: true, cursor: true, changedAt: true } });
         for (const rule of relevant) {
             const inception = rule.inception;
             if (!inception) continue;
-            if (inception.accountChangeCursor !== undefined && inception.accountChangeCursor < account.changesFloor) available = false;
             for (const change of changes) if (inception.accountChangeCursor === undefined
                 ? change.changedAt.getTime() >= inception.createdAt : change.cursor > inception.accountChangeCursor) add(change.entityId, rule);
         }
     }
     const throughSeqBySource = new Map<string, number>();
+    const publicationCeilings = new Map<string, number>();
     for (const ids of portableQueryChunks({ values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.session.findMany({ where: { id: { in: [...ids] }, archivedAt: null }, select: { id: true, seq: true } });
-        for (const source of rows) throughSeqBySource.set(source.id, source.seq);
+        const rows = await tx.session.findMany({ where: { id: { in: [...ids] }, archivedAt: null },
+            select: { id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT } });
+        for (const source of rows) {
+            const ceiling = resolveSessionTranscriptPublicationCeiling(source);
+            throughSeqBySource.set(source.id, ceiling === null ? source.seq : Math.min(source.seq, ceiling));
+            if (ceiling !== null) publicationCeilings.set(source.id, ceiling);
+        }
     }
     const admitted = await mayInjectSessionContextForSourcesInTx(tx, { configuringAccountId: input.accountId,
         authentication: input.authentication, sourceSessionIds: [...throughSeqBySource.keys()], destinationSessionId: input.destinationSessionId });
@@ -189,7 +240,7 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
     }
     const cutoffs = new Map<number, ReadonlyMap<string, number>>();
     for (const [createdAt, sourceIds] of sourcesByInception) {
-        cutoffs.set(createdAt, await readSessionMessageSeqBeforeInTx(tx, [...sourceIds], new Date(createdAt)));
+        cutoffs.set(createdAt, await readSessionMessageSeqBeforeInTx(tx, [...sourceIds], new Date(createdAt), publicationCeilings));
     }
     const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
     for (const [sourceSessionId, { throughSeq, baselines }] of ranges) {
@@ -202,7 +253,12 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
                 agentStateVersion: Math.min(delivered.agentStateVersion, baseline.agentStateVersion),
                 readyEventSeq: delivered.readyEventSeq, turn: delivered.turn } : baseline;
         }
-        if (delivered) sources.push({ sourceSessionId, delivered, throughSeq });
+        if (delivered) {
+            if (publicationCeilings.has(sourceSessionId)) {
+                delivered = { ...delivered, transcriptSeq: Math.min(delivered.transcriptSeq, throughSeq) };
+            }
+            sources.push({ sourceSessionId, delivered, throughSeq });
+        }
     }
     return { status: available ? 'available' : 'unavailable', sources };
 }

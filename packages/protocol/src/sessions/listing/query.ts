@@ -106,6 +106,8 @@ export const SessionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   attentionCursor: z.optional(CursorSchema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT))),
   includeAttention: z.optional(z.boolean()),
+  /** Coarse Account Follow candidates for local rule evaluation on Activity. */
+  accountFollowCandidates: z.optional(z.literal(true)),
   /**
    * Also return the ordinary owner-or-direct first page (`GET /v2/sessions`) in this
    * response, so one cold read serves both memberships. First active page only.
@@ -130,7 +132,7 @@ export type SessionListQueryV1 = Readonly<Omit<z.infer<typeof SessionListQueryV1
 export function sessionListMembershipFilterFromQuery(query: SessionListQueryV1): SessionListMembershipFilterV1 {
   const { v: _v, storage: _storage, includeInactive: _inactive, bot: _bot, membership: _membership,
     cursor: _cursor, attentionCursor: _attentionCursor, limit: _limit, includeAttention: _attention,
-    ordinaryPage: _ordinaryPage, ...filter } = query;
+    ordinaryPage: _ordinaryPage, accountFollowCandidates: _accountFollowCandidates, ...filter } = query;
   return filter;
 }
 
@@ -148,6 +150,11 @@ export function supportsSessionListMembershipSelectionV1(payload: Pick<FeaturesR
 export function supportsSessionListOrdinaryPageV1(payload: Pick<FeaturesResponse, 'features'>): boolean {
   return readServerEnabledBit(payload, 'sessions.filteredListing') === true
     && payload.features.sessions.filteredListing.ordinaryPageVersion === 1;
+}
+
+export function supportsSessionListAccountFollowCandidatesV1(payload: Pick<FeaturesResponse, 'features'>): boolean {
+  return readServerEnabledBit(payload, 'sessions.filteredListing') === true
+    && payload.features.sessions.filteredListing.accountFollowCandidatesVersion === 1;
 }
 
 /** Bot selection never asks a server to inspect encrypted metadata, including older strict servers. */

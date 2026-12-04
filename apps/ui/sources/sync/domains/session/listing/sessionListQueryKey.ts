@@ -35,6 +35,7 @@ export function buildSessionListQueryKey(serverIdRaw: string, query: SessionList
         { include: sortedIdentities(query.audiences.include.map(audienceIdentity)), exclude: sortedIdentities(query.audiences.exclude.map(audienceIdentity)) },
         { include: [...query.tagIds.include].sort(), exclude: [...query.tagIds.exclude].sort() },
         query.includeAttention === true,
+        ...(query.accountFollowCandidates ? [{ accountFollowCandidates: true }] : []),
         ...(query.coordinator === undefined ? [] : [{ coordinator: query.coordinator }]),
         ...(query.underSessionId === undefined ? [] : [query.underSessionId]),
         ...(query.folderIds?.length ? [{ folderIds: [...new Set(query.folderIds)].sort() }] : []),

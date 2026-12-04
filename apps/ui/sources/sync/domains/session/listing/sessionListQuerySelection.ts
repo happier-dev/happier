@@ -6,7 +6,8 @@ export function canSessionListOrdinaryPageAnswerQuery(query: SessionListQueryV1)
 }
 
 function hasSessionListRowSelection(query: SessionListQueryV1): boolean {
-    return query.membership !== undefined
+    return query.accountFollowCandidates === true
+        || query.membership !== undefined
         || query.audiences.include.length + query.audiences.exclude.length > 0
         || query.underSessionId !== undefined
         || query.coordinator !== undefined
@@ -101,6 +102,8 @@ export function resolveSessionListQueryRowMembership(
     if (!isSessionListQueryRowPlaceable(query)) return null;
     if ((query.storage === 'archived') !== facts.archived) return false;
     if (query.attention === 'needs_my_attention' && !facts.needsAttention) return false;
+    // Placement follows an exact new or changed Session. For an Account
+    // Follow candidate corpus that change is itself a candidate signal.
     const inScope = query.scope === 'all_accessible' || facts.relevant;
     // Hidden-inactive corpora admit an inactive row only through attention.
     const live = query.includeInactive || facts.active || facts.needsAttention;
