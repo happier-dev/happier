@@ -7,6 +7,8 @@ import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planRet
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
+import { inReadSnapshot } from "@/storage/inTx";
+import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
@@ -80,7 +82,8 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let minimumMinor: number | undefined;
         let isPlan = false;
         let plansConfig: PlansConfigV1 | null = null;
-        if (product.startsWith("voice_pack:")) {
+        const isVoicePack = product.startsWith("voice_pack:");
+        if (isVoicePack) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const packs = readVoicePacksConfig(requestEnv);
             if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
@@ -99,6 +102,11 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
             return reply.code(400).send({ error: "invalid_amount" });
+        }
+        if (isVoicePack) {
+            const quota = await inReadSnapshot(tx => readHostedVoiceQuota(tx, request.userId, requestEnv, new Date()));
+            if (!quota.ok && quota.error === "plan_config_unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+            if (!quota.ok || !quota.balance.canPurchaseTopUp) return reply.code(404).send({ error: "checkout_unavailable" });
         }
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;

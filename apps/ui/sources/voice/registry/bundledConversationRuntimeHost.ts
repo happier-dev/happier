@@ -26,10 +26,11 @@ import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voi
 import { createRealtimeReadOnlyClientTools } from '@/realtime/realtimeClientTools';
 import { fetchHappierVoiceToken, completeHappierVoiceSession, releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
 import { apiSocket } from '@/sync/api/session/apiSocket';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { storage } from '@/sync/domains/state/storage';
+import { invalidateHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
 import {
   readLocalConversationVoiceSettings,
   readVoiceSettingsInput,
@@ -193,6 +194,7 @@ export function createBundledHostedConversationService(input: Readonly<{
   let providerConversationId: string | null = null;
   let admittedCredentials: AuthCredentials | null = null;
   let admittedRequest: ServerFetch | null = null;
+  let admittedBalanceAccount: ActiveServerAccountScopeLifetime | null = null;
   let settlementPromise: Promise<void> | null = null;
   let upstreamAbortAttached = false;
 
@@ -213,6 +215,11 @@ export function createBundledHostedConversationService(input: Readonly<{
   const assertCurrent = (): void => {
     if (!input.isCurrent()) throw hostedConversationUnavailable('hosted_conversation_generation_revoked');
   };
+  const markSettled = (): void => {
+    state = 'terminal';
+    leaseId = null;
+    invalidateHostedVoiceBalance(admittedBalanceAccount);
+  };
 
   const complete: VoiceHostedConversationService['complete'] = async (request) => {
     if (state === 'terminal') return;
@@ -232,12 +239,7 @@ export function createBundledHostedConversationService(input: Readonly<{
     settlementPromise = completeHappierVoiceSession(admittedCredentials, {
       leaseId: completingLeaseId,
       providerConversationId,
-    }, { request: admittedRequest }).then(() => {
-      // Until attested settlement succeeds, the same identity remains retryable
-      // through the canonical idempotent endpoint, including after `processing`.
-      state = 'terminal';
-      leaseId = null;
-    }).finally(() => { settlementPromise = null; });
+    }, { request: admittedRequest }).then(markSettled).finally(() => { settlementPromise = null; });
     await settlementPromise;
   };
 
@@ -254,7 +256,7 @@ export function createBundledHostedConversationService(input: Readonly<{
     if (settlementPromise) return await settlementPromise;
     if (!admittedCredentials || !admittedRequest) throw hostedConversationUnavailable('hosted_conversation_authentication_required');
     settlementPromise = releaseHappierVoiceSession(admittedCredentials, { leaseId: releasingLeaseId }, { request: admittedRequest })
-      .then(() => { state = 'terminal'; leaseId = null; })
+      .then(markSettled)
       .finally(() => { settlementPromise = null; });
     await settlementPromise;
   };
@@ -273,6 +275,7 @@ export function createBundledHostedConversationService(input: Readonly<{
       try {
         const endpoint = getActiveServerSnapshot();
         const homeCarrier = getActiveServerHomeCarrier();
+        const balanceAccount = captureActiveServerAccountScopeLifetime();
         const credentials = await TokenStorage.getCredentials();
         assertCurrent();
         if (controller.signal.aborted) {
@@ -283,6 +286,7 @@ export function createBundledHostedConversationService(input: Readonly<{
           return Object.freeze({ allowed: false as const, reason: 'authentication_required' });
         }
         admittedCredentials = credentials;
+        admittedBalanceAccount = balanceAccount;
         admittedRequest = createServerFetchAtEndpoint({
           endpointUrl: endpoint.serverUrl,
           serverId: endpoint.serverId,

@@ -13,7 +13,7 @@ type Send = (type: string, fields?: object) => void;
 // Size the serialized prompt consistently when swapping between compatible providers.
 const estimateTokens = (entries: readonly (Message | Tool)[]) =>
   entries.length === 0 ? 0 : Math.ceil(Buffer.byteLength(JSON.stringify(entries)) / 4);
-const hasContext = (item: Message) => Boolean(item.content || ('tool_calls' in item && item.tool_calls));
+const hasContext = (item: Message) => item.role === 'tool' || Boolean(item.content || ('tool_calls' in item && item.tool_calls));
 
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
   stop: (code: HostedVoiceConversationStopCause) => void,
@@ -29,7 +29,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let playingResponseId: string | undefined;
   let stt: ReturnType<Stt> | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
-  let pendingTools: { calls: ToolCall[]; results: Map<string, string>; requested: boolean } | undefined;
+  let pendingTools: { calls: ToolCall[]; results: Map<string, string>; requested: boolean; historyIndex: number } | undefined;
   let closed = false;
   let responseReady = false;
   let responseRequested = false;
@@ -68,9 +68,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       pendingTools.requested = true;
       if (pendingTools.results.size !== pendingTools.calls.length) return;
       if (active) return;
-      for (const call of pendingTools.calls) {
-        history.push({ role: 'tool', tool_call_id: call.id, content: pendingTools.results.get(call.id)! });
-      }
+      const { calls, results, historyIndex } = pendingTools;
+      history.splice(historyIndex, 0, ...calls.map(call => ({
+        role: 'tool' as const, tool_call_id: call.id, content: results.get(call.id)!,
+      })));
       pendingTools = undefined;
       responseReady = true;
     }
@@ -159,7 +160,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
 
     outputs.set(item_id, { id, message, segments });
     const output = { type: 'message', id: item_id, role: 'assistant', content: [{ type: 'output_audio' }] };
-    history.push(message);
+    const toolResultsIndex = history.push(message);
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
@@ -204,7 +205,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           throw new Error('voice_upstream_invalid_tool_call');
         }
         message.tool_calls = calls;
-        pendingTools = { calls, results: new Map(), requested: false };
+        pendingTools = { calls, results: new Map(), requested: false, historyIndex: toolResultsIndex };
       }
       const toolItems = calls.map(call => ({
         type: 'function_call', id: randomUUID(), call_id: call.id, name: call.function.name, arguments: call.function.arguments,

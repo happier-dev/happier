@@ -13,7 +13,8 @@ it("fences reconnects and preserves cumulative provider usage only inside the re
         VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
     } });
     const app = createAuthenticatedTestApp();
-    registerVoiceBridgeLeaseRoutes(app);
+    const wakeSweeper = vi.fn();
+    registerVoiceBridgeLeaseRoutes(app, wakeSweeper);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -32,8 +33,12 @@ it("fences reconnects and preserves cumulative provider usage only inside the re
         expect((await post("claim", { sessionId: "competing" })).statusCode).toBe(409);
         vi.setSystemTime(initialTime + 15_000);
         expect((await post("heartbeat", { sessionId: "first", durationSeconds: 15, providerUsage })).statusCode).toBe(200);
-        expect((await post("close", { sessionId: "first", durationSeconds: 15, providerUsage,
-            startedAtMs: initialTime, endedAtMs: Date.now() })).statusCode).toBe(200);
+        wakeSweeper.mockClear();
+        const close = { sessionId: "first", durationSeconds: 15, providerUsage, startedAtMs: initialTime, endedAtMs: Date.now() };
+        expect((await post("close", close)).statusCode).toBe(200);
+        expect(wakeSweeper).toHaveBeenCalledOnce();
+        expect((await post("close", close)).statusCode).toBe(200);
+        expect(wakeSweeper).toHaveBeenCalledOnce();
         vi.setSystemTime(initialTime + 16_000);
         const claims = await Promise.all([post("claim", { sessionId: "second" }), post("claim", { sessionId: "rival" })]);
         expect(claims.map(response => response.statusCode).sort()).toEqual([200, 409]);

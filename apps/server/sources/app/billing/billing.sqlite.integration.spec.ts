@@ -134,6 +134,43 @@ describe("Polar billing end to end on a real database", () => {
         return app;
     }
 
+    it("only sends eligible Voice Pack checkouts to Polar", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const fake = createFakePolar();
+        const sub = subscription(account.id, PLUS.id);
+        fake.state.subscriptions.push(sub);
+        const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
+        const env = { ...CLOUD_ENV, HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
+            { minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" },
+        ] }) };
+        const checkout = vi.fn<(body: RequestInit["body"]) => Response>()
+            .mockImplementation(() => Response.json({ url: "https://buy.polar.sh/session" }));
+        const app = await buildApp(env, (input, init) => new URL(String(input)).pathname === "/v1/checkouts/"
+            ? Promise.resolve(checkout(init?.body)) : fake.fetchImpl(input, init));
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
+        const returnUrl = "https://app.happier.dev/settings/plan";
+        const openPackCheckout = () => app.inject({ method: "POST", url: "/v1/billing/checkout",
+            headers: { "x-test-user-id": account.id }, payload: { product: "voice_pack:200", returnUrl } });
+        try {
+            await reconcileBillingForRef(account.id, { env, polar });
+            const allowed = await openPackCheckout();
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            expect(allowed.json()).toEqual({ url: "https://buy.polar.sh/session" });
+            expect(JSON.parse(String(checkout.mock.calls[0]?.[0]))).toEqual({
+                products: [productId], external_customer_id: account.id, metadata: { reference_id: account.id }, success_url: returnUrl,
+            });
+            sub.status = "past_due";
+            sub.current_period_end = new Date(Date.now() - 91 * DAY_MS).toISOString();
+            await reconcileBillingForRef(account.id, { env, polar });
+            const refused = await openPackCheckout();
+            expect(refused.statusCode, refused.body).toBe(404);
+            expect(refused.json()).toEqual({ error: "checkout_unavailable" });
+            expect(checkout).toHaveBeenCalledOnce();
+        } finally {
+            await app.close();
+        }
+    });
+
     async function createAccountWithSessions(count: number) {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         const sessionIds: string[] = [];

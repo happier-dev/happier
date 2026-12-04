@@ -71,6 +71,29 @@ describe('hosted Voice balance demand', () => {
         expect(reads()).toBe(0);
     });
 
+    it.each(['complete', 'release'] as const)('refreshes a visible balance after hosted %s', async (action) => {
+        await signInToHome(true);
+        homes.answer(serverId, path, { body: balance(50) });
+        homes.answer(serverId, 'POST /v1/voice/token', { body: {
+            allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1',
+            expiresAtMs: Date.now() + 12_000, endpointUrl: 'wss://bridge.example.test/v1/realtime', reservedSeconds: 12,
+        } });
+        homes.answer(serverId, `POST /v1/voice/session/${action}`, { body: { ok: true } });
+        const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        const service = createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
+        const visible = await renderHook(() => useHostedVoiceBalance(selectEntry));
+        await vi.waitFor(() => expect(visible.getCurrent().data?.remainingSeconds).toBe(50));
+        expect(reads()).toBe(1);
+        await expect(service.start({ sessionId: null })).resolves.toMatchObject({ allowed: true });
+        homes.answer(serverId, path, { body: balance(58) });
+        await act(async () => {
+            if (action === 'complete') await service.complete({ providerConversationId: 'provider-session' });
+            else await service.abort();
+        });
+        await vi.waitFor(() => expect(visible.getCurrent().data?.remainingSeconds).toBe(58));
+        expect(reads()).toBe(2);
+    });
+
     it('does no work while hidden, shares one visible read on an enabled Home, and refreshes only while visible', async () => {
         await signInToHome(true);
         const reply = createDeferred<{ body: HostedVoiceBalance }>();

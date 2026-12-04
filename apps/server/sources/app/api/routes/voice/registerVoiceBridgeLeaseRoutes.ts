@@ -127,7 +127,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
             });
             if (!lease?.claimedAt) return false;
             if (lease.endedAt) return true;
-            await tx.voiceSessionLease.updateMany({
+            const close = await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),
                 data: {
                     attestedDurationSeconds: Math.min(lease.reservedSeconds, Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds)),
@@ -135,6 +135,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
                     endedAt: new Date(Math.max(lease.claimedAt.getTime(), Math.min(endedAtMs, Date.now(), lease.expiresAt.getTime()))),
                 },
             });
+            if (close.count > 0 && onLeaseCommitted) afterTx(tx, onLeaseCommitted);
             return true;
         });
         return found ? reply.send({ ok: true as const }) : reply.code(404).send(notFound);

@@ -453,7 +453,7 @@ it('reserves an interrupted reply on WebSocket loss and counts it on same-token 
   }));
 });
 
-it('forwards two interleaved tool calls and supplies both results to the spoken follow-up', async () => {
+it('keeps both tool results together when the user speaks before the tools finish', async () => {
   const f = await fixture();
   f.mode('tools');
   const client = f.connect();
@@ -470,17 +470,25 @@ it('forwards two interleaved tool calls and supplies both results to the spoken 
   ]);
   expect(client.events.filter(event => event.type === 'response.function_call_arguments.done')).toHaveLength(2);
   expect(f.requests[0]?.tools).toHaveLength(2);
+  client.send(append);
+  await client.event('input_audio_buffer.speech_started');
+  client.send(commit);
+  expect(await client.event('conversation.item.input_audio_transcription.completed')).toMatchObject({ transcript: 'check vitest' });
+  expect(f.requests).toHaveLength(1);
   for (const call_id of ['b', 'a']) client.send({
-    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: call_id === 'a' ? 'ok-a' : '' },
   });
   client.send(create);
   await client.event('response.output_audio.delta');
   f.release();
   await client.event('response.done', event => event.response.id !== result.response.id);
-  expect(f.requests[1]?.messages).toEqual(expect.arrayContaining([
+  expect(f.requests[1]?.messages).toEqual([
+    { role: 'user', content: 'Run checks' },
+    expect.objectContaining({ role: 'assistant', tool_calls: [expect.objectContaining({ id: 'a' }), expect.objectContaining({ id: 'b' })] }),
     { role: 'tool', tool_call_id: 'a', content: 'ok-a' },
-    { role: 'tool', tool_call_id: 'b', content: 'ok-b' },
-  ]));
+    { role: 'tool', tool_call_id: 'b', content: '' },
+    { role: 'user', content: 'check vitest' },
+  ]);
 });
 
 it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on %s and keeps only heard audio', async trigger => {

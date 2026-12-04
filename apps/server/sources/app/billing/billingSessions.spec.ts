@@ -58,8 +58,8 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("creates a fixed-price Voice Pack for the authenticated account without requiring plan offers", async () => {
-        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ url: checkoutUrl }));
+    it("rejects invalid Voice Pack checkout requests before contacting Polar", async () => {
+        const fetchImpl = vi.fn<typeof fetch>();
         const packEnv = {
             POLAR_ACCESS_TOKEN: "test-token", POLAR_WEBHOOK_SECRET: "test-secret",
             HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [
@@ -69,13 +69,6 @@ describe("authenticated billing sessions", () => {
         const webPack = { product: "voice_pack:200", returnUrl: "https://app.happier.dev/settings/plan" };
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env: packEnv, fetchImpl }), async (app) => {
             const checkout = { method: "POST", url: "/v1/billing/checkout", headers } as const;
-            const result = await app.inject({ ...checkout, payload: webPack });
-            expect(result.statusCode).toBe(200);
-            expect(result.json()).toEqual({ url: checkoutUrl });
-            expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
-                products: [productId], external_customer_id: accountId, metadata: { reference_id: accountId },
-                success_url: webPack.returnUrl,
-            });
             expect((await app.inject({ ...checkout, payload: { ...webPack, amountCents: 1 } })).statusCode).toBe(400);
             expect((await app.inject({ ...checkout, payload: { ...webPack, product: "voice_pack:500" } })).statusCode).toBe(404);
             for (const returnUrl of ["happier://settings/plan", undefined]) {
@@ -84,7 +77,7 @@ describe("authenticated billing sessions", () => {
                 expect(refusal.json()).toEqual({ error: "web_checkout_required" });
             }
             expect((await app.inject({ method: "POST", url: checkout.url, payload: { product: "voice_pack:200" } })).statusCode).toBe(401);
-            expect(fetchImpl).toHaveBeenCalledTimes(1);
+            expect(fetchImpl).not.toHaveBeenCalled();
         });
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env: { ...packEnv, POLAR_WEBHOOK_SECRET: undefined }, fetchImpl }), async (app) => {
             expect((await app.inject({ method: "POST", url: "/v1/billing/checkout", headers, payload: webPack })).statusCode).toBe(503);
