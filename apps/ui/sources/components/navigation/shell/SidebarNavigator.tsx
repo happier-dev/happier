@@ -45,6 +45,7 @@ import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navi
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
 import { MobileBottomChromePortal } from '@/components/navigation/mobile/chrome/MobileBottomChromePortal';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 
 /** The title strip's trailing Voice node (Top bar mode); one element, so the strip's memo holds. */
 const VOICE_TOP_BAR_TRAILING = <VoiceTopBarPresenceMount />;
@@ -255,9 +256,9 @@ const FullSidebarNavigator = React.memo(() => {
             >
                 <AppShellPeekCovered>
                     {/* Fixed slots: the retained Sessions column keeps its place while the other column comes and goes. */}
-                    {sessionsMounted ? <React.Activity mode={sessionsShown ? 'visible' : 'hidden'}>
+                    {sessionsMounted ? <RetainedActivity visible={sessionsShown}>
                         <AppShellColumn column={SESSIONS_COLUMN} />
-                    </React.Activity> : null}
+                    </RetainedActivity> : null}
                     {columnShown && !sessionsShown ? <AppShellColumn column={column} /> : null}
                 </AppShellPeekCovered>
             </View>

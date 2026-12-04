@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 
@@ -136,9 +137,10 @@ function useCredentialScopeEntries(
     React.useLayoutEffect(() => {
         projectionLifecycleRef.current = projectionLifecycle;
     }, [projectionLifecycle]);
-    // A retained Suspense tree disconnects layout effects without unmounting. Credential
-    // authority follows the subscription's passive lifetime, not that visibility transition.
-    React.useEffect(() => {
+    // A retained Suspense tree disconnects layout effects without unmounting, and a retained Activity
+    // disconnects passive effects too. Credential authority follows the reader's mounted lifetime,
+    // not either visibility transition: a hidden reader keeps its binding and its subscription.
+    useRetainedActivityEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
@@ -148,7 +150,7 @@ function useCredentialScopeEntries(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [credentialTargetsKey]);
 
-    React.useEffect(() => {
+    useRetainedActivityEffect(() => {
         if (embedded) return;
         const trackedServerIds = new Set(normalizedServerIds);
         if ([...entries.keys()].some((serverId) => !trackedServerIds.has(serverId))) {

@@ -9,6 +9,7 @@ import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSharedProjectsColumnModel } from '@/components/projects/projectsColumnModelContext';
+import { useRetainedActivityEffect } from '@/components/ui/presentation/RetainedActivity';
 
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
@@ -21,6 +22,7 @@ const hoistedState = vi.hoisted(() => ({
     routeStackRenders: 0,
     mainViewMounts: 0,
     activeListMounts: new Set<number>(),
+    retainedReaders: new Set<number>(),
     arrivalProjections: 0,
     isDesktopHost: false,
     startDesktopWindowDragging: vi.fn(),
@@ -202,6 +204,11 @@ vi.mock('./MainView', () => ({
                 stop();
                 hoistedState.activeListMounts.delete(mount);
             };
+        }, [mount]);
+        // A reader whose lifetime is the retained column's, not its visibility (a credential binding).
+        useRetainedActivityEffect(() => {
+            hoistedState.retainedReaders.add(mount);
+            return () => { hoistedState.retainedReaders.delete(mount); };
         }, [mount]);
         return React.createElement('MainView', { testID: 'main-view', mount, rows, scrollTop, onScroll: setScrollTop });
     },
@@ -418,8 +425,9 @@ describe('SidebarNavigator real sidebar render stability', () => {
         expect({
             mounts: sessions(),
             activeLists: hoistedState.activeListMounts.size,
+            retainedReaders: [...hoistedState.retainedReaders],
             arrivalProjections: hoistedState.arrivalProjections - beforeArrival,
-        }).toEqual({ mounts: mounted, activeLists: 0, arrivalProjections: 0 });
+        }).toEqual({ mounts: mounted, activeLists: 0, retainedReaders: mounted, arrivalProjections: 0 });
 
         await setCollapsed(false);
         expect(list().props).toMatchObject({ mount: mounted[0], scrollTop: 240, rows: expect.arrayContaining(['existing', 'arrived']) });

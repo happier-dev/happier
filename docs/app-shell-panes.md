@@ -503,6 +503,20 @@ hidden effects disconnect while local editor state survives. Never-opened conten
 The existing default retention and explicit Freeze policy remain available for their current
 consumers. Info's body and disclosure composition opt in through this same surface owner.
 
+Hiding an Activity runs every passive cleanup below it, exactly as an unmount does. A reader whose
+lifetime is "mounted", not "shown", would therefore give its state up on every hide and rebuild it,
+unchanged, on every reveal. The shell's retained Sessions column is hidden through `RetainedActivity`
+(`components/ui/presentation/RetainedActivity.tsx`), which tells the two apart for effects declared
+with `useRetainedActivityEffect`: such an effect stays connected while the surface is hidden,
+continues untouched when it is revealed with the same dependencies, and ends when its reader or the
+surface really unmounts (a reader removed while hidden ends at the next reveal). Home credential
+bindings (`useServerCredentialAccountScopes`) use it, so revealing the column publishes no
+replacement credential reader and redraws no Session row. Outside a `RetainedActivity` the hook is
+`React.useEffect`; an effect that must stop while hidden (a subscription that feeds drawing, a
+timer, in-flight work to cancel) keeps `React.useEffect`. The mounted Action lifetime
+(`useMountedActionExecution`) is one of those: hiding still cancels its admitted work, and on
+reveal an idle control resumes the lifetime object it has instead of publishing a new one.
+
 A hidden retained surface (`display: none`, a hidden Activity) reports width 0 to every `onLayout` below it.
 Measuring consumers admit a reported width only through `readHappierVisibleLayoutWidth`
 (`@happier-dev/plugin-ui/presentation/pageMetrics`), which returns `null` for a hidden box, so they keep their

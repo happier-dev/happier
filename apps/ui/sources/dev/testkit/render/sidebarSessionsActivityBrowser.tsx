@@ -10,6 +10,7 @@ import { CommandPaletteProvider } from '@/components/appShell/commandPalette/Com
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { AppShellColumn } from '@/components/navigation/shell/appRail/AppShellColumn';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import { buildSessionListFilterQueryHomes, resolveSessionListViewContextDefaults } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { ModalProvider } from '@/modal';
@@ -38,7 +39,7 @@ function Sidebar() {
     return <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={expanded ? 344 : 0}
         titleStrip={<button onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse' : 'Expand'}</button>}
         rail={null} peek={null} columnShown={expanded}
-        column={<React.Activity mode={expanded ? 'visible' : 'hidden'}><SessionsActivityContents /></React.Activity>}>
+        column={<RetainedActivity visible={expanded}><SessionsActivityContents /></RetainedActivity>}>
         <div>Page</div>
     </AppShellMaterialFrame>;
 }

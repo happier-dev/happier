@@ -39,6 +39,15 @@ function createMountedLifetime(binding: ServerCredentialAccountScopeBinding | nu
         binding,
         isActive: () => active,
         cancel,
+        /**
+         * An idle lifetime takes interest again and keeps its identity. One that issued a signal
+         * stays withdrawn with the work admitted under it, and reports `false`.
+         */
+        resume: () => {
+            if (controller) return false;
+            active = true;
+            return true;
+        },
         getSignal: () => {
             if (!active || (binding && !binding.isCurrent())) return createAbortedSignal();
             if (!controller) {
@@ -67,11 +76,20 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
     const [storedLifetime, setLifetime] = React.useState(() => createMountedLifetime(binding));
     const lifetime = storedLifetime.binding === binding ? storedLifetime : createMountedLifetime(binding);
     if (storedLifetime !== lifetime) setLifetime(lifetime);
+    // Whether the latest render drew this lifetime as withdrawn (a hidden retained surface rendered after cleanup).
+    const drewWithdrawnRef = React.useRef(false);
+    drewWithdrawnRef.current = !lifetime.isActive();
+    const [, redraw] = React.useReducer((count: number) => count + 1, 0);
     React.useEffect(() => {
-        // Effect replay restores interest only while the binding is current.
+        // Effect replay restores interest only while the binding is current. An idle control resumes
+        // the lifetime it has, so a revealed surface that drew nothing from the withdrawal renders nothing.
         if (!lifetime.isActive()) {
-            if (!binding || binding.isCurrent()) setLifetime(createMountedLifetime(binding));
-            return;
+            if (binding && !binding.isCurrent()) return;
+            if (!lifetime.resume()) {
+                setLifetime(createMountedLifetime(binding));
+                return;
+            }
+            if (drewWithdrawnRef.current) redraw();
         }
         return lifetime.cancel;
     }, [binding, lifetime]);
