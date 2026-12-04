@@ -282,6 +282,7 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
   const windows = [{ meterId: 'weekly', label: 'Weekly', windowDurationMs: null, remainingPct: 99, resetsAt: null }];
   const refusal = { ok: false, reasonCode: 'resource_forbidden' } as const;
   let allowed = true;
+  const rosterScopes: Array<string | null> = [];
   const http = createHomeHubArtifactHttpBoundary(accountId);
   const connection = await restoreServerAccountForTest({ accountId, credentials, serverUrl: 'https://quota-recipient.test',
     configureSocket: socket => {
@@ -297,10 +298,14 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
       });
     },
     request: async (url, init) => {
-      const path = new URL(String(url)).pathname;
+      const target = new URL(String(url));
+      const path = target.pathname;
       if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1) return Response.json({ ok: false, reasonCode: 'machine_required' });
       if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
-      if (path === '/v1/machines') return Response.json([foreignRow, row]);
+      if (path === '/v1/machines') {
+        rosterScopes.push(target.searchParams.get('daemonStateScope'));
+        return Response.json([foreignRow, row]);
+      }
       if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === row.id ? row : null);
       if (path === `/v1/machines/${row.id}`) return Response.json({ machine: row });
       return http.request(url, init);
@@ -313,7 +318,10 @@ it('reads brokered quota over the requester’s encrypted Machine RPC from a fre
     const executor = createDefaultActionExecutor();
     const read = () => executor.execute('connectedServices.quota.get', { teamCredential: { resourceId } },
       { surface: 'ui', authority: 'present_user', serverId: scope.serverId });
+    rosterScopes.length = 0;
     await expect(read()).resolves.toEqual({ ok: true, result: { windows } });
+    expect(rosterScopes).toContain('active');
+    expect(rosterScopes).not.toContain(null);
     allowed = false;
     await expect(read()).resolves.toMatchObject({ ok: false, errorCode: refusal.reasonCode });
   } finally { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }

@@ -283,6 +283,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         ] = await Promise.all([
             fetchLiveOwnedMachineRows({
                 credentials,
+                daemonStateScope: 'full',
                 request: homeRequest,
                 fresh: true,
                 accountId,

@@ -35,7 +35,7 @@ export async function readTeamCredentialQuotaForUi(
     const mode = await account.resolveAccountMode(signal);
     const localMachineId = readProductionMachineRpcLocalMachineId(account.serverId);
     const rows = await fetchLiveOwnedMachineRows({ credentials: account.credentials, accountId: account.accountId,
-        request: account.request, readTransport: account.readTransport, signal, compactRevoked: true });
+        request: account.request, readTransport: account.readTransport, signal, compactRevoked: true, daemonStateScope: 'active' });
     account.assertCurrent();
     // The census carries Home's presence answer before it is published into the UI store.
     const now = Date.now();

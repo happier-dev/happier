@@ -126,8 +126,8 @@ export function isMachineRowOwnedBy(machine: Pick<FetchedMachineRow, 'access'>, 
     return access.success && access.data.custodian.accountId === viewerAccountId;
 }
 
-/** The Account conversion census includes offline Machines and excludes revoked and replaced rows. */
-export async function fetchLiveOwnedMachineRows(params: Omit<MachineCensusRequest, 'daemonStateScope'> & Readonly<{
+/** Excludes revoked, replaced and foreign-owned Machines from the selected census. */
+export async function fetchLiveOwnedMachineRows(params: MachineRosterRequest & Readonly<{
     accountId: string;
 }>): Promise<readonly FetchedMachineRow[]> {
     return (await fetchMachineRows(params)).filter(row =>
@@ -145,8 +145,14 @@ type MachineCensusRequest = Readonly<{
     daemonStateScope?: 'active';
 }>;
 
-export async function fetchMachineRows(params: MachineCensusRequest): Promise<readonly FetchedMachineRow[]> {
-    const { rows } = await fetchMachineCensus(params);
+type MachineRosterRequest = Omit<MachineCensusRequest, 'daemonStateScope'> & Readonly<{
+    /** Account encryption conversion needs offline content, including Kept Session state. */
+    daemonStateScope: 'active' | 'full';
+}>;
+
+export async function fetchMachineRows(params: MachineRosterRequest): Promise<readonly FetchedMachineRow[]> {
+    const { rows } = await fetchMachineCensus({ ...params,
+        daemonStateScope: params.daemonStateScope === 'active' ? 'active' : undefined });
     if (!rows) throw new Error('Unconditional Machine census returned no rows');
     return rows;
 }

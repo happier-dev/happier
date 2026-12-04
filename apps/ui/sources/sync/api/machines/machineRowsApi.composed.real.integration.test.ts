@@ -85,13 +85,13 @@ describe('selected Machine reads through the real Home admission owner', () => {
             await flushHookEffects();
             const beforeCensus = homes.requests.filter(request => request.path === '/v1/machines').length;
             gateCensus = true;
-            const census = (daemonStateScope?: 'active') => fetchMachineRows({ credentials: second.credentials, request: second.request,
+            const census = (daemonStateScope: 'active' | 'full' = 'full') => fetchMachineRows({ credentials: second.credentials, request: second.request,
                 readTransport: second.readTransport, daemonStateScope });
             const ordinary = Promise.all([census(), census()]);
             pending.push(ordinary);
             await censusEntered.promise;
             const fresh = fetchMachineRows({ credentials: second.credentials, request: second.request,
-                readTransport: second.readTransport, fresh: true });
+                readTransport: second.readTransport, fresh: true, daemonStateScope: 'full' });
             pending.push(fresh);
             const compact = census('active');
             pending.push(compact);

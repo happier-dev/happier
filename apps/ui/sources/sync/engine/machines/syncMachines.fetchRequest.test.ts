@@ -273,7 +273,7 @@ describe('fetchAndApplyMachines request override', () => {
         const { fetchMachineRows } = await import('./syncMachines');
         const old = { ...createPlainMachineRowFixture({ id: 'old', accountId: 'account-1' }), active: false, revokedAt: 1, replacedByMachineId: 'current' };
         const current = createPlainMachineRowFixture({ id: 'current', accountId: 'account-1' });
-        const rows = await fetchMachineRows({ credentials: legacyCredentials, request: async path =>
+        const rows = await fetchMachineRows({ credentials: legacyCredentials, daemonStateScope: 'active', request: async path =>
             jsonResponse(new URL(path, 'https://home.test').searchParams.get('includeRevoked') === 'true' ? [old, current] : [current]) });
         expect(resolveCanonicalMachineId('old', rows)?.machineId).toBe('current');
     });

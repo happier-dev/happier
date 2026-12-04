@@ -35,6 +35,7 @@ describe('fetchLiveOwnedMachineRows', () => {
     const rows = await fetchLiveOwnedMachineRows({
       credentials,
       accountId: 'account-a',
+      daemonStateScope: 'full',
       fresh: true,
       request: async (path) => {
         paths.push(path);
