@@ -851,7 +851,19 @@ export function createOpenCodeServerRuntime(params: {
           logger.infoFile('[OpenCodeServer] Mode discovery failed; retaining the last available mode list');
           return null;
         }),
-        c.providersList().catch(() => {
+        c.providersList().then((providers) => {
+          // Record capacities when the inventory arrives, before unrelated discovery waits.
+          // Prompt validation can then replace these observations with its newer inventory.
+          for (const providerInfo of providers) {
+            const providerID = normalizeString(providerInfo.id);
+            const models = asRecord(providerInfo.models);
+            if (!providerID || !models) continue;
+            for (const modelKey of Object.keys(models)) {
+              findModelForProvider([providerInfo], providerID, modelKey);
+            }
+          }
+          return providers;
+        }).catch(() => {
           logger.infoFile('[OpenCodeServer] Model discovery failed; retaining the last available model list');
           return null;
         }),
@@ -923,13 +935,6 @@ export function createOpenCodeServerRuntime(params: {
         || selectedModelId || defaultModelId || 'default';
       if (providers !== null) {
         currentContextModelId = currentModelId;
-        // Last-known capacities also serve in-flight models validated against a newer inventory.
-        // An older discovery snapshot must not erase those observations; reset owns their lifetime.
-        for (const model of availableModels) {
-          if (model.contextWindowTokens !== undefined) {
-            contextWindowTokensByModelId.set(model.id, model.contextWindowTokens);
-          }
-        }
         currentContextWindowTokens =
           availableModels.find((model) => model.id === currentModelId)?.contextWindowTokens ?? null;
       }

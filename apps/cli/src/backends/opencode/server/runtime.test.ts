@@ -3404,7 +3404,11 @@ describe('createOpenCodeServerRuntime', () => {
     await expect(promptPromise).resolves.toBeUndefined();
   });
 
-  it.each(['gpt-5.4-mini', 'openai/gpt-5.4-mini'])('uses newly discovered per-message model %s without replacing the selected model', async (override) => {
+  it.each([
+    ['gpt-5.4-mini', false],
+    ['openai/gpt-5.4-mini', false],
+    ['openai/gpt-5.4-mini', true],
+  ] as const)('uses newly discovered per-message model %s without replacing the selected model (older capacity: %s)', async (override, olderCapacity) => {
     const client = createFakeClient();
     client.globalConfigGet = vi.fn(async () => ({ model: 'openai/gpt-5.5-pro' }));
     const models: Record<string, unknown> = {
@@ -3443,6 +3447,9 @@ describe('createOpenCodeServerRuntime', () => {
       id: 'openai', env: ['OPENAI_API_KEY'],
       models: captureOlderInventory ? {
         'gpt-5.2': { id: 'gpt-5.2', status: 'active', capabilities: { input: { text: true } } },
+        ...(olderCapacity ? {
+          'gpt-5.4-mini': { id: 'gpt-5.4-mini', status: 'active', capabilities: { input: { text: true } }, limit: { context: 64000 } },
+        } : {}),
       } : currentModels,
     }]);
     await runtime.setSessionMode('build');
@@ -3467,7 +3474,9 @@ describe('createOpenCodeServerRuntime', () => {
     const modelsBeforeOlderRefresh = session.__getMetadata().sessionModelsV1;
     finishOlderCatalogRefresh();
     await expect.poll(() => session.__getMetadata().sessionModelsV1).not.toBe(modelsBeforeOlderRefresh);
-    await expect.poll(() => session.__getMetadata().sessionModelsV1?.availableModels?.map((model: { id: string }) => model.id)).toEqual(['openai/gpt-5.2']);
+    await expect.poll(() => session.__getMetadata().sessionModelsV1?.availableModels?.map((model: { id: string }) => model.id)).toEqual(
+      olderCapacity ? ['openai/gpt-5.2', 'openai/gpt-5.4-mini'] : ['openai/gpt-5.2'],
+    );
     await client.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
       id: 'usage-new-model', role: 'assistant', sessionID: 'ses_1',
       providerID: 'openai', modelID: 'gpt-5.4-mini', tokens: { input: 160 },
