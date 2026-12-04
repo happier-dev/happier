@@ -816,6 +816,10 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
             expect((await observeHeaders()).map(row => row.memberHeader)).toEqual(['ok', 'ok']);
             // The ordinary grant is a causal control and an independent right:
             // withdrawing Source visibility must not remove this direct grant.
+            // A direct targetLink view grant independently retains redacted
+            // link-only Environment visibility (032318e4219), whereas retaining
+            // only the direct environment Artifact grant withdraws Environment
+            // visibility (404) while keeping the retained Artifact header ok.
             for (const reference of references) {
                 await runWithServerHttpBaseUrl(sharedHome.baseUrl, () => artifacts.accessGrants.set({ artifactId: reference.artifactId,
                     principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' }));
@@ -823,9 +827,32 @@ describe.skipIf(process.platform !== 'linux')('Source audience Environment conte
             expect((await observeHeaders()).map(row => row.memberHeader)).toEqual(['ok', 'ok']);
             expect((await fetch(environmentUrl, { headers: memberHeaders })).status).toBe(200);
             await setSourceAudience(false);
-            expect((await fetch(environmentUrl, { headers: memberHeaders })).status).toBe(404);
+            const linkOnlyResponse = await fetch(environmentUrl, { headers: memberHeaders });
+            expect(linkOnlyResponse.status).toBe(200);
+            const linkOnlyResult = DeploymentEnvironmentGetResultV1Schema.parse(await linkOnlyResponse.json());
+            expect(linkOnlyResult.ok).toBe(true);
+            if (linkOnlyResult.ok) {
+                expect(linkOnlyResult.environment.contentRedacted).toBe(true);
+                expect(linkOnlyResult.controller).toBeUndefined();
+            }
             expect((await observeHeaders()).map(row => row.memberHeader)).toEqual(['ok', 'ok']);
+            const targetLinkReference = references.find(reference => reference.family === 'targetLink');
+            if (!targetLinkReference) throw new Error('expected targetLink reference');
+            await runWithServerHttpBaseUrl(sharedHome.baseUrl, () => artifacts.accessGrants.remove({
+                artifactId: targetLinkReference.artifactId,
+                principal: { kind: 'team', teamId: team.id },
+            }));
+            expect((await fetch(environmentUrl, { headers: memberHeaders })).status).toBe(404);
+            expect((await observeHeaders()).map(row => ({ family: row.family, memberHeader: row.memberHeader, memberAccess: row.memberAccess })))
+                .toEqual([
+                    { family: 'environment', memberHeader: 'ok', memberAccess: 'view' },
+                    { family: 'targetLink', memberHeader: 'artifact_not_found', memberAccess: null },
+                ]);
             await setSourceAudience(true);
+            if (encryptionMode === 'e2ee') {
+                expect(await runWithServerHttpBaseUrl(sharedHome.baseUrl, () => artifacts.readHeader(targetLinkReference.artifactId)))
+                    .not.toBeNull();
+            }
             expect((await fetch(environmentUrl, { headers: memberHeaders })).status).toBe(200);
         } finally {
             try { for (const dispose of cleanup.reverse()) await dispose(); }
