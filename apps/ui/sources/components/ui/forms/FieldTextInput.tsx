@@ -240,7 +240,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         textSurfaceStyle,
                     ]}
                 />
-                {emptyDrop ? <View pointerEvents="none" style={styles.dropPlaceholder} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                {emptyDrop ? <View pointerEvents="none" style={styles.dropPlaceholder} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                     <Icon name="paperclip" size={14} color={theme.colors.text.secondary} />
                     <Text variant="body" style={{ color: theme.colors.text.secondary }}>{props.placeholder}</Text>
                 </View> : null}

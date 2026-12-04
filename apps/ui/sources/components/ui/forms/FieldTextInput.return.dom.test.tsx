@@ -59,7 +59,10 @@ describe('FieldTextInput Return key', () => {
             return event;
         };
         const input = await renderField(<FieldTextInput testID="field" value="" onChangeText={change}
-            accessibilityLabel="JSON" multiline acceptTextFileDrop />);
+            accessibilityLabel="JSON" placeholder="Paste JSON" multiline acceptTextFileDrop />);
+        const guidance = Array.from(container!.querySelectorAll('div,span'))
+            .find(node => node.childElementCount === 0 && node.textContent === 'Paste JSON')!;
+        expect(guidance.closest('[aria-hidden="true"]')).not.toBeNull();
         expect((await drop(input)).defaultPrevented).toBe(true);
         expect(change).toHaveBeenCalledWith('{"project_id":"studio"}');
         change.mockClear();

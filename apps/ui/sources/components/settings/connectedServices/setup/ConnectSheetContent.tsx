@@ -294,8 +294,7 @@ function ConnectAccountSheetLeaf(
         : chosenSignedOut ? t('connectedServicesSetup.savedReconnect', { name: chosenLabel })
         : t('connectedServicesSetup.keyUse', { name: chosenLabel })}
       // A purpose's choice waits for its catalog, as the purpose chooser does.
-      disabled={model.loading || chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
-      loading={model.loading}
+      disabled={chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
       onPress={usePrimary}
     />
   );
@@ -322,8 +321,8 @@ function ConnectAccountSheetLeaf(
     </ModalCardFooterActions>
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
-  }, [savedMode, mode, flowFooter, model.close, model.loading, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
-  const showSavedWhileLoading = savedMode && Boolean(props.request.service);
+  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  const showingLoading = !model.unavailableReason && model.loading;
   useConnectSheetHeading(props, {
     title,
     subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
@@ -338,12 +337,10 @@ function ConnectAccountSheetLeaf(
     ),
     leadingKey: selectedEntry?.serviceKey ?? 'catalog',
     footer: hosted ? footer : undefined,
-    contentReady: !model.loading || showSavedWhileLoading,
+    contentReady: !showingLoading,
   });
 
-  // A named service's Account inventory is already known while its purpose loads. Keep that list's
-  // final anatomy in place; only its primary waits for purpose admission.
-  if (!model.unavailableReason && model.loading && !showSavedWhileLoading) {
+  if (showingLoading) {
     return (
       <View style={styles.frame}>
         <SurfaceStateCard

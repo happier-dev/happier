@@ -66,7 +66,7 @@ afterEach(async () => {
     resetConnectedAccountCatalogSnapshotsForTests();
 });
 
-it('keeps named saved choices visible and lays out an unscoped picker before revealing it during purpose loading', async () => {
+it('reveals purpose pickers with their settled heading and saved choices after declaration loading', async () => {
     const declaration = { pluginId: gitlab.id, pluginVersion: gitlab.version, packageName: '@happier-dev/plugins-scm-gitlab',
         displayName: 'GitLab', entriesById: {}, normalizedManifest: gitlab };
     let release!: (value: typeof declaration) => void;
@@ -102,10 +102,10 @@ it('keeps named saved choices visible and lays out an unscoped picker before rev
     await act(async () => root.render(<><Sheet namedService /><Sheet namedService={false} /></>));
     const named = container.querySelector('[data-testid="named-sheet"]')!;
     const unscoped = container.querySelector('[data-testid="unscoped-sheet"]') as HTMLElement;
-    expect(named.querySelector('[data-testid="connect-sheet:saved:kept"]')).not.toBeNull();
-    expect(named.querySelector('[data-testid="connect-sheet:use"]')?.getAttribute('aria-busy')).toBe('true');
-    expect(unscoped.getAttribute('aria-hidden')).toBe('true');
-    expect(unscoped.inert).toBe(true);
+    for (const sheet of [named, unscoped]) {
+        expect(sheet.getAttribute('aria-hidden')).toBe('true');
+        expect((sheet as HTMLElement).inert).toBe(true);
+    }
     await act(async () => { release(declaration); });
     await vi.waitFor(() => expect(unscoped.querySelector('[data-testid="connect-sheet:saved:kept"]')).not.toBeNull());
     for (const sheet of [named, unscoped]) {
