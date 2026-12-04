@@ -7883,6 +7883,12 @@ export const ru: TranslationStructure = {
     folder: folderlessSessionTranslations.ru.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "Выбранный агент недоступен на этом компьютере.",
+    targetHomeUnavailable: "Нет доступного Home. Выберите Home и повторите попытку.",
+    legacyEnvironmentUnsupported: "Переменные окружения или параметры агента этой сессии не поддерживаются при запуске.",
+    draftScopeChanged: "Аккаунт или Home черновика изменился. Откройте черновик заново.",
+    temporaryComputerNotReady: "Временный компьютер не готов. Проверьте настройки и повторите попытку.",
+
     actionDefault: newSessionActionDefaultTranslations['ru'],
     // Used by new-session screen and launch flows
     title: "Начать новую сессию",

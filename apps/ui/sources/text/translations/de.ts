@@ -8097,6 +8097,12 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         folder: folderlessSessionTranslations.de.composer,
         ...newSessionMcpTranslationExtension,
         ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "Der gewählte Agent ist auf diesem Computer nicht verfügbar.",
+    targetHomeUnavailable: "Für diese Sitzung ist kein Home verfügbar. Wähle ein Home und versuche es erneut.",
+    legacyEnvironmentUnsupported: "Die Umgebungsvariablen oder Agent-Optionen dieser Sitzung werden beim Start nicht unterstützt.",
+    draftScopeChanged: "Das Konto oder Home dieses Entwurfs hat sich geändert. Öffne den Entwurf erneut.",
+    temporaryComputerNotReady: "Dieser temporäre Computer ist noch nicht bereit. Prüfe die Einrichtung und versuche es erneut.",
+
     actionDefault: newSessionActionDefaultTranslations['de'],
         // Used by new-session screen and launch flows
         title: 'Neue Session starten',

@@ -8245,6 +8245,12 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     folder: folderlessSessionTranslations.pt.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "O agente selecionado não está disponível nesta máquina.",
+    targetHomeUnavailable: "Nenhum Home disponível. Escolha um Home e tente novamente.",
+    legacyEnvironmentUnsupported: "As variáveis de ambiente ou opções do agente desta sessão não são suportadas na inicialização.",
+    draftScopeChanged: "A conta ou o Home do rascunho mudou. Abra o rascunho novamente.",
+    temporaryComputerNotReady: "Este computador temporário não está pronto. Revise a configuração e tente novamente.",
+
     actionDefault: newSessionActionDefaultTranslations['pt'],
     // Used by new-session screen and launch flows
     title: "Iniciar nova sessão",

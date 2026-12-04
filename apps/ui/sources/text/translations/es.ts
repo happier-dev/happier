@@ -8137,6 +8137,12 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     folder: folderlessSessionTranslations.es.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "El agente seleccionado no está disponible en esta máquina.",
+    targetHomeUnavailable: "No hay un Home disponible. Selecciona uno e inténtalo de nuevo.",
+    legacyEnvironmentUnsupported: "No se admiten las variables de entorno u opciones del agente de esta sesión al iniciarla.",
+    draftScopeChanged: "La cuenta o el Home del borrador ha cambiado. Vuelve a abrirlo.",
+    temporaryComputerNotReady: "Este ordenador temporal no está listo. Revisa su configuración e inténtalo de nuevo.",
+
     actionDefault: newSessionActionDefaultTranslations['es'],
     // Used by new-session screen and launch flows
     title: "Iniciar nueva sesión",

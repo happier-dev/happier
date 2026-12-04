@@ -698,6 +698,46 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
+  it('explains an unavailable Agent before any Session creation', async () => {
+    const { useCreateNewSession, modalAlertSpy, storageState, sessionSpawnNewActionBoundarySpy } = await setupHarness();
+    const params = createRetryParams(storageState.settings, {
+      spawnBackendTarget: { kind: 'backend', backendId: 'missing-plugin-agent' },
+    });
+    const hook = await renderHook(() => useCreateNewSession(params));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('agent_unavailable');
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('newSession.agentUnavailable');
+    expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
+    await hook.unmount();
+  });
+
+  it.each([
+    ['string', 'Draft commit refused', 'action_failed'],
+    ['typed object', { ok: false, error: 'Draft revision is unavailable', message: 'Draft revision is unavailable', errorCode: 'draft_revision_unavailable' }, 'draft_revision_unavailable'],
+  ])('preserves a %s rejection from submitted authoring', async (_kind, cause, code) => {
+    const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
+    const params = createRetryParams(storageState.settings, {
+      flushAuthoringDraft: () => { throw cause; },
+    });
+    const hook = await renderHook(() => useCreateNewSession(params));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(typeof cause === 'string' ? cause : cause.message);
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
+    await hook.unmount();
+  });
+
+  it('keeps the readiness refusal cause before launch admission', async () => {
+    const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
+    const params = createRetryParams(storageState.settings, {
+      requireConnectedAccountDefaultsReady: () => { throw new Error('Provider catalog is offline'); },
+    });
+    const hook = await renderHook(() => useCreateNewSession(params));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('Provider catalog is offline');
+    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('action_failed');
+    await hook.unmount();
+  });
+
   it('requires vendor consent before first Session readiness and restores the editable draft when declined', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope } = await setupCurrentAccountSessionActionHarness();
     const { Modal } = await import('@/modal');

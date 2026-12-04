@@ -7958,6 +7958,12 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     folder: folderlessSessionTranslations.fr.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "L’agent sélectionné n’est pas disponible sur cette machine.",
+    targetHomeUnavailable: "Aucun Home n’est disponible pour cette session. Choisissez un Home et réessayez.",
+    legacyEnvironmentUnsupported: "Les variables d’environnement ou options d’agent de cette session ne sont pas prises en charge au démarrage.",
+    draftScopeChanged: "Le compte ou Home de ce brouillon a changé. Rouvrez le brouillon et réessayez.",
+    temporaryComputerNotReady: "Cet ordinateur temporaire n’est pas prêt à créer une session. Vérifiez sa configuration et réessayez.",
+
     actionDefault: newSessionActionDefaultTranslations['fr'],
     // Used by new-session screen and launch flows
     title: "Nouvelle session",

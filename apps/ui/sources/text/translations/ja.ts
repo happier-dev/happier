@@ -8450,6 +8450,12 @@ localTailscale: {
     folder: folderlessSessionTranslations.ja.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "選択したエージェントはこのマシンで利用できません。",
+    targetHomeUnavailable: "利用可能なHomeがありません。Homeを選択して再試行してください。",
+    legacyEnvironmentUnsupported: "このセッションの環境変数やエージェント設定は起動時にサポートされていません。",
+    draftScopeChanged: "下書きのアカウントまたはHomeが変更されました。下書きを開き直してください。",
+    temporaryComputerNotReady: "この一時コンピューターはまだ準備できていません。設定を確認して再試行してください。",
+
     actionDefault: newSessionActionDefaultTranslations['ja'],
     // Used by new-session screen and launch flows
     title: "新しいセッションを開始",

@@ -7589,6 +7589,12 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     folder: folderlessSessionTranslations.ca.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "L’agent seleccionat no està disponible en aquesta màquina.",
+    targetHomeUnavailable: "No hi ha cap Home disponible. Tria un Home i torna-ho a provar.",
+    legacyEnvironmentUnsupported: "Les variables d’entorn o opcions de l’agent d’aquesta sessió no són compatibles amb l’inici.",
+    draftScopeChanged: "El compte o Home de l’esborrany ha canviat. Torna a obrir-lo.",
+    temporaryComputerNotReady: "Aquest ordinador temporal no està preparat. Revisa’n la configuració i torna-ho a provar.",
+
     actionDefault: newSessionActionDefaultTranslations['ca'],
     // Used by new-session screen and launch flows
         title: 'Inicia una nova sessió',

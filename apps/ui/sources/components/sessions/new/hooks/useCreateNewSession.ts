@@ -895,8 +895,9 @@ export function useCreateNewSession(params: Readonly<{
         }
         try {
             if (!createsMachineOnly && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
-        } catch {
-            Modal.alert(t('common.error'), t('common.unavailable'));
+        } catch (error) {
+            const failure = normalizeActionExecutorThrownError(error);
+            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1122,7 +1123,7 @@ export function useCreateNewSession(params: Readonly<{
             || !current.draftScope
             || !areServerAccountScopesEqual(authoringOriginLifetime.scope, current.draftScope)
         )) {
-            Modal.alert(t('common.error'), t('newSession.failedToStart'));
+            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.draftScopeChanged'), code: 'action_account_scope_changed' }));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1145,7 +1146,7 @@ export function useCreateNewSession(params: Readonly<{
                 || !opts?.temporaryComputerSubmission
                 || !opts.afterCreated
             ) {
-                Modal.alert(t('common.error'), t('newSession.failedToStart'));
+                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.temporaryComputerNotReady'), code: 'runner_creator_submission_unavailable' }));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
@@ -1298,8 +1299,9 @@ export function useCreateNewSession(params: Readonly<{
                 });
                 // The canonical draft remains visible until materialization; there is no
                 // Session to settle or clear yet.
-            } catch {
-                Modal.alert(t('common.error'), t('newSession.failedToStart'));
+            } catch (error) {
+                const failure = normalizeActionExecutorThrownError(error);
+                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
                 reportAfterCreatedSettlement({ status: 'rejected' });
             } finally {
                 createInFlightRef.current = false;
@@ -1419,7 +1421,7 @@ export function useCreateNewSession(params: Readonly<{
                 : null;
             const resolvedTargetServerId = resolveNewSessionLaunchTargetServerId(current);
             if (!resolvedTargetServerId) {
-                launchDialogs.alert(t('common.error'), t('newSession.failedToStart'));
+                launchDialogs.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.targetHomeUnavailable'), code: 'session_target_home_unavailable' }));
                 current.setIsCreating(false);
                 return;
             }
@@ -1870,7 +1872,7 @@ export function useCreateNewSession(params: Readonly<{
                 // have no strict-V2 owner. The canonical runtime descriptor and
                 // config-option overrides above do, and continue through the
                 // host-owned Session Action path.
-                launchDialogs.alert(t('common.error'), t('newSession.failedToStart'));
+                launchDialogs.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.legacyEnvironmentUnsupported'), code: 'session_legacy_environment_unsupported' }));
                 current.setIsCreating(false);
                 return;
             }
@@ -1974,11 +1976,11 @@ export function useCreateNewSession(params: Readonly<{
                 if (!agentTarget && !poolSuppliesLaunchRoute) {
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
-                        error: new Error('The selected Agent is unavailable on this machine.'),
+                        error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
                         retryable: false,
                     });
                     endLaunchAttemptWithoutSession();
-                    launchDialogs.alert(t('common.error'), t('newSession.failedToStart'));
+                    launchDialogs.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.agentUnavailable'), code: 'agent_unavailable' }));
                     current.setIsCreating(false);
                     return;
                 }
@@ -2914,19 +2916,15 @@ export function useCreateNewSession(params: Readonly<{
             });
             if (!mountedRef.current && !launchOutlivesSurfaceRef.current) return;
             // Instructions that could not be prepared keep the draft and say so (60s2/61s1).
-            let errorMessage = error instanceof NewSessionInstructionsPreparationError
+            const failure = normalizeActionExecutorThrownError(error);
+            const errorMessage = error instanceof NewSessionInstructionsPreparationError
                 ? t('bots.create.documentFailed')
-                : error instanceof Error
-                    ? getErrorMessage(error)
-                    : t('newSession.failedToStart');
-            if (error instanceof Error) {
-                if (error.message.includes('timeout')) {
-                    errorMessage = 'Session startup timed out. The machine may be slow or the daemon may not be responding.';
-                } else if (error.message.includes('Socket not connected')) {
-                    errorMessage = 'Not connected to server. Check your internet connection.';
-                }
-            }
-            launchDialogs.alert(t('common.error'), errorMessage);
+                : getErrorMessage(error instanceof Error ? error : failure.error);
+            launchDialogs.alert(t('common.error'), [
+                t('errors.errorWithCode', { message: errorMessage, code: failure.errorCode }),
+                formatActionFailureDetails({ code: failure.errorCode,
+                    context: { requestId: failure.requestId ?? null }, failureCause: failure.failureCause }),
+            ].join('\n'));
             latestParamsRef.current.setIsCreating(false);
         } finally {
             try {

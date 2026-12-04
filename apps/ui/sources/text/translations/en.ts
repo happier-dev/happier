@@ -9192,6 +9192,12 @@ const enNewSession = {
   folder: folderlessSessionTranslations.en.composer,
   ...newSessionMcpTranslationExtension,
   ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "The selected Agent is unavailable on this machine.",
+    targetHomeUnavailable: "No Home is available for this session. Choose a Home and try again.",
+    legacyEnvironmentUnsupported: "This session uses environment overrides or Agent options that the current session creation path cannot start.",
+    draftScopeChanged: "The account or Home for this draft changed. Reopen the draft and try again.",
+    temporaryComputerNotReady: "This temporary computer request is not ready to create a session. Review its setup and try again.",
+
     actionDefault: newSessionActionDefaultTranslations['en'],
   // Used by new-session screen and launch flows
   title: 'Start New Session',

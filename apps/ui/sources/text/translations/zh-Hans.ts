@@ -7853,6 +7853,12 @@ export const zhHans: TranslationStructure = {
     folder: folderlessSessionTranslations.zhHans.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "所选代理在此机器上不可用。",
+    targetHomeUnavailable: "没有可用的 Home。请选择 Home 后重试。",
+    legacyEnvironmentUnsupported: "启动时不支持此会话的环境变量或代理选项。",
+    draftScopeChanged: "草稿的账户或 Home 已更改。请重新打开草稿。",
+    temporaryComputerNotReady: "此临时计算机尚未就绪。请检查设置后重试。",
+
     actionDefault: newSessionActionDefaultTranslations['zh-Hans'],
     // Used by new-session screen and launch flows
     title: "启动新会话",

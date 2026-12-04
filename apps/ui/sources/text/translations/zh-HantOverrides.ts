@@ -6862,6 +6862,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     folder: folderlessSessionTranslations.zhHant.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "所選代理在此機器上無法使用。",
+    targetHomeUnavailable: "沒有可用的 Home。請選擇 Home 後重試。",
+    legacyEnvironmentUnsupported: "啟動時不支援此工作階段的環境變數或代理選項。",
+    draftScopeChanged: "草稿的帳戶或 Home 已變更。請重新開啟草稿。",
+    temporaryComputerNotReady: "此臨時計算機尚未就緒。請檢查設定後重試。",
+
     // Used by new-session screen and launch flows
 	        title: '啟動新工作階段',
 	        noMachinesFound: '未找到機器。請先在您的電腦上啟動 Happier 工作階段。',

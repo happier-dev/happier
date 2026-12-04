@@ -7986,6 +7986,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     folder: folderlessSessionTranslations.pl.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "Wybrany agent jest niedostępny na tym komputerze.",
+    targetHomeUnavailable: "Brak dostępnego Home. Wybierz Home i spróbuj ponownie.",
+    legacyEnvironmentUnsupported: "Zmienne środowiskowe lub opcje agenta tej sesji nie są obsługiwane przy uruchamianiu.",
+    draftScopeChanged: "Konto lub Home szkicu uległo zmianie. Otwórz szkic ponownie.",
+    temporaryComputerNotReady: "Ten komputer tymczasowy nie jest gotowy. Sprawdź konfigurację i spróbuj ponownie.",
+
     actionDefault: newSessionActionDefaultTranslations['pl'],
     // Used by new-session screen and launch flows
     title: "Rozpocznij nową sesję",

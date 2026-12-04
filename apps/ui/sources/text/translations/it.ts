@@ -8365,6 +8365,12 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     folder: folderlessSessionTranslations.it.composer,
     ...newSessionMcpTranslationExtension,
     ...acpCatalogTranslationExtension.newSession,
+    agentUnavailable: "L’agente selezionato non è disponibile su questo computer.",
+    targetHomeUnavailable: "Nessun Home disponibile. Scegli un Home e riprova.",
+    legacyEnvironmentUnsupported: "Le variabili d’ambiente o le opzioni dell’agente di questa sessione non sono supportate all’avvio.",
+    draftScopeChanged: "L’account o Home della bozza è cambiato. Riapri la bozza.",
+    temporaryComputerNotReady: "Questo computer temporaneo non è pronto. Controlla la configurazione e riprova.",
+
     actionDefault: newSessionActionDefaultTranslations['it'],
     // Used by new-session screen and launch flows
     title: "Avvia nuova sessione",
