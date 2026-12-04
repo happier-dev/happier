@@ -716,8 +716,10 @@ function resolveUsagePageNotice(
   // A refusal is disclosed independently. This line owns recovery for the unread data and Views.
   if (failure?.reason) {
     // When the saved views could not be read either, the one notice says both: its Retry rereads both (J-B8).
-    const reason = layouts ? [failure.reason, t('usage.board.page.viewsReadFailed')].join(' · ') : failure.reason;
+    const heading = failure.heading ?? failure.reason;
+    const reason = layouts ? [heading, t('usage.board.page.viewsReadFailed')].join(' · ') : heading;
     return { testID: 'usage-page.header.failed', reason, tone: failure.quiet && !layouts ? 'neutral' : 'warning',
+      ...(heading !== failure.reason ? { more: [failure.reason] } : {}),
       // The one Retry, which also rereads the views and Sessions that failed: bodies with nothing to draw only
       // say they were not read (`UsageBodyReadFailed`).
       ...(failure.retryable && retry ? { action: { label: t('common.retry'), onPress: retry, testID: 'usage-page.header.retry' } }
@@ -742,9 +744,9 @@ function resolveUsagePageNotice(
       ...(startSession ? { action: { label: t('usage.board.coach.firstUseAction'), onPress: startSession,
         testID: 'usage-page.header.nothingRecordedAction' } } : {}) };
   }
+  if (newerServer) return { testID: 'usage-page.header.newerServer', reason: newerServer, tone: 'neutral' };
   if (pending) return { testID: 'usage-page.header.reading', reason: t('usage.board.page.loading'), tone: 'neutral', busy: true,
     more: [pending, ...(partial ?? []), ...facts.historyReasons] };
-  if (newerServer) return { testID: 'usage-page.header.newerServer', reason: newerServer, tone: 'neutral' };
   // Offline Machines and partial history are said together, each once, and their reasons are one press away (design
   // clarity 1203 §3.1): cards carry a mark or "at least", never the words again.
   const more = [...(partial ?? []), ...facts.historyReasons];

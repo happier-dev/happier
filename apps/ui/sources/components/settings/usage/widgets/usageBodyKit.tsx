@@ -1232,11 +1232,13 @@ export function readUsagePageFailure(
   const families = new Set(retryable.map(source => usagePageReadFamily(source.source)));
   const names = [...families].map(source => usageSourceTitle(source)).join(', ');
   const witnessed = readUsagePageWitnessedNames(slices);
+  const allowanceCount = unreadQuotaAccountCount > 0 ? t('usage.board.plans.capacityNotRead', { count: unreadQuotaAccountCount }) : null;
+  const heading = allowanceCount ?? (families.size > 1 && !ownershipUnproven && !pageUnread ? t('usage.board.charts.coveragePartialShort') : null);
   // "Not available" only while nothing of Work is shown; a failed reread over retained links says what arrived.
   const nothingShown = retryable.every(source => source.status === 'error');
   const reason = [
-    ...(unreadQuotaAccountCount > 0 && families.size === 1
-      ? [t('usage.board.plans.capacityNotRead', { count: unreadQuotaAccountCount })]
+    ...(allowanceCount && families.size === 1
+      ? [allowanceCount]
       : names ? [quiet && nothingShown && !witnessed.length ? t('usage.board.page.workNotRead') : witnessed.length
       ? t('usage.board.page.coverageFailedWitnessed', { sources: names, witnessed: witnessed.join(', ') })
       : t('usage.board.page.coverageFailed', { sources: names })]
@@ -1244,7 +1246,7 @@ export function readUsagePageFailure(
     ...(ownershipUnproven ? [t('connectedServices.errors.quotaOwnershipUnproven', {})] : []),
   ].join(' · ');
   const quotaTimes = retryable.flatMap(source => usagePageReadFamily(source.source) === 'quota' && source.asOfMs !== undefined ? [source.asOfMs] : []);
-  return { scopeRefusal, reason, quiet, pageUnread, unreadQuotaAccountCount, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
+  return { scopeRefusal, reason, heading, quiet, pageUnread, unreadQuotaAccountCount, retryable: eligible.length > 0 || workPartlyRead, retainedQuotaAsOfMs: quotaTimes.length ? Math.min(...quotaTimes) : null };
 }
 
 /**

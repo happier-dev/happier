@@ -113,6 +113,15 @@ describe('the page failure fact', () => {
     const failure = readUsagePageFailure([{ sources: [...quota] }, { sources: [...quota] }]);
     expect(failure).toMatchObject({ unreadQuotaAccountCount: 1, pageUnread: false, retryable: true });
   });
+  it('keeps the allowance count short and preserves the other failure in Details', () => {
+    const failure = readUsagePageFailure([{ sources: [
+      { source: 'quota:one', status: 'available', asOfMs: 100 },
+      { source: 'quota:two', status: 'error', errorCode: 'provider_account_usage_read_failed' },
+      { source: 'work', status: 'error', errorCode: 'work_evidence_failed' },
+    ] }]);
+    expect(failure?.heading).toBe(t('usage.board.plans.capacityNotRead', { count: 1 }));
+    expect(failure?.reason).toContain(usageSourceTitle('work'));
+  });
   it('yields only the ownership causes Limits already presents', () => {
     const shown = { source: 'quota:work', status: 'error', errorCode: 'ownership_unproven' } as const;
     const other = { ...shown, source: 'quota:personal' };
