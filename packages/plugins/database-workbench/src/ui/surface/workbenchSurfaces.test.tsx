@@ -66,7 +66,7 @@ import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
-import { WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
+import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 
@@ -178,6 +178,61 @@ function connectionResourceHandlers(connected = descriptor) {
     setUnsavedChanges: async () => {},
   };
 }
+
+it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %s without a Machine watch', async viewer => {
+  const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+    deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
+  const connected: DatabaseDescriptorV1 = { ...descriptor, target, access: viewer === 'owner'
+    ? { canRead: true, canWrite: true }
+    : { canRead: true, canWrite: false, reason: 'database_not_an_editor' } };
+  const daemon = daemonAnswers([connected]);
+  const executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']> = async request => {
+    if (request.action === databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1)) {
+      expect(request.input).toEqual({ operation: 'describe', target });
+      return projectNativeJsonValueForTransport({ ok: true, operation: 'describe', descriptor: connected });
+    }
+    return daemon(request);
+  };
+  const run = vi.fn(async () => ({ ok: true as const, result: { ok: true, operation: 'statement.run', results: [] } }));
+  const control = createPluginUiActionControlTestHost(run);
+  const watchResource = vi.fn(async () => {
+    throw new PluginError({ code: 'unavailable' });
+  });
+  const sql = 'select 42';
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: `environment-console-${viewer}`, mountNonce: `environment-console-${viewer}` },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
+      target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'owner-machine' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(), executeAction, watchResource, actionControl: control.handler,
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  try {
+    await settle(20);
+    expect(await page.queryByRole('radio', { name: 'Read' })).toBeTruthy();
+    expect(watchResource).not.toHaveBeenCalled();
+    await act(async () => control.press('Run'));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ input: {
+      operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
+    } }));
+    const write = await page.getByRole('radio', { name: viewer === 'owner' ? 'Write'
+      : 'Write, Only this Environment’s database editors can make changes.' });
+    if (viewer === 'owner') {
+      await page.press(write);
+      await act(async () => control.press('Run'));
+      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ input: {
+        operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql, parameters: [] }],
+      } }));
+    } else {
+      expect(write.state?.disabled).toBe(true);
+    }
+  } finally { await page.dispose(); }
+});
 
 function createMountedTestScope(): PluginEphemeralSharedScope {
   const entries = new Map<string, { value: unknown; refs: number; dispose(): void }>();

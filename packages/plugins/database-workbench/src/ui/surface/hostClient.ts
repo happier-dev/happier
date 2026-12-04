@@ -30,6 +30,8 @@ type HostOptions = Readonly<{
   pageLocation: boolean;
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
+  /** Environment destinations read through the Home carrier. */
+  standalone?: boolean;
 }>;
 
 export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets' | 'machineDisplayName'> {
@@ -164,12 +166,15 @@ export function createHostWorkbenchClient(
     // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.
     return result as unknown as DatabaseOperationResultV1;
   }
+  function connectionDemand(target: DatabaseTargetV1) {
+    return options.standalone ? undefined : demand(target);
+  }
   async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const held = demand(target);
-    const snapshot = await held.ready;
+    const held = connectionDemand(target);
+    const snapshot = await held?.ready;
     signal?.throwIfAborted();
-    return snapshot ? held.subscriptionId() : undefined;
+    return snapshot ? held?.subscriptionId() : undefined;
   }
   return {
     dispose,
@@ -181,7 +186,7 @@ export function createHostWorkbenchClient(
       held?.dispose();
     },
     async describe(target, signal) {
-      const snapshot = await demand(target).ready;
+      const snapshot = await connectionDemand(target)?.ready;
       signal.throwIfAborted();
       if (snapshot) return { descriptor: snapshot.descriptor, connection: 'watch' };
       const result = await executeOperation({ operation: 'describe', target }, signal);
