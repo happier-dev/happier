@@ -57,7 +57,7 @@ describe('MachineSummaryStrip', () => {
             style="numbers" metrics={['memory']} layout="fact" />);
         const text = screen.getTextContent();
         expect(text).toBe(said());
-        expect(text).not.toContain(t('machineSummary.pressure.critical'));
+        expect(text).not.toContain(t('machineVitals.memory.levels.critical'));
     });
     it('keeps an instrument\'s tree in place when a sample drops or regains its exact reading', async () => {
         const calm = MACHINE_SUMMARY_PREVIEW.calm;
@@ -237,5 +237,12 @@ describe('MachineSummaryStrip', () => {
         expect(screen.getTextContent()).toBe(heldText);
         await screen.update(draw(calm));
         expect(screen.getTextContent()).toBe(heldText);
+    });
+    it('says swap with its unit once under the memory reading while memory is under pressure (lab a1 "swap 2.6 of 4 GB")', async () => {
+        const attention = { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory', kind: 'memory_pressure',
+            pressure: 'critical', swapping: true, nextStep: 'review_processes', swapUsedBytes: 2.6 * 1024 ** 3, swapTotalBytes: 4 * 1024 ** 3 }] } as never;
+        const screen = await renderScreen(<MachineSummaryStrip testID="strip" availability={MACHINE_SUMMARY_PREVIEW.calm} style="bars"
+            metrics={['memory']} layout="readings" readingFacts={{ attention }} />);
+        expect(screen.getTextContent()).toContain(t('machineSummary.swapOf', { used: '2.6', total: formatHappierDataBytes(4 * 1024 ** 3, { kind: 'memory' }) }));
     });
 });

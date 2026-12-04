@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar, StackedSeriesChart, formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { CapacityBar, StackedSeriesChart, formatHappierDataBytes, formatHappierDataBytesParts } from '@happier-dev/plugin-ui/presentation';
 import type { MachineResourceAttentionV1, MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 
@@ -389,7 +389,10 @@ function readingDetail(metric: MachineSummaryMetric, summary: MachineResourceSum
     if (metric === 'memory') {
         const pressure = attention?.reasons.find(reason => reason.kind === 'memory_pressure');
         if (pressure?.kind === 'memory_pressure' && pressure.swapUsedBytes !== undefined && pressure.swapTotalBytes !== undefined && pressure.swapTotalBytes > 0) {
-            return t('machineSummary.swapOf', { used: formatHappierDataBytes(pressure.swapUsedBytes, { kind: 'memory' }),
+            // The unit is said once when both amounts share it ("swap 2.6 of 4 GiB"), so the line fits under its meter.
+            const used = formatHappierDataBytesParts(pressure.swapUsedBytes, { kind: 'memory' });
+            const total = formatHappierDataBytesParts(pressure.swapTotalBytes, { kind: 'memory' });
+            return t('machineSummary.swapOf', { used: used.unit === total.unit ? used.value : formatHappierDataBytes(pressure.swapUsedBytes, { kind: 'memory' }),
                 total: formatHappierDataBytes(pressure.swapTotalBytes, { kind: 'memory' }) });
         }
     }
