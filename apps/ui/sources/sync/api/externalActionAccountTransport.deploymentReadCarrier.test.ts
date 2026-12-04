@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -208,7 +208,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         homes.answer(serverId, '/v1/actions/action.invoke/execution-authorization', {
             select: body => {
                 const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                const admission = projectDeploymentReadAdmissionV1('action.invoke', req.envelope.input);
+                const admission = projectDeploymentReadAdmissionV1('action.invoke', ExternalActionRequestEnvelopeV1Schema.parse(req.envelope).input);
                 expect(admission && 'databaseTarget' in admission).toBe(true);
                 if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
                 if (admission.targetLinkId !== target.targetLinkId) {
@@ -236,7 +236,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
                     authorization: req.executionAuthorization!, purpose: { kind: 'external_action' },
                     machineId: hostMachineId, installationId, serverIdentityId, installationPrivateKey: daemonSignKey.secretKey,
                 })).not.toBeNull();
-                const admission = projectDeploymentReadAdmissionV1('action.invoke', req.envelope.input);
+                const admission = projectDeploymentReadAdmissionV1('action.invoke', ExternalActionRequestEnvelopeV1Schema.parse(req.envelope).input);
                 if (!admission || !('databaseTarget' in admission)) throw new Error('expected a database admission');
                 expect(admission.targetLinkId).toBe(target.targetLinkId);
                 const execution = admission.access === 'write'
