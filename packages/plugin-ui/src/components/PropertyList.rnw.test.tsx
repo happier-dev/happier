@@ -34,13 +34,25 @@ function mountWithPopoverHost(
           })
         : null,
   } as unknown as PluginUiPresentationHost;
-  return mountThroughReactNativeWeb(
+  let updateElement: ((next: ReactElement) => void) | undefined;
+  function Content() {
+    const [current, setCurrent] = useState(element);
+    updateElement = setCurrent;
+    return current;
+  }
+  const mount = mountThroughReactNativeWeb(
     <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
-        {element}
+        <Content />
       </PluginUiPresentationHostProviderInternal>
     </PluginUiProvider>,
   );
+  return {
+    ...mount,
+    rerender: async (next: ReactElement) => {
+      await act(async () => { updateElement!(next); });
+    },
+  };
 }
 
 function typeInto(input: HTMLInputElement, value: string) {
@@ -711,6 +723,71 @@ describe('public RelationList', () => {
         });
       }
       expect(reads).toBe(opened);
+    } finally { mount.unmount(); }
+  });
+
+  // Delta check 35: while the candidate list is still loading (count === 0, loading === true, disabled === false),
+  // pressing Add opens immediately with Loading… and fills in place when rows arrive.
+  it('opens Add with Loading… while choices are still loading, then fills in place when they arrive', async () => {
+    let reads = 0;
+    const render = (loading: boolean, loaded: readonly { id: string; label: string }[]) => (
+      <PluginUi.RelationList
+        testID="rel"
+        accessibilityLabel="Blocked by"
+        entries={[]}
+        disabled={false}
+        add={{
+          label: 'Add a blocker',
+          loading,
+          choices: { count: loaded.length, read: () => { reads++; return loaded; } },
+          onAdd: () => undefined,
+        }}
+      />
+    );
+    const mount = mountWithPopoverHost(render(true, []));
+    try {
+      const trigger = mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!;
+      expect(trigger.getAttribute('aria-disabled')).not.toBe('true');
+      await act(async () => { trigger.click(); });
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(reads).toBe(0);
+      expect([...mount.container.querySelectorAll('[role="menuitem"]')].some(row => row.textContent?.includes('Loading…'))).toBe(true);
+      await mount.rerender(render(false, [{ id: 'b', label: 'Fix WebKit totals' }]));
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(reads).toBeGreaterThan(0);
+      expect([...mount.container.querySelectorAll('[role="menuitem"]')].some(row => row.textContent?.includes('Fix WebKit totals'))).toBe(true);
+    } finally { mount.unmount(); }
+  });
+
+  it('shows already-loaded choices immediately even while other sources are still loading, and disables Add once settled empty', async () => {
+    const mount = mountWithPopoverHost(
+      <PluginUi.RelationList
+        testID="rel"
+        accessibilityLabel="Blocked by"
+        entries={[]}
+        disabled={false}
+        add={{
+          label: 'Add a blocker',
+          loading: true,
+          choices: { count: 1, read: () => [{ id: 'b', label: 'Fix WebKit totals' }] },
+          onAdd: () => undefined,
+        }}
+      />,
+    );
+    try {
+      const trigger = mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!;
+      await act(async () => { trigger.click(); });
+      expect([...mount.container.querySelectorAll('[role="menuitem"]')].some(row => row.textContent?.includes('Fix WebKit totals'))).toBe(true);
+      await mount.rerender(
+        <PluginUi.RelationList
+          testID="rel"
+          accessibilityLabel="Blocked by"
+          entries={[]}
+          disabled={false}
+          add={{ label: 'Add a blocker', loading: false, choices: { count: 0, read: () => [] }, onAdd: () => undefined }}
+        />,
+      );
+      expect(mount.container.querySelector<HTMLElement>('[data-testid="rel.add"]')!.getAttribute('aria-disabled')).toBe('true');
     } finally { mount.unmount(); }
   });
 

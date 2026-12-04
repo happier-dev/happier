@@ -13,7 +13,7 @@ vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
   return createModalModuleMock({ spies: { show: vi.fn(() => 'action-input') } }).module;
 });
-// Owner decision 1127: catalog placements, rather than a hand-picked switch, own palette discovery.
+
 it('labels the contextual Session and opens its editable target form without running it', async () => {
   const { Modal } = await import('@/modal');
   vi.mocked(Modal.show).mockClear();
@@ -34,7 +34,7 @@ it('labels the contextual Session and opens its editable target form without run
   await form.submit();
   expect(execute).toHaveBeenCalledWith('session.open', expect.objectContaining({ sessionId: 's2' }), expect.anything());
 });
-
+// Owner decision 1127: catalog placements, rather than a hand-picked switch, own palette discovery.
 it('runs a configured UI Action outside palette placements through the same catalog owner', async () => {
   mockedState = { settings: {} };
   const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
@@ -237,6 +237,7 @@ it('uses the selected Session menu launcher for a catalog run shortcut', async (
   expect(launched).toEqual(['one', 'two']);
 });
 
+
 it('binds selected Machines only to Actions accepting Machine contextual defaults', async () => {
   mockedState = { settings: {} };
   const execute = vi.fn(async () => ({ ok: true, result: {} }));
@@ -258,6 +259,47 @@ it('binds selected Machines only to Actions accepting Machine contextual default
   expect(execute.mock.calls).toEqual([
     ['memory.search', expect.objectContaining({ machineId: 'm1' }), { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
     ['memory.search', expect.objectContaining({ machineId: 'm2' }), { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
+  ]);
+});
+
+it.each(['discussion.archive', 'discussion.restore'] as const)('runs %s for the selected Discussions in their own Homes', async actionId => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    keyboardCommandId: `action:${actionId}`,
+    selectedActionTargets: [
+      { kind: 'discussion', id: 'discussion-a', serverId: 'home-a', label: 'First' },
+      { kind: 'discussion', id: 'discussion-a', serverId: 'home-a', label: 'Mirror' },
+      { kind: 'discussion', id: 'discussion-b', serverId: 'home-b', label: 'Second' },
+    ],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === `action:${actionId}`)!.action();
+  expect(execute.mock.calls).toEqual([
+    [actionId, { discussionId: 'discussion-a' }, { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
+    [actionId, { discussionId: 'discussion-b' }, { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
+  ]);
+});
+
+it('runs selected document deletion with each document revision instead of a shared draft revision', async () => {
+  mockedState = { settings: {} };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const commands = buildCommandPaletteCommands({ sessionsById: {}, isDev: false, activeSessionId: null,
+    keyboardCommandId: 'action:artifact.delete',
+    selectedActionTargets: [
+      { kind: 'artifact', id: 'document-a', serverId: 'home-a', label: 'First', artifactRevision: { headerVersion: 1, bodyVersion: 2 } },
+      { kind: 'artifact', id: 'document-b', serverId: 'home-b', label: 'Second', artifactRevision: { headerVersion: 3, bodyVersion: 4 } },
+    ],
+    features: { executionRunsEnabled: false, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  });
+  await commands.find(command => command.id === 'action:artifact.delete')!.action();
+  expect(execute.mock.calls).toEqual([
+    ['artifact.delete', { artifactId: 'document-a', expectedRevision: { headerVersion: 1, bodyVersion: 2 } },
+      { defaultSessionId: null, surface: 'ui', serverId: 'home-a' }],
+    ['artifact.delete', { artifactId: 'document-b', expectedRevision: { headerVersion: 3, bodyVersion: 4 } },
+      { defaultSessionId: null, surface: 'ui', serverId: 'home-b' }],
   ]);
 });
 

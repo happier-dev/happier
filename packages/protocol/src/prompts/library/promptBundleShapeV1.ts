@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignmentV1 } from './promptFolderActionSchemasV1.js';
 import { readStoredSkillFrontmatterV1 } from './skills/skillLibraryItemV1.js';
 import { computePromptBundleDigestV1 } from './promptLibraryDigests.js';
@@ -108,7 +109,7 @@ function normalizePosixRelativePath(raw: string, portable: boolean): { ok: true;
   for (const seg of segments) {
     if (seg === '.' || seg === '..') return { ok: false, message: 'path contains dot segment' };
     if (portable && (/[<>:"|?*\u0000-\u001f]/.test(seg) || /[. ]$/.test(seg)
-      || /^(?:con|prn|aux|nul|com[1-9\u00B9\u00B2\u00B3]|lpt[1-9\u00B9\u00B2\u00B3])(?:\.|$)/i.test(seg))) {
+      || isWindowsReservedPathSegment(seg))) {
       return { ok: false, message: 'path contains a Windows-invalid name' };
     }
   }

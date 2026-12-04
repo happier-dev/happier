@@ -166,6 +166,8 @@ it('ends the session list rail in All Bots, which opens the one Bots roster (lab
     expect(markers[0]!.props.size).toBeLessThan(44);
     const all = screen.findByTestId('home-bot-faces.all');
     expect(all).not.toBeNull();
+    // React Native Web resolves this during render, but the host stub leaves it unevaluated.
+    expect(() => all!.props.style({ pressed: false, hovered: false, focused: false })).not.toThrow();
     await act(async () => {
       all!.props.onPress();
     });
