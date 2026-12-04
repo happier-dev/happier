@@ -98,6 +98,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
       || value.buckets.some(bucket => !Array.isArray(bucket) || bucket.some(hash => typeof hash !== 'string' || !available.has(hash)))) {
       throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
     }
+    const uploadJwt = value.jwt;
     const seen = new Set<string>();
     const buckets: Array<Array<NonNullable<ReturnType<typeof available.get>>>> = [];
     for (const bucket of value.buckets as string[][]) {
@@ -111,7 +112,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
       }
       if (assets.length > 0) buckets.push(assets);
     }
-    let completionJwt = value.buckets.length === 0 ? value.jwt : null;
+    let completionJwt = value.buckets.length === 0 ? uploadJwt : null;
     await mapBounded(buckets, maxAssetBucketUploadConcurrency, async assets => {
       const entries = await mapBounded(assets, maxAssetReadConcurrency, async asset => {
         const bytes = await readFile(asset.path, { signal: context.signal });
@@ -120,7 +121,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
       const form = new FormData();
       for (const [hash, blob] of entries) form.set(hash, blob, hash);
       const encoded = await encode(form);
-      const uploaded = await requestWorkerAssets(io, accountId, value.jwt, encoded.body, encoded.contentType);
+      const uploaded = await requestWorkerAssets(io, accountId, uploadJwt, encoded.body, encoded.contentType);
       if ('code' in uploaded) throw withActionFailureDiagnostic(new PluginError({ code: uploaded.code, retryable: uploaded.retryable, details: { phase: uploaded.phase },
         failureCause: projectActionFailureCauseV1(uploaded, `deployment.cloudflare.${uploaded.phase}`) }),
         { phase: `deployment.cloudflare.${uploaded.phase}`, causeKind: 'native_failure', error: uploaded });
