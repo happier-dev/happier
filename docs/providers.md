@@ -643,6 +643,13 @@ The normal flow is:
 
 Provider setup is intentionally separate from session launch. Once configured, users choose a model rather than repeatedly choosing or re-entering a provider.
 
+In 0.3 development, a custom OpenAI-compatible connection with **Fetch models**
+enabled defaults to `/models` under its base URL. A base URL ending in
+`/v1beta/openai` probes `/v1beta/openai/models`. An explicit models path is
+relative to the origin and takes precedence, including on existing connections.
+HTTP 401, 403, and 404 from a custom models endpoint prompt you to review the
+connection settings. These statuses alone cannot identify a rejected key.
+
 In 0.3 development, a contributed connection’s **Manage plugin** menu action opens the contributing plugin’s existing Store detail page. Its Update/review owns the current-to-proposed version and access changes; opening the link never starts an update. Providers remain plugin contributions, not a separate registry kind or revision-comparison surface. Custom connections and opaque contribution identities have no plugin destination.
 
 In 0.3 development, saving an API-key connection with a selected Machine runs

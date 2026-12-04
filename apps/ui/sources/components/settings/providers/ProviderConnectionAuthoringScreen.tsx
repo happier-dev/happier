@@ -25,6 +25,7 @@ import {
     CUSTOM_PROTOCOLS,
     createCustomProviderDraft,
     createCustomProviderDraftFromTemplate,
+    customProviderAdvancedEndpointHasProbe,
     type CustomProviderDraft,
     type CustomProviderPreset,
     updateCustomProviderDraftPreset,
@@ -302,7 +303,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.requiresApiKey)
         : draft.requiresApiKey;
     const draftHasProbe = draft.advanced
-        ? draft.endpoints.some((endpoint) => endpoint.enabled && endpoint.probePathsText.trim().length > 0)
+        ? draft.endpoints.some((endpoint) => endpoint.enabled && customProviderAdvancedEndpointHasProbe(endpoint))
         : draft.catalog === 'probe';
     const selectedSecretObservation = React.useMemo(() => {
         if (!draftRequiresApiKey || effectiveSecretId === null) return null;

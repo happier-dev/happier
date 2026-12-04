@@ -40,6 +40,7 @@ export type ProviderProbeEndpoint = Readonly<{
   normalizedUrl: string;
   publicHeaders: Readonly<Record<string, string>>;
   credentialPolicy?: 'none' | 'optional' | 'required';
+  customEndpoint?: boolean;
 }>;
 
 export type ProviderManagedCatalogSource = Readonly<{
@@ -796,6 +797,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               : {}),
             publicHeaders: request.endpoint.publicHeaders,
             credentialPolicy: request.endpoint.credentialPolicy ?? 'optional',
+            ...(request.endpoint.customEndpoint ? { customEndpoint: true } : {}),
             authorizeDestination: async (destination) => {
               const result = await dependencies.authorization.authorizeDestination(
                 authorization.ticket,

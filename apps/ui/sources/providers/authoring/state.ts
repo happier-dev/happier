@@ -1,4 +1,4 @@
-import { CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1, defaultCustomProviderCatalogParserV1, normalizeCustomProviderAdvancedTemplateV1, normalizeCustomProviderTemplateV1, type CustomProviderCredentialStyleV1, type CustomProviderSimpleFormV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
+import { CUSTOM_PROVIDER_AUTHORING_PROTOCOLS_V1, defaultCustomProviderCatalogParserV1, defaultCustomProviderModelsPathV1, normalizeCustomProviderAdvancedTemplateV1, normalizeCustomProviderTemplateV1, type CustomProviderCredentialStyleV1, type CustomProviderSimpleFormV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { isBundledProviderCatalogParserV1, type BundledProviderCatalogParserV1 } from '@happier-dev/protocol/providers/catalog/descriptorV1';
 import type { CustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/customTemplateV1';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -15,7 +15,8 @@ export type CustomProviderAdvancedEndpointDraft = Readonly<{
     credentialStyle: CustomProviderCredentialStyleV1;
     credentialHeader: string;
     publicHeadersText: string;
-    probePathsText: string;
+    /** Null uses the preset's default. An empty field disables probing this endpoint. */
+    probePathsText: string | null;
     probeParser: BundledProviderCatalogParserV1;
 }>;
 
@@ -61,27 +62,38 @@ function endpointDraft(protocol: CustomProviderPreset, enabled: boolean, baseUrl
         credentialStyle: defaults.credentialStyle,
         credentialHeader: '',
         publicHeadersText: protocol === 'anthropic' ? 'anthropic-version: 2023-06-01' : '',
-        probePathsText: defaults.modelsPath,
+        probePathsText: defaults.catalog === 'probe' ? null : '',
         probeParser: defaultCustomProviderCatalogParserV1(protocol),
     };
 }
 
 function protocolDefaults(protocol: CustomProviderPreset): Pick<
     CustomProviderDraft,
-    'protocol' | 'credentialStyle' | 'catalog' | 'modelsPath'
+    'protocol' | 'credentialStyle' | 'catalog'
 > {
     if (protocol === 'anthropic') {
         return {
             protocol,
             credentialStyle: 'x-api-key',
             catalog: 'probe',
-            modelsPath: '/v1/models?limit=1000',
         };
     }
     if (protocol === OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1) {
-        return { protocol, credentialStyle: 'bearer', catalog: 'manual', modelsPath: '' };
+        return { protocol, credentialStyle: 'bearer', catalog: 'manual' };
     }
-    return { protocol, credentialStyle: 'bearer', catalog: 'probe', modelsPath: '/v1/models' };
+    return { protocol, credentialStyle: 'bearer', catalog: 'probe' };
+}
+
+export function readCustomProviderDefaultModelsPath(protocol: CustomProviderPreset, baseUrl: string): string {
+    try {
+        return defaultCustomProviderModelsPathV1(protocol, baseUrl);
+    } catch {
+        return ''; // The base URL is still being edited.
+    }
+}
+
+export function customProviderAdvancedEndpointHasProbe(endpoint: CustomProviderAdvancedEndpointDraft): boolean {
+    return endpoint.probePathsText === null || endpoint.probePathsText.trim().length > 0;
 }
 
 export function createCustomProviderDraft(protocol: CustomProviderPreset): CustomProviderDraft {
@@ -92,6 +104,7 @@ export function createCustomProviderDraft(protocol: CustomProviderPreset): Custo
         requiresApiKey: true,
         credentialHeader: '',
         ...defaults,
+        modelsPath: '',
         advanced: false,
         endpoints: CUSTOM_PROTOCOLS.map((candidate) => endpointDraft(candidate, candidate === protocol)),
         manualModelsText: '',
@@ -107,6 +120,7 @@ export function updateCustomProviderDraftPreset(
     return {
         ...draft,
         ...defaults,
+        modelsPath: '',
         endpoints: CUSTOM_PROTOCOLS.map((candidate) => endpointDraft(
             candidate,
             candidate === protocol,
@@ -132,7 +146,7 @@ export function updateCustomProviderDraftAdvanced(
                 requiresApiKey: draft.requiresApiKey,
                 credentialStyle: draft.credentialStyle,
                 credentialHeader: draft.credentialHeader,
-                probePathsText: draft.catalog === 'probe' ? draft.modelsPath : '',
+                probePathsText: draft.catalog === 'probe' ? draft.modelsPath.trim() || null : '',
             } : endpoint),
         };
     }
@@ -145,8 +159,8 @@ export function updateCustomProviderDraftAdvanced(
             requiresApiKey: endpoint.requiresApiKey,
             credentialStyle: endpoint.credentialStyle,
             credentialHeader: endpoint.credentialHeader,
-            catalog: endpoint.probePathsText.trim() ? 'probe' as const : 'manual' as const,
-            modelsPath: endpoint.probePathsText,
+            catalog: customProviderAdvancedEndpointHasProbe(endpoint) ? 'probe' as const : 'manual' as const,
+            modelsPath: endpoint.probePathsText ?? '',
         } : {}),
     };
 }
@@ -188,7 +202,8 @@ export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomP
                         : {}),
                 } : {}),
             })),
-            probes: endpoints.flatMap((endpoint) => endpoint.probePathsText
+            probes: endpoints.flatMap((endpoint) => (endpoint.probePathsText
+                ?? defaultCustomProviderModelsPathV1(endpoint.protocol, endpoint.baseUrl))
                 .split(/\r?\n/u)
                 .map((path) => path.trim())
                 .filter(Boolean)
@@ -206,7 +221,7 @@ export function buildCustomProviderTemplate(draft: CustomProviderDraft): CustomP
                 : {}),
         } : {}),
         catalog: draft.catalog,
-        ...(draft.catalog === 'probe' ? { modelsPath: draft.modelsPath } : {}),
+        ...(draft.catalog === 'probe' && draft.modelsPath.trim() ? { modelsPath: draft.modelsPath.trim() } : {}),
     });
 }
 

@@ -979,6 +979,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       protocol: endpoint.protocol,
       normalizedUrl: endpoint.normalizedUrl,
       publicHeaders: endpoint.publicHeaders,
+      customEndpoint: connection.source.kind === 'custom',
       credentialPolicy: credential === undefined
         ? 'none'
         : credential.required ? 'required' : 'optional',

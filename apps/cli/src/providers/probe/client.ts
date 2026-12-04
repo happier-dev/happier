@@ -111,6 +111,7 @@ export type ProviderCatalogGetRequest = Readonly<{
   managedRequest?: ProviderProbeManagedServiceRequest;
   resolveCredential?: () => Promise<ProviderProbeHttpCredentialLease>;
   credentialPolicy?: 'none' | 'optional' | 'required';
+  customEndpoint?: boolean;
   authorizeDestination(destination: AssessedProviderEndpoint): Promise<void>;
   signal?: AbortSignal;
 }>;
@@ -598,7 +599,8 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
             continue;
           }
           if (response.status === 401 || response.status === 403) {
-            if (input.credentialPolicy === 'none') {
+            // A custom models route can return either status for the wrong path.
+            if (input.customEndpoint || input.credentialPolicy === 'none') {
               throw new ProviderProbeClientError('provider_probe_response_invalid');
             }
             throw new ProviderProbeClientError(

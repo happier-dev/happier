@@ -11,7 +11,7 @@ import { AddDialogEditorPage } from '@/components/capabilities/add/AddDialogEdit
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
+import { readCustomProviderDefaultModelsPath, updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
@@ -251,7 +251,6 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         rightElement={<Switch testID="settings-provider-authoring-fetch-models" accessibilityLabel={t('settingsProviders.authoring.fetchModels')} value={draft.catalog === 'probe'} onValueChange={(enabled) => actions.onDraftChange((current) => ({
                             ...current,
                             catalog: enabled ? 'probe' : 'manual',
-                            modelsPath: enabled && !current.modelsPath ? '/v1/models' : current.modelsPath,
                         }))} />}
                         rightElementOutsidePressable
                     />
@@ -260,8 +259,9 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     <ProviderFieldRow
                         testID="settings-provider-authoring-models-path"
                         title={t('settingsProviders.authoring.modelsPath')}
+                        optional
                         value={draft.modelsPath}
-                        placeholder={t('settingsProviders.authoring.modelsPathPlaceholder')}
+                        placeholder={readCustomProviderDefaultModelsPath(draft.protocol, draft.baseUrl) || t('settingsProviders.authoring.modelsPathPlaceholder')}
                         monospace
                         onChangeText={(modelsPath) => actions.onDraftChange((current) => ({ ...current, modelsPath }))}
                     />

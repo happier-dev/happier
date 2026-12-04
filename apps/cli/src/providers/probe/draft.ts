@@ -212,6 +212,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       protocol: endpoint.protocol,
       normalizedUrl: endpoint.normalizedUrl,
       publicHeaders: endpoint.publicHeaders,
+      customEndpoint: true,
       credentialPolicy: request.template.credential === undefined
         ? 'none'
         : request.template.credential.required ? 'required' : 'optional',

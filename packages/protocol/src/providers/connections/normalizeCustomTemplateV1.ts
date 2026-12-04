@@ -59,6 +59,14 @@ export function defaultCustomProviderCatalogParserV1(
   return protocol === 'anthropic' ? 'anthropic-models' : 'openai-models';
 }
 
+export function defaultCustomProviderModelsPathV1(
+  protocol: CustomProviderAuthoringProtocolV1,
+  baseUrl: string,
+): string {
+  if (protocol === 'anthropic') return '/v1/models?limit=1000';
+  return `${new URL(baseUrl).pathname.replace(/\/+$/u, '')}/models`;
+}
+
 export const CustomProviderSimpleFormV1Schema = z.strictObject({
   name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   protocol: CustomProviderAuthoringProtocolV1Schema,
@@ -76,9 +84,6 @@ export const CustomProviderSimpleFormV1Schema = z.strictObject({
   }
   if (value.credentialStyle !== 'custom-header' && value.credentialStyle !== 'custom-header-bearer' && value.credentialHeader) {
     ctx.addIssue({ code: 'custom', path: ['credentialHeader'], message: 'credentialHeader is only valid with custom-header credentials' });
-  }
-  if (value.catalog === 'probe' && !value.modelsPath) {
-    ctx.addIssue({ code: 'custom', path: ['modelsPath'], message: 'A models path is required for probe catalogs' });
   }
 }));
 export type CustomProviderSimpleFormV1 = z.infer<typeof CustomProviderSimpleFormV1Schema>;
@@ -217,7 +222,7 @@ export function normalizeCustomProviderTemplateV1(input: CustomProviderSimpleFor
     }],
     probes: form.catalog === 'manual' ? [] : [{
       protocol: form.protocol,
-      path: form.modelsPath!,
+      path: form.modelsPath ?? defaultCustomProviderModelsPathV1(form.protocol, form.baseUrl),
       parser: form.catalogParser ?? defaultCustomProviderCatalogParserV1(form.protocol),
     }],
   });

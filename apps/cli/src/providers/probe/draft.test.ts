@@ -9,11 +9,13 @@ import {
   sealSavedSecretResourceStoredContentV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { resolveProviderAddresses } from '../registry/dnsEvidence';
 import { createProviderProbeHttpClient, ProviderProbeCancelledError } from './client';
 import { createProviderDraftProbeService } from './draft';
 
@@ -136,6 +138,45 @@ function request(withCredential = false) {
 }
 
 describe('draft provider probe service', () => {
+  it('probes models under the configured OpenAI-compatible base path by default', async () => {
+    const transport = vi.fn(async () => ({
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from(JSON.stringify({ data: [{ id: 'model-a' }] })),
+    }));
+    const service = createProviderDraftProbeService({
+      machineId: 'machine-a', getAccountSettingsSnapshot: snapshotReader(), resolveAddresses: resolveProviderAddresses,
+      client: createProviderProbeHttpClient({ transport }),
+    });
+    const template = normalizeCustomProviderTemplateV1({
+      name: 'Gateway', protocol: 'openai-chat', baseUrl: 'https://1.1.1.1/v1beta/openai/', catalog: 'probe',
+    });
+
+    await expect(service.probe({ ...request(), template })).resolves.toMatchObject({
+      status: 'success', models: [{ id: 'model-a' }],
+    });
+    expect(transport).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://1.1.1.1/v1beta/openai/models' }));
+  });
+
+  it.each([401, 403, 404])('returns endpoint review for a custom models path that responds with %i', async (status) => {
+    const transport = vi.fn(async () => ({ status, headers: {}, body: Buffer.alloc(0) }));
+    const service = createProviderDraftProbeService({
+      machineId: 'machine-a', getAccountSettingsSnapshot: snapshotReader(), resolveAddresses: resolveProviderAddresses,
+      client: createProviderProbeHttpClient({ transport }),
+    });
+    const template = normalizeCustomProviderTemplateV1({
+      name: 'Gateway', protocol: 'openai-chat', baseUrl: 'https://1.1.1.1/v1beta/openai/', catalog: 'probe',
+      modelsPath: '/v1/models', credentialStyle: 'bearer',
+    });
+
+    await expect(service.probe({ ...request(true), template })).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_probe_response_invalid', action: 'review_connection' },
+    });
+    expect(transport).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'https://1.1.1.1/v1/models', headers: expect.objectContaining({ authorization: 'Bearer secret-a' }),
+    }));
+  });
+
   it('returns missing-key guidance for a required keyless draft before DNS or provider dispatch', async () => {
     const resolveAddresses = vi.fn(async () => ['1.1.1.1']);
     const transport = vi.fn();
