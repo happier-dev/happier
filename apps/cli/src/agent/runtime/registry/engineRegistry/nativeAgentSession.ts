@@ -278,6 +278,7 @@ import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/t
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import {
     AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME,
 } from '@/session/shared/spawnSessionContract';
@@ -6607,17 +6608,25 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             : source ? { kind: 'fork', sessionId, cwd: failureAgentCwd, source } : null;
                     const attestSessionOpen = params.attestSessionOpen;
                     if (request && attestSessionOpen) {
-                        // Carry typed diagnostics only; native error bodies remain in their owning process.
-                        const projectedCause = projectSessionRuntimeFailureCause(failure, 'client_start');
+                        const typedCause = readSessionRuntimeFailureCause(failure, 'client_start');
+                        const projectedCause = typedCause ?? projectSessionRuntimeFailureCause(failure, 'client_start');
                         const actionCause = projectedCause?.actionCause;
-                        const failureCause = issue.failureCause
-                            ? (({ providerErrorMessage: _privateMessage, ...safe }) => safe)({
-                                ...projectedCause, ...issue.failureCause,
-                                // The requester-facing attestation carries the original cause.
-                                // The published Session issue deliberately projects less.
-                                ...(actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),
-                            })
-                            : undefined;
+                        const internalException = !typedCause && issue.code === 'agent_session_error'
+                            && actionCause?.errorCode === null ? actionCause : undefined;
+                        // Only the engine's missing-binding diagnostic can expose a fragment of
+                        // the exception message. Native prose, stack traces and paths stay local.
+                        let exceptionDiagnostic: string | undefined = internalException?.errorClass;
+                        if (internalException && failure instanceof ReferenceError) {
+                            const nativeMessage = issue.failureCause?.providerErrorMessage;
+                            exceptionDiagnostic = nativeMessage && /^[$\p{ID_Start}][$\p{ID_Continue}]* is not defined$/u.test(nativeMessage)
+                                ? `ReferenceError: ${redactTranscriptSecrets(nativeMessage)}` : 'ReferenceError';
+                        }
+                        const failureCause = issue.failureCause && {
+                            ...projectedCause, ...issue.failureCause, providerErrorMessage: exceptionDiagnostic,
+                            ...(internalException ? { actionCause: {
+                                ...internalException, phase: 'session.launch.client_start', errorCode: issue.code,
+                            } } : actionCause && 'reasoningEffort' in actionCause && actionCause.reasoningEffort ? { actionCause } : {}),
+                        };
                         const report = async () => {
                             try {
                                 await attestSessionOpen({ phase: 'refused', request,

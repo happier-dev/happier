@@ -38,6 +38,8 @@ describe('Session startup operation custody', () => {
   it.each([
     { code: 'acp_session_start_failed', message: 'PRIVATE_NATIVE_REFUSAL', expectedCode: 'acp_session_start_failed', reason: 'unclassified_provider_error' },
     { code: 'agent_session_error', message: 'PRIVATE_CONSTRUCTION_BODY', expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },
+    { code: 'reference_error', message: 'readStartupRefusal is not defined\nPRIVATE_RUNTIME_CONTEXT',
+      expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },
     { code: 'pi_rpc_unexpected_exit', message: 'Pi RPC process exited with code 1: PRIVATE_STDERR',
       expectedCode: 'agent_session_error', reason: 'unclassified_provider_error' },
     { code: 'agent_startup_failed', message: 'PRIVATE_CONSTRUCTION_BODY', expectedCode: 'agent_startup_failed', reason: 'unclassified_provider_error' },
@@ -67,6 +69,7 @@ describe('Session startup operation custody', () => {
       lease: { ...createLease('acme-agent'), sourceCustody: binding.sourceCustody },
       createSessionHostServiceOwners,
       runtime: { sessions: { open: async () => {
+        if (code === 'reference_error') throw new ReferenceError(message);
         if (code === 'agent_session_error') throw new Error(message);
         if (code === 'acp_session_start_failed') throw Object.assign(new Error(message), { code: -32000,
           diagnostic: { code, severity: 'error', message, details: { requestErrorCode: -32000 } } });
@@ -120,7 +123,10 @@ describe('Session startup operation custody', () => {
         if (result.type !== 'error') throw new Error('Expected conclusive construction failure');
         return { ok: true, result: projectSessionSpawnFailure(result) };
       } });
+    const actionCause = { phase: 'session.launch.client_start', errorClass: 'Error',
+      errorCode: 'agent_session_error', httpStatus: null };
     const expectedCause = { phase: 'client_start', failureReason: reason,
+      ...(code === 'reference_error' ? { actionCause, providerErrorMessage: 'ReferenceError: readStartupRefusal is not defined' } : {}),
       ...(code === 'pi_rpc_unexpected_exit' ? { providerErrorCode: code } : {}) };
     const expectedResult = { type: 'error', code: 'spawn_failed', sessionId,
       launchError: { code: expectedCode, failureCause: expectedCause } };
@@ -129,7 +135,8 @@ describe('Session startup operation custody', () => {
       .toMatchObject({ kind: 'found', operation: { state: 'failed', result: expectedResult } });
     const spawnAgain = vi.fn(async () => { throw new Error('Already observed the committed birth'); });
     await expect(operations.observeExecution({ actionId: 'session.spawn_new', input: startupInput, execute: spawnAgain }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { ...expectedResult, retryable: false } });
+      .resolves.toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { ...expectedResult, retryable: false },
+        ...(code === 'reference_error' ? { failureCause: actionCause } : {}) });
     expect(spawnAgain).not.toHaveBeenCalled();
     expect(child.exitCode).toBeNull();
     expect(tracked.stopRequestedAtMs).toBeTypeOf('number');
