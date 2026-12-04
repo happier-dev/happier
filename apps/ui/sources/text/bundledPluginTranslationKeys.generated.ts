@@ -304,13 +304,16 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.heartbeat.rotated'
     | 'machineServices.healthSetup.heartbeat.secrecy'
     | 'machineServices.healthSetup.heartbeat.unavailable'
+    | 'machineServices.healthSetup.kind'
     | 'machineServices.healthSetup.kind.gatus'
     | 'machineServices.healthSetup.kind.gatus.subtitle'
+    | 'machineServices.healthSetup.kind.httpAndCertificate'
     | 'machineServices.healthSetup.kind.uptime-kuma'
     | 'machineServices.healthSetup.kind.uptime-kuma.subtitle'
     | 'machineServices.healthSetup.monitor.about'
     | 'machineServices.healthSetup.monitor.gatusTemplate'
     | 'machineServices.healthSetup.monitorId'
+    | 'machineServices.healthSetup.moreSettings'
     | 'machineServices.healthSetup.requiredFields'
     | 'machineServices.healthSetup.saveChanges'
     | 'machineServices.healthSetup.saved.heartbeat.current'
@@ -5194,13 +5197,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.heartbeat.rotated",
   "machineServices.healthSetup.heartbeat.secrecy",
   "machineServices.healthSetup.heartbeat.unavailable",
+  "machineServices.healthSetup.kind",
   "machineServices.healthSetup.kind.gatus",
   "machineServices.healthSetup.kind.gatus.subtitle",
+  "machineServices.healthSetup.kind.httpAndCertificate",
   "machineServices.healthSetup.kind.uptime-kuma",
   "machineServices.healthSetup.kind.uptime-kuma.subtitle",
   "machineServices.healthSetup.monitor.about",
   "machineServices.healthSetup.monitor.gatusTemplate",
   "machineServices.healthSetup.monitorId",
+  "machineServices.healthSetup.moreSettings",
   "machineServices.healthSetup.requiredFields",
   "machineServices.healthSetup.saveChanges",
   "machineServices.healthSetup.saved.heartbeat.current",
