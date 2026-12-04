@@ -30,7 +30,7 @@ const dayLabels: UsageDayLabels = {
 const skyLabels: UsageSkyLabels = {
   formatValue: formatted, month: date => date, day: date => date, levels: calendarLabels.levels,
   streakBestOngoing: String, streakBest: String, streakNow: String, streakShort: String,
-  key: { tie: 'Tie', notAttributed: 'Not attributed', noActivity: 'No activity', notRecorded: 'Not recorded', quieter: 'Quieter', busier: 'Busier' }, caption: () => 'Sky',
+  key: { tie: 'Tie', notAttributed: 'Not attributed', noActivity: 'No activity', notRecorded: 'Not recorded', quieter: 'Quieter', busier: 'Busier' }, caption: 'Sky',
   values: { ...values, dateColumn: 'Day', valueColumn: 'Tokens', leaderColumn: 'Agent', noActivity: 'No activity', notRecorded: 'Not recorded', tie: 'Tie', notAttributed: 'Not attributed' },
 };
 const calendar = { period: { startMs: Date.UTC(2026, 8, 1), endMs: Date.UTC(2026, 8, 6), timeZoneOffsetMinutes: 0 }, days: [

@@ -14,7 +14,7 @@ const labels: UsageSkyLabels = {
   streakBestOngoing: (days) => `${days}-day streak, still going`, streakBest: (days) => `Best ${days}`, streakNow: (days) => `Now ${days}`,
   streakShort: (days) => `${days}-day streak`,
   key: { tie: 'Tie', notAttributed: 'Not attributed', noActivity: 'No activity', notRecorded: 'Not recorded', quieter: 'Quieter', busier: 'Busier' },
-  caption: ({ runs, band }) => `How to read it${runs ? ' · runs' : ''}${band ? ' · band' : ''}`,
+  caption: 'How to read it',
   values: { show: 'Exact values', hide: 'Hide values', dateColumn: 'Day', valueColumn: 'Busy time', leaderColumn: 'Led by', noActivity: 'No activity',
     notRecorded: 'Not recorded', tie: 'Tie', notAttributed: 'Not attributed' },
 };
@@ -270,21 +270,5 @@ describe('Sky of days', () => {
       act(() => query(mount.container, 'sky-values-toggle')!.click());
       expect(query(mount.container, 'sky-values')!.textContent).toContain('2026-09-01Busiest');
     } finally { mount.unmount(); }
-  });
-  it('explains the faint run lines and the 7-day band only when the sky draws them', () => {
-    const day = (index: number, lit: boolean) => ({ date: `2026-09-${String(index + 1).padStart(2, '0')}`,
-      ...(lit ? { state: 'active' as const, value: 10 + index } : { state: 'inactive' as const, value: 0 }) });
-    const sparse: UsageSkyModel = { encoding: 'amount', colourBy: 'intensity', days: Array.from({ length: 7 }, (_, index) => day(index, index % 3 === 0)) };
-    const busy: UsageSkyModel = { encoding: 'amount', colourBy: 'intensity', days: Array.from({ length: 30 }, (_, index) => day(index, true)) };
-    const caption = (model: UsageSkyModel) => {
-      const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={[]} model={model}
-        labels={labels} label="Sky of days" width={640} testID="sky" />);
-      try { return mount.container.textContent ?? ''; } finally { mount.unmount(); }
-    };
-    const sparseText = caption(sparse);
-    expect(sparseText).toContain('How to read it');
-    expect(sparseText).not.toContain('· runs');
-    expect(sparseText).not.toContain('· band');
-    expect(caption(busy)).toContain('How to read it · runs · band');
   });
 });

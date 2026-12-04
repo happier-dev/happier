@@ -68,10 +68,7 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   hourColumn: "Hour",
   agentColumn: "Agent",
   spansColumn: "Worked",
-  skyCaptionIntensity: ({ runs, band }: {
-    runs: boolean;
-    band: boolean;
-  }) => `Higher, larger and brighter is a busier day.${runs && band ? ' Faint lines join runs of five days or more; the soft band is the 7-day average.' : runs ? ' Faint lines join runs of five days or more.' : band ? ' The soft band is the 7-day average.' : ''}`,
+  skyCaptionIntensity: 'Higher, larger and brighter is a busier day.',
   streakBestOngoing: ({ count }: {
     count: string | number;
   }) => `${count}-day streak · best this period, still going`,
@@ -100,8 +97,8 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   turns: "turns",
   agentTime: "Agent time",
   waitingForYou: "Waiting for you",
-  lanesCaption: "Each lane is one agent's closed turns; hatched is waiting for you; the figure is its agent time that day (turns running together add up). The curve is turns running at once, so two turns of one agent count twice.",
-  dialCaption: "Around the clock from 00 at the top. The filled shape is turns running at once (rings at 2, 4 and 6); each outer ring is one agent, solid while it worked; gaps are waits for you.",
+  lanesCaption: "Each lane is one agent's closed turns.",
+  dialCaption: "Around the clock from 00 at the top.",
   shareUnknown: ({ names }: {
     names: string;
   }) => `${names} · share unknown`,
@@ -141,7 +138,7 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   tickFourHours: "4 h",
   riverShareCaption: "Each week's shared agent mix. Equal widths do not imply weekly totals.",
   galaxyCaption: 'Each star is a closed turn. Longer turns make larger stars. Colour identifies the agent.',
-  runCaption: "Each dot is an equal share of that agent's closed turns. Bold is the median, thin is the 90th percentile. Wall time from start to finish, permission waits included.",
+  runCaption: "Each dot is an equal share of that agent's closed turns.",
   median: "Median",
   p90: "90th percentile",
   recordPeak: "Most at once",

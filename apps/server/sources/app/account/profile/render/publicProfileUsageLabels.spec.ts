@@ -60,7 +60,5 @@ describe('anonymous Usage chart labels', () => {
         expect(labels.sky?.streakBest(2)).toBe('Best · 2 days');
         expect(labels.planet?.trailNote(1)).toBe('Lengthens toward the best this period, 1 day');
         expect(labels.crew?.days(1)).toBe('1 day');
-        expect(labels.sky?.caption({ runs: false, band: false })).not.toMatch(/Faint lines|soft band/u);
-        expect(labels.sky?.caption({ runs: true, band: true })).toContain('Faint lines join runs of five days or more; the soft band is the 7-day average.');
     });
 });

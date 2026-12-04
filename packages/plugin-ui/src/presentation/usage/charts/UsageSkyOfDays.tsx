@@ -104,8 +104,8 @@ export type UsageSkyLabels = Readonly<{
     quieter: string;
     busier: string;
   }>;
-  /** How to read the sky; the faint run lines and the 7-day band are explained only when they are drawn. */
-  caption: (drawn: Readonly<{ runs: boolean; band: boolean }>) => string;
+  /** How to read the sky, in one sentence (review 82 #8); the key carries the rest. */
+  caption: string;
   values: UsageChartValuesLabels &
     Readonly<{
       dateColumn: string;
@@ -664,7 +664,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
         testID={props.testID ? `${props.testID}-key` : undefined}
       />
       <UsageChartValues lead={<UsageChartCaption theme={props.theme}>
-        {labels.caption({ runs: (geometry?.runs.length ?? 0) > 0, band: geometry?.milkyWay != null })}
+        {labels.caption}
       </UsageChartCaption>}
         theme={props.theme}
         label={props.label}
