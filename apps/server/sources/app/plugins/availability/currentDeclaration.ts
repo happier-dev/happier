@@ -461,8 +461,18 @@ export async function resolveCurrentPluginDeclarationsTx(params: Readonly<{
         const release = releasesByRef.get(declarationRefKey(ref.pluginId, ref.version));
         const declaration = !admitted && intent?.desiredVersion === null
             ? chosen && manifest ? { manifest, declarationDigestSha256: chosen.declarationDigestSha256 } : null
-            : readCurrentPluginDeclarationV1({ ...ref, intent,
-                release: release && { ...release, normalizedManifest: admitted?.manifest ?? release.normalizedManifest } });
+            : admitted && intent?.enabled && intent.desiredVersion === null
+                ? (() => {
+                    const current = readReleaseLessDeclarationListSummary(intent.releaseLessDeclaration, ref.pluginId,
+                        ref.machineId === undefined ? undefined : { machineId: ref.machineId,
+                            ...(ref.machineInstallationId === undefined ? {} : { machineInstallationId: ref.machineInstallationId }) }).currentDeclaration;
+                    return current && current.manifestVersion === ref.version
+                        && current.manifestDigestSha256 === admitted.declarationDigestSha256
+                        ? { manifest: admitted.manifest, declarationDigestSha256: current.manifestDigestSha256 }
+                        : null;
+                })()
+                : readCurrentPluginDeclarationV1({ ...ref, intent,
+                    release: release && { ...release, normalizedManifest: admitted?.manifest ?? release.normalizedManifest } });
         if (declaration?.manifest.version === ref.version
             && (!admitted || (admitted.manifest.id === ref.pluginId && admitted.manifest.version === ref.version
                 && declaration.declarationDigestSha256 === admitted.declarationDigestSha256))) {
