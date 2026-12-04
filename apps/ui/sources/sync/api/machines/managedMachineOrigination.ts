@@ -1,4 +1,5 @@
-import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1,
+    readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema,
     projectManagedMetadataControlResultV1, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1,
     type ManagedMachineActionIdV1, type ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -333,7 +334,8 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     const binding: ExternalActionEncryptionBindingV2 = { serverIdentityId: account.serverIdentityId, accountId: account.accountId,
         authentication, actionId, requestId, target };
     const provisionerRole = readManagedProvisionerCredentialRootRoleV1(actionId);
-    const provisionerRead = provisionerRole === 'check' || provisionerRole === 'options';
+    // Both controller catalog forms read credential metadata for the admitted requester.
+    const provisionerRead = actionId === MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 || provisionerRole === 'check' || provisionerRole === 'options';
     let material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | undefined;
     let usesControllerCodec = false;
     let machineCustody: Parameters<typeof executeOriginalAccountActionTransport>[0]['machineCustody'];

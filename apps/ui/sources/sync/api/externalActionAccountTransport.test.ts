@@ -4,6 +4,7 @@ import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployme
 import { PluginUiSelectedActionInputCarrierV1Schema } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -78,6 +79,35 @@ function answerOwnedMachine() {
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'owner' }), installationId: 'installation-1' };
     homes.answer(serverId, '/v1/machines/machine-1', { body: { machine } });
 }
+
+it.each([
+    { name: 'broad chooser', contribution: undefined },
+    { name: 'Hetzner Configure', contribution: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' } },
+])('carries the requester to the owned controller for the $name provisioner list', async ({ contribution }) => {
+    const { executeManagedMachineNativeAction } = await import('./machines/managedMachineOrigination');
+    const homeId = binding.serverIdentityId;
+    const controller = { machineId: 'machine-1', installationId: 'installation-1' };
+    const actionId = MACHINE_PROVISIONERS_LIST_ACTION_ID_V1;
+    const requestId = 'owned-controller-provisioner-list';
+    const input = { homeId, controller, ...(contribution ? { contribution } : {}) };
+    const result = { controller, provisioners: [] };
+    const execute = vi.fn(() => result);
+    await answerExternalActionAccountForHome(homes, serverId, {
+        ...controller, actionId, tokenEpoch: 0, requesterInvocation: 'optional', execute,
+    });
+
+    await expect(executeManagedMachineNativeAction({ account: account!, actionId, input,
+        context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId },
+    })).resolves.toEqual({ ok: true, result });
+
+    expect(execute).toHaveBeenCalledExactlyOnceWith(input, expect.objectContaining({
+        authorization: expect.objectContaining({ binding: expect.objectContaining({
+            ...controller, accountId: binding.accountId, custodianAccountId: binding.accountId, actionId, requestId,
+        }) }),
+        invocation: expect.objectContaining({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' }),
+    }));
+    expect(homes.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toHaveLength(1);
+});
 
 async function answerRequesterOperationWithAsk(machineId: string, operationId: string) {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
