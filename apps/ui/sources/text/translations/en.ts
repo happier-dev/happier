@@ -21847,6 +21847,7 @@ const enUsage = {
       headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
       headlineMerged: ({ count }: { count: number }) => `${count} merged ${plural({ count: Number(count), singular: 'PR', plural: 'PRs' })}`,
       headlineStreak: ({ count }: { count: number }) => `${numberArticle(count)} ${count}-day streak`,
+      headlineBoundedStreak: ({ count }: { count: number }) => `a streak of at least ${count} days`,
       headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `${share} of them through ${agent}`,
       bestDay: "Best day",
       fastestMerge: "Fastest merge",

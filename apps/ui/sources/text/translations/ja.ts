@@ -19214,6 +19214,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,
             headlineMerged: ({ count }: { count: number }) => `マージ済み PR ${count} 件`,
             headlineStreak: ({ count }: { count: number }) => `${count}日連続`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `少なくとも${count}日連続`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `うち ${share} は ${agent}`,
             bestDay: "いちばん使った日",
             fastestMerge: "最速のマージ",

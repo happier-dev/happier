@@ -17810,6 +17810,7 @@ settingsSession: {
       headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
       headlineMerged: ({ count }: { count: number }) => `${count} ${plural({ count: Number(count), one: 'scalony PR', few: 'scalone PR', many: 'scalonych PR' })}`,
       headlineStreak: ({ count }: { count: number }) => `seria ${count} dni`,
+      headlineBoundedStreak: ({ count }: { count: number }) => `seria co najmniej ${count} dni`,
       headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `${share} przez ${agent}`,
       bestDay: "Najlepszy dzień",
       fastestMerge: "Najszybsze scalenie",

@@ -18883,6 +18883,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
             headlineMerged: ({ count }: { count: number }) => `${count} ${plural({ count: Number(count), one: 'слитый PR', few: 'слитых PR', many: 'слитых PR' })}`,
             headlineStreak: ({ count }: { count: number }) => `серия из ${count} ${plural({ count: Number(count), one: 'дня', few: 'дней', many: 'дней' })}`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `серия из как минимум ${count} ${plural({ count: Number(count), one: 'дня', few: 'дней', many: 'дней' })}`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `${share} через ${agent}`,
             bestDay: "Лучший день",
             fastestMerge: "Самое быстрое слияние",

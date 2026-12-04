@@ -21,6 +21,10 @@ describe('buildUsageRecapHeadline', () => {
         expect(headline).toContain(t('usage.board.recap.headlineStreak', { count: 23 }));
     });
 
+    it('reads a lower-bound streak as a clause of the Recap sentence', () => {
+        expect(buildUsageRecapHeadline({ ...base, streakLowerBound: true })).toContain('a streak of at least 23 days');
+    });
+
     it('leaves out every fact the read did not produce instead of inventing it', () => {
         const headline = buildUsageRecapHeadline({ ...base, mergedPrCount: null, streakDays: 1,
             agents: [{ agentId: 'codex', tokens: 712_000_000 }] })!;

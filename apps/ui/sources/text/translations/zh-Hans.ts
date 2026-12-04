@@ -18575,6 +18575,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,
             headlineMerged: ({ count }: { count: number }) => `${count} 个已合并 PR`,
             headlineStreak: ({ count }: { count: number }) => `连续 ${count} 天`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `连续至少 ${count} 天`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `其中 ${share} 来自 ${agent}`,
             bestDay: "用量最多的一天",
             fastestMerge: "最快的合并",

@@ -14629,6 +14629,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}：${facts}。`,
             headlineMerged: ({ count }: { count: number }) => `${count} 個已合併 PR`,
             headlineStreak: ({ count }: { count: number }) => `連續 ${count} 天`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `連續至少 ${count} 天`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `其中 ${share} 來自 ${agent}`,
             bestDay: "用量最多的一天",
             fastestMerge: "最快的合併",

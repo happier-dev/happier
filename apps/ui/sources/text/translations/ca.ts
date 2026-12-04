@@ -16863,6 +16863,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period}: ${facts}.`,
             headlineMerged: ({ count }: { count: number }) => `${count} ${plural({ count: Number(count), singular: 'PR fusionada', plural: 'PR fusionades' })}`,
             headlineStreak: ({ count }: { count: number }) => `una ratxa de ${count} dies`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `una ratxa d’almenys ${count} dies`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `el ${share} amb ${agent}`,
             bestDay: "Millor dia",
             fastestMerge: "Fusió més ràpida",

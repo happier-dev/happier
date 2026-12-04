@@ -18805,6 +18805,7 @@ settingsSession: {
             headline: ({ period, facts }: { period: string; facts: string }) => `${period} : ${facts}.`,
             headlineMerged: ({ count }: { count: number }) => `${count} ${plural({ count: Number(count), singular: 'PR fusionnée', plural: 'PR fusionnées' })}`,
             headlineStreak: ({ count }: { count: number }) => `une série de ${count} jours`,
+            headlineBoundedStreak: ({ count }: { count: number }) => `une série d’au moins ${count} jours`,
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `dont ${share} via ${agent}`,
             bestDay: "Meilleur jour",
             fastestMerge: "Fusion la plus rapide",
