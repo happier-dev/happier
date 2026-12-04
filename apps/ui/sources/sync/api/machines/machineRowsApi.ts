@@ -1,4 +1,4 @@
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { z } from 'zod/mini';
@@ -82,6 +82,7 @@ function assertMachineReadResponse(response: Response): void {
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
+    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
 }>;
@@ -89,7 +90,8 @@ type MachineRowsReadOptions = Readonly<{
 /** Register the exact captured binding before awaiting Machine-specific preparation. */
 export function prepareMachineRows(params: MachineRowsReadOptions) {
     const transportKey = params.readTransport.key;
-    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey]), {
+    const projection = params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
+    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection]), {
         scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh,
     });
     return {
@@ -106,8 +108,10 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
 type MachineRowsRequest = (path: string, init: RequestInit) => Promise<Response>;
-type MachineRowsSource = Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
-    | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>;
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
+    Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
+    | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
+);
 
 export async function readMachineRows(params: MachineRowsSource & Readonly<{ machineIds: readonly string[]; signal?: AbortSignal; fresh?: boolean }>): Promise<ReadonlyMap<string, MachinePublishedRowV1 | null>> {
     if (!params.readTransport) return readMachineRowsBatch(params, params.machineIds, params.signal);
@@ -134,7 +138,7 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
     for (const machineIds of batches) {
         const input = MachineReadBatchRequestV1Schema.parse({ machineIds });
         const init = {
-            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: MACHINE_PRESENCE_EVENTS_PROJECTION_V1 },
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: source.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1 },
             body: JSON.stringify(input), signal,
         };
         const consume = async (response: Response) => {

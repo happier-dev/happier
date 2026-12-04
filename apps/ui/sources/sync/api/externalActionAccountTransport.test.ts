@@ -1286,16 +1286,34 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(actionPath)).toHaveLength(1);
     });
 
-    it('reads only the exact Action Machine rather than the Account Machine census', async () => {
+    it('batches exact Action admission without requesting Machine bodies', async () => {
         const machines = Array.from({ length: 100 }, (_, index) => createPlainMachineRowFixture({ id: `machine-${index}`, accountId: 'owner' }));
+        const actionProjection = 'application/json;happier-machine-projection=action-bootstrap';
+        const representations: Array<string | null> = [];
         homes.answer(serverId, '/v1/machines', { body: machines });
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
-            body: await createMachineReadBatchResponseFixture(body, id => machines.find(machine => machine.id === id) ?? null).json(),
-        }) });
-        if (!account) throw new Error('Expected captured Account');
-        expect(await readOriginalAccountActionMachine(account, 'machine-42')).toMatchObject({ id: 'machine-42' });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, { init }) => {
+            const projection = new Headers(init?.headers).get('accept');
+            representations.push(projection);
+            return { body: await createMachineReadBatchResponseFixture(body, id => {
+                const machine = machines.find(candidate => candidate.id === id);
+                if (!machine) return null;
+                return projection === actionProjection ? { ...machine, metadata: null, daemonState: null } : machine;
+            }).json() };
+        } });
+        if (!account?.readTransport) throw new Error('Expected captured Account');
+        const { readMachineRows } = await import('./machines/machineRowsApi');
+        const [first, second, full] = await Promise.all([
+            readOriginalAccountActionMachine(account, 'machine-42'),
+            readOriginalAccountActionMachine(account, 'machine-43'),
+            readMachineRows({ readTransport: account.readTransport, machineIds: ['machine-42'] }),
+        ]);
+        expect([first, second]).toMatchObject([{ id: 'machine-42' }, { id: 'machine-43' }]);
+        expect(full.get('machine-42')).toMatchObject({ metadata: expect.any(String) });
         expect(homes.requests.filter(request => new URL(request.path, 'https://plugin-transport.test').pathname === '/v1/machines')).toHaveLength(0);
-        expect(homes.requestsFor('/v1/machines/read-batch').map(request => request.input)).toEqual([{ machineIds: ['machine-42'] }]);
+        const requests = homes.requestsFor('/v1/machines/read-batch').map(({ input }, index) => [representations[index], input]);
+        expect(requests).toHaveLength(2);
+        expect(requests).toContainEqual([actionProjection, { machineIds: ['machine-42', 'machine-43'] }]);
+        expect(requests).toContainEqual(['application/json;happier-machine-projection=presence-events-v1', { machineIds: ['machine-42'] }]);
     });
 
     it('refuses private Machine discovery without a captured Account read transport', async () => {

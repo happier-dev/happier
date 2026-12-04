@@ -45,6 +45,7 @@ import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } fr
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
@@ -292,7 +293,8 @@ export async function readActionMachineAtHome(account: LazyActionAccountContext,
     const readTransport = account.readTransport;
     if (!readTransport) return { row: null, notFound: false };
     const machines = await withActionAccountRequestSignal(account, signal, ownedSignal => readMachineRows({
-        readTransport, machineIds: [machineId], signal: ownedSignal }));
+        readTransport, machineIds: [machineId], signal: ownedSignal, projection: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+    }));
     account.assertCurrent();
     return { row: projectActionMachine(machines.get(machineId)), notFound: machines.get(machineId) === null };
 }
