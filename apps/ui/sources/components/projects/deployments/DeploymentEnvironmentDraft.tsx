@@ -7,11 +7,8 @@ import { isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/mach
 import { deploymentRecommendationDescription } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
 import * as React from 'react';
-import { MachineAddFormWithFlow } from '@/components/machines/add/MachineAddForm';
 import { MachineCreationContinuation, type MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
-import { updateMachineAddFlowDraft } from '@/components/machines/add/machineAddFlowStore';
-import { completeMachineAddWatch } from '@/components/machines/add/machineAddTaskLifetime';
-import { useMachineAddFlow } from '@/components/machines/add/useMachineAddFlow';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -271,33 +268,8 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
 const DEFAULT_COMPOSE_PATH = 'compose.yaml';
 /** The own-server target is the catalog's own identity, so a suggested `targetId` resolves to the Machine card as is. */
 const OWN_SERVER_TARGET = OWN_SERVER_DEPLOYMENT_TARGET_V1.id;
-/** Opens the canonical MachineAddForm / useMachineAddFlow connect path (intent 'connect') without a second flow. */
+/** Opens the canonical "Connect a machine" flow sheet (`presentMachineAddSheet`) without a second connect body. */
 const CONNECT_SERVER_TARGET = 'connect-server';
-
-function DeployMachineConnectContinuation(props: Readonly<{
-  serverId: string;
-  testID: string;
-  onArrived: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
-  onCancel: () => void;
-}>) {
-  const flow = useMachineAddFlow({ serverId: props.serverId, initialCreating: false, startedFrom: 'picker' });
-  const { onArrived } = props;
-  const useMachine = React.useCallback((machine: Readonly<{ machineId: string; serverId: string }>) => {
-    completeMachineAddWatch();
-    onArrived(machine);
-  }, [onArrived]);
-  return (
-    <MachineAddFormWithFlow
-      flow={flow}
-      layout="page"
-      testID={props.testID}
-      canCreate={false}
-      onClose={props.onCancel}
-      onArrived={useMachine}
-      onStartSession={useMachine}
-    />
-  );
-}
 /** Not a choice: leads to Plugins, or reads the declared platforms again. */
 const PLUGINS_TILE = 'plugins';
 const RETRY_TILE = 'retry';
@@ -467,12 +439,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const onProvisionDraftChange = React.useCallback((targetLinkId: string, draft: ManagedDataProvisionDraft | null) => {
       setProvisionDrafts(current => ({ ...current, [targetLinkId]: draft }));
     }, []);
-    const [machineSetupMode, setMachineSetupMode] = React.useState<'create' | 'connect' | null>(null);
-    const settingUpMachine = machineSetupMode !== null;
-    const openConnectMachine = React.useCallback(() => {
-      updateMachineAddFlowDraft(draft => (draft.creating ? { ...draft, creating: false } : draft));
-      setMachineSetupMode('connect');
-    }, []);
+    const [creatingMachine, setCreatingMachine] = React.useState(false);
     const [machineCreationDraft, setMachineCreationDraft] = React.useState<MachineCreationContinuationDraft | null>(null);
     const [machineId, setMachineId] = React.useState<string | null>(props.initialMachineId ?? null);
     const router = useRouter();
@@ -665,8 +632,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A Compose Environment reads the chosen Machine's readiness once; required host settings and an explicit
     // Review precede its setup Plan. Saving can wait for it; nothing runs until Apply.
     const readHostSetup = !stepped || configureVisited;
-    const host = useDeployHostReadiness(!readHostSetup || onPlatform || settingUpMachine ? null : props.lifetime,
-      onPlatform || settingUpMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
+    const host = useDeployHostReadiness(!readHostSetup || onPlatform || creatingMachine ? null : props.lifetime,
+      onPlatform || creatingMachine || chosenPresence !== 'online' ? null : chosen?.id ?? null);
     const [hostApply, setHostApply] = React.useState<Readonly<{ pending: boolean; error: string | null }>>(HOST_APPLY_IDLE);
     React.useEffect(() => setHostApply(HOST_APPLY_IDLE), [chosen?.id]);
     const applyHostSetup = async () => {
@@ -1140,6 +1107,21 @@ export const DeploymentEnvironmentDraft = React.memo(
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);
     });
+    const openConnectMachine = useEventCallback(() => {
+      if (!props.lifetime) return;
+      presentMachineAddSheet({
+        purpose: 'machine',
+        serverId: props.lifetime.scope.serverId,
+        onUseMachine: ({ machineId: arrivedMachineId }) => {
+          setMachineId(arrivedMachineId);
+          if (connectServerSelected) setTargetKey(OWN_SERVER_TARGET);
+          if (stepped && draftStep === 'where') {
+            setConfigureVisited(true);
+            setFormStep('configure');
+          }
+        },
+      });
+    });
     const pressStep = useEventCallback(() => {
       // The deploy card is the step now: Done leaves it running (it keeps going), as closing the dialog does. A failed deploy's
       // primary is its recovery: the Environment, where its log, its fix and Deploy again are (R6 D13).
@@ -1273,23 +1255,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
 
-    if (machineSetupMode === 'create' && props.lifetime) return <MachineCreationContinuation
+    if (creatingMachine && props.lifetime) return <MachineCreationContinuation
       serverId={props.lifetime.scope.serverId} testID="project-deployments.draft.createMachine"
       draft={machineCreationDraft} onDraftChange={setMachineCreationDraft}
-      onCancel={() => setMachineSetupMode(null)}
-      onArrived={({ machineId }) => { setMachineId(machineId); setMachineSetupMode(null); }} />;
-    if (machineSetupMode === 'connect' && props.lifetime) return <DeployMachineConnectContinuation
-      serverId={props.lifetime.scope.serverId} testID="project-deployments.draft.connectMachine"
-      onCancel={() => setMachineSetupMode(null)}
-      onArrived={({ machineId }) => {
-        setMachineId(machineId);
-        if (connectServerSelected) setTargetKey(OWN_SERVER_TARGET);
-        setMachineSetupMode(null);
-        if (stepped && draftStep === 'where') {
-          setConfigureVisited(true);
-          setFormStep('configure');
-        }
-      }} />;
+      onCancel={() => setCreatingMachine(false)}
+      onArrived={({ machineId }) => { setMachineId(machineId); setCreatingMachine(false); }} />;
 
     const header = stepped ? null : (
           <PageHeader
@@ -1512,7 +1482,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       <DeploymentMachinesEmpty serverId={props.lifetime?.scope.serverId ?? ''} testID="project-deployments.draft" empty={
         <>
           <Item testID="project-deployments.draft.noMachine.create" title={t('managedMachines.add.createPath')}
-            subtitle={t('projects.deployments.noMachineBody')} onPress={() => setMachineSetupMode('create')} disabled={!props.lifetime} />
+            subtitle={t('projects.deployments.noMachineBody')} onPress={() => setCreatingMachine(true)} disabled={!props.lifetime} />
           <Item testID="project-deployments.draft.noMachine.connect" title={t('projects.deployments.overviewStatus.connectServerTitle')}
             subtitle={t('projects.deployments.overviewStatus.connectServerSubtitle')} onPress={openConnectMachine} disabled={!props.lifetime} />
         </>} />
@@ -1631,7 +1601,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           {platformNeedsMachine && platformTarget ? (
             <SurfaceStateCard testID="project-deployments.draft.platformNeedsMachine" size="line" kind="unavailable"
               title={t('newApp.deploy.platformNeedsMachine', { platform: platformTarget.title })}
-              action={{ label: t('newApp.auto.addMachine'), onPress: () => setMachineSetupMode('create'),
+              action={{ label: t('newApp.auto.addMachine'), onPress: () => setCreatingMachine(true),
                 testID: 'project-deployments.draft.platformNeedsMachine.add', disabled: !props.lifetime }} />
           ) : null}
           <ItemGroup surface="none" header="none">

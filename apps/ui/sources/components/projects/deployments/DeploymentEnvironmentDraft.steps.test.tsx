@@ -639,12 +639,14 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('offers Your own server (connect-server) in stepped Where, hands off to MachineAddFormWithFlow (canCreate=false), and advances to Setup on arrival', async () => {
+  it('offers Your own server (connect-server) in stepped Where, opens presentMachineAddSheet (purpose machine, no Create one), and advances to Setup on arrival', async () => {
     const serverId = await homes.addHome({ name: 'Deploy connect step', serverUrl: 'https://draft-steps-connect-server.test', accountId: 'alice',
       serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const frames: DeploymentDraftFrame[] = [];
+    const { Modal } = await import('@/modal');
+    const modalShow = vi.spyOn(Modal, 'show').mockReturnValue('machine-add-sheet-id');
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await publishMachineInventoryForTest(account.accountLifetime.scope, []);
@@ -653,27 +655,27 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
         onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
       const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
-      const { MachineAddFormWithFlow } = await import('@/components/machines/add/MachineAddForm');
-      const { MachineCreationContinuation } = await import('@/components/machines/add/MachineCreationContinuation');
       const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
       expect(choices()?.props.options.map((option: { id: string }) => option.id)).toContain('connect-server');
       await act(async () => choices()!.props.onChange('connect-server'));
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
       await act(async () => frames[frames.length - 1]!.press());
-      expect(screen.findAllByType(MachineAddFormWithFlow)).toHaveLength(1);
-      expect(screen.findAllByType(MachineCreationContinuation)).toHaveLength(0);
-      expect(screen.findAllByType(MachineAddFormWithFlow)[0]!.props.canCreate).toBe(false);
+      expect(modalShow).toHaveBeenCalledTimes(1);
+      const modalConfig = modalShow.mock.calls[0]![0] as { chrome?: { testID?: string }; props?: { purpose?: string; serverId?: string; onCreate?: unknown; onUseMachine?: (m: { serverId: string; machineId: string }) => void } };
+      expect(modalConfig.chrome?.testID).toBe('machine-add-sheet');
+      expect(modalConfig.props?.purpose).toBe('machine');
+      expect(modalConfig.props?.serverId).toBe(account.accountLifetime.scope.serverId);
+      expect(modalConfig.props?.onCreate).toBeUndefined();
       await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [
         createMachineFixture({ id: 'connected-vps', installationId: 'connected-vps-installation', activeAt: Date.now() }),
       ]));
-      await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(MachineAddFormWithFlow)).toHaveLength(0); });
+      await act(async () => modalConfig.props?.onUseMachine?.({ serverId, machineId: 'connected-vps' }));
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.step).toBe('configure'); });
       expect(screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')?.props.machineId).toBe('connected-vps');
       await screen.unmount();
     } finally {
-      const { discardMachineAdd } = await import('@/components/machines/add/useMachineAddFlow');
-      await act(async () => discardMachineAdd());
+      modalShow.mockRestore();
       standardCleanup(); account.dispose(); storage.setState(previous);
     }
   });
