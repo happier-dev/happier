@@ -148,6 +148,7 @@ export type ConnectedAccountAttemptSettlementRequest = Readonly<{
     credentialSecretRefs?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
     stagedAccountConfigurationContent?: unknown;
     providerIdentity?: QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity'];
+    scopeSelection?: QualifiedConnectedAccountCredentialSnapshotV4['metadata']['scopeSelection'];
     authenticationProvenance?: QualifiedConnectedAccountCredentialSnapshotV4['metadata']['authenticationProvenance'];
     /** Invocation-local only; the prepared durable settlement never contains this observation. */
     completionObservation?: AcquiredConnectedAccountCompletionObservation;
@@ -2145,6 +2146,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             ...(authenticationProvenance ? { authenticationProvenance } : {}),
             displayName: result.displayName,
             scopes: Object.freeze([...result.scopes]),
+            ...(result.scopeSelection ? { scopeSelection: result.scopeSelection } : {}),
         });
         attempt.preparedSettlementAcknowledged =
             !attempt.oauthTransaction && !attempt.device;

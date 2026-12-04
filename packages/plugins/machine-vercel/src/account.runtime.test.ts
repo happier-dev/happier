@@ -385,12 +385,21 @@ describe('Vercel team picker from a pasted token', () => {
         ] }),
       })] });
       expect(h.requests.map(request => request.url)).toEqual([teamsUrl, teamsUrl + '?until=1234']);
-      expect(h.staged).toEqual(new Map([['token', secret]]));
+      expect(h.staged.get('token')).toBe(secret);
       expect(JSON.stringify(offered)).not.toContain(secret);
       admitsDiscoveredFields(offered);
       const chosen = { ...h.authentication, configuration: { ...h.authentication.configuration, values: { teamId: 'team_second' } } };
-      expect(await h.mode.reconcile?.(chosen))
-        .toMatchObject({ status: 'connected', credentialKind: 'token', displayName: 'Second team', providerIdentity: { organizationId: 'team_second' } });
+      expect(await h.mode.reconcile?.(chosen)).toMatchObject({
+        status: 'connected', credentialKind: 'token', displayName: 'Second team',
+        providerIdentity: { organizationId: 'team_second' },
+        scopeSelection: { selectedScopeId: 'team_second', scopes: [
+          { id: 'team_first', label: 'First team' },
+          { id: 'team_second', label: 'Second team' },
+        ] },
+      });
+      expect(h.staged).toEqual(new Map([['token', secret]]));
+      expect(h.requests.filter(request => new URL(request.url).pathname === '/v2/teams').map(request => request.url))
+        .toEqual([teamsUrl, teamsUrl + '?until=1234']);
       expect(h.requests.slice(-2).map(request => new URL(request.url).pathname)).toEqual(['/v2/teams/team_second', '/v10/projects']);
     } finally { await h.kit.dispose(); }
   });
@@ -414,7 +423,7 @@ describe('Vercel team picker from a pasted token', () => {
 
   it('keeps the host staging refusal cause when the only team cannot be saved (COR4B blank Team)', async () => {
     const h = await host({ values: {}, stageAccountConfiguration: async () => {
-      throw Object.assign(new Error('configuration_revision_conflict'), { code: 'configuration_revision_conflict' });
+      throw new PluginError({ code: 'configuration_revision_conflict' });
     }, route: request => new URL(request.url).pathname === '/v2/teams'
       ? { status: 200, body: { teams: [{ id: teamId, name: 'Example team' }], pagination: { count: 1, next: null, prev: null } } }
       : { status: 200, body: team } });

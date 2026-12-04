@@ -1335,6 +1335,13 @@ it.each([
                 values: { teamId: 'team_fixture', ...(projectId ? { projectId } : {}) },
             } } },
         });
+        if (teamId === null) {
+            expect(fixture.promotions[0]!.connectedAccountCredentialMutation?.metadata.scopeSelection).toEqual({
+                scopes: [{ id: 'team_fixture', label: 'Fixture team' }],
+                selectedScopeId: 'team_fixture',
+            });
+            expect(fixture.vendorRequests.filter(url => new URL(url).pathname === '/v2/teams')).toHaveLength(1);
+        }
         // The project stays optional: skipping it saves no empty choice.
         if (!projectId) expect(JSON.stringify(fixture.promotions[0]!.connectedAccountCredentialMutation)).not.toContain('projectId');
         await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());

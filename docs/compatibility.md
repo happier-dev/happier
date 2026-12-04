@@ -11621,6 +11621,13 @@ In unreleased 0.3, a Connected Account setup guide may declare a localized
 import show the command through the existing copy field. Use matching 0.3
 Protocol, manifest and app builds. Older guides omit the field.
 
+In unreleased 0.3, a qualified Connected Account's presentation metadata can
+carry `scopeSelection` with provider resource choices and the selected ID.
+Vercel's token setup publishes the team discovery result at credential settlement.
+Existing profiles without discovery data omit this field. Use matching 0.3
+Protocol, SDK, Home and app builds for the strict projections. The credential
+record uses its existing metadata storage.
+
 In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
 `laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic` and `grid`. They are optional
 presentation tokens; surfaces that do not use them keep their earlier marks.

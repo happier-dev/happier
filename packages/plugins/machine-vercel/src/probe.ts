@@ -206,10 +206,14 @@ export const unlistedScopeFields: readonly PluginConnectedAccountConfigurationFi
     presentation: { placeholder: 'prj_…', order: 2 } },
 ];
 
-export async function stageToken(context: ConnectedAccountAuthenticationContext, token: string, signal: AbortSignal): Promise<Failure | null> {
+const teamChoicesKey = 'vercelTeamChoices';
+
+export async function stageToken(context: ConnectedAccountAuthenticationContext, token: string, signal: AbortSignal, teams?: readonly Choice[]): Promise<Failure | null> {
   signal.throwIfAborted();
-  try { await context.attemptCredentials.set('token', token, { signal }); }
-  catch {
+  try {
+    await context.attemptCredentials.set('token', token, { signal });
+    if (teams?.length) await context.attemptCredentials.set(teamChoicesKey, JSON.stringify(teams), { signal });
+  } catch {
     signal.throwIfAborted();
     return { status: 'unavailable', diagnostic: diagnostic('vercel_credential_storage_unavailable', 'The verified Vercel token could not be staged. Try the connection again.') };
   }
@@ -240,9 +244,9 @@ export async function discover(token: string, context: ConnectedAccountAuthentic
       return { status: 'unavailable', diagnostic: { ...diagnostic('vercel_configuration_unavailable', 'The Vercel team could not be saved. Try the connection again.'),
         details: { failureCause: projectActionFailureCauseV1(error, 'machine.account.stage_configuration') } } };
     }
-    return await stageToken(context, token, signal) ?? await offerProject(context, token, only.id, null, signal) ?? result;
+    return await stageToken(context, token, signal, teams) ?? await settleScope(context, token, scope, result, signal);
   }
-  const staged = await stageToken(context, token, signal);
+  const staged = await stageToken(context, token, signal, teams);
   if (staged) return staged;
   return { status: 'configurationRequired',
     fields: teams.length > 0 ? [teamField(teams)] : unlistedScopeFields };
@@ -295,6 +299,17 @@ export async function settleScope(context: ConnectedAccountAuthenticationContext
     const offered = await offerProject(context, token, scope.teamId, null, signal);
     if (offered) return offered;
   }
-  if (checked.status === 'connected') await context.attemptCredentials.delete(projectChoiceKey, { signal });
-  return checked;
+  if (checked.status !== 'connected') return checked;
+  await context.attemptCredentials.delete(projectChoiceKey, { signal });
+  if (!scope || checked.credentialKind !== 'token') return checked;
+
+  // This private attempt key only holds choices from the decoded Vercel team listing.
+  const stored = await context.attemptCredentials.get(teamChoicesKey, { signal });
+  if (stored === null) return checked;
+  const teams = JSON.parse(stored) as Choice[];
+  await context.attemptCredentials.delete(teamChoicesKey, { signal });
+  return { ...checked, scopeSelection: {
+    scopes: teams.map(({ id, name }) => ({ id, label: name })),
+    selectedScopeId: scope.teamId,
+  } };
 }

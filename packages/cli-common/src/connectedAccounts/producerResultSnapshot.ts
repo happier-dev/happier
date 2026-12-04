@@ -152,6 +152,7 @@ export function snapshotConnectedAccountAuthenticationResult(
     return Object.freeze({
         ...result,
         ...(Array.isArray(result.scopes) ? { scopes: Object.freeze([...result.scopes]) } : {}),
+        ...(result.scopeSelection === undefined ? {} : { scopeSelection: structuredClone(result.scopeSelection) }),
         ...(result.completionObservation === undefined ? {} : { completionObservation: structuredClone(result.completionObservation) }),
         ...(result.providerIdentity !== null && typeof result.providerIdentity === 'object' && !Array.isArray(result.providerIdentity)
             ? { providerIdentity: Object.freeze({ ...result.providerIdentity }) } : {}),

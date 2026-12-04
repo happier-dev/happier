@@ -3,7 +3,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { ConnectedAccountDirectExportContractV1Schema, PluginConnectedAccountConfigurationFieldV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { ConnectedAccountSourceCustodyV1Schema, connectedAccountSourceCustodyV1Equal } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { QualifiedConnectedAccountAuthenticationProvenanceV4Schema, QualifiedConnectedAccountProviderIdentityV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountAuthenticationProvenanceV4Schema, QualifiedConnectedAccountPresentationMetadataV4Schema, QualifiedConnectedAccountProviderIdentityV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol';
@@ -62,6 +62,7 @@ const PreparedSettlementShape = {
   stagedCredentials: StagedCredentialsSchema,
   stagedAccountConfigurationContent: z.optional(z.unknown()),
   providerIdentity: z.optional(QualifiedConnectedAccountProviderIdentityV4Schema),
+  scopeSelection: QualifiedConnectedAccountPresentationMetadataV4Schema.shape.scopeSelection,
   authenticationProvenance: z.optional(QualifiedConnectedAccountAuthenticationProvenanceV4Schema),
   displayName: z.string().check(z.maxLength(4_096)),
   scopes: z.array(z.string().check(z.maxLength(4_096))).check(z.maxLength(256)),

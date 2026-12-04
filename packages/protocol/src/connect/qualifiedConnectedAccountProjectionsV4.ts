@@ -145,6 +145,12 @@ export const QualifiedConnectedAccountPresentationMetadataV4Schema = lazyZodSche
   includesApiKey: z.optional(z.literal(true)),
   displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   scopes: QualifiedConnectedAccountScopesV4Schema,
+  /** Provider resources discovered by this credential during Account setup. */
+  scopeSelection: z.optional(z.strictObject({
+    scopes: z.array(z.strictObject({ id: z.string().check(z.minLength(1)),
+      label: z.string().check(z.minLength(1)), detail: z.optional(z.string()) })),
+    selectedScopeId: z.string().check(z.minLength(1)),
+  })),
   authenticationProvenance: z.optional(QualifiedConnectedAccountAuthenticationProvenanceV4Schema),
 }));
 

@@ -10,6 +10,7 @@ import {
 import {
     QualifiedConnectedAccountGroupMemberDeleteV4Schema,
     QualifiedConnectedAccountGroupRefSchema,
+    QualifiedConnectedAccountListResponseV4Schema,
     QualifiedConnectedAccountConfigurationTargetV4Schema,
     QualifiedConnectedAccountRefSchema,
     QualifiedConnectedAccountServiceRefSchema,
@@ -218,12 +219,28 @@ describe("qualified Connected Account V4 route family (integration)", () => {
     it('refuses a requester guest bearer the custodian credential without disclosing its content', async () => {
         const custodian = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const requester = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const scopeSelection = { selectedScopeId: 'team_second', scopes: [
+            { id: 'team_first', label: 'First team' }, { id: 'team_second', label: 'Second team' },
+        ] };
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: custodian.id, ref,
             authenticationModeId: 'oauth', expectedCredentialRevision: null,
-            content: { t: 'encrypted', c: 'disposable-custodian-envelope' }, metadata: { displayName: 'Custodian fixture', scopes: [] } });
+            content: { t: 'encrypted', c: 'disposable-custodian-envelope' },
+            metadata: { displayName: 'Custodian fixture', scopes: ['read'], scopeSelection } });
         expect(written.status).toBe('written');
+        const ownerBearer = await createAccountTokenForTests(custodian.id, { kind: 'account', authority: 'present_user' });
+        const otherBearer = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
         const guestBearer = await createAccountTokenForTests(requester.id, { kind: 'terminal', authority: 'account_automation' });
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const list = async (bearer: string) => {
+                const response = await app.inject({ method: 'GET', url: '/v4/connect/qualified/accounts',
+                    headers: { authorization: `Bearer ${bearer}` },
+                    query: { service: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, service) },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return QualifiedConnectedAccountListResponseV4Schema.parse(response.json()).accounts;
+            };
+            expect(await list(ownerBearer)).toMatchObject([{ ref, scopes: ['read'], scopeSelection }]);
+            expect(await list(otherBearer)).toEqual([]);
             const response = await app.inject({ method: 'GET', url: '/v4/connect/qualified/credential?ref=' + encodeURIComponent(
                 encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref)),
                 headers: { authorization: `Bearer ${guestBearer}` } });

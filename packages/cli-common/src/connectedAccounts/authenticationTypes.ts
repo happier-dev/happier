@@ -6,7 +6,7 @@ import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protoco
 import type { PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
-import type { ConnectedAccountAccessModeV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { ConnectedAccountAccessModeV1, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 export type ConnectedAccountRuntimeConfigurationTarget =
     | Readonly<{
@@ -117,6 +117,8 @@ export type ConnectedAccountAuthCompletionResult =
         providerIdentity?: ConnectedAccountProviderIdentity;
         displayName: string;
         scopes: readonly string[];
+        /** Provider resource choices for the account owner, separate from credential permissions. */
+        scopeSelection?: QualifiedConnectedAccountProfileV4['scopeSelection'];
     }>
     | (Readonly<{
         status: 'rejected';

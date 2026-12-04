@@ -68,6 +68,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
             ...(request.providerIdentity ? { providerIdentity: request.providerIdentity } : {}),
             ...(request.authenticationProvenance ? { authenticationProvenance: request.authenticationProvenance } : {}),
             displayName: request.displayName, scopes: request.scopes,
+            ...(request.scopeSelection ? { scopeSelection: request.scopeSelection } : {}),
         });
         let stagedConfiguration: unknown;
         if (request.stagedAccountConfigurationContent !== undefined) {
