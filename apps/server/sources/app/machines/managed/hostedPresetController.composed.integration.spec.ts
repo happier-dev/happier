@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, openEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { decryptWithDataKey } from '../../../../../cli/src/api/encryption';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -114,6 +116,43 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             await app.close();
         }
     }
+
+    it('seals hosted Machine content for E2EE and refuses inconsistent or plaintext input', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId);
+        const signing = tweetnacl.sign.keyPair();
+        const content = tweetnacl.box.keyPair();
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+        const { machine: managed } = await admitHostedPresetSandbox({ job });
+        const enroll = (extra: { encryptedMetadata?: string; dataEncryptionKey?: Uint8Array | null } = {}) =>
+            inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+                job, managedId: managed.id, installationPublicKey: signing.publicKey,
+                nativeResource: { vmId: 'e2ee' }, ...extra,
+            }));
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+        await expect(enroll()).rejects.toMatchObject({ code: 'admission_unavailable' });
+        expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+        await db.account.update({ where: { id: account.id }, data: {
+            publicKey: Buffer.from(signing.publicKey).toString('hex'),
+            contentPublicKey: content.publicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey }),
+        } });
+        const marker = new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
+        await expect(enroll({ encryptedMetadata: 'opaque', dataEncryptionKey: marker })).rejects.toMatchObject({ code: 'admission_unavailable' });
+        await expect(enroll({ encryptedMetadata: encodePlainMachineStoredContent({ host: 'leak' }) })).rejects.toMatchObject({ code: 'admission_unavailable' });
+        expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+        const { enrolledMachineId } = await enroll();
+        const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
+        expect(isPlainMachineDataKeyMarker(stored.dataEncryptionKey)).toBe(false);
+        expect(machineStoredContentMatchesAccountMode({ mode: 'e2ee', metadata: stored.metadata, dataEncryptionKey: stored.dataEncryptionKey })).toBe(true);
+        expect(stored.contentPublicKeyFingerprint).toBe(computeContentPublicKeyFingerprint(content.publicKey));
+        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: stored.dataEncryptionKey!, recipientSecretKeyOrSeed: content.secretKey });
+        expect(opened).not.toBeNull();
+        expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox', platform: 'linux' });
+    });
 
     it('acquires, enrolls, and binds a fresh sandbox with zero pre-existing user Machines or daemons online', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

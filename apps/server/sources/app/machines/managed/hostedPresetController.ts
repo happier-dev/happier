@@ -1,10 +1,15 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
     encodePlainMachineStoredContent,
+    encodeBase64,
+    machineStoredContentMatchesAccountMode,
+    sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -153,6 +158,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     nativeResource: Prisma.InputJsonValue;
     installationPublicKey: Uint8Array;
     metadata?: Readonly<Record<string, unknown>>;
+    encryptedMetadata?: string;
+    dataEncryptionKey?: Uint8Array | null;
 }>): Promise<Readonly<{
     managedId: string;
     enrolledMachineId: string;
@@ -198,6 +205,48 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         };
     }
 
+    const account = await tx.account.findUnique({
+        where: { id: job.requesterAccountId },
+        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+    if (currentness?.status !== 'ready') throw new ManagedMachineError('admission_unavailable');
+    const mode = currentness.currentness.encryptionMode;
+    const initialMetadata = {
+        host: 'hosted-sandbox', platform: 'linux', happyCliVersion: 'hosted',
+        homeDir: '/home/sandbox', happyHomeDir: '/home/sandbox/.happier',
+        ...(input.metadata ?? {}),
+    };
+    let metadata: string;
+    let dataEncryptionKey: Uint8Array | null;
+    if (mode === 'plain') {
+        if (input.encryptedMetadata !== undefined || (input.dataEncryptionKey != null
+            && !machineStoredContentMatchesAccountMode({ mode: 'plain', metadata: encodePlainMachineStoredContent(initialMetadata), dataEncryptionKey: input.dataEncryptionKey }))) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
+        metadata = encodePlainMachineStoredContent(initialMetadata);
+        dataEncryptionKey = new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
+    } else if (input.encryptedMetadata !== undefined) {
+        metadata = input.encryptedMetadata;
+        dataEncryptionKey = input.dataEncryptionKey ?? null;
+    } else {
+        if (input.dataEncryptionKey != null || !currentness.currentness.contentPublicKey) {
+            throw new ManagedMachineError('admission_unavailable');
+        }
+        const dataKey = randomBytes(32);
+        try {
+            const nonce = randomBytes(12);
+            const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
+            const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
+            metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
+            dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: currentness.currentness.contentPublicKey, randomBytes });
+        } finally {
+            dataKey.fill(0);
+        }
+    }
+    if (!machineStoredContentMatchesAccountMode({ mode, metadata, dataEncryptionKey })) {
+        throw new ManagedMachineError('admission_unavailable');
+    }
     const machineId = randomUUID();
     const installationId = randomUUID();
     await tx.machine.create({
@@ -207,15 +256,9 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             installationId,
             active: true,
             installationPublicKey: new Uint8Array(input.installationPublicKey),
-            metadata: encodePlainMachineStoredContent({
-                host: 'hosted-sandbox',
-                platform: 'linux',
-                happyCliVersion: 'hosted',
-                homeDir: '/home/sandbox',
-                happyHomeDir: '/home/sandbox/.happier',
-                ...(input.metadata ?? {}),
-            }),
-            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            metadata,
+            dataEncryptionKey,
+            contentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
         },
     });
     const updated = await tx.managedMachine.updateMany({
