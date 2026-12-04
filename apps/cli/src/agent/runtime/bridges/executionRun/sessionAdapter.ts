@@ -8,10 +8,11 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type AgentExecutionRunSessionAdapterOptions = Readonly<{
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' | 'resume' }>;
+  request: AgentExecutionRunOpenRequest;
+  fork?: Pick<Extract<AgentSessionOpenRequest, { kind: 'fork' }>, 'source' | 'runtimeDescriptorV1'>;
   sessionId: string;
   openSession(
-    request: Extract<AgentSessionOpenRequest, { kind: 'create' | 'resume' }>,
+    request: AgentSessionOpenRequest,
   ): AgentSessionRuntime | Promise<AgentSessionRuntime>;
   readCheckpointId?: (event: AgentSessionRuntimeEvent) => string | null;
   observeSessionUsage?: (
@@ -36,9 +37,11 @@ export async function createExecutionRunHostBackendFromSessionRuntime(
     ...(request.mcpToolPolicy ? { mcpToolPolicy: request.mcpToolPolicy } : {}),
     ...(request.skills ? { skills: request.skills } : {}),
   };
-  const sessionRequest = request.kind === 'resume'
-    ? { ...common, kind: 'resume' as const, providerSessionId: request.checkpointId }
-    : { ...common, kind: 'create' as const };
+  const sessionRequest: AgentSessionOpenRequest = request.kind === 'resume'
+    ? { ...common, kind: 'resume', providerSessionId: request.checkpointId }
+    : request.kind === 'fork' && options.fork
+      ? { ...common, kind: 'fork', ...options.fork }
+      : { ...common, kind: 'create' };
   return await createExecutionRunHostBackendFromConversationRuntime<AgentSessionRuntimeEvent>({
     request,
     openConversation: async () => await options.openSession(sessionRequest),
