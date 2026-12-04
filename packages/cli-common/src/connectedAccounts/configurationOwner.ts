@@ -899,7 +899,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             const record = await params.read(target);
             await assertRuntimeCurrent(service, runtimeIdentity);
-            const normalized = await normalize({ target, mode: effective.mode, record, allowUnavailableReferences: target.kind !== 'service' });
+            const normalized = await normalize({ target, mode: effective.mode, record });
             return configurationControlView(normalized, effective.displayMode);
         },
 
