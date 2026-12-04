@@ -5,7 +5,7 @@ import { describeMachineShareTrust } from '@/components/sharing/machines/machine
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
-const { describeMachineIsolationPolicy } = await import('./machineIsolationSummary');
+const { describeMachineIsolationPolicy, describeMachineIsolationTile } = await import('./machineIsolationSummary');
 
 const docker = { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' };
 const directly = { kind: 'directly' } as const;
@@ -63,5 +63,19 @@ describe('machine isolation summary', () => {
         const policy: MachineIsolationPolicyV1 = { configuredSandboxes: { node: { provisioner: docker, presetId: 'n' } },
             workKinds: { sessions: same, botsChannels: same, automationsWorkflows: same } };
         expect(keys(describeMachineIsolationPolicy({ policy, machineName: 'devbox', nameOf, authority }))).toEqual(['machineDetailPage.isolation.summary.allKept']);
+    });
+
+    it('says where sessions run in one short value for the How it’s set up tile: Directly, or the sandbox names once each', () => {
+        const all = (choice: MachineIsolationPolicyV1['workKinds']['sessions']): MachineIsolationPolicyV1['workKinds'] =>
+            ({ sessions: choice, botsChannels: choice, automationsWorkflows: choice });
+        const sandboxes = { node: { provisioner: docker, presetId: 'n' }, py: { provisioner: docker, presetId: 'p' } };
+        expect(describeMachineIsolationTile({ policy: { configuredSandboxes: {}, workKinds: all(directly) }, nameOf }))
+            .toBe('machineDetailPage.isolation.directly');
+        expect(describeMachineIsolationTile({ policy: { configuredSandboxes: sandboxes,
+            workKinds: all({ kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'fresh' }) }, nameOf })).toBe('Node 22');
+        expect(describeMachineIsolationTile({ policy: { configuredSandboxes: sandboxes, workKinds: {
+            sessions: { kind: 'sandbox', configuredSandboxId: 'node', lifecycle: 'fresh' },
+            botsChannels: { kind: 'sandbox', configuredSandboxId: 'py', lifecycle: 'shared-kept' }, automationsWorkflows: directly } }, nameOf }))
+            .toBe('Node 22, Python 3.12, machineDetailPage.isolation.directly');
     });
 });

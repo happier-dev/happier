@@ -138,11 +138,19 @@ export function MachinePageScreen() {
     // The core tabs, then each admitted plugin Machine page (plan 30 §3.7) from the Account's declaration catalog.
     const pluginCatalog = useMachinePagePluginCatalog(target);
     const pluginPages = pluginCatalog.pluginPages;
-    const tabs = React.useMemo((): readonly MachinePageTabEntry[] => pluginPages.length === 0 ? MACHINE_PAGE_TABS : [
-        ...MACHINE_PAGE_TABS,
-        ...pluginPages.map(page => machinePagePluginTabEntry({ pluginId: page.pluginId, localId: page.localId,
-            label: page.label, icon: page.icon, disabledReason: page.disabledReason })),
-    ], [pluginPages]);
+    // Plugin pages stand before Security and Settings (machine-surfaces-1204).
+    const tabs = React.useMemo((): readonly MachinePageTabEntry[] => {
+        if (pluginPages.length === 0) return MACHINE_PAGE_TABS;
+        const at = MACHINE_PAGE_TABS.findIndex(entry => entry.id === 'security');
+        return [
+            ...MACHINE_PAGE_TABS.slice(0, at),
+            ...pluginPages.map(page => machinePagePluginTabEntry({ pluginId: page.pluginId, localId: page.localId,
+                label: page.label, icon: page.icon, disabledReason: page.disabledReason })),
+            ...MACHINE_PAGE_TABS.slice(at),
+        ];
+    }, [pluginPages]);
+    // The bar lists the tabs that stand on their own; a folded tab opens under its parent, which the bar shows selected.
+    const barTabs = React.useMemo(() => tabs.filter(entry => entry.parent === undefined), [tabs]);
     // An explicit tab in the link wins; otherwise the tab last open on this machine this session.
     const remembered = machineId ? readRememberedMachinePageTab({ serverId, machineId }) : null;
     const tab = resolveMachinePageTab(routeParams.tab ? routeParams : remembered ? machinePageTabQuery(remembered) : {}, tabs);
@@ -169,7 +177,7 @@ export function MachinePageScreen() {
     const backLine = phone && !inheritedBack ? <PhoneDestinationBackLine control={phoneBack} /> : null;
     const cockpit = isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience: useSetting('mobileWorkspaceExperienceV1') });
     const scope = useActiveServerAccountScope(serverId);
-    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs, activeId: machinePageTabEntryKey(tab.entry),
+    const navigation = useMachinePageNavigation({ serverId, machineId, scope, tabs: barTabs, activeId: tab.entry.parent ?? machinePageTabEntryKey(tab.entry),
         phone, presented: Boolean(machine) && !(managedEnrolled.machine && !enrolledDetailId), selectTab });
     const executeNavigation = useMountedScopeActionCommand(scope);
     const onSelectPage = React.useCallback((id: string) => selectMachineNavigationItem(executeNavigation, navigation.model, id),
@@ -278,7 +286,7 @@ export function MachinePageScreen() {
             // before its machine sections, and Setup before its Sign-ins, whose rows land last; both draw it themselves.
             footer={<MachineResourcesAskBlock serverId={serverId} machineId={machineId} machineName={target.machineSentenceName}
                 subject={tab.entry.id === 'setup' || tab.entry.id === 'security' ? tab.entry.id : 'resources'} />}
-            footerShown={tab.entry.id !== 'overview' && tab.entry.id !== 'setup' && tab.entry.id !== 'plugin' && isMachinePageTabRoot(tab.params)}
+            footerShown={tab.entry.id !== 'overview' && tab.entry.id !== 'setup' && tab.entry.id !== 'tools' && tab.entry.id !== 'plugin' && isMachinePageTabRoot(tab.params)}
             scrollOwned={ownsScroll}
         />
     );

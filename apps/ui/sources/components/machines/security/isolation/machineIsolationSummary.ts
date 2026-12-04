@@ -43,3 +43,20 @@ export function describeMachineIsolationPolicy(input: Readonly<{
             : t('machineDetailPage.isolation.summary.kept', { kind: subject, name: name(choice.configuredSandboxId) });
     })];
 }
+
+/**
+ * Where sessions run, as one short value (the machine page's How it's set up tile): "Directly", or the sandbox's
+ * name, in the isolation owner's own words; work kinds that differ are each named once, in the policy's order.
+ */
+export function describeMachineIsolationTile(input: Readonly<{
+    policy: MachineIsolationPolicyV1;
+    /** A configured sandbox's preset name, or null while it is unknown. */
+    nameOf: (configuredSandboxId: string) => string | null;
+}>): string {
+    const words = MACHINE_ISOLATION_WORK_KINDS.map(kind => {
+        const choice = input.policy.workKinds[kind];
+        return choice.kind === 'directly' ? t('machineDetailPage.isolation.directly')
+            : input.nameOf(choice.configuredSandboxId) ?? t('machineDetailPage.isolation.summary.unnamed');
+    });
+    return [...new Set(words)].join(', ');
+}

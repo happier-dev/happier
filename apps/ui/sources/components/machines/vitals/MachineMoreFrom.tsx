@@ -5,12 +5,12 @@ import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/
 
 import { resolveMachineResourceToneColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { MachineFactCells } from '@/components/machines/MachineFactCells';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   formatMachineBytes,
@@ -193,7 +193,6 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
 ) {
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
-  const phone = useDeviceType() === 'phone';
   const facts = React.useMemo(
     () => buildMachineMoreFromFacts(props.extras),
     [language, props.extras],
@@ -225,60 +224,7 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
       }
     >
       <View testID="machine-vitals-more">
-        {facts.length > 0 ? (
-          <View style={phone ? null : styles.cells}>
-            {facts.map((fact, index) =>
-              phone ? (
-                <View
-                  key={fact.key}
-                  accessible
-                  accessibilityLabel={[fact.label, fact.value, fact.detail]
-                    .filter(Boolean)
-                    .join(', ')}
-                  style={[
-                    styles.phoneRow,
-                    index > 0 ? styles.rowDivider : null,
-                  ]}
-                >
-                  <View style={styles.phoneText}>
-                    <Text numberOfLines={1} style={styles.label}>
-                      {fact.label}
-                    </Text>
-                    {fact.detail ? (
-                      <Text numberOfLines={1} style={styles.detail}>
-                        {fact.detail}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text numberOfLines={1} style={styles.phoneValue}>
-                    {fact.value}
-                  </Text>
-                </View>
-              ) : (
-                <View
-                  key={fact.key}
-                  accessible
-                  accessibilityLabel={[fact.label, fact.value, fact.detail]
-                    .filter(Boolean)
-                    .join(', ')}
-                  style={[styles.cell, index > 0 ? styles.cellDivider : null]}
-                >
-                  <Text numberOfLines={1} style={styles.label}>
-                    {fact.label}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.value}>
-                    {fact.value}
-                  </Text>
-                  {fact.detail ? (
-                    <Text numberOfLines={1} style={styles.detail}>
-                      {fact.detail}
-                    </Text>
-                  ) : null}
-                </View>
-              ),
-            )}
-          </View>
-        ) : null}
+        {facts.length > 0 ? <MachineFactCells cells={facts} /> : null}
         {limitEntries.length > 0 ? (
           <View
             style={[styles.limits, facts.length > 0 ? styles.rowDivider : null]}
@@ -323,56 +269,14 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
   },
-  cells: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-  },
-  cell: {
-    flex: 1,
-    minWidth: 0,
-    gap: theme.space.s2,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-    paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx + 2,
-  },
-  cellDivider: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    borderLeftColor: theme.colors.border.subtle,
-  },
   rowDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.subtle,
-  },
-  phoneRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s12,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-    paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx,
-  },
-  phoneText: {
-    flex: 1,
-    minWidth: 0,
-    gap: theme.space.s2,
   },
   label: {
     ...Typography.variant('meta'),
     ...Typography.default('medium'),
     color: theme.colors.text.secondary,
-  },
-  value: {
-    ...Typography.variant('label', 'semiBold'),
-    ...Typography.tabular(),
-    color: theme.colors.text.primary,
-  },
-  phoneValue: {
-    ...Typography.variant('meta'),
-    ...Typography.default('medium'),
-    ...Typography.tabular(),
-    color: theme.colors.text.primary,
-  },
-  detail: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.tertiary,
   },
   limits: {
     gap: theme.space.s2,

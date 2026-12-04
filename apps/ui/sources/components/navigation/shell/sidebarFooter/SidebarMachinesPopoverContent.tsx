@@ -287,7 +287,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             )}
             pinned={!searching && offlineRows.length > 0 ? (
                 <>
-                    <RailPopoverRosterRule />
+                    <RailPopoverRosterRule afterRows />
                     <MachinesOfflineFold
                         rows={offlineRows}
                         open={foldOpen}
@@ -327,7 +327,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 ) : null}
                 {blocks.map((block, index) => (
                     <React.Fragment key={block.key}>
-                        {index > 0 ? <RailPopoverRosterRule beforeGroupLabel /> : null}
+                        {index > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                         {block.node}
                     </React.Fragment>
                 ))}
@@ -338,7 +338,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     <Text testID="sidebar-machines-search-empty" style={styles.searchEmpty}>{t('allMachines.searchNoMatch', { query: normalizedQuery })}</Text>
                 ) : null}
                 {searching ? null : (
-                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail" leading={blocks.length > 0 ? <RailPopoverRosterRule beforeGroupLabel /> : null}
+                    <MachinePoolsSection groups={model.visibleMachineGroups} variant="rail" leading={blocks.length > 0 ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                         onOpen={href => open(href, 'SidebarMachines.openPool')} />
                 )}
             </RailPopoverRosterList>

@@ -32,7 +32,7 @@ const { useMachineDaemonReadTarget, useMachineDaemonReadTargets } = await import
 const { useMachineWidgetMachine } = await import('../widgets/machineWidgetKit');
 const { MachineDaemonSection } = await import('../daemon/MachineDaemonSection');
 const { t } = await import('@/text');
-const { MachineProjectWorkSection } = await import('@/components/projects/workers/MachineProjectWorkSection');
+const { MachineWorkHereSection } = await import('./MachineWorkHereSection');
 const { MachineVitalsOverview } = await import('../vitals/MachineVitalsOverview');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 
@@ -183,9 +183,11 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     // Work first (owner 2026-11-05, MPG-8 amendment): what the machine takes on and runs comes before its vitals.
     // The vitals body is a memo component; the rendered node carries its inner function.
     const vitalsType = (MachineVitalsOverview as unknown as { type: unknown }).type;
-    const order = screen.findAll(node => node.type === MachineProjectWorkSection || node.type === vitalsType)
+    const workType = (MachineWorkHereSection as unknown as { type: unknown }).type;
+    const order = screen.findAll(node => node.type === workType || node.type === vitalsType)
         .map(node => node.type === vitalsType ? 'vitals' : 'work');
-    expect(order).toEqual(['work', 'vitals']);
+    // Vitals lead the Overview (machine-surfaces-1204 b1); Work here follows them.
+    expect(order).toEqual(['vitals', 'work']);
     const refusedMachine = {
         ...machine,
         operationProtocolCapabilities: { enrollmentRecovery: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
@@ -207,7 +209,7 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     // checks for a machine that is online but cannot start sessions.
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
     expect(screen.findByTestId('machine-vitals-offline')).not.toBeNull();
-    const vitalsOrder = () => screen.findAll(node => node.type === MachineProjectWorkSection || node.type === vitalsType)
+    const vitalsOrder = () => screen.findAll(node => node.type === workType || node.type === vitalsType)
         .map(node => node.type === vitalsType ? 'vitals' : 'work');
     // The offline banner is the cause, so the vitals body that carries it leads the page.
     expect(vitalsOrder()).toEqual(['vitals', 'work']);
@@ -222,9 +224,8 @@ it('uses the page Home credential scope rather than treating a reachable Machine
         desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
     await screen.update(frame({ ...state, managedEnrolled: { ...state.managedEnrolled, machine: runningGuest } }, false));
     expect(screen.findByTestId('machine-vitals-offline')).toBeNull();
-    // Its own state row explains it (Asleep and what starts it, or the recovery), so that leads and what the
-    // machine last reported follows the work, as last-known detail (lab m-life W 1).
-    expect(vitalsOrder()).toEqual(['work', 'vitals']);
+    // Its own state row explains it (Asleep and what starts it, or the recovery) above the vitals, which keep their place.
+    expect(vitalsOrder()).toEqual(['vitals', 'work']);
 });
 
 it('says what wakes a created machine that is asleep when this Account cannot read its managed record', async () => {

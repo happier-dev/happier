@@ -6,7 +6,6 @@ import { GuardBarAccessory } from '@/components/machines/guard/GuardBarAccessory
 import { GuardTab } from '@/components/machines/guard/GuardTab';
 import { MachineProcessesTab, parseMachineProcessesParams } from '@/components/machines/processes/MachineProcessesTab';
 import { MachineStorageTab, StorageTabBarAccessory } from '@/components/machines/storage/MachineStorageTab';
-import { MachineSecurityTab } from '@/components/machines/security/MachineSecurityTab';
 import { MachineSandboxesTab } from '@/components/machines/sandboxes/MachineSandboxesTab';
 import { MACHINE_ISOLATION_WORK_KINDS } from '@/components/machines/security/isolation/machineIsolationChoices';
 import { MachineScheduledTab } from '@/components/machines/scheduled/MachineScheduledTab';
@@ -15,15 +14,16 @@ import type { TranslationKeyNoParams } from '@/text';
 import type { IconName } from '@/components/ui/icons/Icon';
 
 
-import { MachineServicesTab } from '@/components/machines/services/MachineServicesTab';
 
 import { MachineOverview } from './MachineOverview';
+import { MachineSecurityHubTab, MachineServicesHubTab, MachineSettingsTab, MachineToolsTab } from './MachineTabCompositions';
 import { MachinePluginPageTab } from './MachinePluginPageTab';
 import { machinePageTabEntryKey, machinePageTabKey, type MachinePageTabId, type MachinePageTabParams, type MachinePageTabBodyProps, type MachinePageTabBarAccessoryProps } from './machinePageTabQuery';
 export { machinePageTabEntryKey } from './machinePageTabQuery';
 
 /**
- * The machine page's tabs (R2: Overview · Services · Processes · Storage · Guard; MACH-COMPOSE D1 adds Security and Setup, Security first: owner 11-28). One typed static table, edited
+ * The machine page's tabs (machine-surfaces-1204, owner-approved 2026-12-04: Overview · Processes · Storage · Services ·
+ * Agents & tools · Security · Settings, plugin pages before Security; earlier R2 and MACH-COMPOSE D1 tabs fold in). One typed static table, edited
  * by the plan that lands a tab body: no registry, no contribution family. A tab is listed only once its
  * body exists; with Overview alone the page draws no tab bar.
  */
@@ -38,6 +38,11 @@ export type MachinePageTabEntry = (Readonly<{ titleKey: TranslationKeyNoParams; 
     Body: React.ComponentType<MachinePageTabBodyProps>;
     /** Drawn at the end of the tab bar on wide layouts while this tab is open; phones keep it in the body. */
     BarAccessory?: React.ComponentType<MachinePageTabBarAccessoryProps>;
+    /**
+     * The tab this one folded into (machine-surfaces-1204): it is not in the bar; its links still open it, under that
+     * tab, which the bar shows selected.
+     */
+    parent?: MachinePageTabId;
     /** Core-only bodies may suspend while hidden. Bodies with arbitrary plugin regions retain their effects. */
     suspendWhenHidden?: boolean;
     /**
@@ -63,6 +68,8 @@ const SCHEDULED_PARAMS: MachinePageTabParams = Object.freeze({ id: 'scheduled' }
 const SERVICES_PARAMS: MachinePageTabParams = Object.freeze({ id: 'services' });
 const SECURITY_PARAMS: MachinePageTabParams = Object.freeze({ id: 'security' });
 const SANDBOXES_PARAMS: MachinePageTabParams = Object.freeze({ id: 'sandboxes' });
+const TOOLS_PARAMS: MachinePageTabParams = Object.freeze({ id: 'tools' });
+const SETTINGS_PARAMS: MachinePageTabParams = Object.freeze({ id: 'settings' });
 
 /** Services' own params: one service's page or the deployment roles page when the route names it, else the list. */
 function parseServicesParams(raw: Readonly<Record<string, string | undefined>>): MachinePageTabParams {
@@ -105,17 +112,21 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
 // so switching tabs and opening a link still render synchronously.
 export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
     { id: 'overview', icon: 'desktop', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, parseParams: () => OVERVIEW_PARAMS },
-    { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
-    { id: 'scheduled', icon: 'clock', titleKey: 'machineScheduled.title', get Body() { return MachineScheduledTab; }, suspendWhenHidden: true, parseParams: () => SCHEDULED_PARAMS },
     { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', get Body() { return MachineProcessesTab; }, hiddenMode: 'activity', parseParams: raw => parseMachineProcessesParams(raw) },
     { id: 'storage', icon: 'hard-drives', titleKey: 'machineStorage.tab', get Body() { return MachineStorageTab; }, hiddenMode: 'activity',
         get BarAccessory() { return StorageTabBarAccessory; }, parseParams: parseStorageParams,
         ownsScroll: params => params.id === 'storage' && params.page === 'suggestions' },
-    { id: 'guard', icon: 'shield', titleKey: 'machineGuard.tab', get Body() { return GuardTab; }, hiddenMode: 'activity',
+    { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesHubTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
+    { id: 'tools', icon: 'sparkle', titleKey: 'machineDetailPage.tabs.tools', get Body() { return MachineToolsTab; }, suspendWhenHidden: true, parseParams: () => TOOLS_PARAMS },
+    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityHubTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },
+    { id: 'settings', icon: 'gear', titleKey: 'machineDetailPage.tabs.settings', get Body() { return MachineSettingsTab; }, suspendWhenHidden: true, parseParams: () => SETTINGS_PARAMS },
+    // Folded into a tab above (machine-surfaces-1204, seven tabs): each keeps its links and its own pages, opened under
+    // the tab that holds it now, which the bar shows selected.
+    { id: 'scheduled', parent: 'services', icon: 'clock', titleKey: 'machineScheduled.title', get Body() { return MachineScheduledTab; }, suspendWhenHidden: true, parseParams: () => SCHEDULED_PARAMS },
+    { id: 'guard', parent: 'settings', icon: 'shield', titleKey: 'machineGuard.tab', get Body() { return GuardTab; }, hiddenMode: 'activity',
         get BarAccessory() { return GuardBarAccessory; }, parseParams: parseGuardParams },
-    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },
-    { id: 'setup', icon: 'file-text', titleKey: 'machineDetailPage.tabs.setup', get Body() { return MachineSetupTab; }, suspendWhenHidden: true, parseParams: raw => parseMachineSetupParams(raw) },
-    { id: 'sandboxes', icon: 'cube', titleKey: 'machineDetailPage.isolation.host.tab', get Body() { return MachineSandboxesTab; }, suspendWhenHidden: true, parseParams: () => SANDBOXES_PARAMS },
+    { id: 'setup', parent: 'tools', icon: 'file-text', titleKey: 'machineDetailPage.tabs.setup', get Body() { return MachineSetupTab; }, suspendWhenHidden: true, parseParams: raw => parseMachineSetupParams(raw) },
+    { id: 'sandboxes', parent: 'security', icon: 'cube', titleKey: 'machineDetailPage.isolation.host.tab', get Body() { return MachineSandboxesTab; }, suspendWhenHidden: true, parseParams: () => SANDBOXES_PARAMS },
 ];
 
 export type MachinePagePluginTabEntry = MachinePageTabEntry & Readonly<{ id: 'plugin'; key: string; pluginId: string; localId: string; label: string }>;

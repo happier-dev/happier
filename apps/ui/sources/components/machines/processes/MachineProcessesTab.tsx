@@ -48,6 +48,7 @@ import {
   useProcessRowActions,
 } from './ProcessRowMenu';
 import { ProcessesTiles } from './ProcessesTiles';
+import { MachineGuardLine } from '@/components/machines/guard/MachineGuardLine';
 import { ProcessRowPresence } from './processesMotion';
 import {
   buildProcessesSummaryRows,
@@ -205,6 +206,7 @@ function MachineProcessesTree(
 ) {
   const language = usePreferredLanguage();
   const { serverId, machineId, machineName, online, setParams } = props;
+  const openGuard = React.useCallback(() => setParams({ id: 'guard' }), [setParams]);
   const { theme } = useUnistyles();
   const compact = useDeviceType() === 'phone';
   const router = useRouter();
@@ -858,6 +860,7 @@ function MachineProcessesTree(
         ) : null}
       </ItemGroup>
       {allOff || (nothingRunning && !vitalsNeedYou) ? null : tiles}
+      <MachineGuardLine serverId={serverId} machineId={machineId} onOpenGuard={openGuard} />
       {answer?.othersWork && answer.othersWork.count > 0 ? (
         <ItemGroup header="none" surface="none">
           <Text style={styles.quiet}>

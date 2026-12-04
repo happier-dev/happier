@@ -189,7 +189,7 @@ it('attributes real page publications, suspends plugin-free hidden bodies, and r
     const footerComposerHost = screen.findHostByTestId('machine-page-tab-footer')!.findByType(NewSessionEmbeddedHostProvider).props.host;
     flushSync(() => screen.changeTextByTestId('machine-processes-search', 'retained-vite'));
     await settle();
-    for (const tab of ['storage', 'guard', 'overview']) {
+    for (const tab of ['storage', 'settings', 'overview']) {
         await selectTab(tab);
         if (tab === 'storage') expect(screen.findHostByTestId('machine-storage-category-caches')).not.toBeNull();
     }
@@ -200,7 +200,7 @@ it('attributes real page publications, suspends plugin-free hidden bodies, and r
         const visit = (node: ReactTestRendererJSON | ReactTestRendererJSON[] | string | null): void => {
             if (Array.isArray(node)) { node.forEach(visit); return; }
             if (!node || typeof node === 'string') return;
-            if (['processes', 'storage', 'guard'].some(id => node.props.testID === `machine-page-tab-body.${id}`)) {
+            if (['processes', 'storage', 'settings'].some(id => node.props.testID === `machine-page-tab-body.${id}`)) {
                 expect(node.children, node.props.testID).toBeNull();
             }
             node.children?.forEach(visit);
@@ -231,7 +231,7 @@ it('attributes real page publications, suspends plugin-free hidden bodies, and r
     expect(rows.processes?.['Vitals overview']).toBeGreaterThan(0);
     // Only plugin-free bodies suspend. Ask may host external plugin renderers,
     // whose layout-effect lifetime must remain connected even while hidden.
-    for (const row of Object.values(rows)) for (const id of ['processes', 'storage', 'guard']) {
+    for (const row of Object.values(rows)) for (const id of ['processes', 'storage', 'settings']) {
         expect(row[`machine-page-tab-body.${id}`] ?? 0, `${id}: ${JSON.stringify(rows)}`).toBe(0);
     }
     expect(screen.findHostByTestId('machine-page-tab-body.overview')!.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(overviewComposerHost);

@@ -79,8 +79,10 @@ export function RailPopoverRosterRule(props: Readonly<{
    * the rule keeps only what is left of the rhythm, so the label's text still sits the one rhythm under the line.
    */
   beforeGroupLabel?: boolean;
+  /** The section above ends on list rows, whose own padding already stands their text off the line. */
+  afterRows?: boolean;
 }>) {
-  return <View style={[styles.rule, props.beforeGroupLabel ? styles.ruleBeforeGroupLabel : null]} />;
+  return <View style={[styles.rule, props.beforeGroupLabel ? styles.ruleBeforeGroupLabel : null, props.afterRows ? styles.ruleAfterRows : null]} />;
 }
 
 /**
@@ -145,7 +147,7 @@ export function RailPopoverRoster(
       {props.pinned}
       {/* A roster used to pick one of its things (choose a Bot) has no actions of its own beneath it. */}
       {props.actions.length > 0 ? <>
-        <View style={[styles.rule, styles.actionsRule]} />
+        <View style={[styles.rule, styles.actionsRule, props.pinned ? null : styles.ruleAfterRows]} />
         <ActionListSection style={styles.actions} actions={props.actions} />
       </> : null}
     </View>
@@ -209,6 +211,9 @@ const styles = StyleSheet.create((theme) => ({
   searchGap: { height: theme.space.s4 },
   // A group label (`first`) stands its text 8 px under its top: 4 + 8 keeps the one 12 px rhythm.
   ruleBeforeGroupLabel: { marginBottom: theme.space.s4 },
+  // A collection row stands its text 5 px inside its bottom edge (two lines in the compact row): 6 + 5 + its glyph
+  // box keep the one 12 px rhythm above the line.
+  ruleAfterRows: { marginTop: theme.space.s6 },
   actionsRule: { marginBottom: theme.space.s2 },
   actions: {
     paddingTop: 0,

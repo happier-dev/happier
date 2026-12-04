@@ -109,7 +109,7 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
     </AuthProvider>);
     onTestFinished(() => screen.unmount());
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });
-    expect(listed).toMatchObject({ available: true, activeTab: 'overview', tabs: ['overview', 'services', 'scheduled', 'processes', 'storage', 'guard', 'security', 'setup', 'sandboxes'] });
+    expect(listed).toMatchObject({ available: true, activeTab: 'overview', tabs: ['overview', 'processes', 'storage', 'services', 'tools', 'security', 'settings'] });
     expect(screen.findByTestId('machine-page-tab-body.services')).toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.processes')).toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.storage')).toBeNull();
@@ -127,22 +127,30 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
     await act(async () => menu.props.onSelect(customize.id));
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
     expect(probe.rpc.mock.calls).toHaveLength(before);
-    for (const id of ['services', 'processes', 'storage', 'guard']) expect(screen.findByTestId(`machine-page-tab-body.${id}`)).toBeNull();
-    await act(async () => { expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'guard' })).toEqual({ ok: true }); });
-    expect(screen.findByTestId('machine-page-tab-body.guard')).not.toBeNull();
+    for (const id of ['services', 'processes', 'storage', 'settings']) expect(screen.findByTestId(`machine-page-tab-body.${id}`)).toBeNull();
+    await act(async () => { expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'settings' })).toEqual({ ok: true }); });
+    expect(screen.findByTestId('machine-page-tab-body.settings')).not.toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.storage')).toBeNull();
     for (const [tab, body] of [
         ['services', 'machine-services'],
-        ['scheduled', 'machine-scheduled-lede'],
         ['processes', 'machine-processes'],
         ['storage', 'machine-page-tab-body.storage'],
-        ['setup', 'machine-setup'],
-        ['sandboxes', 'machine-sandboxes-tab'],
+        ['tools', 'machine-setup'],
         ['security', 'machine-security-tab'],
     ] as const) {
         await act(async () => {
             expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
         });
+        expect(screen.findByTestId(body)).not.toBeNull();
+    }
+    // A folded tab keeps its links: it opens under the tab that holds it now.
+    for (const [tab, body] of [
+        ['scheduled', 'machine-scheduled-lede'],
+        ['guard', 'machine-page-tab-body.guard'],
+        ['setup', 'machine-setup'],
+        ['sandboxes', 'machine-sandboxes-tab'],
+    ] as const) {
+        await act(async () => { router.setParams({ tab, page: undefined }); });
         expect(screen.findByTestId(body)).not.toBeNull();
     }
     for (const page of ['network', 'sharing', 'isolation'] as const) {

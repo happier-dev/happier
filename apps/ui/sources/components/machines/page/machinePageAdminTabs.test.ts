@@ -14,11 +14,12 @@ function queryOf(href: string): Record<string, string> {
   return Object.fromEntries(new URLSearchParams(href.split('?')[1] ?? ''));
 }
 
-describe('MACH-COMPOSE D1: the Machine admin surfaces live in the tab bar', () => {
-  it('lists Setup then Security after Guard, so a person finds them without scrolling the Overview', () => {
-    const ids = MACHINE_PAGE_TABS.map((entry) => entry.id);
-    expect(ids.indexOf('setup')).toBe(ids.indexOf('guard') + 1);
-    expect(ids.indexOf('security')).toBe(ids.indexOf('setup') + 1);
+describe('the Machine admin surfaces live in the tab bar', () => {
+  it('shows seven tabs with Settings last, and opens each folded tab under the tab that holds it (machine-surfaces-1204)', () => {
+    expect(MACHINE_PAGE_TABS.filter((entry) => entry.parent === undefined).map((entry) => entry.id))
+      .toEqual(['overview', 'processes', 'storage', 'services', 'tools', 'security', 'settings']);
+    expect(Object.fromEntries(MACHINE_PAGE_TABS.filter((entry) => entry.parent !== undefined).map((entry) => [entry.id, entry.parent])))
+      .toEqual({ scheduled: 'services', guard: 'settings', setup: 'tools', sandboxes: 'security' });
   });
 
   it.each([

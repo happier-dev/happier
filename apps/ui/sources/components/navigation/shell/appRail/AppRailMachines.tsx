@@ -7,7 +7,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync
 
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
 import { SidebarMachinesPopoverContent } from '../sidebarFooter/SidebarMachinesPopoverContent';
-import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_WIDE_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
+import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_ROSTER_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
 import { AppRailBadge, AppRailMenuCount } from './AppRailBadge';
 import { AppRailIcon } from './AppRailIcon';
 import { AppRailSlot } from './AppRailSlot';
@@ -74,7 +74,7 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
             buttonSizePx={APP_RAIL_ITEM_SIZE_PX}
             interactiveTargetEdgesPx={APP_RAIL_ITEM_EDGES_PX}
             iconSizePx={APP_RAIL_ICON_GLYPH_SIZE_PX}
-            popoverWidthPx={RAIL_POPOVER_WIDE_WIDTH_PX}
+            popoverWidthPx={RAIL_POPOVER_ROSTER_WIDTH_PX}
             popoverMaxHeightPx={RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX}
             renderContent={renderMachines}
             renderTrigger={menuTrigger}

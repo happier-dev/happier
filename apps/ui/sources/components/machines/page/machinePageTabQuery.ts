@@ -2,7 +2,7 @@ import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/ma
 import type { HappierStorageCategoryIdV1 } from '@happier-dev/protocol/storage/storageV1';
 
 /** Pure route types: core callers do not depend on the visual tab table and its component graph. */
-export type MachinePageTabId = 'overview' | 'services' | 'processes' | 'storage' | 'guard' | 'setup' | 'security' | 'sandboxes' | 'scheduled' | 'plugin';
+export type MachinePageTabId = 'overview' | 'services' | 'processes' | 'storage' | 'guard' | 'setup' | 'security' | 'sandboxes' | 'scheduled' | 'tools' | 'settings' | 'plugin';
 
 export function machinePageTabEntryKey(entry: Readonly<{ id: MachinePageTabId; key?: string }>): string {
     return entry.key ?? entry.id;
@@ -44,6 +44,10 @@ export type MachinePageTabParams =
     | Readonly<{ id: 'sandboxes' }>
     /** pfc-redesign mSched: what runs on a schedule (MACH-SCHEDULED-READ-1112). */
     | Readonly<{ id: 'scheduled' }>
+    /** machine-surfaces-1204 b4: every agent, skill, MCP server, installed tool, app and plugin, then what it is set up with. */
+    | Readonly<{ id: 'tools' }>
+    /** The machine's own settings, last in the tab bar (machine-surfaces-1204; its redesign is round b5's). */
+    | Readonly<{ id: 'settings' }>
     /**
      * Plan 30 §3.7: one admitted plugin Machine page (`appPage × machine`), named by its qualified destination, at its
      * plugin-local location (`pluginPath`, absent at the page root).

@@ -9,8 +9,12 @@ import type { MachinePageTabParams } from './machinePageTabQuery';
 export const MACHINE_THIS_MACHINE_PAGES = ['agents', 'terminal', 'computer', 'doctor', 'connection', 'details'] as const;
 export type MachineThisMachinePageId = typeof MACHINE_THIS_MACHINE_PAGES[number];
 
-/** Every page a machine pushes: This machine's rows, then the Overview's Alerts row (plan 20 VIT-15). */
-export const MACHINE_SUB_PAGES = [...MACHINE_THIS_MACHINE_PAGES, 'alerts'] as const;
+/** The Overview's Work here rows (machine-surfaces-1204 b1): each pushes the machine's full list of that work. */
+export const MACHINE_WORK_PAGES = ['sessions', 'terminals', 'runs'] as const;
+export type MachineWorkPageId = typeof MACHINE_WORK_PAGES[number];
+
+/** Every page a machine pushes: This machine's rows, the Overview's Alerts row (plan 20 VIT-15), then its Work here rows. */
+export const MACHINE_SUB_PAGES = [...MACHINE_THIS_MACHINE_PAGES, 'alerts', ...MACHINE_WORK_PAGES] as const;
 export type MachineSubPageId = typeof MACHINE_SUB_PAGES[number];
 
 export function isMachineSubPageId(value: unknown): value is MachineSubPageId {
@@ -42,4 +46,7 @@ export const MACHINE_SUB_PAGE_TITLE_KEYS = {
     doctor: 'machineDetailPage.subPages.doctor',
     details: 'machineDetailPage.subPages.details',
     alerts: 'machineVitals.alerts.title',
+    sessions: 'machineDetailPage.workHere.sessions',
+    terminals: 'machineDetailPage.workHere.terminals',
+    runs: 'machineDetailPage.workHere.runs',
 } as const satisfies Record<MachineSubPageId, TranslationKeyNoParams>;

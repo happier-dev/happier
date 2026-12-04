@@ -71,7 +71,8 @@ it.each(['overview', 'sandboxes'])('keeps the %s page quiet for unrelated resour
         <React.Profiler id="Machine page" onRender={() => { commits += 1; }}><MachinePageScreen /></React.Profiler>
     </AuthProvider>);
     onTestFinished(() => screen.unmount());
-    expect(screen.findByTestId(`machine-page-tab:${tab}`)?.props.accessibilityState?.selected).toBe(true);
+    // Sandboxes folded into Security (machine-surfaces-1204): its page opens with Security selected.
+    expect(screen.findByTestId(`machine-page-tab:${tab === 'sandboxes' ? 'security' : tab}`)?.props.accessibilityState?.selected).toBe(true);
     // Let mount-time reads settle: count only what the publications cause.
     for (let attempt = 0, quiet = 0; attempt < 10 && quiet < 3; attempt++) {
         const seen = commits;

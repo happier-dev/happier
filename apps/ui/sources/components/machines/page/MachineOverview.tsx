@@ -1,12 +1,6 @@
 import * as React from 'react';
 
-import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
-import { MachineProjectTerminalsSection } from '@/components/machines/MachineProjectTerminalsSection';
-import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSection';
-import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
-import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
 import { MachineVitalsOverview } from '@/components/machines/vitals/MachineVitalsOverview';
-import { MachineProjectWorkSection } from '@/components/projects/workers/MachineProjectWorkSection';
 import { ManagedEnrolledMachineSectionsView } from '@/components/settings/machines/managed/ManagedMachineSections';
 import { describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveManagedInstallationRecovery } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -16,6 +10,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ManagedMachineStateRow, type ManagedLifecycleHandlers } from '@/components/settings/machines/managed/ManagedMachineStateRow';
 import { readProjectedManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
+import { useOpenManagedMachineStartApprovalId } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { CheckoutReachabilityScope } from '@/components/workspaces/reachability/checkoutReachability';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { readMachineEnrollmentRecovery } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -23,13 +20,13 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { MachineWhatRunsHereSection } from './MachineWhatRunsHereSection';
 import { t } from '@/text';
 
-import { MachineCapabilitiesSection } from './MachineCapabilitiesSection';
-import { MachineThisMachineSection } from './MachineThisMachineSection';
-import { MachineIsolationSummaryItem } from '@/components/machines/security/isolation/MachineIsolationSummaryRow';
-import { MachineInventoryBlock } from './MachineInventoryBlock';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachinePageState } from './machinePageContext';
+import { MachineSetupTiles } from './MachineSetupTiles';
+import { MachineWorkHereSection } from './MachineWorkHereSection';
+import { useMachinesDoor } from './machinesDoor';
+import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
 
 /** The CLI commands the offline checks name; commands are never translated, so they are matched literally. */
@@ -45,11 +42,11 @@ function offlineHelpPoints() {
 }
 
 /**
- * The machine page's Overview (MPG-8 as amended 2026-11-05): what blocks use first, then (for a machine Happier
- * created) Managed, then the machine's work in place (Project work: workers, then runs, recent sessions and project
- * terminals, each only once the machine has some), then plan 20's vitals body (CPU, memory, disk, network, what
- * else the machine reports and its Alerts) and Ask an agent, then "This machine", whose rows push its own settings
- * and diagnostics (lab `R`).
+ * The machine page's Overview (machine-surfaces-1204 b1, owner-approved 2026-12-04): what blocks use first, then (for a
+ * machine Happier created) Managed, then plan 20's vitals body as shipped (CPU, memory, disk, network, Using the most,
+ * More from and Alerts), How it's set up, Work here (rows that push the machine's sessions, terminals, and runs and
+ * workflows), What runs here and Ask an agent. Project work and This machine live in Settings, Automations in Services,
+ * and what is on the machine in Agents & tools.
  */
 export function MachineOverview(props: MachinePageTabBodyProps) {
     const { target, managedEnrolled, refreshKey, reload } = useMachinePageState();
@@ -76,8 +73,21 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     const { setParams } = props;
     const openProcesses = React.useCallback(() => setParams({ id: 'processes' }), [setParams]);
     const openIsolation = React.useCallback(() => setParams({ id: 'security', page: 'isolation' }), [setParams]);
-    const triggerSubject = React.useMemo(() => ({ kind: 'machine' as const, machineId: props.machineId }), [props.machineId]);
+    const openSecurity = React.useCallback(() => setParams({ id: 'security' }), [setParams]);
+    const openGuard = React.useCallback(() => setParams({ id: 'guard' }), [setParams]);
+    const openTools = React.useCallback(() => setParams({ id: 'tools' }), [setParams]);
+    const openSettings = React.useCallback(() => setParams({ id: 'settings' }), [setParams]);
+    const door = useMachinesDoor();
     const reachabilityScope = React.useMemo(() => ({ serverId: props.serverId, machineId: props.machineId }), [props.serverId, props.machineId]);
+
+    // A Start waiting for you on a created machine whose record this Account can't read: the asleep row names it.
+    const startApprovalId = useOpenManagedMachineStartApprovalId(managedEnrolled.machine === undefined
+        && machine?.managedInputRuntime?.asleepWake ? machine.managedMachineRef : null);
+    const router = useRouter();
+    const openComputer = React.useCallback(() => router.push(machinePageHref({ door, target: { machineId: props.machineId, serverId: props.serverId },
+        page: 'computer' }) as never), [door, props.machineId, props.serverId, router]);
+    const reviewStart = React.useMemo<ManagedLifecycleHandlers>(() => startApprovalId ? { review: () => router.push(buildApprovalHref(startApprovalId, props.serverId)) } : NO_HANDLERS,
+    [router, startApprovalId, props.serverId]);
 
     if (!machine) return null;
     const enrollmentRecovery = readMachineEnrollmentRecovery(machine.operationProtocolCapabilities);
@@ -100,10 +110,6 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
                 offlineExplained={offlineExplained} />
         </React.Activity>
     );
-    // The vitals lead only while they carry the offline banner, the cause. A created machine that is asleep (or whose
-    // Happier went quiet) is explained by its own state row ("Asleep · your next message or run starts it", lab m-life
-    // W 1), so that leads and what it last reported follows the work, as last-known detail.
-    const vitalsLead = props.online === false && !offlineExplained;
     // A created machine whose managed record this Account can't read (once that read settles) still says what wakes it,
     // with the same line the record's state row uses, from the Home's projected rule; the picker says it the same way.
     const projectedWake = managedMachine === undefined && managedEnrolled.entry !== undefined
@@ -132,12 +138,11 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
                     action={{ label: t('common.retry'), onPress: () => void retry(), loading: retrying, disabled: retrying }}
                 />
             ) : null}
-            {vitalsLead ? vitals : null}
             {projectedWake ? (
                 <ItemGroup>
                     <ManagedMachineStateRow name={props.machineName} mark={<Icon name="desktop" />} leadWithLine
-                        state={{ kind: 'stoppedStorage', wake: readProjectedManagedAsleepWake(projectedWake) }}
-                        handlers={NO_HANDLERS} testID="machine-detail-asleep-wake" />
+                        state={{ kind: 'stoppedStorage', wake: readProjectedManagedAsleepWake(projectedWake), startWaiting: startApprovalId !== null }}
+                        handlers={reviewStart} testID="machine-detail-asleep-wake" />
                 </ItemGroup>
             ) : null}
 
@@ -145,39 +150,22 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
                 what it was made with, beside its receipt, before the sections every machine has. */}
             <ManagedEnrolledMachineSectionsView enrolled={managedEnrolled} />
 
-            {/* Project work first (owner 2026-11-05, MPG-8 amendment; lab m-detail "On it now"): what this machine takes on and
-                runs now, then its runs, recent sessions and project terminals, each section present only once there is something in it. */}
-            <MachineProjectWorkSection serverId={props.serverId} machineId={props.machineId} machineName={target.machineSentenceName} />
-            <MachineRunsSection machine={machine} serverId={props.serverId} online={target.online}
-                isServerSwitching={target.isServerSwitching} refreshKey={refreshKey} />
-            <MachineSharedWorkflowRunsSection machineId={props.machineId} lifetime={binding ?? null} refreshKey={refreshKey} />
-            <MachineRecentSessionsSection machineId={props.machineId} serverId={props.serverId} />
-            <MachineProjectTerminalsSection machineId={props.machineId} serverId={props.serverId} />
+            {/* Vitals lead (machine-surfaces-1204 b1), as shipped: CPU, memory, disk and network, what uses the most and
+                what else the machine reports. Offline, they open with the one banner that says so. */}
+            {vitals}
+
+            {/* How it's set up: five facts from their owners, each opening its setting. */}
+            <MachineSetupTiles serverId={props.serverId} machine={machine} onOpenIsolation={openIsolation} onOpenSandboxes={openSecurity}
+                onOpenComputer={openComputer} onOpenGuard={openGuard} onOpenAgents={openTools} onOpenSettings={openSettings} />
+
+            {/* Work here: sessions, terminals, and runs and workflows, each one row pushing its full list. */}
+            <MachineWorkHereSection serverId={props.serverId} machineId={props.machineId} />
 
             {/* What runs here (pfc-redesign mOv): the Environments this Machine runs, with the one environment row. */}
             <MachineWhatRunsHereSection serverId={props.serverId} machineId={props.machineId} lifetime={binding ?? null} />
 
-            {vitalsLead ? null : vitals}
-
             {/* The page answers first; the agent is there when it is not enough (lab `ra` A1). */}
             <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} />
-
-            {/* What runs here by itself (OPS-AUTOMATIONS-1102 D2): the Account's triggers on this machine, Add beside the title. */}
-            <SubjectTriggersSection subject={triggerSubject} subjectName={props.machineName} serverId={props.serverId}
-                offlineStatedAbove={props.online === false} />
-
-            {/* What's on this Machine (S50 `i:machine`): everything Happier manages here, the same rows as Store → Installed. */}
-            <MachineInventoryBlock serverId={props.serverId} machineId={props.machineId} scope={machineAccountScope}
-                offline={props.online === false} />
-
-            {/* Skills and MCP servers (Capabilities P8 U8.6): what sessions on this machine get, before This machine. */}
-            <MachineCapabilitiesSection machineId={props.machineId} machineName={props.machineName} offline={props.online === false} />
-
-            {/* The machine's own settings and diagnostics, one pushed page each; where work runs (said once by the
-                isolation owner) sits among them and opens Security → Isolation. */}
-            <MachineThisMachineSection serverId={props.serverId} machine={machine}
-                isolationRow={<MachineIsolationSummaryItem serverId={props.serverId} machine={machine}
-                    machineName={target.machineSentenceName} onOpen={openIsolation} testID="machine-overview-isolation-row" />} />
         </CheckoutReachabilityScope>
     );
 }
