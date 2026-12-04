@@ -1,11 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
+import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema, QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
-import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { registerAccountHomeHttp, registerMachineActionHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { createCommittedContributedActionSchemaReader, createRegistryInputTypeDeps, listRuntimeContributedActionDefinitions }
@@ -300,8 +303,9 @@ it.each([false, true])('resolves the captured partial draft through Account plac
     } finally { await mounted.dispose(); restoreHttp(); await app.close(); }
 });
 
-it('dispatches signed same-account brokered Railway action.options.resolve through executeTeamCredentialBrokerAction without custodian fallback, and refuses foreign unsigned requesters (QA-CUT74-1202 Cut 81)', async () => {
+it('resolves signed Railway Options from the original CLI as a Team member and refuses unentitled requesters', async () => {
     const accountId = 'member-0f06654e', serverId = 'srv_cut81_railway_options', machineId = 'machine-1c1f9c85';
+    const teamCredential = { resourceId: 'res-qa-cut74-railway-1202', installedAccountId: 'railway-credential-owner' };
     const origin = 'https://cut81-railway-options.test';
     const app = fastify();
     const features = registerAccountHomeHttp(app, { accountId, serverId });
@@ -313,8 +317,12 @@ it('dispatches signed same-account brokered Railway action.options.resolve throu
             manifestExport: null,
         },
     });
-    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-    const credentials = { token, encryption: null };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const keys = nacl.sign.keyPair();
+    const installation = { version: 1 as const, installationId: '11111111-1111-4111-8111-111111111113', createdAt: 1,
+        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const snapshot = {
         source: 'network' as const,
         settings: accountSettingsParse({}),
@@ -333,8 +341,6 @@ it('dispatches signed same-account brokered Railway action.options.resolve throu
         if (parsed.origin === origin) return Response.json(qualifiedFeatures);
         throw new Error(`Unexpected external fetch ${parsed.toString()}`);
     });
-    await app.ready();
-    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     const brokerCalls: Array<{ actionId: string; resourceId: string; headers: Record<string, string> | null }> = [];
     const executeTeamCredentialBrokerAction = vi.fn(async (input: {
         subject: { actionId: string };
@@ -342,31 +348,52 @@ it('dispatches signed same-account brokered Railway action.options.resolve throu
         resolveRequestHeaders?: (req: { method: string; path: string; body?: unknown; signal?: AbortSignal }) => Promise<Record<string, string> | null>;
     }) => {
         const headers = await input.resolveRequestHeaders?.({ method: 'POST', path: '/v1/provider-broker/open', body: {} }) ?? null;
+        const resourceId = input.teamResourceSelections[0]!.selection.resourceId;
         brokerCalls.push({
             actionId: input.subject.actionId,
-            resourceId: input.teamResourceSelections[0]!.selection.resourceId,
+            resourceId,
             headers,
         });
+        if (resourceId !== teamCredential.resourceId || !headers) {
+            return { ok: false as const, errorCode: 'resource_forbidden', error: 'resource_forbidden' };
+        }
         return {
             ok: true as const,
             result: { options: [{ value: 'proj-cut81', label: 'Cut 81 Brokered Railway Project', icon: 'folder' }] },
         };
     });
+    // The requester owns the calling Machine. The selected Railway credential
+    // is installed under a different Team member and is accessible only by broker.
+    const daemon = createCliActionExecutorFromCredentials({
+        credentials,
+        serverId,
+        serverIdentityId: serverId,
+        serverApiUrl: origin,
+        pluginActionExecutionOwner: 'current_process',
+        machineId,
+        externalActionMachineInstallationId: installation.installationId,
+        externalActionMachineRequestPrivateKey: keys.secretKey,
+        executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
+    });
+    app.get('/v1/features', async () => qualifiedFeatures);
+    app.get('/v1/features/authenticated', async () => qualifiedFeatures);
+    app.get(`/v1/machines/${machineId}`, async () => ({ machine: {
+        id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        installationId: installation.installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        metadata: JSON.stringify({ host: 'fixture', platform: 'linux', happyCliVersion: '0.3',
+            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationPublicKey: installation.publicKey }),
+        metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+        access: { custodian: { accountId, displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } }));
+    await registerMachineActionHomeHttp(app, { accountId, machineId, serverId, serverIdentityId: serverId,
+        serverHttpBaseUrl: origin, credentials, installation, executor: daemon, actionId: 'action.options.resolve' });
+    await app.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     try {
-        // Mirror externalActions/execution.ts on a same-account active Machine:
-        // savedSecretOperationContext is omitted while externalActionExecutionAuthorization is present.
-        const daemon = createCliActionExecutorFromCredentials({
-            credentials,
-            serverId,
-            serverIdentityId: serverId,
-            serverApiUrl: origin,
-            pluginActionExecutionOwner: 'current_process',
-            machineId,
-            executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
-        });
         const brokeredSelection = {
             source: 'team_resource' as const,
-            resourceId: 'res-qa-cut74-railway-1202',
+            resourceId: teamCredential.resourceId,
             deliveryMode: 'brokered' as const,
         };
         const brokeredRef = {
@@ -507,6 +534,36 @@ it('dispatches signed same-account brokered Railway action.options.resolve throu
         expect(revokedResult.ok, JSON.stringify(revokedResult)).toBe(false);
 
         expect(brokerCalls).toHaveLength(1);
+
+        const requester = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+            serverId, serverIdentityId: serverId, serverApiUrl: origin, machineId });
+        const stagedDraft = { ...input.draftInput, providerEnvironment: { selection: { kind: 'newProject' } } };
+        for (const [localId, fieldPath, draftInput] of [
+            ['targets-inspect-v1', 'providerAccountId', input.draftInput],
+            ['service-create', 'providerAccountId', stagedDraft],
+            ['project-create', 'workspaceId', stagedDraft],
+        ] as const) {
+            const result = await requester.execute('action.options.resolve', {
+                actionId: `${railway.manifest.id}/actions/${localId}`, fieldPath,
+                draftInput: { ...draftInput, credentialPrincipal: { ...draftInput.credentialPrincipal,
+                    purpose: { ...draftInput.credentialPrincipal.purpose, consumer: { pluginId: railway.manifest.id, localId } } } },
+            }, { surface: 'cli', actionRequestId: `cut84-railway-${localId}` });
+            expect(result.ok, result.ok ? undefined : `${result.errorCode}: ${result.error}`).toBe(true);
+            if (result.ok) expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result).options)
+                .toMatchObject([{ value: 'proj-cut81' }]);
+        }
+        expect(brokerCalls.slice(1)).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
+            resourceId: teamCredential.resourceId,
+            headers: expect.objectContaining({ 'x-happier-action-effect': 'action.options.resolve' }),
+        })));
+
+        const inaccessible = { ...brokeredSelection, resourceId: `private-to-${teamCredential.installedAccountId}` };
+        const refused = await requester.execute('action.options.resolve', {
+            ...input,
+            draftInput: { ...input.draftInput, credentialRef: { ...brokeredRef, selection: inaccessible },
+                credentialPrincipal: { ...input.draftInput.credentialPrincipal, selection: inaccessible } },
+        }, { surface: 'cli', actionRequestId: 'cut84-railway-nonmember' });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'resource_forbidden' });
     } finally {
         restoreHttp();
         await app.close();

@@ -67,7 +67,7 @@ import { ManagedMachineControllerError } from '@/machines/managed/controllerErro
 import { isPluginActionExecutionDispatchId, type PluginActionExecutionRequestOwner } from './createDaemonPluginActionExecutor';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1992,6 +1992,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // This receiver already owns admission and execution. A Machine selector
       // must not send its host/CLI context back through its own root endpoint.
       if (params.pluginActionExecutionOwner === 'current_process' && !requireDaemonIngress) return { context };
+      const originalCliCaller = isOriginalCliActionContext(context);
+      // Team-backed Options need the signed root before a Resource can read
+      // through the broker, even when its plugin executes in Account placement.
+      requireDaemonIngress ||= originalCliCaller && actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1
+        && hasStoredSessionCredentialProvenance(credentials)
+        && requiresOriginalAccountMachineActionProof(actionId, input, context);
       // Plugin Actions and their discovery/invocation meta-Actions belong to
       // the placement-aware plugin owner, not the finite root transport map.
       // Credential admission and approval context are already established;
@@ -2011,7 +2017,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // Finite original CLI work is admitted at Home before the selected
       // retained guest is online. Keep policy/approval in the shared executor;
       // admitted Session/Run origins retain their existing credentialed owner.
-      const originalCliCaller = isOriginalCliActionContext(context);
       // Untargeted approval observations use the caller's Account Artifact store.
       // An explicit target or daemon ingress keeps its existing admission path.
       if (originalCliCaller && params.externalActionClient && !requireDaemonIngress
