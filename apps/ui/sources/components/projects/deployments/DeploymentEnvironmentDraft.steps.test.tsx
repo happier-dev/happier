@@ -250,10 +250,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           document,
         ),
       );
-      // A stepped draft is named Production and marked so; renamed (Staging) with its switch untouched, the mark
-      // follows the name instead of calling Staging production (DESIGN-ACCEPT-OWNED-1202 §1).
+      // Under deploy-flow-final-1203 (f-d1–f-d14), Setup renders the Release on connector and Environment name directly
+      // without a collapsed More settings drawer; renaming Production → Staging with its switch untouched clears production.
+      expect(screen.findByTestId('project-deployments.draft.releaseRule')).not.toBeNull();
       if (result === 'created') {
-        await act(async () => screen.findByTestId('project-deployments.draft.more')!.props.onPress());
         await act(async () => field('project-deployments.draft.nameField')!.props.onChangeText('Staging'));
       }
 
@@ -392,17 +392,20 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
-      // Setup is the map: the app's addresses stand in its "Your code" card, which holds nothing else for a catalog app.
+      // Under deploy-flow-final-1203, a catalog app with domains renders them above the Release on connector;
+      // one with no domains omits the empty code section so the Release on connector opens flush at the top.
       expect(screen.findByTestId('project-deployments.draft.catalogApp')).toBeNull();
-      expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.releaseRule')).not.toBeNull();
       const domainTestId = `project-deployments.draft.domain.${domains[0]?.key ?? 'web'}`;
       if (domains.length) {
+        expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
         expect(screen.findByTestId(domainTestId)).not.toBeNull();
         expect(frame().primary.disabled).toBe(true);
         await act(async () => frame().press());
         expect(authored).toHaveLength(0);
         await act(async () => screen.changeTextByTestId(domainTestId, 'app.example.test'));
       } else {
+        expect(screen.findByTestId('project-deployments.draft.map.code')).toBeNull();
         expect(screen.findByTestId(domainTestId)).toBeNull();
       }
       if (umami) {
@@ -611,15 +614,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
         definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
         initialMachineId="away" onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
-      const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
       const { t } = await import('@/text');
-      const tiles = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'project-deployments.draft.target');
+      const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
-      // A Compose file runs on a Machine only, yet Where still reads as places: the Machine, then More platforms last,
-      // every place the same card in two columns, none spanning a row (lab deploy-target-step-1129 dt12).
-      expect(tiles()?.props.options.map((option: { id: string }) => option.id)).toEqual(['own-server', 'plugins']);
-      expect(tiles()?.props.options.map((option: { span?: string }) => option.span ?? null)).toEqual([null, null]);
-      expect(tiles()?.props.descriptionPlacement).toBeUndefined();
+      // Under deploy-flow-final-1203 (f-c1), Where uses target-only choice rows with the Machine picker in place
+      // and a quiet More platforms link beneath the list.
+      expect(choices()?.props.presentation).toBe('rows');
+      expect(choices()?.props.options.map((option: { id: string }) => option.id)).toEqual(['own-server']);
+      expect(screen.findByTestId('project-deployments.draft.morePlatforms')).not.toBeNull();
       // The Machine is Setup's choice now: Where continues, and Setup waits for an answering Machine.
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
       await act(async () => frames[frames.length - 1]!.press());
@@ -731,10 +734,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
         definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
         initialTargetKey={OWN_SERVER_DEPLOYMENT_TARGET_V1.id} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
-      const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
-      const tiles = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'project-deployments.draft.target');
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+      const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]?.primary.disabled).toBe(false); });
-      expect(tiles()?.props.value).toBe(OWN_SERVER_DEPLOYMENT_TARGET_V1.id);
+      expect(choices()?.props.value).toBe(OWN_SERVER_DEPLOYMENT_TARGET_V1.id);
       expect(frames[frames.length - 1]!.runsOn).toMatchObject({ kind: 'machine' });
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }

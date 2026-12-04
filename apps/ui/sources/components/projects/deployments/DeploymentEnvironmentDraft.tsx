@@ -30,14 +30,16 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HappierInlineStateRow, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierDecisionBlock, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
+import { storage } from '@/sync/domains/state/storage';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
 import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
-import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
+import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -117,11 +119,9 @@ import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
-import { DeploymentAccountPlanCost, DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount, showDeploymentComparePlans } from './DeploymentTargetPlans';
+import { DeploymentAccountPlanCost, DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
-import { deployersLabel } from './DeploymentDeployerFields';
-import { DeploySetupPlaceSwitcher } from './DeploySetupPlaceSwitcher';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
 import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
   readPlatformResourceName, readPreparedPlatformSourceMethod, type PreparedPlatformTargetLink } from './platformTargetLink';
@@ -348,6 +348,11 @@ export const DeploymentEnvironmentDraft = React.memo(
        * footer) from the published frame. The same instance walks every step, so nothing typed is lost between them.
        */
       steps?: DeploymentDraftStepsHost;
+      /**
+       * Optional slot rendered inside Setup's release section under the `Release on` connector for `SESSION6-ALWAYS-ON`
+       * ("Looked after by" field/menu, token info block, and v6 billing blocks).
+       */
+      alwaysOnSlot?: React.ReactNode;
     }>,
   ) {
     const projectSelection = props.projectChoice?.selection;
@@ -371,7 +376,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
       : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>('where');
-    const [moreOpen, setMoreOpen] = React.useState(false);
     const [nameConflict, setNameConflict] = React.useState<Readonly<{
       environment: WizardEnvironmentMatch['environment'];
       place: string | null;
@@ -1034,14 +1038,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Several platforms share one reason, said for all of them (R14-D11).
     const repositoryOnlyReason = repositoryOnlyPlatforms.length === 0 ? undefined
       : deploymentActionRefusalRemedy(DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, definition, repositoryOnlyPlatforms.length);
-    const stepTiles: Array<SelectionTile<string>> = stepped ? [
-      ...[...choiceTiles.filter(tile => tile.id !== OWN_SERVER_TARGET), ...choiceTiles.filter(tile => tile.id === OWN_SERVER_TARGET)]
-        .map((tile): SelectionTile<string> => tile.id === lastUsedOffered ? { ...tile, note: t('newApp.deploy.lastUsed') } : tile),
-      ...repositoryOnlyPlatforms.map((target): SelectionTile<string> => ({ id: target.key, title: target.title, disabled: true,
-        mark: <PluginMark title={target.title} pluginId={target.pluginId} dimmed />,
-        ...(repositoryOnlyReason ? { subtitle: repositoryOnlyReason } : {}) })),
-      { id: PLUGINS_TILE, icon: 'plus', action: openPlugins, title: t('newApp.deploy.morePlatforms'), subtitle: t('newApp.deploy.morePlatformsBody') },
-    ] : targetTiles;
     const chooseTarget = (next: string | null) => {
       if (next === null || next === LOADING_TILE) return;
       if (next === RETRY_TILE) { platforms.retry(); return; }
@@ -1168,13 +1164,25 @@ export const DeploymentEnvironmentDraft = React.memo(
     const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
       : source?.repository?.provider.displayName ?? null;
     const sourceIsRepository = source?.repository != null;
+    const platformAccountRef = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
+    const platformAccountProfile = storage((state) => {
+      if (!platformAccountRef) return null;
+      const accountId = props.lifetime?.scope.accountId ?? null;
+      if (accountId !== null && state.profile.id !== accountId) return null;
+      return (state.profile.connectedAccountsV4 ?? []).find(
+        (entry) => entry.ref.accountId === platformAccountRef.accountId
+          && entry.ref.service.pluginId === platformAccountRef.service.pluginId
+          && entry.ref.service.localId === platformAccountRef.service.localId,
+      ) ?? null;
+    });
+    const platformAccountDisplayName = useConnectedAccountTargetLabel(platformAccountProfile);
     // When Deploy's carried review asks (R7 #2): one line in the person's words naming what is new; the press answers it.
     const deployAskLine = reviewingDeploy && deployAsk ? deployAsk.existing
       ? { title: askEnvironment.name ?? t('projects.deployments.platformLink.anotherEnvironment'),
         reason: t('newApp.deploy.askExisting', { what: resultWhat }) }
       : describeDeployAsk(deployAsk.facts, {
         platform: runsOnTitle,
-        account: onPlatform ? readPreparedPlatformAccount(platformProvider)?.accountId ?? null : null,
+        account: onPlatform ? platformAccountDisplayName ?? platformAccountRef?.accountId ?? null : null,
         branch: branch ?? null,
         machineName,
       }) : null;
@@ -1486,35 +1494,62 @@ export const DeploymentEnvironmentDraft = React.memo(
             <SurfaceStateCard kind="unavailable" size="line" title={t('common.unavailable')} reason={repositoryOnlyReason} />
           </ItemGroup> : null}
     </>;
-    // The Machine card's facts on Where: which Machine, whether it answers, and that it costs nothing more (dt12).
-    const machineFooter = machineEmpty ?? (chosen ? (
-      <DeployWhereMachineFooter testID="project-deployments.draft.target.machine" machine={machineName(chosen.id)}
-        online={chosenPresence === 'online'}
-        presence={describeMachinePresenceLine(chosen, presenceNowMs, undefined, null,
-          chosenPresence === 'online' ? 'reachable' : 'unreachable').label} />
-    ) : null);
+    const stepWhereOptions: Array<HappierRadioChoiceOption<string>> = stepped ? [
+      ...[...choiceTiles.filter(tile => tile.id !== OWN_SERVER_TARGET), ...choiceTiles.filter(tile => tile.id === OWN_SERVER_TARGET)]
+        .map((tile): HappierRadioChoiceOption<string> => {
+          const target = offeredPlatformTargets.find(entry => entry.key === tile.id);
+          const isOwnServer = tile.id === OWN_SERVER_TARGET;
+          const isSelected = targetKey === tile.id;
+          const ownServerNames = machines.slice(0, 3).map(entry => machineName(entry.id)).join(', ');
+          const ownServerSummary = ownServerNames && tile.subtitle
+            ? `${ownServerNames} · ${tile.subtitle}`
+            : ownServerNames || tile.subtitle;
+          return {
+            id: tile.id,
+            title: tile.title,
+            ...(isOwnServer
+              ? { leading: <Icon name="hard-drives" size={16} color={theme.colors.text.secondary} /> }
+              : target
+                ? { leading: <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /> }
+                : tile.icon
+                  ? { leading: <Icon name={tile.icon} size={16} color={theme.colors.text.secondary} /> }
+                  : {}),
+            ...(tile.id === lastUsedOffered ? { tag: t('newApp.deploy.lastUsed') } : {}),
+            ...(isOwnServer && ownServerSummary ? { description: ownServerSummary }
+              : tile.subtitle ? { description: tile.subtitle } : {}),
+            ...(tile.disabled ? { disabled: true } : {}),
+            ...(isSelected && !tile.disabled ? {
+              detail: isOwnServer
+                ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>{machineEmpty ?? controllerField}</View>
+                : target
+                  ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>
+                      <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
+                        testID={`project-deployments.draft.target:${target.key}`} />
+                    </View>
+                  : undefined,
+            } : {}),
+          };
+        }),
+      ...repositoryOnlyPlatforms.map((target): HappierRadioChoiceOption<string> => ({
+        id: target.key,
+        title: target.title,
+        disabled: true,
+        leading: <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" dimmed />,
+        ...(repositoryOnlyReason ? { description: repositoryOnlyReason } : {}),
+      })),
+    ] : [];
     const stepWhere = stepped ? <>
           <ItemGroup surface="none">
             <BareSectionContent>
-            <SelectionTiles<string>
-              accessibilityLabel={t('projects.deployments.whereTitle')}
-              testIdPrefix="project-deployments.draft.target"
-              options={stepTiles}
-              value={targetKey}
-              onChange={chooseTarget}
-              minimumColumns={1}
-              maximumColumns={props.phone ? 1 : 2}
-              // Each card's footer says who or what it would deploy on (dt12): a platform's account and plan (or how to
-              // connect it), the Machine's name and presence. Which Machine a platform reaches it from is Setup's.
-              renderOptionFooter={({ option, disabled }) => {
-                if (disabled) return null;
-                const target = offeredPlatformTargets.find(entry => entry.key === option.id);
-                const body = option.id === OWN_SERVER_TARGET ? machineFooter
-                  : target ? <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
-                    testID={`project-deployments.draft.target:${option.id}`} /> : null;
-                return body ? <View testID={`project-deployments.draft.target:${option.id}:footer`}>{body}</View> : null;
-              }}
-            />
+              <HappierRadioChoiceList<string>
+                presentation="rows"
+                theme={pluginTheme}
+                accessibilityLabel={t('projects.deployments.whereTitle')}
+                testIDPrefix="project-deployments.draft.target"
+                options={stepWhereOptions}
+                value={targetKey}
+                onChange={chooseTarget}
+              />
             </BareSectionContent>
           </ItemGroup>
           {platformNeedsMachine && platformTarget ? (
@@ -1529,6 +1564,9 @@ export const DeploymentEnvironmentDraft = React.memo(
                 <DeploymentComparePlansLine testID="project-deployments.draft.comparePlans"
                   places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId,
                     plans: target.plans ?? [] }))} />
+                <HappierPressable testID="project-deployments.draft.morePlatforms" accessibilityRole="button" onPress={openPlugins}>
+                  <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.morePlatforms')}</Text>
+                </HappierPressable>
               </View>
             </BareSectionContent>
           </ItemGroup>
@@ -1930,20 +1968,14 @@ export const DeploymentEnvironmentDraft = React.memo(
       </ItemGroup>
     ) : null;
 
-    // Setup's two cards (lab dt9–dt12): "Your code" (the repository, its branch, how it is built, and the Machine an
-    // upload is sent from) beside the place it lands, whose header switches place among Where's shortlist. The Machine a
-    // platform reaches through is plumbing under Git integration (More settings names it); with no answering Machine
-    // the place's card asks for one in place. Both are cards of one section, so they share its edges and gap.
+    // Setup's single-column flow (deploy-flow-final-1203 f-d1–f-d14): what runs above the `Release on` connector,
+    // and where it releases (Machine/Platform, Restarts, Environment, Who may deploy, Production, and SESSION6-ALWAYS-ON
+    // slot) directly below — no side-by-side 2-card map and no hidden More settings drawer.
     const placeTitle = onPlatform && platformTarget ? platformTarget.title : t('projects.deployments.platformLink.onMachine');
-    const codeCard = (
-          <View key="code" testID="project-deployments.draft.map.code" style={styles.mapCard}>
+    const hasCodeSection = Boolean(source?.repository) || catalogDomains?.length !== 0 || Boolean(delivery) || codeMachine;
+    const codeSection = hasCodeSection ? (
+          <View key="code" testID="project-deployments.draft.map.code" style={styles.setupSection}>
             <FieldCardRowsContext.Provider value>
-            <View style={styles.mapHeader}>
-              {/* The code's own mark: GitHub's for a GitHub repository (lab dt12), a branch for other hosts. */}
-              <Icon name={source?.repository?.provider.kind === 'github' ? 'github-logo' : sourceIsRepository ? 'git-branch' : 'code'}
-                size={ICON_SIZE.sm} color={theme.colors.text.primary} />
-              <Text variant="label" emphasis="semiBold" style={{ color: theme.colors.text.primary }}>{t('newApp.yourCode')}</Text>
-            </View>
             {source?.repository ? (
               <View style={styles.mapField}>
                 <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
@@ -1960,53 +1992,39 @@ export const DeploymentEnvironmentDraft = React.memo(
               awayMachinesChoosable={false} onSelectMachine={(machine) => setMachineId(machine.id)} /> : null}
             </FieldCardRowsContext.Provider>
           </View>
-    );
-    const renderPlaceCard = (platformEditor: React.ReactNode) => (
-          <View key="place" testID="project-deployments.draft.map.place" style={styles.mapCard}>
-            <FieldCardRowsContext.Provider value>
-            <View style={styles.mapHeader}>
-              <DeploySetupPlaceSwitcher testID="project-deployments.draft.map.switcher" lifetime={props.lifetime} appName={appName}
-                places={offeredPlatformTargets} selectedKey={targetKey}
-                machine={{ id: OWN_SERVER_TARGET, title: t('projects.deployments.platformLink.onMachine'),
-                  subtitle: chosen ? t('newApp.deploy.whereMachineFacts', { machine: machineName(chosen.id),
-                    presence: describeMachinePresenceLine(chosen, presenceNowMs, undefined, null,
-                      chosenPresence === 'online' ? 'reachable' : 'unreachable').label }) : null }}
-                current={{ title: placeTitle, pluginId: onPlatform && platformTarget ? platformTarget.pluginId : null }}
-                onSelect={chooseTarget} onMorePlatforms={openPlugins}
-                onComparePlans={() => showDeploymentComparePlans(offeredPlatformTargets.map(target => ({ key: target.key,
-                  title: target.title, pluginId: target.pluginId, plans: target.plans ?? [] })), 'project-deployments.draft.map.comparePlans')} />
-            </View>
+    ) : null;
+    const renderSetupFlow = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => !platformDefinitionAccepted ? null : (
+      <View testID="project-deployments.draft.map">
+        {codeSection}
+        <HappierSectionRule
+          testID="project-deployments.draft.releaseRule"
+          variant="connector"
+          theme={pluginTheme}
+          prefix={[t('newApp.deploy.releaseOnVerb'), t('newApp.deploy.releaseOnJoiner')]}
+          mark={onPlatform && platformTarget
+            ? <PluginMark title={platformTarget.title} pluginId={platformTarget.pluginId} size="glyph" />
+            : ({ color, size }) => <Icon name="hard-drives" size={size} color={color} />}
+          label={onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : placeTitle}
+          account={onPlatform ? platformAccountDisplayName ?? undefined : undefined}
+          flushTop={!hasCodeSection}
+        />
+        <View key="place" testID="project-deployments.draft.map.place" style={styles.setupSection}>
+          <FieldCardRowsContext.Provider value>
             {placeMachine ? (machineEmpty ?? controllerField) : null}
             {placeMachine ? hostNeedsSetupLine : null}
             {onPlatform ? platformEditor : null}
-            </FieldCardRowsContext.Provider>
-          </View>
-    );
-    // Wide: the two cards share a row (equal height) with the bridge at their centre. Phone: two stacked cards with the
-    // bridge turned down between them (lab dt12p), never one shared sheet.
-    const renderSetupMap = (platformEditor: React.ReactNode) => !platformDefinitionAccepted ? null : props.phone ? (
-      <View testID="project-deployments.draft.map">
-        <ItemGroup>{codeCard}</ItemGroup>
-        <View pointerEvents="none" style={styles.bridgeDown}>
-          {/* The bridge turned down: a hairline, the chevron, a hairline, in the gap between the cards (lab dt12p). */}
-          <View style={[styles.bridgeDownLine, { backgroundColor: theme.colors.border.subtle }]} />
-          <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-          <View style={[styles.bridgeDownLine, { backgroundColor: theme.colors.border.subtle }]} />
+            {props.alwaysOnSlot}
+            <ItemGroup header="none">
+              <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
+                showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
+                  accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
+                  placeholder={t('projects.deployments.newEnvironment')} />} />
+              {retentionChoice}
+              {moreSettings}
+            </ItemGroup>
+            {deployerGroups}
+          </FieldCardRowsContext.Provider>
         </View>
-        <ItemGroup>{renderPlaceCard(platformEditor)}</ItemGroup>
-      </View>
-    ) : (
-      // Two cards of one row with the bridge between them (lab dt12): each card is its own sheet, so the gap between them
-      // is the bridge's, wide enough for the hairline to read as a connection. The row stretches both cards to one height.
-      <View testID="project-deployments.draft.map" style={styles.map}>
-        <ItemGroup header="none" style={styles.mapSide} containerStyle={styles.mapSideSheet}>{codeCard}</ItemGroup>
-        <View pointerEvents="none" style={styles.bridge}>
-          {/* A hairline, the chevron with a breath of air either side and no fill, a hairline (lab dt10–dt12). */}
-          <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
-          <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-          <View style={[styles.bridgeLine, { backgroundColor: theme.colors.border.subtle }]} />
-        </View>
-        <ItemGroup header="none" style={styles.mapSide} containerStyle={styles.mapSideSheet}>{renderPlaceCard(platformEditor)}</ItemGroup>
       </View>
     );
 
@@ -2031,8 +2049,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line
             above and what happened stand alone; the form stays mounted, out of sight, with the person's choices. */}
         <View style={handedOffRefused || checkoutLocation.request ? styles.hiddenStep : null}>
-        {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
-        {renderSetupMap(platformEditor)}
+        {/* Setup single-column flow (deploy-flow-final-1203 f-d1–f-d14): what runs → Release on connector → where it releases. */}
+        {renderSetupFlow(platformEditor, moreSettings)}
         {placeMachine ? null : hostNeedsSetupLine}
         {hostBlocks}
         {extraGroups}
@@ -2042,40 +2060,30 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
         {reviewingCheckout && stepReview
           ? <ItemGroup title={t('projects.open.title')} description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
-          // Deploy's review asks in one line on the text edge, in the person's words: what is new, beside Details; its
-          // steps and technical facts wait behind Details, and the footer's Deploy answers it (R7 #2).
-          : reviewingDeploy && stepReview && deployAskLine ? <>
+          // Deploy's review asks in place inside a hairline HappierDecisionBlock ("Deploy with these?", f-d12);
+          // technical details wait behind Technical details, and the footer's Deploy answers it.
+          : reviewingDeploy && stepReview && deployAskLine ? (
             <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
-              <SurfaceStateCard testID="project-deployments.draft.deployAsk" size="line" kind="warning"
-                title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})}
-                // Its facts are the review's technical details, named so (the result line above keeps Setup's own Details).
-                action={{ label: t('approvals.technicalDetails'),
-                  testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
+              <HappierDecisionBlock
+                theme={pluginTheme}
+                divided
+                frame={deployAsk?.machineReview ? 'none' : 'card'}
+                title={t('newApp.deploy.deployWithThese')}
+                lead={deployAskLine.title}
+                testID="project-deployments.draft.deployAsk"
+              >
+                <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line" kind="warning"
+                  title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})}
+                  action={{ label: t('approvals.technicalDetails'),
+                    testID: 'project-deployments.draft.deployAsk.details', onPress: () => setDeployAskOpen(open => !open) }} />
+                {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
+                  <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
+                </ItemGroup> : null}</> : null}
+              </HappierDecisionBlock>
             </ItemGroup>
-            {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
-              <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
-            </ItemGroup> : null}</> : null}
-          </>
+          )
           : stepReview ? reviewFacts : null}
         {nameTakenStop ? <ItemGroup surface="none" header="none">{nameTakenStop}</ItemGroup> : null}
-        {moreOpen ? <>
-          <ItemGroup title={t('newApp.deploy.moreSettings')}>
-            <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
-              showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
-                accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
-                placeholder={t('projects.deployments.newEnvironment')} />} />
-            {retentionChoice}
-            {moreSettings}
-          </ItemGroup>
-          {deployerGroups}
-        </> : (
-          <ItemGroup>
-            <Item testID="project-deployments.draft.more" title={t('newApp.deploy.moreSettings')}
-              // What they are set to, not what they are called (lab dt12: "Production · project managers may deploy").
-              subtitle={[name.trim() || t('projects.deployments.newEnvironment'),
-                t('newApp.deploy.mayDeploy', { who: deployersLabel(deployerMode) })].join(' · ')} onPress={() => setMoreOpen(true)} />
-          </ItemGroup>
-        )}
         </View>
       </View>
     );
@@ -2232,7 +2240,8 @@ const styles = StyleSheet.create((theme) => ({
   // The outcome stands apart from the cards above it (lab dt12: a clear step of air, never touching them).
   resultBlock: { marginTop: theme.space.s20 },
   // Compare plans is a line of its own under Where's tiles, not their caption (lab dt12 where).
-  compareLine: { marginTop: theme.space.s12 },
+  setupSection: { gap: theme.space.s8 },
+  compareLine: { marginTop: theme.space.s12, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s16 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
