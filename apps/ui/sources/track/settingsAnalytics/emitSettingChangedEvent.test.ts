@@ -294,6 +294,18 @@ describe('emitAccountSettingChangedEvents', () => {
         expect(mocks.tracking.flush).not.toHaveBeenCalled();
     });
 
+    it('emits and flushes nothing when analyticsOptOut is true', () => {
+        emitAccountSettingChangedEvents({
+            previousSettings: { ...settingsDefaults, analyticsOptOut: false },
+            nextSettings: { ...settingsDefaults, analyticsOptOut: true },
+            source: 'ui',
+        });
+
+        expect(mocks.tracking.capture).not.toHaveBeenCalled();
+        expect(mocks.tracking.identify).not.toHaveBeenCalled();
+        expect(mocks.tracking.flush).not.toHaveBeenCalled();
+    });
+
 });
 
 describe('emitLocalSettingChangedEvents', () => {

@@ -20,12 +20,29 @@ describe('connected account notification presentation', () => {
 });
 
 describe('agent request notification presentation', () => {
-  it('names a Happier Action ask by its title, never the raw tool id', () => {
+  it('names a Happier Action ask by its title, never the raw tool id, when previews are opted in', () => {
     const content = buildActivityNotificationContent({
       topic: 'permission_request', sessionId: 'session', agentDisplayName: 'Claude', requestId: 'request',
       toolName: 'mcp__happier__action_spec_get', toolInput: { id: 'session.list' },
-    }, { readyIncludeMessageText: false, requestIncludeMessageText: false });
-    expect(content.body).toBe('Claude asks permission to use Get action spec');
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: true, previewBehavior: 'include_preview' });
+    expect(content.body).toContain('Claude asks permission to use Get action spec');
+    expect(content.body).not.toContain('mcp__happier__action_spec_get');
+  });
+
+  it('omits tool names and details under status_only / requestIncludeMessageText=false and redacts secrets when opted in', () => {
+    const privateContent = buildActivityNotificationContent({
+      topic: 'permission_request', sessionId: 'session', agentDisplayName: 'Claude', requestId: 'request',
+      toolName: 'Bash', toolInput: { command: 'curl -H "Authorization: Bearer super-secret-tok"' },
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: false, previewBehavior: 'status_only' });
+    expect(privateContent.body).toBe('Claude asks for permission');
+    expect(privateContent.data.tool).toBeUndefined();
+    expect(JSON.stringify(privateContent)).not.toContain('super-secret-tok');
+
+    const optedInContent = buildActivityNotificationContent({
+      topic: 'permission_request', sessionId: 'session', agentDisplayName: 'Claude', requestId: 'request',
+      toolName: 'Bash', toolInput: { command: 'curl -H "Authorization: Bearer super-secret-tok"' },
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: true, previewBehavior: 'include_preview' });
+    expect(optedInContent.body).not.toContain('super-secret-tok');
   });
 
   it('names a third-party MCP ask readably', () => {

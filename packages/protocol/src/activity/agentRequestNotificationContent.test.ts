@@ -71,8 +71,10 @@ describe('buildAgentRequestNotificationContent', () => {
     expect(buildAgentRequestNotificationContent(params).data.questionAnswerV1).toBeUndefined();
     const privateContent = buildAgentRequestNotificationContent({ ...params, turnId: 'turn-1', includeMessageText: false });
     expect(privateContent.data.questionAnswerV1).toBeUndefined();
+    expect(privateContent.data.tool).toBeUndefined();
     expect(JSON.stringify(privateContent)).not.toContain('Which secret branch?');
     expect(JSON.stringify(privateContent)).not.toContain('private-value');
+    expect(JSON.stringify(privateContent)).not.toContain('AskUserQuestion');
   });
 
   it('keeps an above-cap push linked to the complete form even when explicit details were supplied', () => {
@@ -96,7 +98,7 @@ describe('buildAgentRequestNotificationContent', () => {
       toolName: 'AskUserQuestion',
       toolInput: { questions: Array.from({ length: 5 }, (_, index) => ({ question: `Question ${index}?` })) },
       includeMessageText: false,
-    })).toMatchObject({ body: 'Agent needs your input for AskUserQuestion', toolDetails: null });
+    })).toMatchObject({ body: 'Agent needs your input', toolDetails: null });
   });
 
   it('builds permission-request payloads with full tool details', () => {

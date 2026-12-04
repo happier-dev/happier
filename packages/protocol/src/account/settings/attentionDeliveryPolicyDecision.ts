@@ -282,9 +282,6 @@ function resolveParsedPreviewBehavior({ policy, event, channel, eventConfig, cha
 }>): AttentionPreviewBehavior {
   return channelEventConfig.previewBehavior
     ?? eventConfig.previewBehavior
-    // Keep request previews independent of ready previews; explicit request policies take precedence.
-    ?? ((channel === 'expo_push' || channel === 'webhook' || channel === 'live_activity')
-      && (event === 'permission_request' || event === 'user_action_request') ? 'include_preview' : undefined)
     ?? channelConfig.previewBehavior
     ?? policy.privacy.surfaces[channel]
     ?? policy.privacy.defaultPreviewBehavior;

@@ -17,6 +17,7 @@ import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPoli
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { Server, Socket } from "socket.io";
+import { readSessionUpdateInterestFromSocketAuth } from '@happier-dev/protocol/sessions';
 import { log, warn } from "@/utils/logging/log";
 import { auth } from "@/app/auth/auth";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
@@ -415,6 +416,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
         ? registerClusterPushReconcile({ io, redis: { onSocketClusterAdapterResubscribed, onSocketClusterAdapterPublishLost }, reconcile: () => {
+            humanPresence.reconcileArtifactRooms();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
             void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
@@ -824,22 +826,16 @@ export function startSocket(app: Fastify): () => Promise<void> {
             log({ module: 'auth-sign-in-policy', error }, 'Sign-in policy re-check of a socket admitted under an older policy failed');
         });
         const connectedAtMs = Date.now();
-        const remoteAddress = isIrohIngressRequest(socket.request) ? IROH_REQUEST_IP : socket.handshake.address;
-        const remotePort =
-            typeof (socket.conn as unknown as { remotePort?: unknown } | undefined)?.remotePort === 'number'
-                ? (socket.conn as unknown as { remotePort: number }).remotePort
-                : undefined;
         const userAgent =
             typeof socket.handshake.headers['user-agent'] === 'string'
                 ? socket.handshake.headers['user-agent']
                 : undefined;
         const transport = (socket.conn as unknown as { transport?: { name?: string } } | undefined)?.transport?.name;
-        const remoteLabel = `${remoteAddress ?? 'unknown'}${typeof remotePort === 'number' ? `:${remotePort}` : ''}`;
         const userAgentLabel = userAgent ? userAgent.slice(0, 160) : 'unknown';
 
         log(
-            { module: 'websocket', socketId: socket.id, remoteAddress, userAgent, transport },
-            `New connection attempt from socket: ${socket.id} (remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            { module: 'websocket', socketId: socket.id, userAgent, transport },
+            `New connection attempt from socket: ${socket.id} (transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
         const userId = socket.data.userId;
         const clientType = normalizeSocketHandshakeClientType(socket.data.clientType);
@@ -935,6 +931,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
             ? readAccountChangeRowsDemandV1(socket.handshake.auth) : null;
         if (accountChangeRowsDemand) {
             socket.data.accountChangeRows = { kinds: accountChangeRowsDemand.kinds };
+            // Narrowed Session delivery is safe only when this socket can receive its own Account wake.
+            if (clientType === 'user-scoped') {
+                socket.data.sessionUpdateInterest = readSessionUpdateInterestFromSocketAuth(socket.handshake.auth);
+            }
             protectedRooms.push(getAccountChangeRowsSocketRoom(userId));
         }
 
@@ -947,11 +947,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 clientPurpose: clientPurpose || 'unknown',
                 sessionId: sessionId || 'none',
                 machineId: machineId || 'none',
-                remoteAddress,
                 userAgent,
                 transport,
             },
-            `Token verified: ${userId}, clientType: ${clientType}, purpose: ${clientPurpose || 'unknown'}, sessionId: ${sessionId || 'none'}, machineId: ${machineId || 'none'}, socketId: ${socket.id} (remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            `Token verified: ${userId}, clientType: ${clientType}, purpose: ${clientPurpose || 'unknown'}, sessionId: ${sessionId || 'none'}, machineId: ${machineId || 'none'}, socketId: ${socket.id} (transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
 
         const releasePostConnectMachineOwnership = async (): Promise<void> => {
@@ -1173,10 +1172,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     machineId: machineId || 'none',
                     reason,
                     durationMs,
-                    ...(isFastDisconnect ? { remoteAddress, userAgent, transport } : null),
+                    ...(isFastDisconnect ? { userAgent, transport } : null),
                 },
                 isFastDisconnect
-                    ? `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`
+                    ? `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`
                     : `User disconnected: ${userId} (reason=${String(reason)}, durationMs=${durationMs}, socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose})`,
             );
 
@@ -1339,11 +1338,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 clientPurpose: metadata.clientPurpose,
                 sessionId: sessionId || 'none',
                 machineId: machineId || 'none',
-                remoteAddress,
                 userAgent,
                 transport,
             },
-            `User connected: ${userId} (socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, remote=${remoteLabel}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
+            `User connected: ${userId} (socketId=${socket.id}, clientType=${metadata.clientType}, purpose=${metadata.clientPurpose}, transport=${transport ?? 'unknown'}, ua=${userAgentLabel})`,
         );
     });
 

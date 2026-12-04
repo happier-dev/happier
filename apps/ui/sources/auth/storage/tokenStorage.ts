@@ -1843,26 +1843,8 @@ async function readStoredJson<T>(
     validator: (value: unknown) => value is T,
     storageReadFailure: 'absent' | 'surface' = 'absent',
 ): Promise<T | null> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) {
-            if (storageReadFailure === 'surface') throw new Error('Secure storage unavailable');
-            return null;
-        }
-        try {
-            const raw = storage.getItem(key);
-            if (!raw) return null;
-            const parsed = safeParseJson(raw);
-            return parseStoredJsonValue(parsed, validator);
-        } catch (error) {
-            if (storageReadFailure === 'surface') throw error;
-            console.error(`Error getting ${label}:`, error);
-            return null;
-        }
-    }
-
     try {
-        const stored = await readNativeSecureStoreString(key);
+        const stored = await readDeviceLocalStorageString(key);
         if (!stored) return null;
         const parsed = safeParseJson(stored);
         return parseStoredJsonValue(parsed, validator);
@@ -1878,20 +1860,8 @@ async function writeStoredJson(
     label: string,
     value: unknown,
 ): Promise<boolean> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) return false;
-        try {
-            storage.setItem(key, JSON.stringify(value));
-            return true;
-        } catch (error) {
-            console.error(`Error setting ${label}:`, error);
-            return false;
-        }
-    }
-
     try {
-        await writeNativeSecureStoreString(key, JSON.stringify(value));
+        await writeDeviceLocalStorageString(key, JSON.stringify(value));
         return true;
     } catch (error) {
         console.error(`Error setting ${label}:`, error);
@@ -1900,19 +1870,8 @@ async function writeStoredJson(
 }
 
 async function removeStoredValue(key: string, label: string): Promise<boolean> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) return false;
-        try {
-            storage.removeItem(key);
-            return true;
-        } catch (error) {
-            console.error(`Error removing ${label}:`, error);
-            return false;
-        }
-    }
     try {
-        await removeNativeSecureStoreString(key);
+        await removeDeviceLocalStorageString(key);
         return true;
     } catch (error) {
         console.error(`Error removing ${label}:`, error);

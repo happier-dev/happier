@@ -19,8 +19,12 @@ afterEach(() => {
 });
 
 describe("isInstanceHeartbeatEnabled", () => {
-    it("is on by default", () => {
-        expect(isInstanceHeartbeatEnabled({})).toBe(true);
+    it("is off by default (opt-in)", () => {
+        expect(isInstanceHeartbeatEnabled({})).toBe(false);
+    });
+
+    it.each(["1", "true", "on", "yes"])("is enabled by HAPPIER_INSTANCE_PING=%s", (value) => {
+        expect(isInstanceHeartbeatEnabled({ HAPPIER_INSTANCE_PING: value })).toBe(true);
     });
 
     it.each(["0", "false", "off", "no"])("is disabled by HAPPIER_INSTANCE_PING=%s", (value) => {
@@ -35,7 +39,7 @@ describe("isInstanceHeartbeatEnabled", () => {
 
 describe("instance heartbeat configuration", () => {
     it("is declared in the server configuration registry as env-only switches and an internal override", () => {
-        expect(SERVER_CONFIG_REGISTRY.HAPPIER_INSTANCE_PING).toMatchObject({ type: "boolean", default: true, editable: "bootstrap" });
+        expect(SERVER_CONFIG_REGISTRY.HAPPIER_INSTANCE_PING).toMatchObject({ type: "boolean", default: false, editable: "bootstrap" });
         expect(SERVER_CONFIG_REGISTRY.DO_NOT_TRACK).toMatchObject({ type: "boolean", default: false, editable: "bootstrap" });
         expect(SERVER_CONFIG_REGISTRY.HAPPIER_INSTANCE_PING_POSTHOG_KEY).toMatchObject({ type: "string", editable: "internal" });
     });
@@ -92,9 +96,9 @@ describe("buildInstanceHeartbeatEvent", () => {
 });
 
 describe("startInstanceHeartbeat", () => {
-    it("logs one info line naming every field sent and how to disable it", () => {
+    it("logs one info line naming every field sent and how to disable it when opted in", () => {
         const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
-        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "full", dbProvider: "postgres", fetch: fetchImpl });
+        const heartbeat = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "full", dbProvider: "postgres", fetch: fetchImpl });
         heartbeat?.stop();
 
         expect(heartbeat).not.toBeNull();
@@ -108,7 +112,7 @@ describe("startInstanceHeartbeat", () => {
         expect(message).toContain("DO_NOT_TRACK=1");
     });
 
-    it.each([{ HAPPIER_INSTANCE_PING: "0" }, { DO_NOT_TRACK: "1" }])("does nothing when opted out (%o)", async (env) => {
+    it.each([{}, { HAPPIER_INSTANCE_PING: "0" }, { DO_NOT_TRACK: "1" }])("does nothing when unset or opted out (%o)", async (env) => {
         const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
         const heartbeat = startInstanceHeartbeat({ env, flavor: "full", dbProvider: "postgres", fetch: fetchImpl });
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -121,7 +125,7 @@ describe("startInstanceHeartbeat", () => {
     it("swallows an instance id storage failure without throwing", async () => {
         // The database is not initialized in this unit test, so reading the instance id fails.
         const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
-        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "full", dbProvider: "postgres", fetch: fetchImpl });
+        const heartbeat = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "full", dbProvider: "postgres", fetch: fetchImpl });
 
         await vi.waitFor(() => expect(loggingMocks.debug).toHaveBeenCalled());
         heartbeat?.stop();

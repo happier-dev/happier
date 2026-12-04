@@ -46,12 +46,12 @@ describe("instance heartbeat (sqlite)", () => {
 
     it("keeps one random instance id across restarts", async () => {
         const first = createFetchRecorder();
-        const firstRun = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: first.fetchImpl });
+        const firstRun = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "light", dbProvider: "sqlite", fetch: first.fetchImpl });
         await vi.waitFor(() => expect(first.requests).toHaveLength(1));
         firstRun?.stop();
 
         const second = createFetchRecorder();
-        const secondRun = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: second.fetchImpl });
+        const secondRun = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "light", dbProvider: "sqlite", fetch: second.fetchImpl });
         await vi.waitFor(() => expect(second.requests).toHaveLength(1));
         secondRun?.stop();
 
@@ -66,7 +66,7 @@ describe("instance heartbeat (sqlite)", () => {
     it("pings again every 24 hours", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         const recorder = createFetchRecorder();
-        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
+        const heartbeat = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
         await vi.waitFor(() => expect(recorder.requests).toHaveLength(1));
 
         vi.advanceTimersByTime(DAY_MS);
@@ -79,7 +79,7 @@ describe("instance heartbeat (sqlite)", () => {
         ["a non-2xx response", async () => new Response("nope", { status: 503 })],
     ])("swallows %s with a debug log", async (_label, respond) => {
         const recorder = createFetchRecorder(respond as () => Promise<Response>);
-        const heartbeat = startInstanceHeartbeat({ env: {}, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
+        const heartbeat = startInstanceHeartbeat({ env: { HAPPIER_INSTANCE_PING: "1" }, flavor: "light", dbProvider: "sqlite", fetch: recorder.fetchImpl });
 
         await vi.waitFor(() => expect(loggingMocks.debug).toHaveBeenCalledTimes(1));
         heartbeat?.stop();

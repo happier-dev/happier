@@ -110,4 +110,14 @@ describe('BufferedFileAppender', () => {
         expect(lines.join('').endsWith(content)).toBe(true);
         expect(content.startsWith('line ')).toBe(true);
     });
+
+    it('creates log files with 0o600 permissions on POSIX', () => {
+        if (process.platform === 'win32') return;
+        const freshPath = join(tempDir, 'private-logs', 'daemon.log');
+        const appender = new BufferedFileAppender({ filePath: freshPath, flushIntervalMs: 60_000 });
+        appender.append('private entry\n');
+        appender.flushSync();
+        const mode = fs.statSync(freshPath).mode & 0o777;
+        expect(mode).toBe(0o600);
+    });
 });

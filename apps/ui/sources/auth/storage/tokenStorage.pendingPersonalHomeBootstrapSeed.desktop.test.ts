@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { homeProfileForTests, installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from './tokenStorage.testHelpers';
 import { installLocalStorageMock } from './tokenStorage.web.testHelpers';
 
 installTokenStorageWebPlatformMocks();
@@ -13,6 +14,7 @@ const desktop = vi.hoisted(() => ({
 }));
 
 vi.mock('@/utils/platform/desktopHost', () => ({
+    isDesktopHost: () => true,
     desktopHostKind: () => desktop.kind,
     invokeDesktopHost: async (command: string, args?: Record<string, unknown>) => {
         desktop.calls.push({ command, ...(args ? { args } : {}) });
@@ -64,5 +66,30 @@ describe.each(['tauri', 'electron'] as const)('%s pending Personal Home seed cus
         await expect(TokenStorage.clearPendingPersonalHomeBootstrapSeed(HOME_URL, target)).resolves.toBe(true);
         expect(desktop.calls.some((call) => call.command === 'desktop_secure_storage_remove')).toBe(true);
         expect(desktop.values.size).toBe(0);
+    });
+
+    it('stores pending external auth proof and secret in Desktop secure storage rather than plaintext localStorage', async () => {
+        const localStorage = installLocalStorageMock();
+        restoreLocalStorage = localStorage.restore;
+        const homeUrl = 'https://home.example.test';
+        const home = homeProfileForTests('personal-home', homeUrl, { serverIdentityId: HOME_IDENTITY });
+        await seedPersistedHomeProfilesForTests({ profiles: [home], activeServerId: home.id });
+        const pending = {
+            provider: 'github',
+            proof: 'oauth-proof-secret',
+            secret: 'account-secret-value',
+            serverId: HOME_IDENTITY,
+            serverUrl: homeUrl,
+        };
+
+        await expect(TokenStorage.setPendingExternalAuth(pending)).resolves.toBe(true);
+        await expect(TokenStorage.getPendingExternalAuth()).resolves.toEqual(pending);
+        expect([...localStorage.store.keys()].filter((key) => key.includes('pending_external_auth'))).toEqual([]);
+        expect([...localStorage.store.values()].join('\n')).not.toContain('oauth-proof-secret');
+        expect([...localStorage.store.values()].join('\n')).not.toContain('account-secret-value');
+        expect(desktop.calls.some((call) => call.command === 'desktop_secure_storage_write')).toBe(true);
+
+        await expect(TokenStorage.clearPendingExternalAuth()).resolves.toBe(true);
+        await expect(TokenStorage.getPendingExternalAuth()).resolves.toBeNull();
     });
 });

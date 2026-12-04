@@ -42,13 +42,18 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
   const toolDetails = params.includeMessageText === false ? null : !fullFormRequired && typeof params.toolDetails === 'string' && params.toolDetails.trim()
     ? params.toolDetails.trim()
     : summarizeToolInputForNotification(params.toolName, params.toolInput);
+  const includeText = params.includeMessageText !== false;
   const body = question?.body ?? (params.kind === 'user_action'
-    ? toolDetails
-      ? `${agentDisplayName} needs your input for ${summary.toolLabel}\n${toolDetails}`
-      : `${agentDisplayName} needs your input for ${summary.toolLabel}`
-    : toolDetails
-      ? `${agentDisplayName} asks permission to use ${summary.toolLabel}\n${toolDetails}`
-      : `${agentDisplayName} asks permission to use ${summary.toolLabel}`);
+    ? !includeText
+      ? `${agentDisplayName} needs your input`
+      : toolDetails
+        ? `${agentDisplayName} needs your input for ${summary.toolLabel}\n${toolDetails}`
+        : `${agentDisplayName} needs your input for ${summary.toolLabel}`
+    : !includeText
+      ? `${agentDisplayName} asks for permission`
+      : toolDetails
+        ? `${agentDisplayName} asks permission to use ${summary.toolLabel}\n${toolDetails}`
+        : `${agentDisplayName} asks permission to use ${summary.toolLabel}`);
 
   return {
     title,
@@ -58,7 +63,7 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
       requestId: params.requestId,
       ...(params.turnId ? { turnId: params.turnId } : {}),
       ...(question ? { questionAnswerV1: question.descriptor } : {}),
-      tool: params.toolName,
+      ...(includeText ? { tool: params.toolName } : {}),
       type,
       kind: params.kind,
     },

@@ -1,15 +1,24 @@
 ---
 title: Privacy Policy
-description: Your privacy is our priority
+description: What Happier collects, why, who processes it, how long we keep it, and how to turn it off.
 ---
 
-**Last Updated: September 2026**
+*Last updated: December 4, 2026*
 
 ## Overview
 
-Happier is committed to protecting your privacy. This policy explains how Happier-owned sync, storage, analytics, and telemetry handle your data, and how data may be processed by an external service you select.
+This policy covers two things:
 
-See the [imprint](/legal/imprint) for Happier’s operator and contact details.
+- **Happier Cloud**, the hosted server we run.
+- **The Happier apps we publish** (iOS, Android, desktop and the web app at our own addresses), whichever server you connect them to.
+
+In end-to-end encrypted mode, your devices encrypt conversations and code before synchronization, and the sync server cannot read them. In plaintext mode, the sync server can read that content. Around that content, the service and the apps produce some data we can see: account and session metadata, anonymous usage analytics, crash reports and, when you send one, bug reports. This page lists all of it.
+
+Happier runs no general-purpose AI coding model of its own: your coding agents run under your own accounts with their providers. When you explicitly opt into **Happier Voice** (our hosted voice bridge) or **Always-On** hosted automations (inbound webhooks, chat channels, email, or delegated secrets for waking cloud machines), Happier Cloud processes those payloads, audio, or delegated secrets in transit. See [AI providers, Hosted Voice and Always-On](#ai-providers-and-your-agents).
+
+If you self-host a Happier server, the person or organisation running it holds your data and sets its own policy for it, including whether content is stored encrypted at all. See [Self-hosting](#self-hosting) for what still reaches us.
+
+**Who is responsible.** Leeroy Brun operates Happier Cloud and publishes the apps. See the [imprint](/legal/imprint) for our postal address, or write to [hello@happier.dev](mailto:hello@happier.dev).
 
 ## What We Collect
 
@@ -26,11 +35,16 @@ See the [imprint](/legal/imprint) for Happier’s operator and contact details.
   Account E2EE material. Device-local keys protect local state only and are not
   uploaded as Account keys.
 
-### Metadata (Not Encrypted)
-- **Message IDs**: Unique identifiers for message ordering and synchronization
-- **Timestamps**: When messages were created and synced
-- **Device IDs**: Anonymous identifiers for device pairing
-- **Session IDs**: Identifiers for your coding-agent sessions
+
+### Metadata (not encrypted)
+
+To sync your devices, Happier Cloud needs some data it can read:
+
+- **Account and device identifiers**, used for sign-in and pairing.
+- **Session and message identifiers and timestamps**, used to order and sync messages.
+- **Push notification tokens**, so notifications can reach your devices.
+- **Operational data** such as request times and the IP address a request came from, in server logs.
+
 - **Session discussion metadata (0.3 development)**: The Conversations feature is
   on by default in current 0.3 development source, with an operator opt-out
   (`HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED=0`); it also stays off
@@ -40,25 +54,37 @@ See the [imprint](/legal/imprint) for Happier’s operator and contact details.
   archive state, private read cursors, and ciphertext size. In E2EE mode,
   discussion titles and message bodies remain encrypted, but this synchronization
   metadata does not. This feature has not shipped in a public release.
-- **Push Notification Tokens**: Device tokens for sending push notifications via Expo's push notification service
 
-### Analytics (PostHog)
+### Product analytics (PostHog)
 
-We use PostHog for product analytics. It runs in PostHog's **EU region (Frankfurt)**. One PostHog project covers both the app and our websites; every event carries a property naming which of the two it came from, so they can be told apart without ever sharing an identity between them.
+We use PostHog, in its **EU region**, to understand how the app is used. You can turn it off at any time (see [Turning things off](#turning-things-off)).
 
-**In the app**
-- **Anonymous Events**: We collect basic app usage events to improve the app experience
-- **Privacy by Design**: All analytics events use an anonymized ID derived from a secret key - we cannot match this back to any user or account
-- **No Content Tracking**: Happier analytics track basic app usage events, not message content, code, audio, credentials, or personal information
-- **Opt-Out Available**: You can disable analytics collection at any time in the app settings
+**When it runs.** Nothing is sent before you sign in, and nothing is sent until the app has read your account's analytics setting. If you have turned analytics off, it stays off on every device you sign in to. On a new device, analytics starts only after your settings have loaded from the server.
 
-**On happier.dev, docs.happier.dev and guides.happier.dev**
-- **No cookies and nothing stored on your device**: The websites run PostHog in cookieless mode. We set no cookie and write no identifier to your browser. PostHog's ingest servers instead derive a temporary identifier by hashing attributes of the request — your IP address and browser user agent — with a salt that changes every day and is discarded once that day's events are processed. It exists so that visits can be counted: page views from the same browser are counted together while that salt lasts, and nothing connects them once it rotates. No person profile is created, and we cannot resolve the identifier back to you or join it to your Happier account.
-- **Global Privacy Control is honoured**: If your browser sends the GPC signal — Brave and DuckDuckGo do by default — analytics never start at all.
-- **First-party only**: Analytics requests go to a path on the site you are already reading and are forwarded to PostHog from our own server. The pages make no third-party requests.
-- **No stored IP addresses**: Your address is used at ingestion to derive the temporary identifier above and a coarse country and region. Those are kept; the address itself is discarded and never stored.
-- **What is recorded**: which pages were viewed, in which language, and which links and buttons were clicked. Never the contents of a form, and never anything you type.
-- **Opt-Out Available**: There is a switch in the footer of every page. The record of that choice is the only thing these sites ever write to your device.
+**How you are identified.** Events use an anonymous ID that the app derives one way from your account's secret key. We cannot turn it back into your account, and our server cannot compute it. The ID is the same on every device you use with the same account, so we can count one person once. Accounts without an encryption key use a random ID per installation instead.
+
+**What is sent.**
+
+- **App events.** Things like: an account was created or restored, a message was sent (not its content), a permission request was answered yes or no, a screen was opened (the screen's name, with any IDs removed), a setting was changed, purchase steps, and whether a source-control action succeeded or failed (a fixed error code such as `COMMAND_FAILED`, never the error text, file paths or branch names).
+- **Settings, as coarse values.** The app sends the state of your settings so we can see which features people use. Values are reduced to on/off, a choice from a fixed list, a range, a count, or "set / not set". Text you type, paths, URLs, API keys and other secrets are never sent, only whether they are set.
+- **Server kind.** Every event carries a `server_kind` property saying whether the app is connected to Happier Cloud or to a self-hosted server: just `cloud` or `self_hosted`. Never the server's address.
+- **Device and app information** that PostHog collects by default: app version, device type and model, operating system and version, language, time zone and screen size.
+- **Location.** PostHog uses the IP address your app connects from to derive an approximate location (country, region, city), then discards the IP address. It is never stored.
+
+**What is not sent.** Message content, code, file names and paths, prompts, session titles, server addresses, links you open the app with, or the error messages your tools produce.
+
+### Website analytics
+
+On happier.dev, docs.happier.dev and guides.happier.dev:
+
+- **No cookies and no visitor ID.** The websites run PostHog in cookieless mode. We set no cookie, store no identifier, and build no profile that follows you between visits or between pages.
+- **Global Privacy Control is honoured.** If your browser sends the GPC signal (Brave and DuckDuckGo do by default), analytics never start.
+- **First-party only.** Analytics requests go to a path on the site you are reading and are forwarded to PostHog from our own server.
+- **IP addresses.** Client IP addresses are discarded on arrival. A coarse country and region derived from the address is kept.
+- **What is recorded.** Which pages were viewed, in which language, and which links and buttons were clicked. Never the contents of a form, and never anything you type.
+- **Opt-out and functional storage.** There is a switch in the footer of every page. Analytics itself writes no cookie or visitor ID; the sites write only functional browser storage (`localStorage` / `sessionStorage`) for your analytics opt-out, theme choice, language preference, homepage intro state, and supporter checkout handoff, plus the short-lived Discord sign-in cookie described below.
+
+The navigation and public walls on happier.dev request public counters and opted-in supporter/contributor lists from `happier.dev` and `stats.happier.dev`. A server-side request to GitHub refreshes the repository star count.
 
 ### Joining the 0.3 Alpha
 
@@ -68,10 +94,40 @@ On happier.dev you can join the 0.3 Alpha by email, through Discord, or both:
 - **With Discord.** Joining goes through Discord's own sign-in. Discord tells our server who you are, and we use your Discord user ID only to add you to the Happier Discord server with the 0.3 Alpha role. We do not keep it.
 - **One short-lived cookie.** The Discord flow sets one HttpOnly cookie that lasts 10 minutes and is used only to complete the sign-in. It is cleared when you come back from Discord.
 
-### Subscription Management (Revenue Cat)
-- **Account ID**: Revenue Cat uses your account ID to manage subscriptions and enable premium features
-- **Backend Integration**: This ID allows us to provide additional features from our backend while preserving the privacy boundary selected for your content
-- **Data Separation**: Purchase analytics sent to PostHog use the anonymized ID instead - we cannot match Revenue Cat data with PostHog analytics
+### Crash reports (Sentry)
+
+When the app crashes or hits an unexpected error, it sends a report to Sentry so we can fix it. Reports are processed and stored in Sentry's EU region (Frankfurt, Germany).
+
+- **What a report contains.** The error and where in the code it happened, app version, device model, operating system, and a short trail of what the app did just before: screens visited, network requests made, and log lines.
+- **What the app removes first.** Before a report leaves your device, the app strips the query and fragment from every address, removes the address of any server other than ours (including a self-hosted server), and removes the folder paths and the machine, session and account identifiers it finds.
+- **What it does not contain.** Message content or code. We do not enable Sentry's collection of personal data, and screen recording is off.
+- **On by default**, with its own switch under Settings > Account > Privacy. Once you turn it off, the app no longer starts crash reporting on that device. On a device you have not used before, it turns off as soon as your settings load.
+
+### Bug reports
+
+When you send a bug report from the app (Settings > Report an issue) or with `happier bug-report`, we receive:
+
+- your description;
+- diagnostics, if the "include diagnostics" option is on (it is on by default, and you can turn it off per report): app and CLI versions, platform, recent logs with secrets and tokens redacted, and recent request addresses with sensitive parts removed.
+
+Bug reports go to our report service at `reports.happier.dev`. Nothing is sent unless you send a report.
+
+### Push notifications
+
+There are two kinds of push notification, and they are not handled the same way:
+
+- **From your computer.** When an agent finishes or needs your approval, the Happier CLI on your computer sends the notification through Expo's push service, which hands it to Apple or Google. **Push notification payloads are not end-to-end encrypted.** By default, Happier sends status-only notifications without session titles, message previews, tool details, or private self-hosted server addresses. If you explicitly opt into rich previews in notification settings, the notification can include the session title, a short preview of the agent's last message, or approval details (with secrets redacted before sending), and Expo, Apple and Google can see that text.
+- **From Happier Cloud.** Our server sends only badge updates: the number on your app icon, with no title, no text and no session content.
+
+We store your device's push token so notifications can reach you. Expo, Apple and Google see that token.
+
+### Purchases and Supporter Pack
+
+- **iOS and Android.** RevenueCat receives your Happier account ID and your store purchase history to work out your plan. Apple or Google processes the payment. We never receive your card details.
+- **Web and desktop.** Polar is the merchant of record. It collects your email, billing country and payment details, and shares the order and a Happier account or purchase reference with us. We never receive your card details.
+- **Supporter Pack.** We keep your supporter number and purchase status, tied to a random supporter code. If you opt in, your public name, an optional link and the year you joined appear on the supporters wall, in Credits and in the README. You can remove your public listing. If your avatar badge is on, others on your server can see it. Public session share links omit the badge.
+- **GitHub linking.** If you link a GitHub account for the supporter label, we store the login and include it in the list used by the label workflow.
+- **Analytics.** Purchase steps sent to PostHog use the anonymous analytics ID, not the IDs used for billing.
 
 ## What Happier's Sync Service Can and Cannot Read
 - Content stored in E2EE mode remains opaque and cannot be decrypted by the Happier
@@ -79,8 +135,6 @@ On happier.dev you can join the 0.3 Alpha by email, through Discord, or both:
 - Content stored in plaintext mode is intentionally server-readable. Authentication,
   authorization, recipient projection, and TLS still restrict access.
 - Device-local secret material is not uploaded as an Account key.
-- Device information beyond anonymous IDs
-- Location data
 
 This guarantee is about Happier-owned sync and storage. It does not mean an external service cannot process data that your device or daemon sends to that service when you select and use it.
 
@@ -99,94 +153,130 @@ claim that every HTTP request is encrypted. See
 
 ## How We Use Data
 
-### Synchronized Content
-- Stored on our servers solely for synchronization between your devices
-- Represented as opaque ciphertext in E2EE mode or server-readable content in
-  plaintext mode
-- Transmitted to authorized devices when requested
-- Retained until you delete it through the app
+- **Synchronized content** is stored to sync it between your devices and is kept under the retention rules below. The server can open content stored in plaintext mode for authorized use.
+- **Metadata** keeps messages in order, pairs your devices, and delivers notifications.
+- **Analytics** tells us which features are used, on which platforms and versions, so we know what to improve.
+- **Crash reports and bug reports** are used to find and fix bugs.
 
-### Metadata
-- Message IDs and timestamps are used to maintain proper message ordering
-- Device IDs enable secure pairing between your devices
-- Session IDs track your coding-agent sessions for synchronization
-- Push notification tokens are stored to enable notifications through Expo's service
-
-### Push Notifications
-Happier's backend uses Expo and the operating-system push services to deliver
-notifications and Live Activity updates. This means:
-- Happier stores the device push token needed for delivery
-- The backend sends Expo a bounded delivery payload, which may include badge state and Live Activity state intended for system display
-- Expo and the operating-system push service process that token and payload to deliver the update
-- E2EE conversation and code content remains encrypted; the backend does not decrypt
-  that stored content to create a notification. Plaintext content is already
-  server-readable under the selected storage mode.
+We do not use any of this for advertising, and we do not sell it.
 
 ## Data Security
 
-- **End-to-End Encryption**: E2EE content uses client-held cryptographic material and
-  remains opaque to the Happier sync service
-- **Explicit Plaintext Mode**: Plaintext content is intentionally server-readable and
-  may optionally be sealed by the server at rest
-- **Secure Key Exchange**: E2EE keys are transmitted between authorized devices only
-  in encrypted form that the Happier sync service cannot open
-- **Open Source**: Our encryption implementation is publicly auditable
-- **No E2EE Sync Backdoors**: Happier's synchronization architecture does not give the
-  service a way to decrypt content stored in E2EE mode
+- **End-to-end encryption.** In E2EE mode, messages are encrypted on your device under a per-session key (32 random bytes, AES-256-GCM, a fresh nonce per message). That session key is sealed to your account's own key with an ephemeral X25519 exchange, and account-scoped data is sealed with XSalsa20-Poly1305. We claim no certification and no external audit; the implementation is open for you to read.
+- **What that means in practice.** We cannot read your encrypted content, and we could not hand it over in readable form if asked.
+- **Plaintext mode.** The server can read plaintext content, including content it seals with a server-owned key at rest. Authentication, authorization and TLS still restrict access.
+- **Key exchange.** Keys travel between your own devices only in encrypted form.
+- **Open source.** The encryption code, and every analytics and crash-report call described on this page, is in the public repository.
 
 ## Data Retention
 
-- Synchronized messages are retained indefinitely until you delete them
-- Metadata is retained for system functionality
-- Deleted data is permanently removed from our servers within 30 days
+**Self-hosted servers** follow their operator's rules. Happier Cloud keeps synchronized messages until you delete them or the announced retention policy takes effect. We announce changes at least 30 days ahead in the app and on [How Happier stays free](https://happier.dev/open).
+
+Once the policy takes effect, Happier Cloud keeps messages based on a session's last activity:
+
+| Cloud plan | Session history | Subagent transcripts | Pins |
+| --- | --- | --- | --- |
+| Free | 60 days | 7 days | 50 |
+| Lite | 90 days | 14 days | 100 |
+| Plus | 1 year | 30 days | 500 |
+
+Pinned sessions stay while pinned. Their subagent transcripts follow the normal period. The app shows eligible sessions seven days before they leave. Paid history limits continue for 90 days after Lite or Plus ends. See [Plans & Supporter](https://happier.dev/plans) for current limits.
+
+When a session leaves Happier Cloud, we delete its messages, subagent transcripts and associated usage records, and remove its shares and public links. We cannot recover deleted messages. We keep the session record, including its title and metadata in the session's storage mode, account association, timestamps and counters, so it can stay in your list under External until you remove it or your account is deleted. Logs on your machine follow each coding agent's own retention rules.
+
+- **Analytics events** are kept only as long as they help us understand how Happier is used, and are deleted automatically under our analytics provider's retention settings.
+- **Crash reports** are kept while they help us fix problems, and are deleted automatically under our crash-reporting provider's retention settings.
+- **Bug reports** are kept while we investigate the issue and anything related to it, then deleted.
+- **Operational metadata** is kept as long as needed to run Happier Cloud.
+- **Accounting records** are kept for ten years under Swiss law. After account deletion, a previously assigned supporter number stays reserved.
+
+## Turning things off
+
+All of these are under **Settings > Account > Privacy** in the app, and they follow your account to every device:
+
+- **Analytics.** Turn it off and the app stops sending usage events and settings. It sends nothing at the moment you switch it off.
+- **Crash reports.** Turn them off and the app stops sending crash reports, and does not start them again on later launches.
+
+Before you sign in, the app sends no analytics. Notification text from your computer can be limited in the app's notification settings. Bug reports are only ever sent by you.
+
+## Self-hosting
+
+- **Our apps report to us whichever server you use.** If you use an app we publish (from an app store, our desktop downloads, or our web app address) with a self-hosted server, the analytics and crash reports described above still come to us, with `server_kind` set to `self_hosted`. Your settings in the app turn them off the same way. We never receive the server's address in analytics events. Your content stays on that server.
+- **Self-hosted servers.** By default, a self-hosted Happier server sends **nothing** to Happier Cloud or PostHog. Operators who want to help us count versions can opt in with `HAPPIER_INSTANCE_PING=1` (overridden by `DO_NOT_TRACK=1`), which sends one anonymous daily heartbeat to PostHog (EU) containing only a random instance ID, server version, flavor (full or light), database type, OS, and CPU architecture — no user counts, accounts, hostnames, URLs, content, IP retention, or GeoIP lookup. The server sends no crash reports unless its operator configures Sentry.
+- **The generic web app image** (the `happierdev/webapp` Docker image) sends no analytics and no crash reports unless its operator sets their own PostHog key or Sentry DSN.
+- **Bug reports from a self-hosted setup** go to `reports.happier.dev` unless the operator points them elsewhere, and only when someone sends one.
+
+## Who processes data for us
+
+| Service | What it processes |
+| --- | --- |
+| Happier Cloud hosting infrastructure | Encrypted content, operational metadata, Always-On inbound payloads/delegated secrets (when opted in), and `reports.happier.dev` bug reports |
+| Cloudflare | Website, docs, `stats.happier.dev`, and analytics proxy requests, emails sent to us, and opted-in listings on the supporters wall |
+| PostHog (EU) | Anonymous app analytics, website analytics, and opt-in self-hosted server heartbeats |
+| Sentry (EU) | App crash reports |
+| Deepgram | Speech-to-text processing when you opt into Hosted Voice (Happier Voice) |
+| Cartesia | Text-to-speech synthesis when you opt into Hosted Voice (Happier Voice) |
+| GitHub | Optional GitHub sign-in/supporter linking, contributor wall data, release/update checks, and on-demand voice model packs |
+| Expo, Apple and Google | Push tokens; status-only or opted-in preview notifications sent from your computer; badge counts sent by Happier Cloud |
+| RevenueCat | Happier account ID and store purchase history (Cloud / store-plan Homes only; never initialized on self-hosted Homes without store plans) |
+| Polar | Email, billing country, checkout IP (Team checkout), order and payment details for web and desktop purchases |
+| Kit | Email addresses on the 0.3 Alpha list |
+| Discord | Your Discord user ID when you join the 0.3 Alpha with Discord, or Bot Gateway traffic when you opt into Always-On Discord channels |
+| Apple and Google | App Store and Google Play purchases |
+
+**Where data is processed.** Happier Cloud runs on servers in the European Union, and PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Kit, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
+
+Your device or computer sends what a request needs to the agent, model or voice provider you choose; that provider's privacy policy applies. See [AI providers and your agents](#ai-providers-and-your-agents). If you share a session or publish a public link, the people you share it with can see that content. If the law requires us to disclose data, we can only provide what we hold, and your encrypted content stays encrypted.
+
+## AI providers and your agents
+
+Happier runs no general-purpose AI coding model of its own. By default, neither Happier Cloud nor the apps send your content to an AI provider on Happier's behalf — coding agents and bring-your-own-key voice providers run under your own accounts. The explicit opt-in exceptions are **Hosted Voice (Happier Voice)** and **Always-On** hosted automations below.
+
+**Hosted Voice (Happier Voice).** When you explicitly opt into Hosted Voice instead of on-device or bring-your-own-key voice, your voice audio and the session context you choose to share travel through Happier's hosted voice bridge to our speech subprocessors (**Deepgram** for speech-to-text and **Cartesia** for text-to-speech) so we can synthesize and transcribe audio in transit. Hosted Voice audio is not end-to-end encrypted in transit through the bridge.
+
+**Always-On inbound payloads and delegated secrets.** When you explicitly opt into Happier Cloud's Always-On features (inbound webhooks, Slack/Discord/Telegram/email channels, or waking cloud machines/sandboxes while your computer is asleep), Happier Cloud receives inbound payloads in transit before sealing them for your account, and any secret you explicitly delegate to Always-On (such as a cloud provider API token to wake a machine) is server-readable rather than end-to-end encrypted.
+
+**Your coding agents.** The coding agent you run through Happier, on your own computer or on a machine you set up (for example Claude Code, Codex, Gemini CLI or OpenCode), sends your prompts, the files you attach, and the code and terminal output it reads to the AI provider you chose and signed in to, such as Anthropic, OpenAI or Google. It does this under your own account with that provider, and that provider's terms and privacy policy apply. Features that draft text for you, such as commit messages, run through the same agents.
+
+**Bring-your-own-key & on-device voice.** Voice is off until you turn it on. On-device voice runs on your device and sends audio to no one. When you choose a bring-your-own-key voice provider and connect it with your own key or sign-in, Happier sends that provider the audio and the conversation context the voice session needs directly (not through Happier Cloud):
+
+| Provider | Voice feature | Sent from |
+| --- | --- | --- |
+| OpenAI | Realtime voice, transcription and speech | Your device |
+| OpenAI, through your Codex sign-in | Codex voice | Your device; the Codex session on your computer sets up the call |
+| xAI | Grok realtime voice | Your device |
+| ElevenLabs | ElevenLabs voice agents | Your device |
+| Google | Gemini transcription and Cloud Text-to-Speech | Your computer, with that computer's Google API key |
+| An OpenAI-compatible endpoint you configure | Transcription and speech | Your computer, to the endpoint you set |
+
+Voice audio goes straight from your device or computer to the provider and does not pass through Happier Cloud. For Codex voice, the audio travels by WebRTC between the app and OpenAI; the Codex session on your computer still carries signaling, session control, delegation, tool and permission traffic, and network relays operated by the provider may take part in the media connection. Voice context-sharing controls decide which optional Happier context a provider receives. They do not change the audio and conversation data a voice session needs to work.
+
+Depending on the agent or provider, what it receives can include:
+- Audio and conversation text
+- Startup or session context you choose to share
+- Results of operations and tools the agent or voice session runs
+- Credentials or short-lived authorization for a connection you set up
+
+**What Happier stores.** Happier stores your sessions end-to-end encrypted, so we cannot read them, and never decrypts them to pass them to a provider. If you choose plaintext mode instead, the sync server can read that content, as described in [Synchronized Content and Encryption Modes](#synchronized-content-and-encryption-modes).
+
+Each provider's own privacy, storage, feedback, diagnostic and retention practices apply to what it receives. A provider may keep data in its own threads, logs or other systems, which Happier does not control and cannot delete. Their privacy policies:
+
+- [Anthropic](https://www.anthropic.com/legal/privacy)
+- [OpenAI](https://openai.com/policies/privacy-policy/)
+- [Google](https://policies.google.com/privacy)
+- [xAI](https://x.ai/legal/privacy-policy)
+- [ElevenLabs](https://elevenlabs.io/privacy-policy)
+
+For any other agent, model or voice provider you choose, including an OpenAI-compatible endpoint you configure, that provider's own privacy policy applies.
 
 ## Your Rights
 
-You have the right to:
-- Delete all your data through the app
-- Export your synchronized data
-- Audit our open-source code
-- Use the app without providing any personal information
-
-## External Service Processing
-
-Happier does not decrypt E2EE content stored for synchronization and then share it
-with external providers. Plaintext-mode content is server-readable under the selected
-storage policy. When you explicitly select and use a voice, agent, model, or
-connected-service provider, your device or daemon sends that provider the data needed
-for the requested operation.
-
-Depending on the selected feature and provider, this may include:
-- Audio and conversation text
-- Bounded startup or session context that you choose to share
-- Delegated operation or tool results
-- Credentials or short-lived authorization needed for a connection you explicitly configure
-
-The provider's own privacy, storage, feedback, diagnostic, and retention practices apply to data it receives. A provider may keep data in provider-native threads, rollouts, logs, or other systems. Happier does not control those systems or promise to delete data held by the provider.
-
-For Codex Live Voice, audio is transported by WebRTC between the app and OpenAI; Happier's server and relay do not carry that audio. The Happier daemon/app-server path still carries signaling, session control, delegation, tool, and permission traffic, and provider-operated network relays may participate in the media connection.
-
-Voice context-sharing controls govern optional Happier context categories. They are separate from the selected provider's processing disclosure and from the audio and conversation data inherently needed to provide the voice session.
+You can delete sessions in the app and export them as Markdown or JSON when export is available. To request account deletion, a copy of your data or a correction, or to ask us to restrict or stop processing, write to [hello@happier.dev](mailto:hello@happier.dev). A copy of encrypted content stays encrypted and can be read on your paired devices. You can also complain to your local data protection authority or to the [Swiss Federal Data Protection and Information Commissioner](https://www.edoeb.admin.ch/en).
 
 ## Changes to This Policy
 
-We will notify users of any material changes to this privacy policy through the app. Continued use of the service after changes constitutes acceptance.
+We announce material changes at least 30 days ahead in the app and on [How Happier stays free](https://happier.dev/open).
 
 ## Contact
 
-For privacy concerns or questions:
-- GitHub Issues: https://github.com/happier-dev/happier/issues
-
-## Compliance
-
-Happier is designed with privacy by default and complies with:
-- GDPR (General Data Protection Regulation)
-- CCPA (California Consumer Privacy Act)
-- Privacy by Design principles
-
----
-
-**Remember**: Content stored in E2EE mode remains opaque to the Happier sync service.
-Content stored in plaintext mode is intentionally server-readable, even when the
-server optionally seals it at rest. A provider you select can still process data sent
-to it for the service you request.
+Questions about this policy or your data: [hello@happier.dev](mailto:hello@happier.dev).

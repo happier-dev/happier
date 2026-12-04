@@ -150,16 +150,18 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     expect(resolveAttentionDecision({ ...request, inboxItemType: 'update', policy: {} }).delivery).toBe('suppress');
   });
 
-  it('shows remote request previews by default while preserving explicit policy overrides', () => {
+  it('defaults remote previews to status_only while preserving explicit policy overrides', () => {
     const decide = (policy: unknown, channel = 'expo_push', event = 'permission_request') => resolveAttentionDecision({
       policy, event, channel, now: new Date('2026-05-03T12:00:00.000Z'),
     });
+    expect(decide({}).previewBehavior).toBe('status_only');
+    expect(decide({}, 'expo_push', 'ready').previewBehavior).toBe('status_only');
     const broad = { channels: { expo_push: { previewBehavior: 'include_preview' } } };
     expect(decide(broad).previewBehavior).toBe('include_preview');
-    expect(decide(broad, 'live_activity').previewBehavior).toBe('include_preview');
+    expect(decide(broad, 'live_activity').previewBehavior).toBe('status_only');
     expect(decide({ events: { permission_request: { previewBehavior: 'include_preview' } } }, 'live_activity').previewBehavior).toBe('include_preview');
     expect(decide(broad, 'expo_push', 'ready').previewBehavior).toBe('include_preview');
-    expect(decide(broad, 'local_notification').previewBehavior).toBe('include_preview');
+    expect(decide(broad, 'local_notification').previewBehavior).toBe('status_only');
     expect(decide({ ...broad, events: { permission_request: { previewBehavior: 'include_preview' } } }).previewBehavior).toBe('include_preview');
     expect(decide({ events: { permission_request: { previewBehavior: 'title_only' } } }, 'live_activity').previewBehavior).toBe('title_only');
   });
@@ -175,7 +177,7 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     })).toMatchObject({
       delivery: 'deliver',
       reason: 'deliver',
-      previewBehavior: 'include_preview',
+      previewBehavior: 'status_only',
       foregroundBehavior: 'full',
       sound: { kind: 'bundled', id: 'soft', volume: 1 },
     });

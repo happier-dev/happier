@@ -267,16 +267,14 @@ describe('applySettingsLocalDelta against the real Settings store', () => {
         expect(local({ analyticsOptOut: true }, null)).toBe(0);
         expect(storage.getState().settings).toBe(before); expect(pending).toEqual({});
     });
-    it('emits tracked Account changes before applying analytics opt-out', () => {
+    it('applies analytics opt-out first and sends zero events when analyticsOptOut flips to true', () => {
         storage.setState({ settings: settingsParse({ sessionListIdentityDisplay: 'avatar', analyticsOptOut: false }) });
         expect(local({ analyticsOptOut: true, sessionListIdentityDisplay: 'none' })).toBe(1);
-        expect(analytics.tracking.capture).toHaveBeenCalledWith('setting_changed', expect.objectContaining({ setting_key: 'analyticsOptOut', source: 'ui', prev_value: false, next_value: true }));
-        expect(analytics.tracking.capture).toHaveBeenCalledWith('setting_changed', expect.objectContaining({ setting_key: 'sessionListIdentityDisplay', scope: 'account_setting', prev_value: 'avatar', next_value: 'none' }));
-        expect(analytics.tracking.identify).toHaveBeenCalledWith('anon-user', { acct_setting__analyticsOptOut: true });
-        for (const fact of ['capture', 'identify', 'flush']) {
-            expect(analytics.sequence.indexOf(fact)).toBeGreaterThanOrEqual(0);
-            expect(analytics.sequence.indexOf(fact)).toBeLessThan(analytics.sequence.indexOf('optOut'));
-        }
+        expect(analytics.tracking.optOut).toHaveBeenCalledTimes(1);
+        expect(analytics.tracking.capture).not.toHaveBeenCalled();
+        expect(analytics.tracking.identify).not.toHaveBeenCalled();
+        expect(analytics.tracking.flush).not.toHaveBeenCalled();
+        expect(analytics.sequence).toEqual(['optOut']);
     });
     it('skips equal rebuilt object deltas without local persistence or pending sync', () => {
         const before = storage.getState().settings;

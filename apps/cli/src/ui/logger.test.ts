@@ -503,6 +503,18 @@ describe('logger.debugLargeJson', () => {
         fetchSpy.mockRestore();
     });
 
+    it('redacts sensitive tokens in file logs by default without explicit redactFileOutput', async () => {
+        const { Logger } = await import('@/ui/logger');
+        const logPath = join(tempDir, 'logs', 'default-redacted.log');
+        const defaultLogger = new Logger({ logFilePath: logPath, pruneCurrentProcessLogs: false });
+        defaultLogger.infoFile('[DAEMON] auth header Authorization: Bearer super-secret-default-token');
+        defaultLogger.flushSync();
+
+        const written = readFileSync(logPath, 'utf8');
+        expect(written).toContain('[DAEMON] auth header');
+        expect(written).not.toContain('super-secret-default-token');
+    });
+
     it('keeps local file warnings actionable at warn level without forwarding them to console or remote logging', async () => {
         process.env.HAPPIER_LOG_LEVEL = 'warn';
         process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING = '1';

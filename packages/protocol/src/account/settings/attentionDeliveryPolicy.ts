@@ -229,10 +229,10 @@ const SoundsSchema = lazyZodSchema(() => z.catch(z.looseObject({
   }));
 
 const PrivacySchema = lazyZodSchema(() => z.catch(z.looseObject({
-    defaultPreviewBehavior: z._default(AttentionPreviewBehaviorSchema, 'include_preview'),
+    defaultPreviewBehavior: z._default(AttentionPreviewBehaviorSchema, 'status_only'),
     surfaces: z.catch(z._default(z.record(z.string(), AttentionPreviewBehaviorSchema), {}), {}),
   }), {
-    defaultPreviewBehavior: 'include_preview',
+    defaultPreviewBehavior: 'status_only',
     surfaces: {},
   }));
 

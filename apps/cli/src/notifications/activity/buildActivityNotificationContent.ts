@@ -237,8 +237,8 @@ export function buildActivityNotificationContent(
   }
   if (event.topic === 'notify_me') {
     return {
-      title: options.previewBehavior === 'status_only' ? 'You have a new notification' : event.title ?? 'Workflow update',
-      body: includePreview ? event.message : '',
+      title: options.previewBehavior === 'status_only' ? 'You have a new notification' : redactNotificationText(event.title ?? 'Workflow update'),
+      body: includePreview ? redactNotificationText(event.message) : '',
       data: {
         topic: event.topic,
         ...(event.open?.kind === 'session' ? { sessionId: event.open.sessionId } : {}),
@@ -284,8 +284,8 @@ export function buildActivityNotificationContent(
       messageText: event.assistantPreviewText,
     });
     return {
-      title: content.title,
-      body: content.body,
+      title: redactNotificationText(content.title),
+      body: redactNotificationText(content.body),
       data: {
         sessionId: event.sessionId,
         ...(event.committedLocalId ? { activityEventLocalId: event.committedLocalId } : {}),
@@ -461,10 +461,10 @@ export function buildActivityNotificationContent(
       toolDetails: event.toolDetails,
     });
     return {
-      title: built.title,
-      body: built.body,
+      title: redactNotificationText(built.title),
+      body: redactNotificationText(built.body),
       data: built.data,
-      toolDetails: built.toolDetails,
+      toolDetails: typeof built.toolDetails === 'string' ? redactNotificationText(built.toolDetails) : built.toolDetails,
     };
   }
 

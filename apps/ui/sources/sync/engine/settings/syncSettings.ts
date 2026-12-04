@@ -1265,6 +1265,11 @@ export function applySettingsLocalDelta(params: {
     const deltaForServer = stripLocalOnlyAccountSettings(
         normalizeVoiceSettingsServerDelta(delta, currentSettings, readAdmittedVoiceProviderSettings(currentScope)) as Partial<Settings>,
     );
+    // Apply analytics opt-out before emitting any setting-changed events so turning
+    // analytics off sends zero outbound events (matching privacy policy).
+    if (tracking && 'analyticsOptOut' in delta && nextSettings.analyticsOptOut) {
+        tracking.optOut();
+    }
     emitAccountSettingChangedEvents({
         previousSettings: currentSettings,
         nextSettings,
@@ -1286,9 +1291,9 @@ export function applySettingsLocalDelta(params: {
         pendingKeys: Object.keys(nextPending).sort(),
     });
 
-    // Sync PostHog opt-out state if it was changed
-    if (tracking && 'analyticsOptOut' in delta) {
-        nextSettings.analyticsOptOut ? tracking.optOut() : tracking.optIn();
+    // Sync PostHog opt-in state if analytics was re-enabled
+    if (tracking && 'analyticsOptOut' in delta && !nextSettings.analyticsOptOut) {
+        tracking.optIn();
     }
     if ('crashReportsOptOut' in delta) {
         applyCrashReportsOptOut(nextSettings.crashReportsOptOut);

@@ -61,7 +61,7 @@ export class BufferedFileAppender {
         if (pending === null) return;
         const { chunk, reportsWriteErrors } = pending;
         try {
-            appendFileSync(this.filePath, chunk);
+            appendFileSync(this.filePath, chunk, { mode: 0o600 });
         } catch (error) {
             const retried = this.retrySyncAfterEnoent(error, chunk, reportsWriteErrors);
             if (!retried && reportsWriteErrors) this.reportWriteError(error);
@@ -116,7 +116,7 @@ export class BufferedFileAppender {
                 if (pending === null) return;
                 const { chunk, reportsWriteErrors } = pending;
                 try {
-                    await appendFile(this.filePath, chunk);
+                    await appendFile(this.filePath, chunk, { mode: 0o600 });
                 } catch (error) {
                     const retried = await this.retryAsyncAfterEnoent(error, chunk, reportsWriteErrors);
                     if (!retried && reportsWriteErrors) this.reportWriteError(error);
@@ -181,7 +181,7 @@ export class BufferedFileAppender {
 
     private ensureParentDir(): boolean {
         try {
-            mkdirSync(dirname(this.filePath), { recursive: true });
+            mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
             return true;
         } catch {
             return false;
@@ -192,7 +192,7 @@ export class BufferedFileAppender {
         if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return false;
         if (!this.ensureParentDir()) return false;
         try {
-            appendFileSync(this.filePath, chunk);
+            appendFileSync(this.filePath, chunk, { mode: 0o600 });
             return true;
         } catch (retryError) {
             if (reportsWriteErrors) this.reportWriteError(retryError);

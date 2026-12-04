@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
 import Fastify from 'fastify';
 
-import { log, logger } from './log';
+import { log, logger, serializeHttpRequestForLog } from './log';
 
 describe('log', () => {
   const originalLevel = logger.level;
@@ -54,6 +54,35 @@ describe('log', () => {
       { module: 'api', msg: 'Unknown level' },
       { msg: 'plain message' },
     ]);
+  });
+
+  it('omits raw client IP and port from serialized HTTP request logs and redacts sensitive fields', () => {
+    logger.level = 'info';
+    const records = captureOutput();
+
+    const serialized = serializeHttpRequestForLog({
+      method: 'GET',
+      url: '/v1/sessions?token=secret-query',
+      headers: { host: 'api.happier.dev' },
+      socket: { remoteAddress: '203.0.113.42', remotePort: 54321 },
+    });
+    expect(serialized).not.toHaveProperty('remoteAddress');
+    expect(serialized).not.toHaveProperty('remotePort');
+
+    log(
+      {
+        module: 'api',
+        authorization: 'Bearer top-secret-jwt',
+        cookie: 'session=cookie-secret',
+        nested: { apiKey: 'sk-live-secret', password: 'pw-secret' },
+      },
+      'Redaction check',
+    );
+    const rendered = JSON.stringify(records);
+    expect(rendered).not.toContain('top-secret-jwt');
+    expect(rendered).not.toContain('cookie-secret');
+    expect(rendered).not.toContain('sk-live-secret');
+    expect(rendered).not.toContain('pw-secret');
   });
 
   it('attributes the existing completion line from late authenticated context without extra log lines or content', async () => {

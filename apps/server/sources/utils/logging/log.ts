@@ -138,14 +138,6 @@ export function serializeHttpRequestForLog(request: {
         : typeof request.hostname === 'string'
           ? request.hostname
           : undefined,
-    remoteAddress:
-      typeof request.socket?.remoteAddress === 'string'
-        ? request.socket.remoteAddress
-        : undefined,
-    remotePort:
-      typeof request.socket?.remotePort === 'number'
-        ? request.socket.remotePort
-        : undefined,
   };
 }
 
@@ -243,6 +235,37 @@ function createServerLogger(
 ): pino.Logger {
   return pino({
     level: resolveServerLogLevelFromEnv(env),
+    redact: {
+      paths: [
+        'authorization',
+        '*.authorization',
+        'req.headers.authorization',
+        'headers.authorization',
+        'cookie',
+        '*.cookie',
+        'req.headers.cookie',
+        'headers.cookie',
+        'set-cookie',
+        '*.set-cookie',
+        'password',
+        '*.password',
+        'passwd',
+        '*.passwd',
+        'token',
+        '*.token',
+        'accessToken',
+        '*.accessToken',
+        'refreshToken',
+        '*.refreshToken',
+        'secret',
+        '*.secret',
+        'apiKey',
+        '*.apiKey',
+        'api_key',
+        '*.api_key',
+      ],
+      censor: '[REDACTED]',
+    },
     ...(transportTargets.length ? { transport: { targets: transportTargets } } : {}),
     formatters: {
       log: (object: Record<string, unknown>) => ({

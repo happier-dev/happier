@@ -264,7 +264,7 @@ export class Logger {
   constructor(input: string | LoggerOptions = {}) {
     const options = typeof input === 'string' ? { logFilePath: input } : input
     this.logFilePath = options.logFilePath ?? getSessionLogPath()
-    this.redactFileOutput = options.redactFileOutput === true
+    this.redactFileOutput = options.redactFileOutput !== false
     this.pruneLogs = options.pruneCurrentProcessLogs !== false
     this.allowDangerousRemoteLogging = options.allowDangerousRemoteLogging !== false
     this.processFileLogLevel = resolveFileLogLevel({ env: process.env, isDaemonProcess: configuration.isDaemonProcess })
