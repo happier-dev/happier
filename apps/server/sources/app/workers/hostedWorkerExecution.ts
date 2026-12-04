@@ -2,10 +2,6 @@ import { hostedApiDeploymentTargets } from './hostedApiDeploymentTargets';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import {
     readHostedWorkerSavedSecretInTx,
-    readLegacyConnectionWorkerSavedSecretInTx,
-    type HostedWorkerSavedSecretError,
-    type HostedWorkerSavedSecretValue,
-    type HostedWorkerSecretUsageContext,
     readTelegramStatusNoticeSetupSecretInTx,
     type HostedWorkerSavedSecretResult,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -20,7 +16,6 @@ import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/pr
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
-export type HostedWorkerExecutionError = HostedWorkerSavedSecretError | "worker_class_purpose_forbidden";
 type AlwaysOnSecretResult = HostedWorkerSavedSecretResult
     | Readonly<{ ok: false; error: "worker_class_purpose_forbidden" }>;
 
@@ -46,33 +41,6 @@ export async function readConnectionWorkerSecretInTx(
         return { ok: false, error: "worker_class_purpose_forbidden" };
     }
     return await readHostedWorkerSavedSecretInTx(tx, admitted);
-}
-
-/** Compatibility for the existing Telegram ingress and reply owners. */
-export function createConnectionWorker() {
-    return {
-        async runWithSecret<T>(input: HostedWorkerSecretUsageContext & Readonly<{
-            service: "always_on";
-            purpose: ConnectionWorkerSecretPurpose;
-            idempotencyKey: string;
-            signal?: AbortSignal;
-            run: (context: Readonly<{
-                secret: HostedWorkerSavedSecretValue;
-                jobId: string;
-                idempotencyKey: string;
-                signal?: AbortSignal;
-            }>) => Promise<T>;
-        }>): Promise<{ ok: true; value: T } | { ok: false; error: HostedWorkerExecutionError }> {
-            if (input.service !== "always_on" || (input.purpose !== "webhook_ingress" && input.purpose !== "channel_status_notice")) {
-                return { ok: false, error: "worker_class_purpose_forbidden" };
-            }
-            const idempotencyKey = input.idempotencyKey.trim();
-            if (!idempotencyKey) return { ok: false, error: "invalid_usage_context" };
-            const secret = await inReadSnapshot(tx => readLegacyConnectionWorkerSavedSecretInTx(tx, input));
-            if (!secret.ok) return secret;
-            return { ok: true, value: await input.run({ secret: secret.value, jobId: input.jobId, idempotencyKey, signal: input.signal }) };
-        },
-    };
 }
 
 /** monitor_worker probes public targets and consumes heartbeat observations without Saved Secrets. */

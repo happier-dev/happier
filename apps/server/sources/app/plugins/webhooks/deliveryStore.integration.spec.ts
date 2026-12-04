@@ -40,6 +40,7 @@ import {
     type PluginWebhookDeliveryContentV1,
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
+import { Prisma } from "@prisma/client";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
@@ -279,8 +280,47 @@ describe("plugin webhook durable delivery admission", () => {
         return { account, route, endpoint };
     }
 
-    it("attributes Home Gateway guild mentions and direct messages to their distinct OAuth-bound Accounts", async () => {
+    async function seedStoppedWakeTarget(accountId: string, wakeEnabled = true) {
+        const controller = { machineId: "machine-controller", installationId: "installation-controller" };
+        await db.machine.create({ data: {
+            accountId: accountId, id: controller.machineId, installationId: controller.installationId, metadata: "{}",
+        } });
+        const managed = await db.managedMachine.create({ data: {
+            custodianAccountId: accountId, homeId: SERVER_IDENTITY_ID,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            enrolledMachineId: "machine-1", allocation: "bound", creationState: "active",
+            admittedActionRequestId: randomUUID(), admittedInput: {},
+            launch: { provider: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, name: "Retained", choices: {} },
+            resource: { contributionRef: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, value: {} },
+            desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: wakeEnabled,
+            observation: { observedAt: 1, availability: "present", power: "stopped", storage: "retained" },
+        } });
+        return { controller, managed };
+    }
+
+    async function expectHostedDeliveryEffects(accountId: string, managedMachineId: string, admitted: number) {
+        expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(admitted);
+        const usage = await db.hostedUsageBucket.findMany({
+            where: { ownerId: accountId, metric: "hosted_ingress_events" },
+            select: { reserved: true, settled: true },
+        });
+        expect(usage).toEqual(admitted ? [{ reserved: 0, settled: admitted }] : []);
+        const wake = await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId, kind: "account", entityId: managedMachineId,
+        } } });
+        if (admitted) expect(wake).not.toBeNull();
+        else expect(wake).toBeNull();
+    }
+
+    function deferredSignal() {
+        let resolve!: () => void;
+        const promise = new Promise<void>(fulfill => { resolve = fulfill; });
+        return { promise, resolve };
+    }
+
+    it("requires a Discord sender allow-list before waking compute or debiting quota and preserves OAuth-bound routing", async () => {
         const { account } = await seedCurrentTarget();
+        const { managed } = await seedStoppedWakeTarget(account.id);
         const route = (await ensureDiscordGatewayWebhookRouteV1(DISCORD_HOME_GATEWAY_CONTRIBUTION))!;
         const contribution = DISCORD_MANIFEST.contributes!.webhooks!.find(({ id }) => id === DISCORD_HOME_GATEWAY_CONTRIBUTION.localId)!;
         const { pluginId } = DISCORD_HOME_GATEWAY_CONTRIBUTION;
@@ -317,17 +357,23 @@ describe("plugin webhook durable delivery admission", () => {
             d: { id, channel_id: targetChannelId, guild_id: guildId, timestamp: "2026-08-10T00:00:00.000Z",
                 type: 0, content: `<@${botUserId}> hello`, author: { id: senderId, bot: false }, mentions: [{ id: botUserId }] },
         });
+        const routingPolicy = { kind: "discordSenderAllowListV1", allowedSenderIds: [authorId] };
+        const beforeConfiguredRefusal = deferredSignal();
+        const beforeAccepted = deferredSignal();
+        const configured = deferredSignal();
+        const allowDelivery = deferredSignal();
         const frames = [
             { op: 10, d: { heartbeat_interval: 60_000 } },
             { op: 0, s: 1, t: "READY", d: { session_id: "discord-fixture", resume_gateway_url: "wss://gateway.discord.gg" } },
             { op: 0, s: 2, t: "GUILD_CREATE", d: { id: guildId, joined_at: joinedAt } },
             message(3, "144000000000000012", channelId, "144000000000000013"),
-            message(4, providerMessageId, channelId), message(5, providerMessageId, channelId),
-            message(6, "144000000000000007", wrongChannelId),
-            { op: 0, s: 7, t: "GUILD_DELETE", d: { id: guildId } },
-            { op: 0, s: 8, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
-            message(9, "144000000000000008", channelId), message(10, "144000000000000009", channelId),
-            { op: 0, s: 11, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
+            message(4, "144000000000000014", channelId, "144000000000000013"),
+            message(5, providerMessageId, channelId), message(6, providerMessageId, channelId),
+            message(7, "144000000000000007", wrongChannelId),
+            { op: 0, s: 8, t: "GUILD_DELETE", d: { id: guildId } },
+            { op: 0, s: 9, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
+            message(10, "144000000000000008", channelId), message(11, "144000000000000009", channelId),
+            { op: 0, s: 12, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
                 timestamp: "2026-08-10T00:00:00.000Z", type: 0, content: "hello in DM", author: { id: authorId, bot: false }, mentions: [] } },
         ];
         const close = { kind: "local", code: 4_000, wasClean: true } as const;
@@ -346,8 +392,21 @@ describe("plugin webhook durable delivery admission", () => {
             close: vi.fn(() => resolveClosed(close)),
             async dispose() { resolveClosed(close); },
         };
+        let guildChannelLookups = 0;
         const request = vi.fn<HttpService["request"]>(async ({ url }) => {
             const path = new URL(url).pathname.replace("/api/v10", "");
+            // Lookups for this channel are serialized with delivery admission.
+            if (path === `/channels/${channelId}`) {
+                guildChannelLookups++;
+                if (guildChannelLookups === 2) {
+                    beforeConfiguredRefusal.resolve();
+                    await configured.promise;
+                }
+                if (guildChannelLookups === 3) {
+                    beforeAccepted.resolve();
+                    await allowDelivery.promise;
+                }
+            }
             const responses: Record<string, unknown> = {
                 "/oauth2/applications/@me": { id: applicationId, flags: 0 },
                 "/users/@me": { id: botUserId, bot: true, username: "Happier" },
@@ -371,7 +430,7 @@ describe("plugin webhook durable delivery admission", () => {
             HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: applicationId, HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: "fixture-token",
             HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: "fixture-client-secret", HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
         };
-        harness!.resetEnv(env);
+        harness!.resetEnv({ ...env, HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
         try {
             expect(startHomeDiscordGateway({ env: {}, role: "worker", http })).toBeNull();
@@ -432,9 +491,7 @@ describe("plugin webhook durable delivery admission", () => {
                         : { machineId: "machine-1", materializationId: "materialization-1", pluginId },
                     sourceInstanceId: "channels.connection.discord-fixture",
                     setup: { kind: "discordSharedInstallationV1", applicationId, scope: target, installationAuthorizationRef,
-                        ...(target.kind === "guildChannel" ? { routingPolicy: {
-                            kind: "discordSenderAllowListV1", allowedSenderIds: [authorId],
-                        } } : {}) },
+                        routingPolicy },
                     idempotencyKey: "discord-gateway-fixture-ensure",
                 },
             });
@@ -447,6 +504,8 @@ describe("plugin webhook durable delivery admission", () => {
             expect(ensured.statusCode).toBe(200);
             expect(ensured.json()).toMatchObject({ readiness: "ready" });
             endpointId = ensured.json().webhookEndpointId;
+            // Observe an existing binding created before sender policies were mandatory at ingress.
+            await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: Prisma.DbNull } });
             const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
             expect(directAuthorization.statusCode).toBe(302);
             const directQuery = new URL(directAuthorization.headers.location!).searchParams;
@@ -462,6 +521,13 @@ describe("plugin webhook durable delivery admission", () => {
         request.mockClear();
         const worker = startHomeDiscordGateway({ env, role: "worker", http })!;
         try {
+            await beforeConfiguredRefusal.promise;
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy } });
+            configured.resolve();
+            await beforeAccepted.promise;
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            allowDelivery.resolve();
             await vi.waitFor(() => {
                 expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining("/gateway/bot") }), expect.anything());
                 expect(openWebSocket).toHaveBeenCalledOnce();
@@ -470,7 +536,7 @@ describe("plugin webhook durable delivery admission", () => {
             const deliveries = () => db.pluginWebhookDelivery.findMany({ where: { accountId: account.id } });
             await vi.waitFor(async () => {
                 // Lookups for the same channel are serialized with delivery admission.
-                expect(request.mock.calls.filter(([input]) => new URL(input.url).pathname.endsWith(`/channels/${channelId}`))).toHaveLength(5);
+                expect(request.mock.calls.filter(([input]) => new URL(input.url).pathname.endsWith(`/channels/${channelId}`))).toHaveLength(6);
                 expect(await db.pluginWebhookDelivery.findMany({ orderBy: { accountId: "asc" } })).toMatchObject([
                     { accountId: account.id, endpointId, payload: { t: "plain", v: {
                         verified: { verifier: "discord_gateway_v1", providerDeliveryId: `discord:message:${providerMessageId}` },
@@ -485,6 +551,7 @@ describe("plugin webhook durable delivery admission", () => {
                     recipientFilter: { type: "machine-only", machineId: "machine-direct" } })]);
                 expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining(wrongChannelId) }), expect.anything());
             });
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
             expect(openWebSocket).toHaveBeenCalledTimes(1);
             const identify = vi.mocked(socket.send).mock.calls
                 .map(([frame]) => frame.kind === "text" ? JSON.parse(frame.text) : null)
@@ -495,7 +562,11 @@ describe("plugin webhook durable delivery admission", () => {
             await expect(claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
                 machineId: "machine-1", machineInstallationId: "installation-1",
             } })).resolves.toMatchObject({ kind: "delivery", deliveryId: (await deliveries())[0]?.id });
-        } finally { await worker.stop(); }
+        } finally {
+            configured.resolve();
+            allowDelivery.resolve();
+            await worker.stop();
+        }
         expect(socket.close).toHaveBeenCalledOnce();
     });
 
@@ -519,20 +590,7 @@ describe("plugin webhook durable delivery admission", () => {
                 })),
             } });
         }
-        const controller = { machineId: "machine-controller", installationId: "installation-controller" };
-        await db.machine.create({ data: {
-            accountId: account.id, id: controller.machineId, installationId: controller.installationId, metadata: "{}",
-        } });
-        const managed = await db.managedMachine.create({ data: {
-            custodianAccountId: account.id, homeId: SERVER_IDENTITY_ID,
-            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
-            enrolledMachineId: "machine-1", allocation: "bound", creationState: "active",
-            admittedActionRequestId: randomUUID(), admittedInput: {},
-            launch: { provider: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, name: "Retained", choices: {} },
-            resource: { contributionRef: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, value: {} },
-            desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: wakeEnabled,
-            observation: { observedAt: 1, availability: "present", power: "stopped", storage: "retained" },
-        } });
+        const { controller, managed } = await seedStoppedWakeTarget(account.id, wakeEnabled);
         if (notice) {
             const resourceId = randomUUID();
             await db.savedSecretResource.create({ data: {
@@ -676,8 +734,10 @@ describe("plugin webhook durable delivery admission", () => {
         }
     });
 
-    it.each(["slack_events_hmac_v1", "inbound_email_webhook_v1"] as const)("authenticates %s HTTP deliveries before deduplicating the signed body identity", async (verifierKind) => {
-        const { route, endpoint } = await seedCurrentTarget(verifierKind);
+    it.each(["slack_events_hmac_v1", "inbound_email_webhook_v1"] as const)("requires a sender allow-list for %s before waking compute or debiting quota", async (verifierKind) => {
+        const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
+        const { managed } = await seedStoppedWakeTarget(account.id);
+        Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
         await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
         const secret = Buffer.from("provider-signing-secret");
         const isSlack = verifierKind === "slack_events_hmac_v1";
@@ -717,39 +777,32 @@ describe("plugin webhook durable delivery admission", () => {
                 expect((await post({ type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", event: { type: "unknown_event" } })).statusCode).toBe(401);
                 expect(await db.pluginWebhookDelivery.count()).toBe(0);
             }
-            const event = isSlack
+            const allowed = isSlack
                 ? { type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", event: { type: "message", user: "U123" } }
-                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "email_first" } };
-            expect((await post(event, { tampered: true })).statusCode).toBe(401);
-            expect((await post(event, { offset: -301 })).statusCode).toBe(401);
-            expect((await post(event)).statusCode).toBe(202);
-            const duplicate = isSlack ? event
-                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "email_duplicate" } };
-            expect((await post(duplicate, { id: "msg_duplicate" })).statusCode).toBe(202);
-            expect(await db.pluginWebhookDelivery.count()).toBe(1);
+                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "0123", from: "allowed@example.test" } };
+            const refused = isSlack
+                ? { ...allowed, event_id: "Ev456", event: { type: "message", user: "U456" } }
+                : { type: "email.received", data: { message_id: "<different@example.test>", email_id: "0456", from: "other@example.test" } };
+            expect((await post(allowed, { tampered: true })).statusCode).toBe(401);
+            expect((await post(allowed, { offset: -301 })).statusCode).toBe(401);
+            const noPolicy = await post(refused);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            expect(noPolicy.statusCode).toBe(401);
 
             await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: { routingPolicy: isSlack
                 ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123"] }
                 : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] } } });
-            const refused = isSlack
-                ? { ...event, event_id: "Ev456", event: { type: "message", user: "U456" } }
-                : { type: "email.received", data: { message_id: "<different@example.test>", from: "other@example.test" } };
-            const effects: string[] = [];
-            const stopObserving = observeSqliteRequests({ before: ({ action, model }) => { if (model) effects.push(action); } });
-            try {
-                expect((await post(refused)).statusCode).toBe(401);
-                if (!isSlack) {
-                    // The signed Resend receipt includes a From claim, but no sender authentication evidence.
-                    expect((await post({ type: "email.received", data: {
-                        message_id: "<forged@example.test>", from: "allowed@example.test",
-                    } })).statusCode).toBe(401);
-                }
-            } finally { stopObserving(); }
-            expect(effects.filter((action) => !action.startsWith("find"))).toEqual([]);
-            expect(await db.pluginWebhookDelivery.count()).toBe(1);
+            expect((await post(refused)).statusCode).toBe(401);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+
             if (isSlack) {
-                expect((await post({ ...event, event_id: "Ev456" })).statusCode).toBe(202);
-                expect(await db.pluginWebhookDelivery.count()).toBe(2);
+                expect((await post(allowed)).statusCode).toBe(202);
+                expect((await post(allowed)).statusCode).toBe(202);
+                await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            } else {
+                // A signed Resend receipt includes a From claim with no sender authentication evidence.
+                expect((await post(allowed)).statusCode).toBe(401);
+                await expectHostedDeliveryEffects(account.id, managed.id, 0);
             }
         } finally {
             await app.close();

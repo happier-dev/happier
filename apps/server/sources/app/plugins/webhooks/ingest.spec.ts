@@ -30,19 +30,31 @@ describe("plugin webhook durable ingress owner", () => {
         expect(deps.admitDelivery).not.toHaveBeenCalled();
     });
     it("uses the authenticated Telegram update ID and omits the token from durable content", async () => {
-        const deps: PluginWebhookIngestDependenciesV1 = { ...accountEndpointDependencies(),
+        const base = accountEndpointDependencies();
+        const deps: PluginWebhookIngestDependenciesV1 = { ...base,
             findRoute: async () => ({ routeId: 'route-1', verifierKind: 'telegram_secret_token_v1', routingKind: 'accountEndpoint', policyVersion: 1 }),
+            resolveEndpoint: async (params) => {
+                const endpoint = await base.resolveEndpoint(params);
+                return endpoint && {
+                    ...endpoint,
+                    routingPolicy: { kind: 'telegramSenderAllowListV1' as const, chatId: '77', messageThreadId: null, allowedSenderIds: ['77'] },
+                };
+            },
         };
+        const update = JSON.stringify({ update_id: 1001, message: {
+            message_id: 9, date: 1796320000, text: 'hello', from: { id: 77, is_bot: false, first_name: 'Sender' },
+            chat: { id: 77, type: 'private' },
+        } });
         const headers = { 'x-telegram-bot-api-secret-token': 'secret', 'content-type': 'application/json' };
         const ingest = (body: string, token = 'secret') => ingestPluginWebhookV1({
             opaqueRouteId: 'opaque-1', rawBody: new TextEncoder().encode(body),
             headers: { ...headers, 'x-telegram-bot-api-secret-token': token }, dependencies: deps,
         });
-        await expect(ingest('{"update_id":1001}', 'wrong')).resolves.toMatchObject({ statusCode: 401 });
+        await expect(ingest(update, 'wrong')).resolves.toMatchObject({ statusCode: 401 });
         for (const body of ['{', '{}', '{"update_id":"1001"}', '{"update_id":9007199254740993}']) {
             await expect(ingest(body)).resolves.toMatchObject({ statusCode: 401 });
         }
-        await expect(ingest('{"update_id":1001}')).resolves.toMatchObject({ kind: 'accepted' });
+        await expect(ingest(update)).resolves.toMatchObject({ kind: 'accepted' });
         const { envelope } = vi.mocked(deps.admitDelivery).mock.calls[0]![0].stored;
         expect(envelope).toMatchObject({ t: 'plain', v: { headers: [], verified: {
             verifier: 'telegram_secret_token_v1', providerDeliveryId: '1001', credentialVersionId: 'credential-1',

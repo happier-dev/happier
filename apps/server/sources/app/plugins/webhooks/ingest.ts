@@ -24,7 +24,7 @@ import {
 } from "./storedEnvelope";
 import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { requiresProviderInstallationIdV1 } from "./routingKind";
+import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
@@ -279,11 +279,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     if (afterEndpoint) return afterEndpoint;
     if (!endpoint) return { kind: "rejected", statusCode: 404, code: "not_found" };
 
-    const policy = endpoint.routingPolicy;
-    const sender = params.verification.sender;
-    if (policy && (!sender || sender.kind !== policy.kind || !policy.allowedSenderIds.includes(sender.senderId)
-        || (policy.kind === 'telegramSenderAllowListV1' && sender.kind === policy.kind
-            && (sender.chatId !== policy.chatId || sender.messageThreadId !== policy.messageThreadId)))) {
+    if (!isPluginWebhookSenderAllowedV1(route.verifierKind, endpoint.routingPolicy, params.verification.sender)) {
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
 

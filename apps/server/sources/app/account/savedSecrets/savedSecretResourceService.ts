@@ -1207,45 +1207,17 @@ export async function admitSavedSecretDisclosureInTx(tx: Tx, input: Readonly<{
     return { ok: true, value: { ownerAccountId: row.ownerAccountId, revision: row.revision, displayName: row.displayName } };
 }
 
-export type HostedWorkerSecretService = 'voice' | 'always_on' | 'hosted_home';
-
-export type HostedWorkerSecretPurpose =
-    | 'voice_provider'
-    | 'webhook_ingress'
-    | 'channel_status_notice'
-    | 'cloud_machine_wake'
-    | 'api_deploy'
-    | 'hosted_home_provision';
-
-export type HostedWorkerSecretUsageContext = Readonly<{
-    requesterAccountId: string;
-    resourceId: string;
-    expectedRevision: number;
-    service: HostedWorkerSecretService;
-    purpose: HostedWorkerSecretPurpose;
-    jobId: string;
-    bindingId: string;
-    /** Canonical caller-verified binding proving this job/binding authorizes this exact secret & revision. */
-    authorizedBinding: Readonly<{
-        bindingId: string;
-        resourceId: string;
-        resourceRevision: number;
-    }>;
-    authentication?: TeamOperationAuthenticationContext;
-}>;
-
-export type HostedWorkerSavedSecretError =
+type HostedWorkerSavedSecretError =
     | 'invalid_usage_context'
     | 'admission_expired'
     | 'binding_not_found'
-    | 'binding_secret_mismatch'
     | 'resource_not_found'
     | 'resource_changed'
     | 'secret_requires_home_managed_storage'
     | 'hosted_worker_use_not_allowed'
     | 'external_secret_unsupported';
 
-export type HostedWorkerSavedSecretValue = Readonly<{
+type HostedWorkerSavedSecretValue = Readonly<{
     resourceId: string;
     ownerAccountId: string;
     revision: number;
@@ -1337,27 +1309,6 @@ export async function readTelegramStatusNoticeSetupSecretInTx(tx: Tx, input: Rea
     });
 }
 
-/** Legacy Telegram callers already bind a credential to their Home Channel. */
-export async function readLegacyConnectionWorkerSavedSecretInTx(
-    tx: Tx,
-    input: HostedWorkerSecretUsageContext & { service: 'always_on'; purpose: 'webhook_ingress' | 'channel_status_notice' },
-): Promise<HostedWorkerSavedSecretResult> {
-    const { jobId, bindingId, requesterAccountId, resourceId, expectedRevision, authorizedBinding } = input;
-    if (!jobId.trim() || !bindingId.trim() || !requesterAccountId.trim() || !resourceId.trim()
-        || !Number.isInteger(expectedRevision) || expectedRevision < 1) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'invalid_usage_context' });
-        return { ok: false, error: 'invalid_usage_context' };
-    }
-    if (authorizedBinding.bindingId !== bindingId || authorizedBinding.resourceId !== resourceId
-        || authorizedBinding.resourceRevision !== expectedRevision) {
-        emitHostedWorkerSecretAudit(input, { outcome: 'binding_secret_mismatch' });
-        return { ok: false, error: 'binding_secret_mismatch' };
-    }
-    return await readConsentedHostedWorkerSavedSecretInTx(tx, input, input.authentication, {
-        allowLegacyConnectionConsent: true,
-    });
-}
-
 export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
 ): Promise<boolean> {
@@ -1396,7 +1347,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
     use: Pick<AdmittedSecretUse, 'requesterAccountId' | 'resourceId' | 'expectedRevision' | 'service' | 'purpose'>
         & Partial<AdmittedSecretUse>,
     authentication?: TeamOperationAuthenticationContext,
-    options?: Readonly<{ ownerOnly?: boolean; allowLegacyConnectionConsent?: boolean }>,
+    options?: Readonly<{ ownerOnly?: boolean }>,
 ): Promise<HostedWorkerSavedSecretResult> {
     const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(use.requesterAccountId);
     const row = await tx.savedSecretResource.findUnique({
@@ -1447,9 +1398,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         && stored.v.hostedWorkerConsents.some(
             (grant) => grant.service === use.service && grant.purpose === use.purpose,
         );
-    const hasLegacyConnectionConsent = options?.allowLegacyConnectionConsent === true
-        && stored.v.hostedWorkerConsents === undefined && stored.v.allowHostedWorkerUse === true;
-    if (!hasScopedConsent && !hasLegacyConnectionConsent) {
+    if (!hasScopedConsent) {
         emitHostedWorkerSecretAudit(use, { outcome: 'hosted_worker_use_not_allowed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'hosted_worker_use_not_allowed' };
     }

@@ -3,6 +3,7 @@ import type { PluginWebhookDiscordInstallationScopeV1, PluginWebhookEndpointBind
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 
 import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
+import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 
 /**
  * Sole owner of plugin webhook routing-kind decisions.
@@ -16,18 +17,36 @@ import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
+function requiredSenderPolicyKind(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
+    switch (verifierKind) {
+        case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return 'telegramSenderAllowListV1';
+        case 'slack_events_hmac_v1': return 'slackSenderAllowListV1';
+        case DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1: return 'discordSenderAllowListV1';
+        case 'inbound_email_webhook_v1': return 'emailSenderAllowListV1';
+        default: return undefined;
+    }
+}
+
 export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1["kind"];
     routingPolicy: PluginWebhookRoutingPolicyV1 | undefined;
 }>): boolean {
     const policy = params.routingPolicy?.kind;
-    switch (params.verifierKind) {
-        case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return policy === 'telegramSenderAllowListV1';
-        case 'slack_events_hmac_v1': return policy === undefined || policy === 'slackSenderAllowListV1';
-        case DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1: return policy === undefined || policy === 'discordSenderAllowListV1';
-        case 'inbound_email_webhook_v1': return policy === undefined || policy === 'emailSenderAllowListV1';
-        default: return policy === undefined;
-    }
+    // Keep existing bindings readable so they can be managed and reconfigured.
+    if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER) return true;
+    return policy === requiredSenderPolicyKind(params.verifierKind);
+}
+
+/** Authorize a verified sender against the resolved binding before admitting delivery. */
+export function isPluginWebhookSenderAllowedV1(
+    verifierKind: PluginWebhookVerifierV1["kind"],
+    policy: PluginWebhookRoutingPolicyV1 | undefined,
+    sender: VerifiedPluginWebhookSenderV1 | undefined,
+): boolean {
+    if (!policy) return requiredSenderPolicyKind(verifierKind) === undefined;
+    if (!sender || sender.kind !== policy.kind || !policy.allowedSenderIds.includes(sender.senderId)) return false;
+    return policy.kind !== 'telegramSenderAllowListV1' || (sender.kind === policy.kind
+        && sender.chatId === policy.chatId && sender.messageThreadId === policy.messageThreadId);
 }
 
 export function readPluginWebhookEndpointRoutingPolicyV1(setup: PluginWebhookEndpointBindingV1 | PluginWebhookEndpointSetupV1 | undefined) {
