@@ -249,9 +249,29 @@ describe('OTLP HTTP ingress', () => {
             severityText: bearer, body: { stringValue: `checkout failed with ${bearer}` },
             attributes: stringAttributes({ ...excludedAttributes, 'exception.type': 'Error', 'exception.stacktrace': stacktrace }),
         }, { body: { stringValue: 'checkout succeeded' } }];
+        const resourceMetrics = [{
+            scopeMetrics: [{
+                metrics: [{
+                    name: 'http.server.request.duration',
+                    unit: 's',
+                    gauge: {
+                        dataPoints: [{
+                            timeUnixNano: '1700000000000000000',
+                            asDouble: 0.25,
+                            attributes: stringAttributes({
+                                ...excludedAttributes,
+                                'http.request.method': 'GET',
+                                'http.route': `/users/${apiKey}`,
+                            }),
+                        }],
+                    },
+                }],
+            }],
+        }];
         for (const [signal, body] of [
             ['traces', { resourceSpans: [{ scopeSpans: [{ spans }] }] }],
             ['logs', { resourceLogs: [{ scopeLogs: [{ logRecords }] }] }],
+            ['metrics', { resourceMetrics }],
         ] as const) {
             const response = await fetch(`${url}/v1/${signal}`, {
                 method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -260,7 +280,7 @@ describe('OTLP HTTP ingress', () => {
             expect(await response.json()).toEqual({});
         }
 
-        expect(batches).toHaveLength(2);
+        expect(batches).toHaveLength(3);
         expect(batches[0]?.spans[0]?.name).toBe('GET /users/:id');
         expect.soft(batches[0]?.spans[1]?.name).toBe('connect postgres://[REDACTED]@db.internal/app');
         expect.soft(batches[0]?.spans[1]?.endpoint?.route).toBe('/users/[REDACTED]');
@@ -270,6 +290,7 @@ describe('OTLP HTTP ingress', () => {
         expect(batches[1]?.logs[0]?.body).toBe('checkout failed with Bearer [REDACTED]');
         expect(batches[1]?.logs[0]?.exception?.stacktrace).toBe(stacktrace);
         expect(batches[1]?.logs[1]?.body).toBe('checkout succeeded');
+        expect.soft(batches[2]?.metrics?.[0]?.dimensions['http.route']).toBe('/users/[REDACTED]');
         const normalized = JSON.stringify(batches);
         for (const excluded of ['hunter2', apiKey, 'secret-token-123', ...Object.entries(excludedAttributes).flat()]) {
             expect(normalized).not.toContain(excluded);

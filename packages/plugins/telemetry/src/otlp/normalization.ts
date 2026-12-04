@@ -283,7 +283,8 @@ function metricDimensions(values: Record<string, TelemetryValue>): MetricDimensi
         'v8js.gc.type', 'v8js.heap.space.name', 'nodejs.gc.type', 'jvm.gc.name', 'jvm.gc.action',
         'jvm.memory.type', 'jvm.memory.pool.name', 'dotnet.gc.heap.generation', 'go.memory.type']) {
         const value = values[key];
-        if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') selected[key] = value;
+        if (typeof value === 'string') selected[key] = redactBugReportSensitiveText(value);
+        else if (typeof value === 'boolean' || typeof value === 'number') selected[key] = value;
     }
     if (selected['http.request.method'] === undefined && selected['http.method'] !== undefined) selected['http.request.method'] = selected['http.method']!;
     if (selected['http.response.status_code'] === undefined && selected['http.status_code'] !== undefined) selected['http.response.status_code'] = selected['http.status_code']!;
