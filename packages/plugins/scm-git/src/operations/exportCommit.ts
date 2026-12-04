@@ -1,11 +1,11 @@
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmodSync, closeSync, openSync, symlinkSync, writeSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join, posix, resolve, sep } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from '../runtime.js';
-import { gitFileAtRevision } from './fileAtRevision.js';
 import { fetchVerifiedGitCommitRef } from './materializeGitWorkspaceCheckout.js';
 
 const commitShaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -118,26 +118,137 @@ export const exportGitCommit: NonNullable<WorkspaceIntegrationHandlers['exportCo
     await mkdir(input.artifactDirectory, { recursive: true });
     const root = await mkdtemp(join(input.artifactDirectory, 'happier-commit-'));
     const dispose = async () => { await rm(root, { recursive: true, force: true }); };
+    let openFd: number | null = null;
     try {
         const entries: Array<{ relativePath: string; sourcePath: string }> = [];
-        for (const row of rows) {
-            input.signal?.throwIfAborted();
-            const blob = await gitFileAtRevision({ context: input.context, request: { path: row.path, selector: { blobId: row.objectId } }, signal: input.signal });
-            input.signal?.throwIfAborted();
-            if (!blob.success) throw refuse(blob.errorCode);
-            const bytes = Buffer.from(blob.contentBase64, 'base64');
-            // Scratch names never inherit repository path or link traversal semantics.
-            const sourcePath = join(root, String(entries.length));
-            if (row.mode === '120000') await symlink(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), sourcePath);
-            else {
-                await writeFile(sourcePath, bytes, { mode: row.mode === '100755' ? 0o700 : 0o600 });
-                if (row.mode === '100755') await chmod(sourcePath, 0o700);
+        if (rows.length > 0) {
+            // Mirror gitFileAtRevision's repository-root and per-path authorization checks
+            // before streaming all pinned blobs in one constant-spawn `cat-file --batch` pass.
+            input.context.assertFilesystemPathAuthorized?.(resolve(cwd));
+            for (const row of rows) {
+                const normalized = posix.normalize(row.path.split(sep).join('/'));
+                input.context.assertFilesystemPathAuthorized?.(resolve(cwd, normalized));
             }
-            entries.push({ relativePath: row.path, sourcePath });
+            const stdin = `${rows.map(row => row.objectId).join('\n')}\n`;
+            let rowIndex = 0;
+            let state: 'header' | 'body' | 'newline' = 'header';
+            let headerBuf: Buffer = Buffer.alloc(0);
+            let remaining = 0;
+            let currentSourcePath = '';
+            let currentRow: { mode: string; objectId: string; path: string } | null = null;
+            let symlinkChunks: Buffer[] = [];
+            let streamFailure: unknown;
+
+            const finishBlob = () => {
+                const row = currentRow!;
+                if (row.mode === '120000') {
+                    const target = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(symlinkChunks));
+                    symlinkChunks = [];
+                    symlinkSync(target, currentSourcePath);
+                } else {
+                    if (openFd !== null) {
+                        closeSync(openFd);
+                        openFd = null;
+                    }
+                    if (row.mode === '100755') chmodSync(currentSourcePath, 0o700);
+                }
+                entries.push({ relativePath: row.path, sourcePath: currentSourcePath });
+                currentRow = null;
+            };
+
+            const batch = await runScmCommand({
+                bin: 'git',
+                cwd,
+                args: ['--no-replace-objects', 'cat-file', '--batch'],
+                stdin,
+                // Streamed commit bytes are written straight to disk; do not truncate valid commits.
+                maxOutputBytes: Number.MAX_SAFE_INTEGER,
+                signal: input.signal,
+                stdoutConsumer(chunk) {
+                    try {
+                        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+                        let offset = 0;
+                        while (offset < buf.length) {
+                            if (state === 'header') {
+                                const nl = buf.indexOf(0x0a, offset);
+                                if (nl < 0) {
+                                    headerBuf = headerBuf.length === 0
+                                        ? Buffer.from(buf.subarray(offset))
+                                        : Buffer.concat([headerBuf, buf.subarray(offset)]);
+                                    // A git cat-file --batch header line is "<oid> <type> <size>" (< 128 bytes).
+                                    if (headerBuf.length > 512) throw refuse('blob_unavailable');
+                                    break;
+                                }
+                                const lineBuf = headerBuf.length === 0
+                                    ? buf.subarray(offset, nl)
+                                    : Buffer.concat([headerBuf, buf.subarray(offset, nl)]);
+                                headerBuf = Buffer.alloc(0);
+                                offset = nl + 1;
+                                if (rowIndex >= rows.length) throw refuse('blob_unavailable');
+                                const row = rows[rowIndex]!;
+                                const line = lineBuf.toString('utf8').replace(/\r$/u, '');
+                                const match = /^([a-f0-9]+) blob (\d+)$/u.exec(line);
+                                if (!match || match[1] !== row.objectId) throw refuse('blob_unavailable');
+                                const sizeBytes = Number(match[2]);
+                                if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) throw refuse('blob_unavailable');
+                                // Scratch names never inherit repository path or link traversal semantics.
+                                currentRow = row;
+                                currentSourcePath = join(root, String(rowIndex));
+                                remaining = sizeBytes;
+                                if (row.mode === '120000') {
+                                    symlinkChunks = [];
+                                } else {
+                                    openFd = openSync(currentSourcePath, 'wx', row.mode === '100755' ? 0o700 : 0o600);
+                                }
+                                if (remaining === 0) {
+                                    finishBlob();
+                                    state = 'newline';
+                                } else {
+                                    state = 'body';
+                                }
+                            } else if (state === 'body') {
+                                const take = Math.min(remaining, buf.length - offset);
+                                if (currentRow!.mode === '120000') {
+                                    symlinkChunks.push(Buffer.from(buf.subarray(offset, offset + take)));
+                                } else {
+                                    let written = 0;
+                                    while (written < take) {
+                                        written += writeSync(openFd!, buf, offset + written, take - written);
+                                    }
+                                }
+                                offset += take;
+                                remaining -= take;
+                                if (remaining === 0) {
+                                    finishBlob();
+                                    state = 'newline';
+                                }
+                            } else {
+                                if (buf[offset] !== 0x0a) throw refuse('blob_unavailable');
+                                offset += 1;
+                                rowIndex += 1;
+                                state = 'header';
+                            }
+                        }
+                        return 'continue';
+                    } catch (error) {
+                        streamFailure = error;
+                        return 'stop';
+                    }
+                },
+            });
+            input.signal?.throwIfAborted();
+            if (streamFailure) throw streamFailure;
+            if (!batch.success || batch.stoppedEarly || rowIndex !== rows.length || state !== 'header' || headerBuf.length !== 0) {
+                throw refuse(getScmCommandIndeterminateErrorCode(batch) ?? 'blob_unavailable');
+            }
         }
         input.signal?.throwIfAborted();
         return { commitSha: input.commitSha, ...(summary.success ? { commitSubject: summary.stdout.trimEnd() } : {}), entries, dispose };
     } catch (error) {
+        if (openFd !== null) {
+            try { closeSync(openFd); } catch {}
+            openFd = null;
+        }
         await dispose();
         throw error;
     }
