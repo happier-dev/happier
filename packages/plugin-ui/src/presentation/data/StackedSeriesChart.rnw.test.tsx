@@ -420,6 +420,18 @@ describe('neutral series dataset', () => {
       expect(label.style.alignSelf).toBe('flex-start');
     } finally { mount.unmount(); }
   });
+  it('says a peak that is also the scale\'s top once, on its bar', () => {
+    // Live (cut 81, one Session's 30 days): the only bar was the peak, so its figure stood beside the scale's
+    // identical top and read "106.7K106.7K" (R7).
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" variant="bar" size="full" testID="peak"
+      width={300} viewportHeight={100} showPeakValue showScaleValues scaleGutter={44}
+      series={[{ id: 'tokens', label: 'Tokens', points: [0, 0, 0, 0, 8].map((y, x) => ({ id: String(x), x: `D${x}`, y })) }]} />);
+    try {
+      expect(find(mount.container, 'peak-peak').textContent).toBe('8');
+      expect(mount.container.querySelector('[data-testid="peak-scale-2"]')).toBeNull();
+      expect(find(mount.container, 'peak-scale-0').textContent).toBe('0');
+    } finally { mount.unmount(); }
+  });
   it('keeps the N=1 adapter on identical geometry and accessible values for bars and lines', () => {
     const points = [{ x: 'Mon', y: 0.00004 }, { x: 'Tue', y: 7 }, { x: 'Wed', y: 0 }];
     for (const variant of ['bar', 'line'] as const) {

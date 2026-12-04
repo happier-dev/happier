@@ -461,6 +461,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const labelEligibility = props.showPeakValue && props.peakEligibleBucketIds !== undefined ? new Set(props.peakEligibleBucketIds) : undefined;
   const overallPeak = props.barEmphasis === 'maximum' || (props.showPeakValue && !labelEligibility) ? findPeak() : undefined;
   const labelPeak = labelEligibility ? findPeak(labelEligibility) : overallPeak;
+  // The peak's figure, when one stands on its bar; the scale's top never says the same figure beside it (R7).
+  const peakText = props.showPeakValue && labelPeak && labelPeak.total > 0 ? format(labelPeak.total) : null;
   const barGap = props.barGap ?? HAPPIER_DATA_METRICS.barGapPx;
   const barSlotWidth = props.barSlotWidth ?? Math.max(0, plotWidth - (props.barLeadingInset ?? 0) * 2 - barGap * Math.max(0, geometry.buckets.length - 1)) / Math.max(1, geometry.buckets.length);
   const nativeDense = !props.renderBucket && !inline && nativeTarget !== undefined && geometry.buckets.length > 0
@@ -867,6 +869,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         // Endpoints convey the range first. Mirrored endpoints can say the same magnitude on opposite sides of zero.
         if (index === 1 && (tick.label === firstScaleLabel?.label || tick.label === lastScaleLabel?.label)) return null;
         if (index === 2 && !pairedScaleEnds && tick.label === firstScaleLabel?.label) return null;
+        if (index === (props.mirrored ? 0 : 2) && tick.label === peakText) return null;
         return <HappierText key={index} testID={props.testID ? `${props.testID}-scale-${index}` : undefined}
           style={{ ...text.caption, position: 'absolute', right: 4, top: Math.max(0, peakInset + tick.y - 16) }} tabularNumbers>{tick.label}</HappierText>;
       })}
