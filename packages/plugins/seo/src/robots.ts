@@ -1,6 +1,11 @@
 export const CRAWLER_AGENT = 'HappierSEO';
-const searchAgents = ['OAI-SearchBot', 'Claude-SearchBot', 'PerplexityBot'];
-const trainingAgents = ['GPTBot', 'ClaudeBot', 'Google-Extended'];
+export const crawlerPurposes = {
+    traditional_search: ['Googlebot', 'Bingbot'],
+    ai_search: ['OAI-SearchBot', 'Claude-SearchBot', 'PerplexityBot'],
+    user_retrieval: ['ChatGPT-User', 'Claude-User', 'Perplexity-User'],
+    training: ['GPTBot', 'ClaudeBot', 'Google-Extended', 'CCBot', 'Applebot-Extended'],
+} as const;
+export type CrawlerPurpose = keyof typeof crawlerPurposes;
 
 type Rule = { matches(path: string): boolean; length: number; allow: boolean };
 type Group = { agents: string[]; rules: Rule[] };
@@ -74,9 +79,7 @@ export function parseRobots(body: string) {
         return best?.allow ?? true;
     }
     return { sitemaps, allows, matrix(url: URL) {
-        return [
-            ...searchAgents.map(agent => ({ agent, purpose: 'search' as const, allowed: allows(agent, url) })),
-            ...trainingAgents.map(agent => ({ agent, purpose: 'training' as const, allowed: allows(agent, url) })),
-        ];
+        return (Object.keys(crawlerPurposes) as CrawlerPurpose[]).flatMap(purpose =>
+            crawlerPurposes[purpose].map(agent => ({ agent, purpose, allowed: allows(agent, url) })));
     } };
 }

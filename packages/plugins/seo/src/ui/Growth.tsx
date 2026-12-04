@@ -31,7 +31,7 @@ import type {
 } from './model.js';
 import { HappierFilterChip } from '@happier-dev/plugin-ui/components';
 
-export type SeoGrowthSubtab = 'opportunities' | 'queries' | 'pages' | 'crawled';
+export type SeoGrowthSubtab = 'opportunities' | 'queries' | 'pages' | 'crawled' | 'referrals';
 export type SeoPlaybook = Readonly<{
   id: string;
   itemId: string;
@@ -82,6 +82,8 @@ export type SeoGrowthProps = Readonly<{
   onOptimize: (row: SeoQueryRow) => void;
   onOpenPage: (id: string) => void;
   playbooks: SeoPlaybooksProps;
+  /** Where visits come from (search, AI answers, social); the tab is left out when not supplied. */
+  referrals?: React.ReactNode;
 }>;
 
 const IMPRESSIONS_FLOOR = 1_000;
@@ -634,6 +636,11 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
           columns={['Status', 'Title']}
         />}
       </Tabs.Item>
+      {props.referrals !== undefined ? (
+        <Tabs.Item value="referrals" title="Referrals">
+          {props.referrals}
+        </Tabs.Item>
+      ) : null}
     </Tabs>
   );
 }

@@ -1,6 +1,6 @@
 /**
  * One site in Growth: its identity (mark, name, where its history lives, how fresh Search Console is), Crawl now,
- * and the Overview · Audit · Growth tabs. The tab bodies are composed by the surface; the page owns only the frame.
+ * and the Overview · Speed · Audit · Keywords · Growth tabs. The tab bodies are composed by the surface; the page owns only the frame.
  */
 import type { ReactNode } from 'react';
 import {
@@ -18,7 +18,7 @@ import { useState } from 'react';
 import type { SeoSiteHeader } from './model.js';
 import { SiteMark } from './parts.js';
 
-export type SeoSiteTab = 'overview' | 'audit' | 'growth';
+export type SeoSiteTab = 'overview' | 'speed' | 'audit' | 'keywords' | 'growth';
 
 export type SeoSitePageProps = Readonly<{
   header: SeoSiteHeader;
@@ -30,7 +30,11 @@ export type SeoSitePageProps = Readonly<{
   menu: readonly MenuItem[];
   onMenuSelect?: (id: string) => void;
   overview: ReactNode;
+  /** Core Web Vitals from real users, Chrome users and lab runs. */
+  speed?: ReactNode;
   audit: ReactNode;
+  /** The Keyword Lists attached to this site, with this site's target pages. */
+  keywords?: ReactNode;
   growth: ReactNode;
 }>;
 
@@ -103,9 +107,19 @@ export function SeoSitePage(props: SeoSitePageProps) {
         <Tabs.Item value="overview" title="Overview">
           {props.overview}
         </Tabs.Item>
+        {props.speed !== undefined ? (
+          <Tabs.Item value="speed" title="Speed">
+            {props.speed}
+          </Tabs.Item>
+        ) : null}
         <Tabs.Item value="audit" title="Audit">
           {props.audit}
         </Tabs.Item>
+        {props.keywords !== undefined ? (
+          <Tabs.Item value="keywords" title="Keywords">
+            {props.keywords}
+          </Tabs.Item>
+        ) : null}
         <Tabs.Item value="growth" title="Growth">
           {props.growth}
         </Tabs.Item>

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { seoChecksProtocol } from '@happier-dev/plugins-seo/checks';
+import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/plugins-seo/checks';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
 
 const credentialRef = { service: { pluginId: manifest.id, localId: 'dataforseo' }, accountId: 'research-account' };
@@ -36,10 +36,10 @@ it('exposes and runs four safe credential-selected research Actions', async () =
     ]);
     const host = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services });
     try {
-        expect(manifest.contributes.actions!.filter(action => action.surfaces.includes('ui')).map(action => action.id).sort()).toEqual([
+        expect(manifest.contributes.actions!.filter(action => action.surfaces.includes('ui') && action.dangerLevel === 'safe').map(action => action.id).sort()).toEqual([
             'backlinks/summary', 'keywords/ideas', 'keywords/metrics', 'serp/top',
         ]);
-        for (const action of manifest.contributes.actions!.filter(action => action.surfaces.includes('ui'))) {
+        for (const action of manifest.contributes.actions!.filter(action => action.surfaces.includes('ui') && action.dangerLevel === 'safe')) {
             expect(action).toMatchObject({
                 dangerLevel: 'safe', readOnly: true, surfaces: ['ui', 'agent', 'mcp', 'cli'], execution: { target: 'account' },
                 connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'dataforseo-read' }],
@@ -57,18 +57,56 @@ it('exposes and runs four safe credential-selected research Actions', async () =
     } finally { await host.dispose(); }
 });
 
-it.each([
-    { selected: [], optedIn: false },
-    { selected: ['dataforseo-read'], optedIn: false },
-    { selected: ['dataforseo-audit'], optedIn: true },
-])('uses the SEO v1 operation and bills only with audit opt-in ($selected)', async ({ selected, optedIn }) => {
-    const result = [{
-        items: ['one', 'one', 'two'].map(page => ({
-            keyword_data: { keyword: 'research', location_code: 2840, language_code: 'en', keyword_info: { search_volume: 40 } },
-            ranked_serp_element: { serp_item: { type: 'organic', url: `https://example.test/${page}` } },
-        })),
-    }];
-    const { services, request, materialize } = boundaries([result], selected);
+it('requires paid approval and returns gap, broken destinations and independently sampled mentions', async () => {
+    const { services, request } = boundaries([
+        [{ items: [{ keyword_data: { keyword: 'unserved intent', keyword_info: { search_volume: 40 } } }] }],
+        [{ items: [
+            { url_from: 'https://ref.test/dead', url_to: 'https://example.test/ok', url_to_status_code: 200, rank: 1 },
+            { url_from: 'https://ref.test/live', url_to: 'https://example.test/dead', url_to_status_code: 404, rank: 3 },
+        ] }],
+        [{ total_count: 0 }], [{ total_count: 2 }],
+    ]);
+    const readSuggestions = vi.fn((input: unknown) => {
+        expect(input).toEqual({ siteId: 'site', urls: ['https://example.test/dead'] });
+        return { suggestions: [{ source: 'https://example.test/dead', destination: 'https://example.test/current' }] };
+    });
+    const target = definePlugin({
+        id: seoRedirectSuggestionsRef.pluginId, version: '0.0.0', entrypoints: { daemon: './daemon.js' },
+        actions: { [seoRedirectSuggestionsRef.localId]: {
+            title: 'Find live redirect destinations', dangerLevel: 'safe', surfaces: ['plugin'],
+            run: readSuggestions,
+        } },
+    });
+    const seo = await createPluginTestkit({ manifest: target.manifest, module: target });
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services, actionTargets: [seo] });
+    try {
+        expect(request).not.toHaveBeenCalled();
+        for (const id of ['keywords/gap', 'backlinks/broken', 'ai/visibility']) {
+            expect(manifest.contributes.actions!.find(action => action.id === id)).toMatchObject({
+                dangerLevel: 'externalSideEffect', confirmation: expect.any(Object),
+            });
+        }
+        await expect(host.invokeAction('keywords/gap', { credentialRef, ...locale, domain: 'example.test', comparisonDomain: 'other.test' }))
+            .resolves.toMatchObject({ keywords: [{ keyword: 'unserved intent', searchVolume: 40 }] });
+        await expect(host.invokeAction('backlinks/broken', { credentialRef, target: 'example.test', siteId: 'site' }))
+            .resolves.toMatchObject({ redirects: [{ source: 'https://example.test/dead', destination: 'https://example.test/current',
+                referringUrls: ['https://ref.test/live'] }] });
+        expect(readSuggestions).toHaveBeenCalledOnce();
+        await expect(host.invokeAction('ai/visibility', { credentialRef, ...locale, domain: 'example.test', queries: ['one', 'two'], platform: 'google' }))
+            .resolves.toMatchObject({ successfulRuns: 2, mentionRate: 0.5, range: { min: 0, max: 2 } });
+        expect(request).toHaveBeenCalledTimes(4);
+        expect(JSON.parse(new TextDecoder().decode(request.mock.calls[0][0].body))).toEqual([
+            expect.objectContaining({ target1: 'other.test', target2: 'example.test', intersections: false }),
+        ]);
+    } finally {
+        await host.dispose();
+        await seo.dispose();
+    }
+});
+
+it.each([[], ['dataforseo-read'], ['dataforseo-audit']].map(selected => ({ selected })))(
+    'keeps audit spend at zero with credential selections $selected', async ({ selected }) => {
+    const { services, request, materialize } = boundaries([], selected);
     const contributor = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services });
     const target = definePlugin({
         id: 'happier.seo', version: '0.0.0', entrypoints: { daemon: './daemon.js' },
@@ -86,20 +124,9 @@ it.each([
     });
     const host = await createPluginTestkit({ manifest: target.manifest, module: target, targetedContributionContributors: [contributor] });
     try {
-        const value = await host.invokeAction('audit', {});
-        if (optedIn) {
-            expect(value).toEqual({ findings: [
-                { code: 'dataforseo_keyword_cannibalization', kind: 'review', severity: 'Warning',
-                    message: 'Multiple pages rank for “research” (en, location 2840). Reported monthly search volume: 40.',
-                    urls: ['https://example.test/one', 'https://example.test/two'] },
-            ] });
-            expect(request).toHaveBeenCalledOnce();
-            expect(materialize).toHaveBeenCalledWith('dataforseo-audit', expect.anything(), expect.objectContaining({ expectedAccount: credentialRef }));
-        } else {
-            expect(value).toEqual({ findings: [] });
-            expect(request).not.toHaveBeenCalled();
-            expect(materialize).not.toHaveBeenCalled();
-        }
+        expect(await host.invokeAction('audit', {})).toEqual({ findings: [] });
+        expect(request).not.toHaveBeenCalled();
+        expect(materialize).not.toHaveBeenCalled();
     } finally {
         await host.dispose();
         await contributor.dispose();

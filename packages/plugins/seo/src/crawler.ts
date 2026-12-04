@@ -8,7 +8,7 @@ import { CRAWLER_AGENT, parseRobots } from './robots.js';
 import { httpUrl, type Site } from './sites.js';
 import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, type CrawlLookup } from './crawlTransport.js';
 
-type PageMetadata = Omit<ReturnType<typeof parsePage>, 'links'>;
+type PageMetadata = Omit<ReturnType<typeof parsePage>, 'links' | 'analysis'> & { analysis?: ReturnType<typeof parsePage>['analysis'] };
 const emptyPage: PageMetadata = { title: null, metaDescription: null, canonicalUrl: null, h1: null, robotsMeta: null,
     ogTitle: null, ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: 'absent' };
 export type Page = PageMetadata & {
@@ -57,12 +57,12 @@ export async function crawlSite(
         truncated = true;
         return false;
     }
-    async function request(url: string, responseBody: 'buffer' | 'discard' = 'buffer') {
+    async function request(url: string) {
         const target = new URL(url);
         let deadline: AbortSignal | undefined;
         try {
             const input = {
-                url, method: 'GET', redirect: 'manual', headers: { 'User-Agent': CRAWLER_AGENT }, responseBody,
+                url, method: 'GET', redirect: 'manual', headers: { 'User-Agent': CRAWLER_AGENT }, responseBody: 'buffer',
             } as const;
             for (let attempt = 0;; attempt++) {
                 signal.throwIfAborted();
@@ -93,9 +93,6 @@ export async function crawlSite(
             statuses.set(url, null);
             return { error: deadline?.aborted ? 'request_timeout' : 'site_unreachable' } as const;
         }
-    }
-    async function status(url: string) {
-        return statuses.has(url) ? statuses.get(url) ?? null : (await request(url, 'discard')).status ?? null;
     }
     async function readDocument(url: URL, format: 'text' | 'xml', mayFetch: (url: URL) => boolean,
         options: { redirects?: number; takeRequest?: () => boolean } = {}) {
@@ -128,7 +125,7 @@ export async function crawlSite(
     let robots = parseRobots(robotDocument.body);
     const mayFetch = (url: URL) => url.origin === base.origin && robots.allows(CRAWLER_AGENT, url);
     const robotsResult = () => ({ status: robotDocument.status, bots: robotDocument.status === 'inconclusive' ? [] : robots.matrix(base) });
-    const llms = { status: 'absent' as DocumentStatus, brokenLinks: [] as string[] };
+    const llms = { experimental: true as const, status: 'absent' as DocumentStatus, brokenLinks: [] as string[] };
     const pages = new Map<string, Page>();
     const links = new Map<string, string[]>();
 
@@ -153,12 +150,13 @@ export async function crawlSite(
             redirectUrl: redirect ? httpUrl(redirect, url)?.href ?? null : null, inSitemap,
             canonicalStatus: null, ttfbMs: response.ttfbMs ?? null, fetchedAt: Date.now() };
         pages.set(url, page);
-        links.set(url, page.redirectUrl ? [...outgoing, page.redirectUrl] : outgoing);
+        const origin = new URL(url).origin;
+        links.set(url, [...new Set(outgoing.filter(target => new URL(target).origin === origin))]);
         onPage?.(pages.size);
         return page;
     }
     const failed = (failureCode: string) => ({ state: 'failed' as const, failureCode,
-        pages: [...pages.values()], discovery: null, sitemapStatus: 'inconclusive' as const, truncated, robots: robotsResult(), llms });
+        pages: [...pages.values()], discovery: null, sitemapStatus: 'inconclusive' as const, truncated, robots: robotsResult(), llms, links });
     for (;;) {
         if (robotDocument.status === 'inconclusive') return failed('inconclusive');
         if (!mayFetch(base)) return failed('robots_disallowed');
@@ -224,7 +222,8 @@ export async function crawlSite(
             if (sitemapStatus !== 'inconclusive') sitemapStatus = 'present';
             for (const entry of xml('urlset > url > loc')) {
                 const target = httpUrl(xml(entry).text().trim(), document.url.href);
-                if (!target || !mayFetch(target) || sitemapPages.has(target.href)) continue;
+                if (!target || target.origin !== base.origin || sitemapPages.has(target.href)) continue;
+                if (!mayFetch(target)) { truncated = true; continue; }
                 if (sitemapPages.size === sitemapPageLimit) {
                     truncated = true;
                     break sitemapDiscovery;
@@ -254,19 +253,21 @@ export async function crawlSite(
         await visit(url, useSitemap);
         if (!useSitemap) {
             for (const outgoing of links.get(url) ?? []) if (mayFetch(new URL(outgoing))) queue.add(outgoing);
+            const redirected = pages.get(url)?.redirectUrl;
+            if (redirected && mayFetch(new URL(redirected))) queue.add(redirected);
         }
     }
     for (const url of llmsLinks) {
-        const code = await status(url);
+        const code = statuses.get(url) ?? null;
         if (code !== null && code >= 400 && ![429, 503].includes(code)) llms.brokenLinks.push(url);
     }
     for (const page of pages.values()) {
         const canonical = page.canonicalUrl && httpUrl(page.canonicalUrl);
         if (canonical && mayFetch(canonical)) {
-            page.canonicalStatus = await status(canonical.href);
+            page.canonicalStatus = statuses.get(canonical.href) ?? null;
         }
     }
     return { state: 'succeeded' as const, failureCode: null, pages: [...pages.values()],
         discovery: useSitemap ? 'sitemap' as const : 'links' as const,
-        sitemapStatus, truncated, robots: robotsResult(), llms };
+        sitemapStatus, truncated, robots: robotsResult(), llms, links };
 }

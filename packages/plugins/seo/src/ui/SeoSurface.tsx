@@ -60,6 +60,12 @@ import { readCrawlDiff, readCrawlPages, useSeoHistory } from './historyReads.js'
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
+import { findingSummary, inspectionView } from './crawlModel.js';
+import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurface.js';
+import { SeoSiteReferrals } from './ReferralsSurface.js';
+import { SeoSiteSpeed } from './SpeedSurface.js';
+import { SOURCE_SETUP } from './sources.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
@@ -112,6 +118,8 @@ export function SeoSiteSurface(
   const [growthTab, setGrowthTab] =
     React.useState<SeoGrowthSubtab>('opportunities');
   const [growthSearch, setGrowthSearch] = React.useState('');
+  const [inspectUrl, setInspectUrl] = React.useState<string | null>(null);
+  const [showSources, setShowSources] = React.useState(false);
   const [filters, setFilters] = React.useState<SeoGrowthFilters>({
     minImpressions: null,
     maxDifficulty: null,
@@ -190,6 +198,15 @@ export function SeoSiteSurface(
     site && needCrawlPages && latestCrawlId
       ? signal => readCrawlPages(exec, siteId, latestCrawlId, signal) : null,
     [exec, site?.id, latestCrawlId], true,
+  );
+
+  // URL Inspection is read only and runs when the person opens a page's inspection, never on render.
+  const [inspectionRead, retryInspection] = useSeoRead(
+    site && inspectUrl && connectedAccount
+      ? (signal) => exec<{ inspectionResult: unknown }>(SEO_ACTION_IDS.gscInspect,
+          { siteId, url: inspectUrl, connectedAccount }, signal)
+      : null,
+    [exec, site?.id, inspectUrl, connectedAccount?.accountId], true,
   );
 
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
@@ -302,6 +319,7 @@ export function SeoSiteSurface(
     outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);
+    if (id === 'sources') setShowSources(true);
     if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
     if (id === 'sync' && connectedAccount && (await sync.execute({ siteId, connectedAccount })).status === 'success'
       && historyResource.subscription !== 'live') await refreshHistory();
@@ -315,6 +333,58 @@ export function SeoSiteSurface(
     else setKeywordMissing(true);
   }
 
+  const connectSearch = (source: 'gsc' | 'bing') => openAgent({
+    skill: 'seo-growth',
+    title: source === 'gsc' ? 'Connect Search Console' : 'Connect Bing Webmaster',
+    prompt: source === 'gsc'
+      ? `Use the seo-growth skill to connect Google Search Console to ${header.name} and set its property.`
+      : `Use the seo-growth skill to connect Bing Webmaster Tools to ${header.name} and set its property.`,
+  });
+  if (showSources) {
+    return (
+      <Stack gap="medium">
+        <Button title="Back to the site" variant="plain" size="small" onPress={() => setShowSources(false)} />
+        <SeoSearchSources
+          sources={{
+            gsc: site.gscProperty
+              ? { property: site.gscProperty, through: report?.latestFinalDate ? formatDay(report.latestFinalDate) : null }
+              : null,
+            bing: site.bingProperty ? { property: site.bingProperty } : null,
+            indexNow: Boolean(site.indexNowKey),
+          }}
+          receipts={null}
+          retrying={null}
+          onConnect={connectSearch}
+          onEditIndexNow={() => setSiteForm('edit')}
+          onRetry={() => undefined}
+        />
+      </Stack>
+    );
+  }
+  const speedPages = [...new Set([site.baseUrl, ...(report?.pages ?? []).slice(0, 9).map((row) => row.key)])];
+  const speedMarkers = (report?.deploys ?? []).map((deploy) => ({
+    id: deploy.crawlId,
+    at: deploy.deploymentObservedAt ?? deploy.startedAt,
+    version: deploy.commitSha?.slice(0, 7) ?? 'Deploy',
+  }));
+  const inspection = inspectUrl ? (
+    <SeoUrlInspection
+      url={inspectUrl}
+      inspection={inspectionRead.kind === 'ready' ? inspectionView(inspectionRead.value.inspectionResult) : null}
+      unavailable={!connectedAccount
+        ? { line: SOURCE_SETUP.gsc.line, action: { title: SOURCE_SETUP.gsc.action, onPress: () => connectSearch('gsc') } }
+        : inspectionRead.kind === 'failed'
+          ? { line: inspectionRead.message, action: { title: 'Retry', onPress: retryInspection } }
+          : null}
+      onClose={() => setInspectUrl(null)}
+      onFixCanonical={() => openAgent({
+        skill: 'seo-regressions',
+        title: `Fix canonical for ${pagePath(inspectUrl, site.baseUrl)}`,
+        prompt: `Use the seo-regressions skill to fix the canonical of ${inspectUrl} on ${header.name}: Google selected a different canonical than the page declares.`,
+      })}
+    />
+  ) : null;
+
   return (
     <Stack gap="medium">
     {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown'
@@ -326,12 +396,25 @@ export function SeoSiteSurface(
       menu={[
         { id: 'edit', label: 'Edit site' },
         { id: 'add', label: 'Add a site' },
+        { id: 'sources', label: 'Search sources' },
         ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: 'Sync Search Console now', disabled: offline || sync.execution.status === 'pending' }] : []),
         { id: 'remove', label: 'Remove site', destructive: true, disabled: offline || remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}
       crawling={crawl.execution.status === 'pending'}
       onCrawlNow={crawlNow}
+      speed={tab === 'speed' ? (
+        <SeoSiteSpeed site={site} now={now} pages={speedPages} markers={speedMarkers} onAgent={openAgent} />
+      ) : null}
+      keywords={tab === 'keywords' ? (
+        <SeoSiteKeywordsSurface
+          site={site}
+          report={report}
+          findings={audit?.findings ?? []}
+          onInspect={setInspectUrl}
+          onAgent={openAgent}
+        />
+      ) : null}
       overview={
         <Stack gap="medium">
         {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title="Search filter could not be applied"
@@ -452,6 +535,16 @@ export function SeoSiteSurface(
             onRecrawl: crawlNow,
           }}
         />
+        {auditMode === 'audit' && audit?.crawl && !openIssueId ? (
+          <>
+            <SeoLinkGraph
+              summary={findingSummary(issues)}
+              pages={latest?.pagesTotal ?? null}
+              onOpenIssue={setOpenIssueId}
+            />
+            <SeoAiBots bots={audit.robots?.bots ?? []} llms={audit.llms ?? null} />
+          </>
+        ) : null}
         </Stack>
       }
       growth={
@@ -486,6 +579,9 @@ export function SeoSiteSurface(
               })
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
+            referrals={growthTab === 'referrals' ? (
+              <SeoSiteReferrals site={site} now={now} report={report} onAgent={openAgent} />
+            ) : null}
             playbooks={{
               ...playbooks,
               siteName: header.name,
@@ -509,6 +605,7 @@ export function SeoSiteSurface(
         )
       }
     />
+    {inspection}
     </Stack>
   );
 }
@@ -558,7 +655,11 @@ function SeoGrowthLanding() {
 
 /** The site page as a mounted surface: uses launchInput.siteId when supplied, or loads the landing view from the rail. */
 export const renderSurface = defineUiSurface((context) => {
-  const input = context.launchInput as { siteId?: unknown } | undefined;
+  const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
+  if (input?.view === 'keywords') {
+    const listId = typeof input.listId === 'string' && input.listId.length > 0 ? input.listId : null;
+    return <SeoKeywordLibrarySurface key={listId ?? 'all'} listId={listId} />;
+  }
   return typeof input?.siteId === 'string' && input.siteId.length > 0 ? (
     <SeoSiteSurface key={input.siteId} siteId={input.siteId} />
   ) : (

@@ -53,6 +53,7 @@ it('keeps Site navigation available when the Social Action is unavailable', asyn
   const openSurface = vi.fn();
   mounted = await mountSeoSurface(renderSurface, {
     executeAction: ({ action }) => {
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.keywordsList) return { items: [], nextCursor: null };
       if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID) return { items: SITES, nextCursor: null };
       throw new PluginError({ code: 'plugin_action_unavailable' });
     },
@@ -69,6 +70,7 @@ it('retries the site read without fetching Social history again', async () => {
   let socialReads = 0;
   mounted = await mountSeoSurface(renderSurface, {
     executeAction: ({ action }) => {
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.keywordsList) return { items: [], nextCursor: null };
       if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID) {
         if (++siteReads === 1) throw new PluginError({ code: 'plugin_action_unavailable' });
         return { items: SITES, nextCursor: null };

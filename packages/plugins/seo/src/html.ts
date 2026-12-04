@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { load, type CheerioAPI } from 'cheerio';
 import { httpUrl } from './sites.js';
 
@@ -52,6 +53,7 @@ function restoreStreamedContent($: CheerioAPI) {
 
 function structuredData($: CheerioAPI) {
     const types = new Set<string>();
+    const schemaIssues = new Set<string>();
     let status: 'absent' | 'present' | 'invalid' = 'absent';
     for (const script of $('script[type="application/ld+json"]')) {
         try {
@@ -65,14 +67,30 @@ function structuredData($: CheerioAPI) {
                 if (!Array.isArray(node) && '@type' in node) {
                     const type = node['@type'];
                     for (const entry of Array.isArray(type) ? type : [type]) {
-                        if (typeof entry === 'string') types.add(entry.replace(/^https?:\/\/schema\.org\//, ''));
+                        if (typeof entry !== 'string') continue;
+                        const kind = entry.replace(/^https?:\/\/schema\.org\//, '');
+                        types.add(kind);
+                        const fields = node as Record<string, unknown>;
+                        const required = kind === 'Organization' ? ['name', 'sameAs']
+                            : ['Article', 'NewsArticle', 'BlogPosting'].includes(kind) ? ['headline', 'author', 'datePublished']
+                            : kind === 'Product' ? ['name'] : [];
+                        for (const field of required) {
+                            const value = fields[field];
+                            const present = field === 'sameAs'
+                                ? (Array.isArray(value) ? value : [value]).some(link => typeof link === 'string' && httpUrl(link))
+                                : typeof value === 'string' ? Boolean(value.trim()) : Boolean(value);
+                            if (!present) schemaIssues.add(kind + '.' + field);
+                        }
+                        if (kind === 'Product' && !fields.offers && !fields.review && !fields.aggregateRating) {
+                            schemaIssues.add('Product.offers_or_reviews');
+                        }
                     }
                 }
                 for (const child of Object.values(node)) pending.push(child);
             }
         } catch { status = 'invalid'; }
     }
-    return { schemaTypes: [...types].sort(), jsonLd: status };
+    return { schemaTypes: [...types].sort(), jsonLd: status, schemaIssues: [...schemaIssues].sort() };
 }
 
 const normalizedText = (value: string | undefined) => value?.replace(/\s+/gu, ' ').trim() || null;
@@ -84,17 +102,41 @@ export function parsePage(html: string, url: string) {
     $('[hidden], template').remove();
     const base = $('base[href]').first().attr('href');
     const documentUrl = (base && httpUrl(base, url)?.href) || url;
-    const canonical = $('link[rel~="canonical" i]').first().attr('href');
+    const canonicals = [...new Set($('link[rel~="canonical" i][href]').toArray()
+        .map(node => httpUrl(node.attribs.href, documentUrl)?.href ?? node.attribs.href))];
+    const hreflang = $('link[rel~="alternate" i][hreflang][href]').toArray().flatMap(node => {
+        const target = httpUrl(node.attribs.href, documentUrl);
+        const language = node.attribs.hreflang.trim().toLowerCase();
+        return target && language ? [{ language, url: target.href }] : [];
+    });
     const meta = (name: string) => $(`meta[name="${name}" i]`).first().attr('content');
     const og = (property: string) => $(`meta[property="og:${property}" i]`).first().attr('content');
     const image = og('image');
+    const schema = structuredData($);
+    const hasScript = $('script:not([type="application/ld+json"])').length > 0;
+    $('script, style, noscript').remove();
+    const content = normalizedText($('main, article').first().text() || $('body').text())?.toLowerCase();
+    const words = content?.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const votes = new Int32Array(32);
+    if (words.length >= 5) {
+        const shingles = new Set(words.slice(2).map((word, i) => words[i] + ' ' + words[i + 1] + ' ' + word));
+        for (const shingle of shingles) {
+            const hash = createHash('sha256').update(shingle).digest().readUInt32LE();
+            for (let bit = 0; bit < 32; bit++) votes[bit] += (hash >>> bit) & 1 ? 1 : -1;
+        }
+    }
+    const fingerprint = words.length >= 5
+        ? votes.reduce((hash, vote, bit) => vote > 0 ? hash | (1 << bit) : hash, 0) : null;
     return {
+        analysis: { canonicals, hreflang, schemaIssues: schema.schemaIssues,
+            contentDigest: content ? createHash('sha256').update(content).digest('hex') : null, fingerprint,
+            emptyShell: !content && hasScript && $('body img, body video, body svg, body iframe, body canvas').length === 0 },
         title: normalizedText($('title').first().text()), metaDescription: normalizedText(meta('description')),
-        canonicalUrl: canonical === undefined ? null : httpUrl(canonical, documentUrl)?.href ?? canonical,
+        canonicalUrl: canonicals.at(0) ?? null,
         h1: normalizedText($('h1').first().text()), robotsMeta: meta('robots') ?? null,
         ogTitle: normalizedText(og('title')), ogDescription: normalizedText(og('description')),
         ogImage: image?.trim() ? httpUrl(image, documentUrl)?.href ?? null : null,
-        ...structuredData($),
+        schemaTypes: schema.schemaTypes, jsonLd: schema.jsonLd,
         links: $('a[href]').toArray().flatMap(node => {
             const target = httpUrl(node.attribs.href, documentUrl);
             return target ? [target.href] : [];

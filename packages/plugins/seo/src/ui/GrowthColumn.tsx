@@ -1,6 +1,7 @@
 /**
- * The Growth column: the sites a person grows, each with its one quiet fact, and the Social rows (Posts and the
- * connected accounts) that the Social plugin supplies. Drawn by the shared column owner, NavigationList.
+ * The Growth column: the sites a person grows, each with its one quiet fact, the Account-wide Keywords library, and
+ * the Social rows (Posts and the connected accounts) that the Social plugin supplies. Drawn by the shared column
+ * owner, NavigationList.
  */
 import type { ReactNode } from 'react';
 import { IconButton, Icon, NavigationList, Text } from '@happier-dev/plugin-ui';
@@ -24,6 +25,13 @@ export type SeoGrowthColumnProps = Readonly<{
   onAddSite?: () => void;
   search: string;
   onSearchChange: (value: string) => void;
+  /** The Account-wide Keywords library: its list names, opened without choosing a site. */
+  keywords?: Readonly<{
+    lists: readonly Readonly<{ id: string; name: string; terms: number }>[];
+    /** The open list, null for All lists, undefined when the library is not open. */
+    selectedId: string | null | undefined;
+    onSelect: (listId: string | null) => void;
+  }>;
   /** Rows the Social plugin supplies; null when Social is not installed. */
   social: Readonly<{
     rows: readonly SeoSocialColumnRow[];
@@ -85,6 +93,27 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
           ))
         )}
       </NavigationList.Group>
+      {props.keywords ? (
+        <NavigationList.Group title="Keywords">
+          <NavigationList.Row
+            title="All lists"
+            detail={String(props.keywords.lists.length)}
+            selected={props.keywords.selectedId === null}
+            accessibilityLabel={`All keyword lists, ${props.keywords.lists.length}`}
+            onPress={() => props.keywords!.onSelect(null)}
+          />
+          {props.keywords.lists.map((list) => (
+            <NavigationList.Row
+              key={list.id}
+              title={list.name}
+              detail={String(list.terms)}
+              selected={props.keywords!.selectedId === list.id}
+              accessibilityLabel={`${list.name}, ${list.terms} keywords`}
+              onPress={() => props.keywords!.onSelect(list.id)}
+            />
+          ))}
+        </NavigationList.Group>
+      ) : null}
       {props.social ? (
         <NavigationList.Group title="Social">
           {props.social.rows.map((row) => (

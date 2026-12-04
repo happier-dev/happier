@@ -10,6 +10,7 @@ import { GSC_SERVICE } from './gscAccount.js';
 import { SEO_PLUGIN_ID } from './seoActionIds.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
 import { deleteSiteHistory } from './database.js';
+import { defineProtocolArray } from '@happier-dev/plugin-sdk/protocol';
 
 export const SITE_PAGE_LIMIT = 500;
 export const text = defineProtocolString({ minLength: 1 });
@@ -19,10 +20,14 @@ const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocol
 const workspaceTarget = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, { policy: 'closed' });
 const triggerRef = defineProtocolObject({ automationId: text, triggerId: text }, { policy: 'closed' });
 const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
+const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
+const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
 const settings = {
     displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
     environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
     gscConnectedAccountId: nullableText.optional(),
+    bingProperty: nullableText.optional(), bingConnectedAccountId: nullableText.optional(),
+    indexNowKey: nullableText.optional(),
     crawlAfterDeploy: boolean.optional(), syncGscDaily: boolean.optional(),
     workspaceTarget: defineProtocolUnion([workspaceTarget, defineProtocolLiteral(null)]).optional(),
     noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
@@ -31,6 +36,7 @@ const settings = {
 const siteSchema = defineProtocolObject({
     ...settings, id: text, environmentId: nullableText, gscProperty: nullableText,
     gscConnectedAccountId: nullableText, noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }),
+    keywordAttachments: defineProtocolArray(keywordAttachment).optional(),
     createdAt: integer, updatedAt: integer, workflowTriggers: triggerRefs.optional(),
 }, { policy: 'closed' });
 export const sites = defineAccountCollection({
@@ -104,7 +110,7 @@ function wantsTrigger(site: Site, kind: TriggerKind) {
 }
 
 function triggerScope(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? [site.serverId, site.environmentId] : [site.gscConnectedAccountId];
+    return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey)] : [site.gscConnectedAccountId];
 }
 
 async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>, context: PluginInvocationContext) {
@@ -126,7 +132,7 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             project, executionTarget: { kind: 'detached_run' },
             display: { name: `Crawl after deploy · ${site.displayName}`, description: null },
             target: { kind: 'inline', definition: crawlAfterDeploy.definition },
-            inputs: { siteId: site.id, environmentId: site.environmentId },
+            inputs: { siteId: site.id, environmentId: site.environmentId, indexNowEnabled: Boolean(site.indexNowKey) },
             trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel,
                 observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: binding.materializationRef },
                 filter: null, maximumObservationAgeMs: null },
@@ -169,6 +175,10 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
+    const indexNowKey = input.indexNowKey === undefined ? old?.indexNowKey : input.indexNowKey;
+    if (indexNowKey && !/^[a-zA-Z0-9-]{8,128}$/.test(indexNowKey)) throw new PluginError({ code: 'seo_invalid_indexnow_key' });
+    const bingProperty = input.bingProperty === undefined ? old?.bingProperty : input.bingProperty;
+    const bingConnectedAccountId = input.bingConnectedAccountId === undefined ? old?.bingConnectedAccountId : input.bingConnectedAccountId;
     const site: Site = {
         id: previous?.rowId ?? randomUUID(), displayName: input.displayName, baseUrl: url.href,
         homeMachineId: input.homeMachineId, serverId: input.serverId,
@@ -179,6 +189,10 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         ...(crawlAfterDeploy === undefined ? {} : { crawlAfterDeploy }),
         ...(syncGscDaily === undefined ? {} : { syncGscDaily }),
         ...(workspaceTarget === undefined ? {} : { workspaceTarget }),
+        ...(indexNowKey === undefined ? {} : { indexNowKey }),
+        ...(old?.keywordAttachments ? { keywordAttachments: old.keywordAttachments } : {}),
+        ...(bingProperty === undefined ? {} : { bingProperty }),
+        ...(bingConnectedAccountId === undefined ? {} : { bingConnectedAccountId }),
         createdAt: old?.createdAt ?? now, updatedAt: old?.updatedAt ?? now,
     };
     const project = site.workspaceTarget;
@@ -218,6 +232,20 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (old && isDeepStrictEqual(desired, old)) return { site: old };
     const row = await save(site);
     return { site: row.value };
+}
+
+export function saveSiteKeywordAttachment(siteId: string, listId: string,
+    targets: ReturnType<typeof keywordTarget.parse>[] | undefined, context: PluginInvocationContext,
+) {
+    return mutateHistory(siteId, context, async () => {
+        const { value, revision } = await readSite(siteId, context);
+        const attachments = value.keywordAttachments ?? [];
+        const existing = attachments.find(attachment => attachment.listId === listId);
+        if (existing && targets === undefined) return;
+        await collection(context).put({ ...value, updatedAt: Date.now(),
+            keywordAttachments: [...attachments.filter(attachment => attachment.listId !== listId), { listId, targets: targets ?? [] }],
+        }, { expectedRevision: revision, signal: context.signal });
+    });
 }
 
 export async function removeSite(siteId: string, context: PluginInvocationContext) {

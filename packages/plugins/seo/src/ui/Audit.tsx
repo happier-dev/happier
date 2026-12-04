@@ -271,12 +271,12 @@ function IssueDetailBody(
       ) : null}
       {detail.bots ? (
         <ItemGroup
-          title="AI crawlers in robots.txt"
+          title="Crawlers in robots.txt"
           surface="none"
-          description="Search crawlers quote your pages in answers; training crawlers do not."
+          description="Review which crawlers the site allows for search, retrieval and training."
         >
           <DataTable
-            label="AI crawlers in robots.txt"
+            label="Crawlers in robots.txt"
             columns={[
               { label: 'Crawler' },
               { label: 'Used for' },
@@ -284,7 +284,8 @@ function IssueDetailBody(
             ]}
             rows={detail.bots.map((bot) => [
               bot.agent,
-              bot.purpose === 'search' ? 'AI search' : 'Training',
+              ({ search: 'AI search', ai_search: 'AI search', traditional_search: 'Traditional search',
+                user_retrieval: 'User retrieval', training: 'Training' })[bot.purpose],
               bot.allowed ? 'Allowed' : 'Blocked',
             ])}
           />

@@ -11,6 +11,7 @@ import {
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
 import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
+import { CWV } from './growthV2Fixtures.testSupport.js';
 
 let mounted: MountedSeo | undefined;
 afterEach(async () => {
@@ -394,5 +395,49 @@ describe('the site surface', () => {
     await mounted.getByRole('textbox', { name: 'Site name' });
     await mounted.getByRole('textbox', { name: 'Site URL' });
     await mounted.getByRole('button', { name: 'Save site', state: { disabled: true } });
+  });
+});
+
+describe('the Growth v2 tabs on the mounted site page', () => {
+  it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
+      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (localId === SEO_ACTION_IDS.keywordsList)
+        return json({ nextCursor: null, items: [{ id: 'core', name: 'Core product', terms: [
+          { id: 't1', keyword: 'code search', priority: 3, source: 'gsc', targetUrl: 'https://fathom.dev/pricing' },
+        ] }] });
+      if (localId === SEO_ACTION_IDS.gscInspect)
+        return json({ inspectionResult: { indexStatusResult: { verdict: 'PASS',
+          userCanonical: 'https://fathom.dev/pricing', googleCanonical: 'https://fathom.dev/plans',
+          lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [] } } });
+      return boundary.executeAction(call);
+    });
+    const called = (localId: string) =>
+      executeAction.mock.calls.some(([{ action }]) => (action as { localId?: string }).localId === localId);
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await settle(mounted, 'Chrome users');
+    await vi.waitFor(() => expect(called(SEO_ACTION_IDS.cwvRead)).toBe(true));
+    expect(mounted.text()).toContain('Add Analytics with agent');
+    expect(called(SEO_ACTION_IDS.cwvLabRun)).toBe(false);
+
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await settle(mounted, 'code search');
+    expect(called(SEO_ACTION_IDS.gscInspect)).toBe(false);
+    const row = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('code search'));
+    expect(row).toBeDefined();
+    await act(async () => mounted!.kit.press(row!));
+    await settle(mounted, 'Fix canonical with agent');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.gscInspect }),
+      input: expect.objectContaining({ url: 'https://fathom.dev/pricing',
+        connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }) }),
+    }));
+    expect(await mounted.queryByRole('button', { name: 'Request indexing' })).toBeUndefined();
   });
 });

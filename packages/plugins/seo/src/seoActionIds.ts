@@ -6,8 +6,15 @@ export const SEO_ACTION_IDS = {
     sitesList: 'sites/list', siteSave: 'sites/save', siteRemove: 'sites/remove',
     crawlRun: 'crawls/run', crawlsList: 'crawls/list', crawlDiff: 'crawls/diff',
     audit: 'audit/run', pagesList: 'pages/list', gscSync: 'gsc/sync', gscReport: 'gsc/report',
+    cwvCruxSync: 'cwv/crux-sync', cwvRead: 'cwv/read', cwvLabRun: 'cwv/lab-run',
+    indexNowSubmit: 'indexnow/submit', redirectSuggestions: 'redirects/suggest', gscInspect: 'gsc/inspect-url',
+    searchSync: 'search/sync', searchReport: 'search/report',
+    keywordsList: 'keywords/list', keywordsSave: 'keywords/save', keywordsRemove: 'keywords/remove',
+    deployLearning: 'deploy-impact/learn',
     keywordMetric: 'keywords/metric', siteContext: 'sites/product-context',
 } as const;
+
+export const seoRedirectSuggestionsRef = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.redirectSuggestions } as const;
 
 export function seoActionId(localId: (typeof SEO_ACTION_IDS)[keyof typeof SEO_ACTION_IDS]) {
     return `${SEO_PLUGIN_ID}/actions/${localId}` as const;

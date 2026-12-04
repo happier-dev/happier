@@ -2,9 +2,17 @@ import { createPrivateKey, sign } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
-export { GSC_SERVICE } from './seoActionIds.js';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { GSC_SERVICE, SEO_PLUGIN_ID } from './seoActionIds.js';
+
+export { GSC_SERVICE };
+export const gscAccountRef = defineProtocolObject({
+    service: defineProtocolObject({ pluginId: defineProtocolLiteral(SEO_PLUGIN_ID), localId: defineProtocolLiteral(GSC_SERVICE) }, { policy: 'closed' }),
+    accountId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
 export const GSC_PURPOSE = 'gsc.read';
 export const GSC_API_ORIGIN = 'https://www.googleapis.com';
+export const GSC_INSPECT_ORIGIN = 'https://searchconsole.googleapis.com';
 export const GSC_TOKEN_ORIGIN = 'https://oauth2.googleapis.com';
 const TOKEN_URL = GSC_TOKEN_ORIGIN + '/token';
 const mode = 'service-account';
@@ -36,7 +44,7 @@ const runtime: ConnectedAccountRuntime = {
     async refresh(context, options) { return runtime.status(context, options); },
     async revoke() { return { status: 'remoteUnsupported' }; },
     async materialize(request, context, options) {
-        if (request.kind !== 'httpHeaders' || request.origin !== GSC_API_ORIGIN
+        if (request.kind !== 'httpHeaders' || (request.origin !== GSC_API_ORIGIN && request.origin !== GSC_INSPECT_ORIGIN)
             || !request.headerNames.some(name => name.toLowerCase() === 'authorization')) {
             throw new PluginError({ code: 'gsc_credential_destination_invalid' });
         }

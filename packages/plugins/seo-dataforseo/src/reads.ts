@@ -1,7 +1,6 @@
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/v4-mini';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { Finding } from '@happier-dev/plugins-seo/checks';
 import { DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE, decodeDataForSeoResponse } from './provider.js';
 
 type Services = PluginInvocationContext['services'];
@@ -16,7 +15,8 @@ type LivePath =
     | '/dataforseo_labs/google/keyword_overview/live'
     | '/dataforseo_labs/google/keyword_ideas/live'
     | '/dataforseo_labs/google/keywords_for_site/live'
-    | '/dataforseo_labs/google/ranked_keywords/live'
+    | '/dataforseo_labs/google/domain_intersection/live'
+    | '/ai_optimization/llm_mentions/search_mentions/live'
     | '/serp/google/organic/live/advanced'
     | '/backlinks/summary/live'
     | '/backlinks/backlinks/live';
@@ -50,13 +50,13 @@ export function createDataForSeoClient(
         return decodeDataForSeoResponse(response);
     };
 }
-type Client = ReturnType<typeof createDataForSeoClient>;
+export type Client = ReturnType<typeof createDataForSeoClient>;
 
-type Locale = { locationCode: number; languageCode: string };
-const locale = (input: Locale) => ({ location_code: input.locationCode, language_code: input.languageCode });
+export type Locale = { locationCode: number; languageCode: string };
+export const locale = (input: Locale) => ({ location_code: input.locationCode, language_code: input.languageCode });
 const items = z.object({ items: z.optional(z.nullable(z.array(z.unknown()))) });
 const optionalMetric = z.optional(z.nullable(z.number()));
-const keywordRow = z.object({
+export const keywordRow = z.object({
     keyword: z.string(),
     keyword_info: z.optional(z.nullable(z.object({
         search_volume: optionalMetric, cpc: optionalMetric, competition: optionalMetric,
@@ -69,13 +69,13 @@ const serpItem = z.object({
 const backlinkSummary = z.object({ referring_domains: z.number(), backlinks: z.number() });
 const backlinkRow = z.object({ url_from: z.string(), url_to: z.string(), rank: z.number() });
 
-function readRow<T>(schema: z.ZodMiniType<T>, value: unknown): T {
+export function readRow<T>(schema: z.ZodMiniType<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new PluginError({ code: 'invalid_provider_response' });
     return parsed.data;
 }
 
-function readItems(result: unknown[]): unknown[] {
+export function readItems(result: unknown[]): unknown[] {
     return result.flatMap(value => readRow(items, value).items ?? []);
 }
 
@@ -132,43 +132,4 @@ export async function readBacklinks(input: { target: string; limit?: number }, r
             return { sourceUrl: entry.url_from, targetUrl: entry.url_to, rank: entry.rank };
         }),
     };
-}
-
-const rankedKeyword = z.object({
-    keyword_data: z.object({
-        keyword: z.string(), location_code: z.number(), language_code: z.string(),
-        keyword_info: z.optional(z.nullable(z.object({ search_volume: optionalMetric }))),
-    }),
-    ranked_serp_element: z.object({ serp_item: z.object({ type: z.literal('organic'), url: z.string() }) }),
-});
-
-export async function readRankingFindings(baseUrl: string, request: Client): Promise<{ findings: Finding[] }> {
-    const target = new URL(baseUrl).hostname.replace(/^www\./u, '');
-    const result = await request('/dataforseo_labs/google/ranked_keywords/live', { target, item_types: ['organic'] });
-    const rankings = new Map<string, {
-        keyword: string; location: number; language: string; urls: Set<string>; volume: number | null;
-    }>();
-    for (const value of readItems(result)) {
-        const { keyword_data: data, ranked_serp_element: { serp_item: { url } } } = readRow(rankedKeyword, value);
-        const key = JSON.stringify([data.keyword, data.location_code, data.language_code]);
-        const rank = rankings.get(key) ?? {
-            keyword: data.keyword, location: data.location_code, language: data.language_code, volume: null, urls: new Set<string>(),
-        };
-        rank.urls.add(url);
-        rank.volume ??= data.keyword_info?.search_volume ?? null;
-        rankings.set(key, rank);
-    }
-    const findings: Finding[] = [];
-    for (const { keyword, location, language, urls, volume } of rankings.values()) {
-        const query = `“${keyword}” (${language}, location ${location})`;
-        const volumeMessage = volume === null ? '' : `Reported monthly search volume: ${volume}.`;
-        if (urls.size > 1) {
-            findings.push({ code: 'dataforseo_keyword_cannibalization', kind: 'review', severity: 'Warning',
-                message: [`Multiple pages rank for ${query}.`, volumeMessage].filter(Boolean).join(' '), urls: [...urls] });
-        } else if (volume !== null) {
-            findings.push({ code: 'dataforseo_keyword_volume', kind: 'review', severity: 'Info',
-                message: `${query}. ${volumeMessage}`, urls: [...urls] });
-        }
-    }
-    return { findings };
 }

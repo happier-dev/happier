@@ -35,6 +35,63 @@ export const seoDatabase = {
                 incomplete INTEGER NOT NULL, synced_at INTEGER NOT NULL, PRIMARY KEY(site_id, dimension, key)
             ) WITHOUT ROWID`);
         },
+    }, {
+        version: 2, id: 'seo-crawl-graph',
+        async up(tx) {
+            await tx.execute('ALTER TABLE crawls ADD COLUMN graph_observed INTEGER NOT NULL DEFAULT 0');
+            await tx.execute('ALTER TABLE crawl_pages ADD COLUMN analysis TEXT');
+            await tx.execute(`CREATE TABLE crawl_links (
+                crawl_id TEXT NOT NULL REFERENCES crawls(id) ON DELETE CASCADE,
+                source_url TEXT NOT NULL, target_url TEXT NOT NULL,
+                PRIMARY KEY(crawl_id, source_url, target_url)
+            ) WITHOUT ROWID`);
+        },
+    }, {
+        version: 3, id: 'seo-speed-and-indexnow',
+        async up(tx) {
+            await tx.execute(`CREATE TABLE cwv_crux_weekly (
+                site_id TEXT NOT NULL, scope TEXT NOT NULL, location TEXT NOT NULL, form_factor TEXT NOT NULL,
+                period_start TEXT NOT NULL, period_end TEXT NOT NULL, lcp REAL, inp REAL, cls REAL, ttfb REAL,
+                PRIMARY KEY(site_id,scope,location,form_factor,period_end)
+            ) WITHOUT ROWID`);
+            await tx.execute(`CREATE TABLE cwv_lab_runs (
+                id TEXT PRIMARY KEY NOT NULL, site_id TEXT NOT NULL, url TEXT NOT NULL, source TEXT NOT NULL,
+                strategy TEXT NOT NULL, deploy_id TEXT, observed_at INTEGER NOT NULL, value TEXT NOT NULL
+            )`);
+            await tx.execute('CREATE INDEX cwv_lab_target ON cwv_lab_runs(site_id,url,observed_at DESC,id DESC)');
+            await tx.execute(`CREATE TABLE indexnow_results (
+                site_id TEXT NOT NULL, deployment_id TEXT NOT NULL, host TEXT NOT NULL, result TEXT NOT NULL,
+                PRIMARY KEY(site_id,deployment_id,host)
+            ) WITHOUT ROWID`);
+        },
+    }, {
+        version: 4, id: 'seo-search-sources',
+        async up(tx) {
+            await tx.execute(`CREATE TABLE search_daily (
+                site_id TEXT NOT NULL, source TEXT NOT NULL, property TEXT NOT NULL, date TEXT NOT NULL,
+                clicks REAL NOT NULL, impressions REAL NOT NULL, ctr REAL, position REAL, synced_at INTEGER NOT NULL,
+                PRIMARY KEY(site_id,source,property,date)
+            ) WITHOUT ROWID`);
+            await tx.execute(`CREATE TABLE search_dimensions (
+                site_id TEXT NOT NULL, source TEXT NOT NULL, property TEXT NOT NULL, dimension TEXT NOT NULL, key TEXT NOT NULL,
+                clicks REAL NOT NULL, impressions REAL NOT NULL, ctr REAL, position REAL,
+                window_start TEXT NOT NULL, window_end TEXT NOT NULL, incomplete INTEGER NOT NULL, synced_at INTEGER NOT NULL,
+                PRIMARY KEY(site_id,source,property,dimension,key,window_start,window_end)
+            ) WITHOUT ROWID`);
+            await tx.execute('CREATE INDEX search_dimensions_window ON search_dimensions(site_id,source,property,dimension,window_end DESC)');
+            const size = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows;
+            for (const [from, to, fields, order] of [
+                ['gsc_daily', 'search_daily', 'date,clicks,impressions,ctr,position,synced_at', 'site_id,date'],
+                ['gsc_dimensions', 'search_dimensions', 'dimension,key,clicks,impressions,ctr,position,window_start,window_end,incomplete,synced_at', 'site_id,dimension,key'],
+            ] as const) {
+                for (let offset = 0;; offset += size) {
+                    const { changes } = await tx.execute(`INSERT INTO ${to} SELECT site_id,'gsc','',${fields}
+                        FROM ${from} ORDER BY ${order} LIMIT ? OFFSET ?`, [size, offset]);
+                    if (changes < size) break;
+                }
+                await tx.execute(`DROP TABLE ${from}`);
+            }
+        },
     }],
     incumbentQueryFixture: { id: 'seo-read-history', async run(tx) {
         const signal = new AbortController().signal;
@@ -44,10 +101,10 @@ export const seoDatabase = {
         const [header] = await tx.query<{ previousId: string | null }>(DIFF_HEADER_SQL, [site, crawl], { signal });
         const previous = header?.previousId ?? '';
         await readJsonPage(tx, DIFF_PAGE_SQL, [previous, crawl, '', crawl, previous, ''], 'url', signal);
-        await tx.query(GSC_LATEST_FINAL_SQL, [site], { signal });
-        await readJsonPage(tx, GSC_DAILY_SQL, [site, null, null, null, null, null, null], 'date DESC', signal);
-        await readJsonPage(tx, GSC_DIMENSION_SQL, [site, 'query', null, null], 'key', signal);
-        await readJsonPage(tx, GSC_UNOBSERVED_SQL, [site, site, site, ''], 'url', signal);
+        await tx.query(GSC_LATEST_FINAL_SQL, [site, ''], { signal });
+        await readJsonPage(tx, GSC_DAILY_SQL, [site, '', null, null, null, null, null, null], 'date DESC', signal);
+        await readJsonPage(tx, GSC_DIMENSION_SQL, [site, '', 'query', null, null], 'key', signal);
+        await readJsonPage(tx, GSC_UNOBSERVED_SQL, [site, '', site, site, '', ''], 'url', signal);
         await readJsonPage(tx, GSC_DEPLOYS_SQL, [site, null, null, null], 'started_at, id', signal);
     } },
     retention: [{ table: 'crawl_pages', timeColumn: 'fetched_at', changeKeyColumn: 'crawl_id' }],
@@ -63,10 +120,14 @@ export async function deleteSiteHistory(siteId: string, context: PluginInvocatio
     const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows;
     await db.transaction(async tx => {
         for (const [table, key, predicate] of [
+            ['crawl_links', '(crawl_id,source_url,target_url)', 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)'],
             ['crawl_pages', '(crawl_id,url)', 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)'],
             ['crawls', 'id', 'site_id=?'],
-            ['gsc_daily', '(site_id,date)', 'site_id=?'],
-            ['gsc_dimensions', '(site_id,dimension,key)', 'site_id=?'],
+            ['cwv_crux_weekly', '(site_id,scope,location,form_factor,period_end)', 'site_id=?'],
+            ['cwv_lab_runs', 'id', 'site_id=?'],
+            ['indexnow_results', '(site_id,deployment_id,host)', 'site_id=?'],
+            ['search_daily', '(site_id,source,property,date)', 'site_id=?'],
+            ['search_dimensions', '(site_id,source,property,dimension,key,window_start,window_end)', 'site_id=?'],
         ] as const) {
             const select = key.replace(/[()]/g, '');
             let changes: number;
@@ -158,7 +219,7 @@ export async function collectPages<T>(read: (last: T | undefined) => Promise<{ i
 }
 
 const pageFields = ['url','status_code','fetch_error','redirect_url','title','meta_description','canonical_url','h1',
-    'robots_meta','in_sitemap','og_title','og_description','og_image','schema_types','json_ld','canonical_status','ttfb_ms','fetched_at'];
+    'robots_meta','in_sitemap','og_title','og_description','og_image','schema_types','json_ld','canonical_status','ttfb_ms','fetched_at','analysis'];
 export const pageJson = (alias: string) => `CASE WHEN ${alias}.url IS NOT NULL THEN ${jsonRow(alias, pageFields)} END`;
 
 const jsonMetrics = "'clicks', clicks, 'impressions', impressions, 'ctr', ctr, 'position', position";
@@ -186,17 +247,21 @@ export const DIFF_PAGE_SQL = `
 export const GSC_DIMENSION_SQL = `
     SELECT key, json_object('key', key, ${jsonMetrics}, 'windowStart', window_start,
         'windowEnd', window_end, 'incomplete', json(CASE WHEN incomplete=1 THEN 'true' ELSE 'false' END)) AS value
-    FROM gsc_dimensions WHERE site_id=? AND dimension=? AND (? IS NULL OR key>?)
+    FROM search_dimensions own WHERE site_id=? AND source='gsc' AND property=? AND dimension=? AND (? IS NULL OR key>?)
+    AND window_end=(SELECT max(window_end) FROM search_dimensions recent WHERE
+        recent.site_id=own.site_id AND recent.source=own.source AND recent.property=own.property AND recent.dimension=own.dimension)
 `;
 export const GSC_DAILY_SQL = `
-    SELECT date, json_object('date', date, ${jsonMetrics}) AS value FROM gsc_daily WHERE site_id=?
+    SELECT date, json_object('date', date, ${jsonMetrics}) AS value FROM search_daily WHERE site_id=? AND source='gsc' AND property=?
     AND (? IS NULL OR date>=?) AND (? IS NULL OR date<=?) AND (? IS NULL OR date<?)
 `;
 export const GSC_UNOBSERVED_SQL = `
     SELECT p.url, json_object('url', p.url, 'robotsMeta', p.robots_meta, 'impressions', k.impressions) AS value
-    FROM crawl_pages p LEFT JOIN gsc_dimensions k ON k.site_id=? AND k.dimension='page' AND k.key=p.url
+    FROM crawl_pages p LEFT JOIN search_dimensions k ON k.site_id=? AND k.property=? AND k.source='gsc' AND k.dimension='page' AND k.key=p.url
+        AND k.window_end=(SELECT max(window_end) FROM search_dimensions recent WHERE recent.site_id=k.site_id
+            AND recent.source=k.source AND recent.property=k.property AND recent.dimension=k.dimension)
     WHERE p.crawl_id=(SELECT id FROM crawls WHERE site_id=? AND state='succeeded' ORDER BY started_at DESC, id DESC LIMIT 1)
-    AND EXISTS (SELECT 1 FROM gsc_dimensions WHERE site_id=? AND dimension='page')
+    AND EXISTS (SELECT 1 FROM search_dimensions WHERE site_id=? AND property=? AND source='gsc' AND dimension='page')
     AND p.url>? AND p.status_code BETWEEN 200 AND 299
     AND (p.canonical_url IS NULL OR p.canonical_url=p.url) AND COALESCE(k.impressions,0)=0
 `;
@@ -205,4 +270,4 @@ export const GSC_DEPLOYS_SQL = `
         'startedAt', c.started_at, 'deploymentObservedAt', c.deployment_observed_at, 'commitSha', c.commit_sha, 'finishedAt', c.finished_at) AS value
     FROM crawls c WHERE c.site_id=? AND c.deployment_id IS NOT NULL AND (? IS NULL OR (c.started_at,c.id)>(?,?))
 `;
-export const GSC_LATEST_FINAL_SQL = 'SELECT max(date) AS latest FROM gsc_daily WHERE site_id=?';
+export const GSC_LATEST_FINAL_SQL = "SELECT max(date) AS latest FROM search_daily WHERE site_id=? AND property=? AND source='gsc'";

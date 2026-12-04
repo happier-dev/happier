@@ -6,5 +6,7 @@ export const DATAFORSEO_ACTION_IDS = {
     serpTop: 'serp/top',
     backlinksSummary: 'backlinks/summary',
     audit: 'checks/audit',
-    keywordMetricForSeo: 'checks/keyword-metric',
+    keywordGap: 'keywords/gap',
+    brokenBacklinks: 'backlinks/broken',
+    aiVisibility: 'ai/visibility',
 } as const;

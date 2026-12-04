@@ -4,7 +4,6 @@ import { z } from 'zod/v4-mini';
 export const DATAFORSEO_ORIGIN = 'https://api.dataforseo.com';
 export const DATAFORSEO_ACCOUNT = 'dataforseo';
 export const DATAFORSEO_PURPOSE = 'dataforseo-read';
-export const DATAFORSEO_AUDIT_PURPOSE = 'dataforseo-audit';
 export const DATAFORSEO_NETWORK = 'dataforseo-api';
 
 export function basicAuthorization(login: string, password: string): string {

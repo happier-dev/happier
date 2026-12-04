@@ -1,9 +1,11 @@
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { seoChecksProtocol } from '@happier-dev/plugins-seo/checks';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DATAFORSEO_ACTION_IDS as ids, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
-import { DATAFORSEO_ACCOUNT, DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
-import { createDataForSeoClient, readBacklinks, readIdeas, readKeywordMetrics, readRankingFindings, readSerp } from './reads.js';
+import { DATAFORSEO_ACCOUNT, DATAFORSEO_NETWORK, DATAFORSEO_PURPOSE } from './provider.js';
+import { createDataForSeoClient, readBacklinks, readIdeas, readKeywordMetrics, readSerp } from './reads.js';
+
+import { brokenBacklinks, keywordGap, measureMentions } from './research.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const count = defineProtocolNumber({ integer: true, minimum: 0 });
@@ -25,11 +27,12 @@ const keywordResults = defineProtocolObject({
     }, closed)),
 }, closed);
 const options = { ...localSearch, limit: positive.optional() };
+const brokenBacklinksInput = defineProtocolObject({ credentialRef, target: text, limit: positive.optional(), siteId: text.optional() }, closed);
+const aiVisibilityInput = defineProtocolObject({ ...localSearch, domain: text, queries: defineProtocolArray(text, { minItems: 2 }),
+    platform: defineProtocolUnion([defineProtocolLiteral('google'), defineProtocolLiteral('chat_gpt')]),
+}, closed);
 type AccountInput = { credentialRef: ReturnType<typeof credentialRef.parse> };
 type ReadContext = Parameters<typeof createDataForSeoClient>[0];
-type AuditContext = ReadContext & {
-    services: { connectedAccounts: Pick<PluginAccountActionContext['services']['connectedAccounts'], 'getBinding'> };
-};
 
 export const dataForSeoAccountExecution = {
     target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
@@ -53,12 +56,10 @@ function readFor<Input, Result>(
 }
 
 const audit = seoChecksProtocol.operations.audit.declaration;
-const seoMetric = seoChecksProtocol.operations.keywordMetric.declaration;
-
-async function boundSeoClient(context: AuditContext) {
-    const binding = await context.services.connectedAccounts.getBinding(DATAFORSEO_AUDIT_PURPOSE, { signal: context.signal });
-    return binding && createDataForSeoClient(context, { purpose: DATAFORSEO_AUDIT_PURPOSE, expectedAccount: binding.account });
-}
+const paid = {
+    ...publicRead, dangerLevel: 'externalSideEffect' as const, readOnly: false as const,
+    confirmation: { title: 'Run paid research', body: 'This request uses credits from the selected DataForSEO account.' },
+};
 
 export const dataForSeoActions = {
     [ids.keywordMetrics]: {
@@ -93,27 +94,32 @@ export const dataForSeoActions = {
         }, closed),
         run: readFor(readBacklinks),
     },
-    [ids.audit]: {
-        ...safe, title: 'Check ranked keywords',
-        surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
-        inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
-        hostAccess: [DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK],
-        async run({ baseUrl }: ReturnType<typeof audit.input.schema.parse>, context: AuditContext) {
-            const client = await boundSeoClient(context);
-            return client ? readRankingFindings(baseUrl, client) : { findings: [] };
+    [ids.keywordGap]: {
+        ...paid, title: 'Find competitor keyword gaps',
+        confirmation: { title: 'Run paid keyword gap research', body: 'Run one billable domain comparison on the selected account.' },
+        inputSchema: defineProtocolObject({ ...options, domain: text, comparisonDomain: text }, closed),
+        resultSchema: keywordResults, run: readFor(keywordGap),
+    },
+    [ids.brokenBacklinks]: {
+        ...paid, title: 'Find broken backlinks and suggest 301 redirects',
+        confirmation: { title: 'Run paid backlink research', body: 'Read one billable backlink result page on the selected account.' },
+        inputSchema: brokenBacklinksInput,
+        run(input: ReturnType<typeof brokenBacklinksInput.parse>, context: PluginAccountActionContext) {
+            return brokenBacklinks(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context);
         },
     },
-    [ids.keywordMetricForSeo]: {
-        ...safe, title: 'Read keyword volume and difficulty',
-        surfaces: seoMetric.surfaces, dangerLevel: seoMetric.dangerLevel,
-        inputSchema: seoMetric.input.schema, resultSchema: seoMetric.resultSchema,
-        hostAccess: [DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK],
-        async run({ keyword }: ReturnType<typeof seoMetric.input.schema.parse>, context: AuditContext) {
-            const client = await boundSeoClient(context);
-            if (!client) return { metric: null };
-            const { keywords } = await readKeywordMetrics({ keywords: [keyword], locationCode: 2840, languageCode: 'en' }, client);
-            const result = keywords[0];
-            return { metric: result ? { volume: result.searchVolume, difficulty: result.difficulty } : null };
+    [ids.aiVisibility]: {
+        ...paid, title: 'Measure AI mentions',
+        confirmation: { title: 'Run paid AI mention research', body: 'Each selected query incurs one billable request on the selected account.' },
+        inputSchema: aiVisibilityInput,
+        run(input: ReturnType<typeof aiVisibilityInput.parse>, context: ReadContext) {
+            return measureMentions(input, createDataForSeoClient(context, { expectedAccount: input.credentialRef }), context.signal);
         },
+    },
+    [ids.audit]: {
+        ...safe, title: 'Read SEO audit extension',
+        surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
+        inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
+        run() { return { findings: [] }; },
     },
 };

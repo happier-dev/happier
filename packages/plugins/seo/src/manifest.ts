@@ -4,11 +4,17 @@ import { seoDatabase, openSeoDatabase } from './database.js';
 import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { listSites, listSitesInput, readSite, removeSite, saveSite, saveSiteInput, siteInput, sites, text } from './sites.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { seoChecksProtocol, type Finding, type KeywordMetric } from './checks.js';
-import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, runCrawl, CRITICAL_NOTIFICATION } from './history.js';
-import { auditSearch, gscAuditInput, gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
-import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccount } from './gscAccount.js';
-import { CRAWL_AFTER_DEPLOY, crawlAfterDeploy } from './workflow.js';
+import { redirectSuggestionResult, seoChecksProtocol, type Finding, type KeywordMetric } from './checks.js';
+import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, redirectSuggestionInput, runCrawl, suggestRedirects, CRITICAL_NOTIFICATION } from './history.js';
+import { auditSearch, gscAuditInput, gscInspectInput, gscReportInput, gscSyncInput, inspectUrl, reportSearch, retainedCannibalization, syncSearch } from './gsc.js';
+import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccount } from './gscAccount.js';
+import { BING_ORIGIN, BING_PURPOSE, BING_SERVICE, bingAccount } from './bing.js';
+import { reportSearchPerformance, searchPerformanceProtocol, searchReportInput, searchReportResult, searchSyncInput, syncBing } from './searchPerformance.js';
+import { CRUX_ORIGIN, PSI_ORIGIN, cwvInput, labInput, readCwv, runLab, syncCrux } from './cwv.js';
+import { INDEXNOW_ORIGIN, indexNowInput, submitIndexNow } from './indexNow.js';
+import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, removeKeywords, removeKeywordsInput, saveKeywords, saveKeywordsInput } from './keywords.js';
+import { learnDeployImpact } from './deployLearning.js';
+import { CRAWL_AFTER_DEPLOY, SEO_DEPLOY_IMPACT_LEARNING, crawlAfterDeploy, deployImpactLearning } from './workflow.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
@@ -36,6 +42,37 @@ export type AuditResult = ((ReturnType<typeof auditCrawl> & { extensions: AuditE
 const keywordMetricInput = defineProtocolObject({ keyword: text }, { policy: 'closed' });
 
 const actions = {
+    [ids.searchSync]: { ...writesLocal, title: 'Sync search performance', inputSchema: searchSyncInput,
+        confirmation: { title: 'Sync Bing Webmaster', body: 'Read site performance and update local search history.' },
+        hostAccess: [BING_PURPOSE, 'bing-api'],
+        connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
+        run: (input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish) },
+    [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
+        resultSchema: searchReportResult, run: reportSearchPerformance },
+    [ids.gscInspect]: { ...safe, title: 'Inspect a URL in Search Console', inputSchema: gscInspectInput,
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings, run: inspectUrl },
+    [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, run: readCwv },
+    [ids.cwvCruxSync]: { ...writesLocal, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
+        confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it on this machine.' },
+        hostAccess: ['crux-api'], run: (input: ReturnType<typeof cwvInput.parse>, context: PluginInvocationContext) => syncCrux(input, context, publish) },
+    [ids.cwvLabRun]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Measure lab performance', inputSchema: labInput,
+        confirmation: { title: 'Measure lab performance', body: 'The hosted measurement sends the public page URL to PageSpeed Insights.' },
+        hostAccess: ['psi-api'], run: (input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext) => runLab(input, context, publish) },
+    [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
+        inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: suggestRedirects },
+    [ids.indexNowSubmit]: { ...global, dangerLevel: 'externalSideEffect' as const, title: 'Submit deploy changes to IndexNow', inputSchema: indexNowInput,
+        confirmation: { title: 'Submit changed public URLs', body: 'Notify IndexNow about public URLs changed by this deployment.' },
+        hostAccess: ['indexnow-api'], run: submitIndexNow },
+    [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: siteInput,
+        confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' }, run: learnDeployImpact },
+    [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
+        tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] }, run: listKeywords },
+    [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
+        tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
+        confirmation: { title: 'Save keyword list', body: 'Save reusable keywords and any selected site mappings to your Account.' }, run: saveKeywords },
+    [ids.keywordsRemove]: { ...global, dangerLevel: 'destructive' as const, title: 'Remove a keyword list', inputSchema: removeKeywordsInput,
+        tool: { name: 'seo_keywords_remove' }, cli: { path: ['seo', 'keywords', 'remove'] },
+        confirmation: { title: 'Remove keyword list', body: 'Remove this list from your Account.' }, run: removeKeywords },
     [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput, run: listSites },
     [ids.siteSave]: { ...global, title: 'Save an SEO site', dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false as const },
         confirmation: { title: 'Save SEO site', body: 'Save this site configuration to your Happier Account.' },
@@ -82,7 +119,7 @@ const actions = {
             const searchErrors: AuditSourceError[] = [];
             const search = value.connectedAccount
                 ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
-                : undefined;
+                : collectAuditSource('gsc', searchErrors, signal, () => retainedCannibalization(site, db, context));
             const sourceErrors: AuditSourceError[] = [];
             const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, sourceErrors, signal, read);
             const readExtensions = async (): Promise<AuditExtension[]> => {
@@ -108,8 +145,9 @@ const actions = {
                 }
                 return extensions;
             };
-            const [searchFindings, extensions] = await Promise.all([search, value.includeExtensions ? readExtensions() : []]);
-            return { ...audit, findings: [...audit.findings, ...(searchFindings ?? [])], extensions,
+            const [searchFindings, extensions, pageKeywords] = await Promise.all([search, value.includeExtensions ? readExtensions() : [],
+                site.keywordAttachments?.length ? auditKeywordTargets(site.id, snapshot.pages, context) : []]);
+            return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchFindings ?? [])], extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
         } },
     [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
@@ -150,21 +188,27 @@ export const plugin = definePlugin({
     description: 'Crawl sites, audit technical SEO and measure Search Console performance.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     activation: { events: [] },
-    accountCollections: { sites },
+    accountCollections: { sites, 'keyword-lists': keywordLists },
     daemonDatabases: { seo: seoDatabase },
-    connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount },
+    connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount, [BING_SERVICE]: bingAccount },
     hostAccess: { required: [{
         id: 'sites-storage', capability: 'storage.account', reason: 'Keep site settings with their Account.', scope: { enabled: true },
     }, {
         id: gscNetwork, capability: 'network', reason: 'Read Search Console and exchange its service account assertion.',
-        scope: { targets: [GSC_API_ORIGIN, GSC_TOKEN_ORIGIN].map(origin => ({ kind: 'fixedOrigin' as const, origin })), methods: ['POST'] },
-    }], optional: [{
+        scope: { targets: [GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_TOKEN_ORIGIN].map(origin => ({ kind: 'fixedOrigin' as const, origin })), methods: ['POST'] },
+    }, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
+        .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
+            scope: { targets: [{ kind: 'fixedOrigin' as const, origin }], methods: [method] } })),
+    ], optional: [{
         id: GSC_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Search Console service account.',
         scope: { serviceRefs: [GSC_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
+    }, {
+        id: BING_PURPOSE, capability: 'connectedAccounts', reason: 'Read the selected Bing Webmaster property.',
+        scope: { serviceRefs: [BING_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
     }] },
     actions,
-    contributionPoints: { checks: seoChecksProtocol.point() },
-    workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy },
+    contributionPoints: { checks: seoChecksProtocol.point(), 'search-performance': searchPerformanceProtocol.point() },
+    workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy, [SEO_DEPLOY_IMPACT_LEARNING]: deployImpactLearning },
     ui: {
         views: [{
             id: 'growth', container: 'appPage', target: { kind: 'app' },

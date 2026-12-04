@@ -5,6 +5,7 @@
  */
 import type { Site } from '../sites.js';
 import type { Finding, KeywordMetric } from '../checks.js';
+import type { CrawlerPurpose } from '../robots.js';
 import type { Page } from '../crawler.js';
 import type { diffCrawl, projectCrawl } from '../history.js';
 import type { AuditResult } from '../manifest.js';
@@ -21,7 +22,7 @@ export type SeoSeverity = Finding['severity'];
 export type SeoAuditRead = AuditResult;
 export type SeoBot = Readonly<{
   agent: string;
-  purpose: 'search' | 'training';
+  purpose: CrawlerPurpose | 'search';
   allowed: boolean;
 }>;
 

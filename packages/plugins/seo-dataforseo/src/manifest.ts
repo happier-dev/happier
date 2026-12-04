@@ -3,7 +3,7 @@ import { seoChecksProtocol } from '@happier-dev/plugins-seo/checks';
 import { dataForSeoAccountExecution, dataForSeoActions } from './actions.js';
 import { DATAFORSEO_ACTION_IDS, DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
 import { DATAFORSEO_CREDENTIAL_FIELDS, DATAFORSEO_MANUAL_MODE, dataForSeoAccountRuntime } from './account.js';
-import { DATAFORSEO_ACCOUNT, DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK, DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE } from './provider.js';
+import { DATAFORSEO_ACCOUNT, DATAFORSEO_NETWORK, DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE } from './provider.js';
 
 export { DATAFORSEO_PLUGIN_ID } from './dataForSeoActionIds.js';
 
@@ -27,19 +27,12 @@ export const plugin = definePlugin({
             reason: 'Use only the DataForSEO account selected for the requested read.',
             scope: { serviceRefs: [DATAFORSEO_ACCOUNT], operations: ['select', 'use'], materializationKinds: ['httpHeaders'] },
         },
-        {
-            id: DATAFORSEO_AUDIT_PURPOSE,
-            capability: 'connectedAccounts',
-            reason: 'Enable billed DataForSEO keyword enrichment in SEO site audits using a separately selected account.',
-            scope: { serviceRefs: [DATAFORSEO_ACCOUNT], operations: ['use'], materializationKinds: ['httpHeaders'] },
-        },
     ] },
     actions: dataForSeoActions,
     contributesTo: {
         'happier.seo': { checks: { 'keyword-enrichment': seoChecksProtocol.contribute({
             operations: {
                 audit: seoChecksProtocol.operations.audit.bind(DATAFORSEO_ACTION_IDS.audit),
-                keywordMetric: seoChecksProtocol.operations.keywordMetric.bind(DATAFORSEO_ACTION_IDS.keywordMetricForSeo),
             },
         }) } },
     },

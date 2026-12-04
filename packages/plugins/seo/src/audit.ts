@@ -1,7 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { noindex } from './crawler.js';
 import { readAuditSnapshot } from './history.js';
-import type { Finding } from './checks.js';
+import { checkCrawlGraph, type Finding } from './checks.js';
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof readAuditSnapshot>>>;
 const retiredSchemas = new Set(['FAQPage', 'HowTo', 'SearchAction']);
@@ -46,14 +46,19 @@ export function auditCrawl(snapshot: Snapshot) {
     }
     for (const urls of byTitle.values()) if (urls.length > 1) fix('duplicate_title', 'Pages share the same title.', urls);
     for (const urls of byDescription.values()) if (urls.length > 1) fix('duplicate_meta_description', 'Pages share the same meta description.', urls);
-    for (const bot of snapshot.robots?.bots ?? []) if (bot.purpose === 'search' && !bot.allowed) {
+    for (const bot of snapshot.robots?.bots ?? []) if ((bot.purpose === 'ai_search' || String(bot.purpose) === 'search') && !bot.allowed) {
         fix('ai_search_bot_blocked', `${bot.agent} is blocked by robots.txt.`, [snapshot.crawl.servingUrl]);
     }
     if (snapshot.llms?.brokenLinks.length) fix('broken_llms_link', 'Links in llms.txt returned errors.', snapshot.llms.brokenLinks);
     if (snapshot.crawl.sitemapStatus === 'inconclusive') review('sitemap_inconclusive', 'Sitemap discovery was inconclusive.', [snapshot.crawl.servingUrl]);
     if (snapshot.llms?.status === 'inconclusive') review('llms_inconclusive', 'The llms.txt probe was inconclusive.', [snapshot.crawl.servingUrl]);
-    return { crawl: snapshot.crawl, robots: snapshot.robots, llms: snapshot.llms,
-        detailPruned: snapshot.pages.length < snapshot.crawl.pagesTotal, findings };
+    const detailPruned = snapshot.pages.length < snapshot.crawl.pagesTotal;
+    const graph = checkCrawlGraph({ pages: snapshot.pages, links: snapshot.links, root: snapshot.crawl.servingUrl,
+        complete: !detailPruned && !snapshot.crawl.truncated && !snapshot.pages.some(page => page.fetchError || (page.statusCode ?? 0) >= 500),
+        sitemapComplete: snapshot.crawl.sitemapStatus === 'present' });
+    return { crawl: snapshot.crawl, robots: snapshot.robots,
+        llms: snapshot.llms && { ...snapshot.llms, experimental: true as const },
+        detailPruned, graphCoverage: graph.graphCoverage, findings: [...findings, ...graph.findings] };
 }
 
 export type AuditSourceError = { source: string; code: string };

@@ -7,6 +7,7 @@ import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows, type SeoSiteRow } from './model.js';
 
 const sitesList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.sitesList };
+const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
 const scheduledList = { pluginId: 'happier.social', localId: 'scheduled-list' };
 const postsView = { pluginId: scheduledList.pluginId, localId: 'posts' };
@@ -16,7 +17,7 @@ type ScheduledPost = Readonly<{
   automation: { enabled: boolean; missedSchedules?: readonly unknown[] } | null;
 }>;
 
-async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | typeof scheduledList, signal: AbortSignal) {
+async function readPages<T>(host: PluginUiHostApi, action: typeof sitesList | typeof keywordsList | typeof scheduledList, signal: AbortSignal) {
   const items: T[] = [];
   let cursor: string | undefined;
   do {
@@ -48,11 +49,14 @@ const readErrorCode = (error: unknown) =>
 const readErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : 'Sites could not be read.';
 
-function GrowthColumnSurface({ selectedId }: Readonly<{ selectedId: string | null }>) {
+type KeywordListRow = Readonly<{ id: string; name: string; terms: readonly unknown[] }>;
+
+function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedId: string | null; keywordListId: string | null | undefined }>) {
   const host = usePluginHostApi();
   const [sites, setSites] = React.useState<SitesState>('loading');
   const [attempt, setAttempt] = React.useState(0);
   const [socialCount, setSocialCount] = React.useState<number | null>(null);
+  const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
   const [search, setSearch] = React.useState('');
   React.useEffect(() => {
     const controller = new AbortController();
@@ -77,6 +81,18 @@ function GrowthColumnSurface({ selectedId }: Readonly<{ selectedId: string | nul
     return () => controller.abort();
   }, [host]);
 
+  React.useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // The library is optional in the column: without Account storage the Keywords group is left out.
+    void readPages<KeywordListRow>(host, keywordsList, signal).then((lists) => {
+      if (!signal.aborted) setKeywordLists(lists);
+    }).catch(() => {
+      if (!signal.aborted) setKeywordLists(null);
+    });
+    return () => controller.abort();
+  }, [host]);
+
   if (sites === 'loading') return <LoadingState title="Reading sites" rows={3} />;
   if (!Array.isArray(sites)) {
     return (
@@ -96,6 +112,12 @@ function GrowthColumnSurface({ selectedId }: Readonly<{ selectedId: string | nul
       onSelect={(siteId) => void host.openSurface(growthView, { siteId }).catch(() => undefined)}
       search={search}
       onSearchChange={setSearch}
+      {...(keywordLists ? { keywords: {
+        lists: keywordLists.map((list) => ({ id: list.id, name: list.name, terms: list.terms.length })),
+        selectedId: keywordListId,
+        onSelect: (listId: string | null) =>
+          void host.openSurface(growthView, { view: 'keywords', ...(listId ? { listId } : {}) }).catch(() => undefined),
+      } } : {})}
       social={socialCount === null ? null : {
         rows: [{ id: postsView.localId, title: 'Posts', ...(socialCount ? { detail: `${socialCount} need you` } : {}) }],
         selectedId: null,
@@ -106,6 +128,7 @@ function GrowthColumnSurface({ selectedId }: Readonly<{ selectedId: string | nul
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(({ launchInput }) => {
-  const siteId = launchInput && typeof launchInput === 'object' && 'siteId' in launchInput ? launchInput.siteId : null;
-  return <GrowthColumnSurface selectedId={typeof siteId === 'string' ? siteId : null} />;
+  const input = launchInput && typeof launchInput === 'object' ? launchInput as Record<string, unknown> : {};
+  const keywordListId = input.view === 'keywords' ? (typeof input.listId === 'string' ? input.listId : null) : undefined;
+  return <GrowthColumnSurface selectedId={typeof input.siteId === 'string' ? input.siteId : null} keywordListId={keywordListId} />;
 });
