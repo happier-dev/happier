@@ -846,7 +846,7 @@ function UsagePageHeader(
         title={props.sessionId ? sessionTitle ?? t('usage.sessionUsage') : t('usage.board.page.title')}
         description={subtitle}
         details={notice ?? undefined}
-        meta={notice ? undefined : facts}
+        meta={notice || props.pageUnread ? undefined : facts}
         alwaysShowTitle
         // This view already sits in the page's wide column: a second, narrower column would inset the title from the cards.
         columnWidth="pane"
