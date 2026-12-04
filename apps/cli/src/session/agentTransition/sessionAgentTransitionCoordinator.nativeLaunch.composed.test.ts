@@ -5,7 +5,7 @@ import type { Socket as ServerSocket } from 'socket.io';
 import { io } from 'socket.io-client';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -39,7 +39,22 @@ import { authorizeResolvedAgentNativeExecLaunchForHost, issueAgentNativeLaunchQu
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { runSessionAgentTransition } from './sessionAgentTransitionCoordinator';
 
-const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
+const boundary = vi.hoisted(() => ({
+    control: null as Parameters<typeof startDaemonControlServer>[0] | null,
+    sourceObservation: null as { sessionId: string; token: string; serverUrl: string } | null,
+}));
+vi.mock('socket.io-client', async importOriginal => {
+    const actual = await importOriginal<typeof import('socket.io-client')>();
+    return { ...actual, io: (...args: Parameters<typeof actual.io>) => {
+        const auth = args[1]?.auth;
+        const source = boundary.sourceObservation;
+        if (source && args[0] === 'https://session-home.test' && auth && typeof auth === 'object'
+            && auth.token === source.token && auth.clientType === 'session-scoped' && auth.sessionId === source.sessionId) {
+            return actual.io(source.serverUrl, { ...args[1], transports: ['websocket'] });
+        }
+        return actual.io(...args);
+    } };
+});
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (input: Parameters<typeof startDaemonControlServer>[0]) => {
     boundary.control = input;
     return { port: 43129, stop: async () => {} };
@@ -48,7 +63,12 @@ vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return { ...actual, spawn: vi.fn(actual.spawn) };
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    boundary.control = null;
+    boundary.sourceObservation = null;
+});
 afterAll(() => pluginReloadController.shutdown());
 
 describe('Agent transition requester identity through target native activation', () => {
@@ -58,6 +78,7 @@ describe('Agent transition requester identity through target native activation',
         const admittedActor = actor === 'owner-admitted' || actor === 'owner-admitted-unconfirmed';
         const isOwner = actor === 'owner' || admittedActor;
         const diagnostics = vi.spyOn(logger, 'warnLocalFile');
+        const stopDiagnostics = vi.spyOn(logger, 'infoFile');
         const requester = isOwner ? custodian : 'member';
         const role = actor === 'member-use' ? 'use' : 'manage';
         const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'custom-acp', true, undefined,
@@ -89,7 +110,7 @@ describe('Agent transition requester identity through target native activation',
             acpCatalog: { status: 'ready', revision: 1, record: catalog } });
         let row = createSessionRecordFixture({ id: h.sessionId, seq: 0, active: actor === 'owner-admitted-unconfirmed', encryptionMode: 'plain', dataEncryptionKey: null,
             share: null, metadata: JSON.stringify({ machineId: 'machine', path: h.cwd,
-                ...(actor === 'owner-admitted' ? { terminal: SessionTerminalMetadataSchema.parse({ mode: 'tmux' }) } : {}),
+                ...(admittedActor ? { terminal: SessionTerminalMetadataSchema.parse({ mode: 'tmux' }) } : {}),
                 ...buildConfiguredAcpBackendSessionMetadata({ backendId: 'before', title: 'before' }) }) });
         const previousFetch = globalThis.fetch;
         vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -106,8 +127,14 @@ describe('Agent transition requester identity through target native activation',
         const previousGet = vi.mocked(axios.get).getMockImplementation();
         const previousPost = vi.mocked(axios.post).getMockImplementation();
         if (!previousGet || !previousPost) throw new Error('Missing canonical Home boundary');
+        let targetCatalogReads = 0;
         vi.mocked(axios.get).mockImplementation(async (url, options) => {
             const path = new URL(String(url)).pathname;
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
+                expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+                targetCatalogReads++;
+                return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+            }
             if (path === '/v1/account/profile') return { status: 200, data: { id: requester } };
             if (path === `/v2/sessions/${h.sessionId}`) return { status: 200, data: { session: row } };
             if (path === `/v1/sessions/${h.sessionId}/messages`) return { status: 200,
@@ -151,6 +178,7 @@ describe('Agent transition requester identity through target native activation',
         });
         // The previous native provider is a remote network boundary. Its real
         // socket transport acknowledges only the canonical input-fence packet.
+        let sourceFenced = false;
         const attachProviderBoundary = (socket: ServerSocket) => {
             socket.on(SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, (packet, acknowledge) => {
                 const input = SessionPendingEnqueueByMachineRequestV1Schema.parse(packet);
@@ -160,11 +188,13 @@ describe('Agent transition requester identity through target native activation',
                 acknowledge({ v: 1, result: { status: 'accepted', localId: input.localId } });
             });
             socket.on(SOCKET_RPC_EVENTS.CALL, (packet, acknowledge) => {
-            if (!packet || typeof packet !== 'object' || packet.method !== `${h.sessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`) {
-                acknowledge({ ok: false, error: 'Unexpected transition provider RPC' });
-                return;
-            }
-            acknowledge({ ok: true, result: { status: packet.params?.action === 'enforce' ? 'enforced' : 'not_matched' } });
+                if (!packet || typeof packet !== 'object' || packet.method !== `${h.sessionId}:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`) {
+                    acknowledge({ ok: false, error: 'Unexpected transition provider RPC' });
+                    return;
+                }
+                const enforcing = packet.params?.action === 'enforce';
+                if (enforcing) sourceFenced = true;
+                acknowledge({ ok: true, result: { status: enforcing ? 'enforced' : 'not_matched' } });
             });
         };
         h.f.channel.server.on('connection', attachProviderBoundary);
@@ -205,7 +235,16 @@ describe('Agent transition requester identity through target native activation',
             } finally { await child.dispose(); await child.waitForSettlement(); }
             await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(invocationId) });
             return { type: 'success', sessionId: h.sessionId };
-        }, stopSession: async () => false, requestShutdown() {} }, { currentMachineId: 'machine' });
+        }, stopSession: async () => false, requestShutdown() {} }, {
+            currentMachineId: 'machine',
+            // The fixture subprocess is the native runner boundary. Its exact
+            // marker confirms startup only after the actual child has exited.
+            awaitAgentSessionOpen: async ({ sessionId }) => {
+                expect(sessionId).toBe(h.sessionId);
+                expect(output).toBe('transition-target-native-ready');
+                return { status: 'opened', request: { kind: 'create', sessionId, cwd: h.cwd } };
+            },
+        });
         const roles = await activateSessionsRoleForMachineClient(h.machine, registration);
         onTestFinished(() => roles.stop());
         const manager: unknown = Reflect.get(h.machine, 'rpcHandlerManager');
@@ -235,10 +274,12 @@ describe('Agent transition requester identity through target native activation',
             input: { text: 'Continue with the selected Agent', localId: `transition-${actor}`, meta: {} } };
         const result = await (async () => {
             if (!admittedActor) return await runSessionAgentTransition({ credentials, request });
-            // The source is already inactive; native Stop confirms its absence.
-            // A nested raw RPC refuses this root, while the installed admitted
-            // Stop effect reaches the local owner without another admission.
+            // The retained terminal Session has no tracked runner or attachment.
+            // The installed Stop effect can confirm absence only if Home agrees.
             h.trackedSessionsByKey.delete(h.tracked.trackingKey);
+            if (actor === 'owner-admitted-unconfirmed') boundary.sourceObservation = {
+                sessionId: h.sessionId, token: credentials.token, serverUrl: h.f.channel.serverUrl,
+            };
             const target = { kind: 'machine' as const, machineId: 'machine' };
             const purpose = { kind: 'external_action' as const };
             const requestId = 'admitted-transition';
@@ -271,9 +312,13 @@ describe('Agent transition requester identity through target native activation',
                 return action.result;
             } finally { await admitted.dispose(); }
         })();
+        expect(targetCatalogReads).toBeGreaterThan(0);
         const effects = vi.mocked(observedSpawn).mock.calls.slice(before)
             .filter(([, args]) => args?.includes('process.stdout.write("transition-target-native-ready")'));
         if (actor === 'owner-admitted-unconfirmed') {
+            expect(sourceFenced).toBe(true);
+            expect(row.active).toBe(true);
+            expect(stopDiagnostics).toHaveBeenCalledWith('[DAEMON STOP] Attempting Stop', expect.objectContaining({ sessionId: h.sessionId }));
             expect(cutovers).toBe(0);
             expect(pendingInputs).toBe(0);
             expect(effects).toHaveLength(0);
