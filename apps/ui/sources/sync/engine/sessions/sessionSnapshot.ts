@@ -105,24 +105,17 @@ const DEFAULT_SESSION_LIST_PATH = '/v2/sessions';
 const NO_SERVER_ID_ABORT_KEY = '__default__';
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_BATCH_SIZE = 4;
 const DEFAULT_BACKGROUND_HYDRATION_APPLY_FLUSH_DELAY_MS = 64;
-const activeSessionListDataKeyHydrationControllers = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, AbortController>>();
+type ActiveSessionListFetch = { controller: AbortController; acquired: boolean };
+const activeSessionListFetches = new WeakMap<SessionDataKeyHydrationEncryption, Map<string, ActiveSessionListFetch>>();
 
-function normalizeSessionListAbortKey(params: Readonly<{
+function normalizeSessionListAbortScope(params: Readonly<{
     serverId?: string | null;
     sessionListPath?: string;
-    sessionListCursor?: string | null;
-    sessionListPageSize?: number;
-    sessionListMaxPages?: number;
-    includeActiveSessionRows?: boolean;
     sessionListScope?: 'account' | 'required';
 }>): string {
     const serverId = String(params.serverId ?? '').trim() || NO_SERVER_ID_ABORT_KEY;
     const sessionListPath = String(params.sessionListPath ?? '').trim() || DEFAULT_SESSION_LIST_PATH;
-    // The starting cursor is part of the key: a newer fetch of the same page supersedes the older
-    // one, but appending the next page must not cancel the previous page's unfinished hydration,
-    // because those rows are not fetched again and would stay unhydrated.
-    const sessionListCursor = String(params.sessionListCursor ?? '').trim();
-    return `${serverId}\u0000${sessionListPath}\u0000${params.sessionListScope ?? 'account'}\u0000${sessionListCursor}`;
+    return `${serverId}\u0000${sessionListPath}\u0000${params.sessionListScope ?? 'account'}\u0000`;
 }
 
 function createSessionListDataKeyHydrationAbortController(params: Readonly<{
@@ -135,25 +128,33 @@ function createSessionListDataKeyHydrationAbortController(params: Readonly<{
     // Required-only reads may prove different rows for different callers. A later
     // read of one row cannot supersede the earlier caller's other required rows.
     if (params.sessionListScope === 'required') {
-        return { controller: new AbortController(), release: () => {} };
+        return { controller: new AbortController(), finishAcquisition: () => {}, release: () => {} };
     }
-    let controllers = activeSessionListDataKeyHydrationControllers.get(params.encryption);
-    if (!controllers) {
-        controllers = new Map();
-        activeSessionListDataKeyHydrationControllers.set(params.encryption, controllers);
+    let fetches = activeSessionListFetches.get(params.encryption);
+    if (!fetches) {
+        fetches = new Map();
+        activeSessionListFetches.set(params.encryption, fetches);
     }
-    const activeControllers = controllers;
+    const activeFetches = fetches;
 
-    const key = normalizeSessionListAbortKey(params);
-    activeControllers.get(key)?.abort();
-    const controller = new AbortController();
-    activeControllers.set(key, controller);
+    const scope = normalizeSessionListAbortScope(params);
+    const key = `${scope}${String(params.sessionListCursor ?? '').trim()}`;
+    // Keep superseding in-flight reads and same-page retries. An acquired page's
+    // deferred rows still need to finish when a different page is read.
+    for (const [activeKey, activeFetch] of activeFetches) {
+        if (activeKey === key || (activeKey.startsWith(scope) && !activeFetch.acquired)) {
+            activeFetches.delete(activeKey);
+            activeFetch.controller.abort();
+        }
+    }
+    const fetch = { controller: new AbortController(), acquired: false };
+    activeFetches.set(key, fetch);
     return {
-        controller,
-        // Cursor-keyed entries would otherwise accumulate one per appended page.
+        controller: fetch.controller,
+        finishAcquisition: () => { fetch.acquired = true; },
         release: () => {
-            if (activeControllers.get(key) === controller) {
-                activeControllers.delete(key);
+            if (activeFetches.get(key) === fetch) {
+                activeFetches.delete(key);
             }
         },
     };
@@ -161,6 +162,7 @@ function createSessionListDataKeyHydrationAbortController(params: Readonly<{
 
 type SessionListDataKeyHydrationLease = Readonly<{
     controller: AbortController;
+    finishAcquisition: () => void;
     release: () => void;
 }>;
 
@@ -1304,10 +1306,11 @@ export async function fetchAndApplySessions(
                 lease.release();
             };
             const background = lifetime.backgroundHydration;
-            if (background) {
-                void background.then(fetchFailed ? abortAndRelease : lease.release, abortAndRelease);
-            } else if (fetchFailed) {
+            if (fetchFailed) {
                 abortAndRelease();
+            } else if (background) {
+                lease.finishAcquisition();
+                void background.then(lease.release, abortAndRelease);
             } else {
                 lease.release();
             }

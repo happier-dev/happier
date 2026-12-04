@@ -4525,6 +4525,41 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         await expect.poll(() => published).toEqual(['s_page_three', 's_page_two']);
     });
 
+    it('does not publish an in-flight append after the list is refreshed', async () => {
+        const { encryption } = createEncryptionHarness();
+        const appendStarted = createDeferred<void>();
+        const appendResponse = createDeferred<Response>();
+        const read = (sessionListCursor: string | null, request: () => Promise<Response>, applySessionListRenderables: () => void) =>
+            fetchAndApplySessions({
+                credentials: { token: 't', secret: 's' },
+                encryption,
+                sessionDataKeys: new Map(),
+                sessionListCursor,
+                request,
+                applySessions: vi.fn(),
+                applySessionListRenderables,
+                repairInvalidReadStateV1: async () => {},
+                log: { log: () => {} },
+            });
+        const appendPublished = vi.fn();
+        const append = read(encodeV2SessionListCursorV1('s_previous_last'), () => {
+            appendStarted.resolve();
+            return appendResponse.promise;
+        }, appendPublished);
+        await appendStarted.promise;
+
+        const refresh = await read(null, async () => jsonResponse({
+            sessions: [buildSessionRow({ id: 's_refreshed' })], nextCursor: null, hasNext: false,
+        }), vi.fn());
+        appendResponse.resolve(jsonResponse({
+            sessions: [buildSessionRow({ id: 's_stale_append' })], nextCursor: null, hasNext: false,
+        }));
+
+        expect(refresh.current).toBe(true);
+        expect((await append).current).toBe(false);
+        expect(appendPublished).not.toHaveBeenCalled();
+    });
+
     it('stops unfinished rows when a required row fails, before a same-page retry', async () => {
         const rows = [
             buildSessionRow({ id: 's_failed_required', dataEncryptionKey: 'required-envelope' }),
