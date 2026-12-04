@@ -256,7 +256,8 @@ function customHTML(s: AnyRec, F: AnyRec) {
     return `${open}${s.html || ''}</div></section>`;
 }
 
-function spotlightsHTML(s: AnyRec, F: AnyRec) {
+/** Spotlights: one idea each, words then picture. Exported for pages that compose their own sections (/enterprise). */
+export function spotlightsHTML(s: AnyRec, F: AnyRec) {
     const id = s.id || 'spotlights';
     const items = s.items
         .map((it: AnyRec, i: number) => {
@@ -265,8 +266,9 @@ function spotlightsHTML(s: AnyRec, F: AnyRec) {
             const pts = it.points?.length ? `<ul class="ed-spot__pts">${it.points.map((t: string) => `<li>${t}</li>`).join('')}</ul>` : '';
             const marks = it.marks?.length ? `<ul class="ed-spot__marks">${it.marks.map((m: AnyRec) => `<li>${mark(m.mark, 22)}<span>${esc(m.label)}</span></li>`).join('')}</ul>` : '';
             const fact = it.fact ? `<p class="ed-spot__fact">${it.fact}</p>` : '';
+            const more = it.link ? `<a class="ed-quiet" href="${esc(rewriteHref(it.link.href))}">${esc(it.link.label)}</a>` : '';
             return `<article class="ed-spot${flip ? ' ed-spot--flip' : ''}"${it.id ? ` id="${esc(it.id)}"` : ''}>
-      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}</div>
+      <div class="ed-spot__text" data-quiet>${eyebrowHTML(it.eyebrow)}<h3>${it.title}</h3><p>${it.text}</p>${pts}${marks}${fact}${more}</div>
       <figure class="ed-spot__fig">
         <div class="ed-plate ed-spot__stage" ${plateAttrs(it.palette || F.palette, it.disc || '0.5,0.2,1')}>${art}<div class="ed-spot__pic">${fitted(pic)}</div></div>
         ${it.cap ? `<figcaption class="ed-cap"><span>${esc(it.cap)}</span>${labTag(it.pic)}</figcaption>` : ''}
@@ -315,9 +317,11 @@ function contrastHTML(s: AnyRec, F: AnyRec) {
     return `${secOpen(s, F, 'ed-sec--contrast')}<div class="ed-cmp" data-quiet>${col(s.left, 'left')}${col(s.right, 'right')}</div></div></section>`;
 }
 
-function extrasHTML(s: AnyRec, F: AnyRec) {
+/** The feature list: an icon, a title and a sentence per item, each linking on when it has an `href`. Used by every
+ *  feature page's extras section and by /enterprise, so the icon size and grid stay one owner. */
+export function extrasListHTML(list: ReadonlyArray<AnyRec>) {
     const size = 38;
-    const items = s.items
+    const items = list
         .map((x: AnyRec) => {
             const href = rewriteHref(x.href || x.link || '');
             const artEl = x.mark ? mark(x.mark, size) : icon(x.icon || 'check', size);
@@ -325,7 +329,11 @@ function extrasHTML(s: AnyRec, F: AnyRec) {
             return `<li class="ed-ex__item ed-ex__item--link"><a class="ed-ex__link" href="${esc(href)}">${artEl}<h3>${withArrow(x.title, '<span class="ed-ex__go" aria-hidden="true">→</span>')}</h3><p>${x.text}</p></a></li>`;
         })
         .join('');
-    return `${secOpen(s, F, 'ed-sec--extras')}<ul class="ed-ex" data-quiet>${items}</ul></div></section>`;
+    return `<ul class="ed-ex" data-quiet>${items}</ul>`;
+}
+
+function extrasHTML(s: AnyRec, F: AnyRec) {
+    return `${secOpen(s, F, 'ed-sec--extras')}${extrasListHTML(s.items)}</div></section>`;
 }
 
 /** The bars caption for each moment (armBars says them; barsHTML reserves the longest, so the panel never resizes).

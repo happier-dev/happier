@@ -629,13 +629,13 @@ const COMPUTE_DETAIL = {
   team: {
     title: 'A shared team server, one sandbox per session',
     text: 'A Team admin connects one Hetzner server and publishes a preset. Members start sessions from New Session, each session runs in its own Docker sandbox enrolled to that member, and the server’s keys stay with the admin.',
-    facts: ['Members start sandboxes from presets the Team approved', 'The Team sets a cap per person and how long sandboxes live', 'Remove someone and their next launch is refused'],
+    facts: ['Members start sandboxes from presets the Team approved', 'Each preset sets how many sandboxes run at once and how long they live', 'Remove someone and their next launch is refused'],
     link: { href: '/features/machines#topology', label: 'See every place a session can run' },
   },
   cloud: {
     title: 'Cloud sandboxes members start on demand',
     text: 'A Team preset can create a Vercel, Daytona or E2B sandbox for one session when a member presses Send. The provider token stays on the custodian’s machine; members only ever see their own sandbox.',
-    facts: ['Created on Send, deleted on archive', 'Enrolled to the member who started it', 'Starts with the credential broker off'],
+    facts: ['Created on Send; the preset decides when it is removed', 'Enrolled to the member who started it', 'Starts with the credential broker off'],
     link: { href: '/features/machines#lazy-start', label: 'See how a cloud sandbox starts' },
   },
   server: {

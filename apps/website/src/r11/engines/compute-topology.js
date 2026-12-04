@@ -109,7 +109,7 @@ export const TOPOLOGY_NODES = {
     kind: 'Cloud sandbox',
     mark: 'vercel',
     name: 'Vercel Sandbox',
-    meta: 'Created on Send · deleted on archive',
+    meta: 'Created on Send for one session',
     groups: [
       {
         box: 'Sandbox for this session',

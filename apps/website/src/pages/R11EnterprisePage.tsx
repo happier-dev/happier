@@ -1,11 +1,10 @@
-import type { CSSProperties } from 'react';
 import { ENTERPRISE_DEPLOY_URL, ENTERPRISE_DOCS_URL } from '../data/enterprise';
 import { Island } from '../islands';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
 import { computeTopologyHTML } from '../r11/engines/compute-topology.js';
-import { fitted } from '../r11/editorialRenderer';
+import { extrasListHTML, spotlightsHTML } from '../r11/editorialRenderer';
 
 const FAQ_PLUS_SVG = (
     <svg
@@ -24,324 +23,53 @@ const FAQ_PLUS_SVG = (
 
 const CONTACT_HREF = 'mailto:hello@happier.dev?subject=Happier%20Enterprise%20%26%20Teams';
 
-type Pillar = {
-    icon: string;
-    title: string;
-    body: string;
-    href: string;
-};
+/** The page's sections carry the site's calm sky, as the page's layout mood does. */
+const PAGE = { sky: 'calm', palette: 'daybreak' };
 
-const CORE_PILLARS: ReadonlyArray<Pillar> = [
+/** The top of the page: the same feature list as /features and every feature page (editorialRenderer `extrasListHTML`).
+ *  Titles and sentences are HTML, as in the feature data. */
+const CAPABILITIES = [
     {
         icon: 'cloud',
-        title: 'Shared sandboxes & team servers',
-        body: 'Members start their own sandboxes on a shared team server or on Daytona, E2B, Vercel, Modal, Fly or Coder, from presets the Team approved, or keep working on their laptops.',
+        title: 'Shared sandboxes &amp; team servers',
+        text: 'Members start sandboxes on a shared server or on Daytona, E2B, Vercel, Modal, Fly or Coder from presets the Team approved, or keep working on their laptops.',
         href: '#compute',
     },
     {
         icon: 'team',
-        title: 'SSO, directory sync & access control',
-        body: 'Sign in through your OIDC provider (Okta, Entra ID, Auth0 and others), WorkOS or a GitHub organisation, sync a Team from your directory, and give access by Team, Group and role. Following a session is separate from access to it.',
-        href: '#governance',
+        title: 'SSO, directory sync &amp; roles',
+        text: 'Sign in through OIDC (Okta, Entra ID, Auth0 and others), WorkOS or a GitHub organisation, sync Teams from your directory, and give access by Team, Group and role.',
+        href: '#security',
     },
     {
         icon: 'lock',
-        title: 'End-to-end encryption & flexible hosting',
-        body: 'End-to-end encrypted by default. Run on Happier Cloud, a single-command MIT self-hosted Home, or high-availability Kubernetes with Redis, Postgres, S3, and mTLS.',
-        href: '#compute',
+        title: 'End-to-end encryption &amp; your own Home',
+        text: 'Encrypted on your devices by default. Use Happier Cloud, or run the Home yourself on one Docker container or on Kubernetes with Postgres, S3 and Redis.',
+        href: '#run-it-yourself',
     },
     {
         icon: 'key',
-        title: 'Brokered credentials & spend caps',
-        body: 'Share Anthropic, OpenAI, Google, OpenRouter or your own gateway with a Team through Happier’s broker: members run models while the key stays on the machine that holds it. Set limits per credential, member or Group.',
+        title: 'Brokered credentials &amp; usage limits',
+        text: 'Share Anthropic, OpenAI, Google, OpenRouter or your own gateway with a Team: members run models while the key stays on the machine that holds it.',
         href: '#showcase-credentials',
     },
     {
         icon: 'check',
-        title: 'Approval gates per action and machine',
-        body: 'For each action and each machine, choose what agents run on their own, what asks a person first and what stays off, so production waits for an approval while staging moves on.',
+        title: 'Approvals per action and machine',
+        text: 'Choose what agents run on their own, what asks a person first and what stays off, so production waits for a person while staging moves on.',
         href: '#showcase-approvals',
     },
     {
-        icon: 'apps',
-        title: 'Managed desktops & private sources',
-        body: 'Point managed desktops at your Account service and Home, and lock them there, with one policy file your MDM deploys. Add skills and plugins from your own private Git repositories.',
-        href: '#governance',
-    },
-];
-
-type DeploymentOption = {
-    id: string;
-    eyebrow: string;
-    icon: string;
-    title: string;
-    summary: string;
-    points: ReadonlyArray<string>;
-    footerLabel: string;
-    footerHref: string;
-};
-
-const DEPLOYMENT_OPTIONS: ReadonlyArray<DeploymentOption> = [
-    {
-        id: 'cloud-sandboxes',
-        eyebrow: 'SHARED CLOUD SANDBOXES',
-        icon: 'cloud',
-        title: 'Ephemeral & team sandboxes on demand',
-        summary: 'Give every engineer and coding agent an isolated, reproducible workspace they can hand off without fighting local setup.',
-        points: [
-            'Run on Daytona, E2B, Vercel, Modal, Fly, Coder or Docker sandboxes',
-            'Members launch from Team presets; the provider token stays with its custodian',
-            'Start a task from desktop, browser, or phone and keep it running while closed',
-        ],
-        footerLabel: 'Machines and sandboxes',
-        footerHref: '/features/machines',
-    },
-    {
-        id: 'team-servers',
-        eyebrow: 'DEDICATED SERVERS & BYO MACHINES',
-        icon: 'server',
-        title: 'Shared build hosts or developer laptops',
-        summary: 'Connect persistent team machines in your own cloud or VPC, or let engineers run sessions directly on their own workstations.',
-        points: [
-            'Provision, harden and watch servers on Hetzner or DigitalOcean, or add any server over SSH',
-            'Mix shared team build boxes with developer laptops in one workspace',
-            'Zero vendor lock-in: bring the agents, models, and hardware you already pay for',
-        ],
-        footerLabel: 'Teams & Groups',
-        footerHref: '/features/teams',
-    },
-    {
-        id: 'self-hosted-ha',
-        eyebrow: 'SELF-HOSTED HOME',
-        icon: 'lock',
-        title: 'Your infrastructure, your keys, your policy',
-        summary: 'Keep sessions, transcripts and account data inside your network with MIT-licensed self-hosting.',
-        points: [
-            'Start with one Docker container, then move to Kubernetes with Postgres and S3-compatible storage, adding Redis for several replicas',
-            'Require device certificates from your MDM with mTLS at your proxy',
-            'Turn features off for the whole Home, and lock managed desktops to it with a policy file',
-        ],
-        footerLabel: 'Self-hosting guide',
-        footerHref: '/features/self-hosting',
-    },
-];
-
-type ShowcaseItem = {
-    id: string;
-    flip?: boolean;
-    eyebrow: string;
-    title: string;
-    body: string;
-    points: ReadonlyArray<string>;
-    fact: string;
-    link?: { href: string; label: string };
-    palette: string;
-    disc: string;
-    /** A design-lab (`lab`) or site media (`r11`) capture, drawn by the shared spotlight figure (editorialRenderer `fitted`).
-     *  `crop` [x, y, w, h] shows the sheet or menu the text is about, not the whole window. */
-    shot: {
-        lab?: string;
-        r11?: string;
-        size: readonly [number, number];
-        crop: readonly [number, number, number, number];
-        mcrop?: readonly [number, number, number, number];
-    };
-    alt: string;
-    caption: string;
-};
-
-const SHOWCASE_ITEMS: ReadonlyArray<ShowcaseItem> = [
-    {
-        id: 'showcase-workspaces',
-        eyebrow: 'COMPUTE WITHOUT LOCK-IN',
-        title: 'Shared cloud sandboxes and team machines in one place.',
-        body: 'Launch isolated sandboxes on Daytona, E2B, Vercel or Docker, open folders on Coder workspaces and SSH hosts, connect Hetzner or DigitalOcean build servers, or attach developer machines, without splitting your team across separate tools.',
-        points: [
-            'Share a live session with teammates at Can view, Can steer or Admin, with tool approvals kept separate',
-            'Following is separate from access: people follow only what they care about and keep the access their role gives them',
-            'Works with Claude Code, Codex, OpenCode, Cursor, Antigravity, and any ACP agent',
-        ],
-        fact: 'Same session, transcript, and permission model whether work runs in a cloud sandbox, a VPC server, or a laptop.',
-        link: { href: '/features/teams#shared-compute', label: 'How Teams share compute' },
-        palette: 'daybreak',
-        disc: '0.78,0.28,0.85',
-        shot: { lab: 'remote-workspaces/add-menu', size: [2880, 1880], crop: [40, 80, 1420, 1130] },
-        alt: 'Happier 0.3 workspace picker showing shared cloud sandboxes, remote servers, and container environments',
-        caption: 'Open a folder on a Coder workspace or an SSH host straight from the Projects menu.',
-    },
-    {
-        id: 'showcase-credentials',
-        flip: true,
-        eyebrow: 'BROKERED MODEL CREDENTIALS',
-        title: 'Share model accounts without handing out keys.',
-        body: 'Share a connected account or provider with a Team, a Group or chosen people through Happier’s broker: they run models with it while the key stays on the machine that holds it. When someone truly needs a value, give it as a saved secret, encrypted end to end.',
-        points: [
-            'Limits per credential, per member, per Group or per person, on requests, tokens or cost',
-            'Request policy narrows models, request formats and reasoning effort',
-            'Remove someone and their next brokered request stops',
-        ],
-        fact: 'Brokered by default. Giving someone the value directly is a separate choice, and the share sheet says so.',
-        link: { href: '/features/teams#keys', label: 'How key sharing works' },
-        palette: 'indigo',
-        disc: '0.24,0.32,0.82',
-        shot: { r11: 'teams/cred-share', size: [2880, 1880], crop: [880, 80, 1120, 800] },
-        alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine',
-        caption: 'Teammates use the account through your machine; the key never leaves it.',
-    },
-    {
-        id: 'showcase-approvals',
-        eyebrow: 'PRODUCTION GOVERNANCE',
-        title: 'Production asks a person first. Staging moves on its own.',
-        body: 'Let agents prepare releases, apply server setup and diagnose services. For every action, choose who may run it from the app, from agents, automations, voice or the CLI, and override it per machine.',
-        points: [
-            'Off, Ask first or Allowed, set separately for agents, automations, voice and the CLI',
-            'Per machine: shop-prod asks first while a development server runs without asking',
-            'Approve or deny from desktop, browser or phone, with the exact change shown',
-        ],
-        fact: 'Turn a capability off for the whole Home from server policy, and every app hides it instead of failing mid-run.',
-        palette: 'aurora',
-        disc: '0.76,0.68,0.86',
-        shot: { lab: 'servers/approvals-setting', size: [2880, 2006], crop: [900, 100, 1700, 1440] },
-        alt: 'Approval settings for Apply Machine setup: agents, voice and the CLI set to Ask first, with shop-prod asking first and vps-1 allowed',
-        caption: 'Apply Machine setup asks first for agents, and production asks even when a development server does not.',
-    },
-    {
-        id: 'showcase-reviews',
-        flip: true,
-        eyebrow: 'REVIEWS WITH PEOPLE AND AGENTS',
-        title: 'Teammates, agents and review engines on the same change.',
-        body: 'Review a turn, a branch, a commit or a pull request with coding agents that each run on the model, key and machine you pick, a Bot, a teammate and a review engine such as CodeRabbit. Findings are verified, and the fixes you approve go back to the session that can make them.',
-        points: [
-            'Teammates leave line comments and a verdict in Happier, next to the agents’ findings',
-            'Add a double-check step that verifies the first reviewers’ findings',
-            'Round two shows what was fixed, what is still there and what is new',
-        ],
-        fact: 'Reviewers read the changes without editing them, and report back in one place.',
-        link: { href: '/features/reviews', label: 'How Reviews work' },
-        palette: 'daybreak',
-        disc: '0.5,0.12,1.15',
-        // Phones end the list at CodeRabbit (mcrop), so the words and the list share one screen.
-        shot: { lab: 'reviews/start-sheet', size: [2880, 3640], crop: [840, 970, 1180, 1240], mcrop: [840, 970, 1180, 1110] },
-        alt: 'Who reviews: Claude and Codex in new sessions with their own model and key, an existing session, the Release desk Bot, teammate Ari Novak and the CodeRabbit review engine',
-        caption: 'Pick reviewers from sessions, Bots, people and engines in one list.',
-    },
-    {
-        id: 'showcase-databases',
-        eyebrow: 'DATA ACCESS',
-        title: 'Decide who can change each database, and how far agents may go.',
-        body: 'Turn on editing for an Environment, pick the people, Groups or Teams who may change data, and set agents to None, Read, or Read and write. Everyone else who can open the Environment reads only.',
-        points: [
-            'Agent writes ask first, with the exact SQL on the approval card',
-            'Reads run through a read-only database role; credentials never reach a transcript',
-            'Rows and SQL travel end to end encrypted from the machine to your device',
-        ],
-        fact: 'Parameter values are never stored on the server, not even in approval history.',
-        palette: 'glacier',
-        disc: '0.26,0.66,0.84',
-        // The cut 75 capture shows one database's access popover: Can edit, the review note and the agents' level.
-        shot: { lab: 'databases/dbAccess-sheet', size: [2880, 1880], crop: [170, 192, 790, 368] },
-        alt: 'Access to the capture database: you can edit rows, every change is reviewed before it is applied, and agents are set to Read and write, asking first',
-        caption: 'Edit access and how far agents may go, for one database.',
-    },
-];
-
-type GovernanceLinkItem = {
-    icon: string;
-    title: string;
-    body: string;
-    href: string;
-};
-
-const GOVERNANCE_ITEMS: ReadonlyArray<GovernanceLinkItem> = [
-    {
-        icon: 'lock',
-        title: 'End-to-end encryption & storage policy',
-        body: 'End-to-end encrypted by default so the relay cannot read transcripts, with explicit storage-policy options and verifiable MIT-licensed cryptography.',
-        href: '/security',
-    },
-    {
-        icon: 'team',
-        title: 'SSO, Directory Sync, Teams & sharing',
-        body: 'OIDC, WorkOS and GitHub sign-in, directory sync for a Team, Groups and roles, and sharing where every session, machine and key is its own grant.',
-        href: '/features/teams',
-    },
-    {
-        icon: 'server',
-        title: 'Self-hosted Home, Kubernetes & managed desktops',
-        body: 'Run one Docker container or Kubernetes with Postgres and S3, device certificates through mTLS, retention you choose, and a policy file for managed desktops.',
-        href: '/features/self-hosting',
-    },
-    {
-        icon: 'key',
-        title: 'Brokered credentials & limits',
-        body: 'Share Anthropic, OpenAI, Google and your own gateway through the broker, with limits per credential, member or Group, and usage by person.',
-        href: '/features/secrets',
-    },
-    {
-        icon: 'cloud',
-        title: 'Shared cloud sandboxes & build servers',
-        body: 'Run sessions on Hetzner, DigitalOcean, Daytona, E2B, Vercel, Coder or Docker sandboxes alongside developer laptops.',
-        href: '/features/machines',
-    },
-    {
-        icon: 'gauge',
-        title: 'Team & Enterprise plans',
-        body: 'Transparent licensing across self-hosted open source, managed Happier Cloud, and dedicated enterprise support and SLAs.',
-        href: '/plans',
-    },
-];
-
-type FaqItem = {
-    q: string;
-    a: ReadonlyArray<string>;
-};
-
-const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
-    {
-        q: 'Does Happier work with Zero Data Retention (ZDR), Bedrock, Vertex AI, or our private LLM gateway?',
-        a: [
-            'Yes. Organisations with Zero Data Retention contracts, Amazon Bedrock, Google Cloud Vertex AI, Microsoft Foundry, or an internal LLM gateway often cannot enable vendor-hosted remote-control features because those require storing transcripts on the model vendor’s servers.',
-            'With Happier, agent processes run on your own cloud sandboxes, team servers, or developer machines and talk directly to your approved model endpoint. Traffic never routes through a third-party model proxy, and when you self-host the relay, session metadata stays inside your network as well.',
-        ],
-    },
-    {
-        q: 'How does end-to-end encryption work with retention and compliance policies?',
-        a: [
-            'Fresh Happier servers default to end-to-end encrypted storage only: transcripts and session payloads are encrypted on client devices before upload, and plaintext writes are rejected.',
-            'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy.',
-        ],
-    },
-    {
-        q: 'How are SSO, offboarding, and mTLS client certificates enforced?',
-        a: [
-            'Turn off anonymous signup and require OIDC, WorkOS or GitHub organisation sign-in. GitHub organisation membership is re-checked on the interval you set, and people who no longer qualify are refused. Directory sync keeps a Team’s membership in step with your directory; SSO alone does not remove people, so pair it with directory sync or removal.',
-            'For device-level trust, terminate mTLS at your reverse proxy using client certificates issued by your MDM and forward the verified identity to Happier with issuer and domain allowlists.',
-        ],
-    },
-    {
-        q: 'How do brokered model credentials and per-Group spend caps protect our API keys?',
-        a: [
-            'Admins share Anthropic, OpenAI, Google or private gateway connections with a Team or Group through Happier’s broker, with limits on requests, tokens or cost. Bedrock and Vertex AI connect through launch profiles or Claude Code’s own settings.',
-            'Brokered use runs through the machine that holds the key, so members never receive it. Each brokered request checks current access and limits, so removing someone stops their next request. Giving someone the value itself is a separate choice, made as an end-to-end encrypted saved secret.',
-        ],
-    },
-    {
-        q: 'Can we deploy on Kubernetes and manage desktop apps with MDM?',
-        a: [
-            'Yes. Start small with one MIT-licensed Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.',
-            'For managed macOS, Windows and Linux workstations, your MDM places one policy file that sets and can lock the Account service and Home, and can preselect defaults for new sessions. It configures the installed desktop app and CLI.',
-        ],
-    },
-    {
-        q: 'Is Happier open source, and can our security team audit the code?',
-        a: [
-            'Yes. The core client, CLI, protocol, and self-hosted server are MIT-licensed and inspectable in our public repository. We do not claim third-party certifications we do not hold; every security and access control on this page is backed by inspectable code and documentation.',
-        ],
+        icon: 'devices',
+        title: 'Managed desktops &amp; machine limits',
+        text: 'One policy file from your MDM locks desktops to your Home, sets which agents may run and how much permission they get, and turns features off.',
+        href: '#security',
     },
 ];
 
 /** The machines lane's compute map (one owner for this diagram), framed for an organisation: a shared team server with a
- *  sandbox per session, cloud sandboxes members start from presets, and developer laptops. Mounted by R11AgentsIsland. */
+ *  sandbox per session, cloud sandboxes members start from presets, and developer laptops. Mounted by R11AgentsIsland.
+ *  Capacity and lifetime are set per preset (managed machine presets), so the facts say that rather than a fixed rule. */
 const COMPUTE_MAP_HTML = computeTopologyHTML({
     id: 'ent',
     initial: 'team',
@@ -350,17 +78,407 @@ const COMPUTE_MAP_HTML = computeTopologyHTML({
         team: {
             title: 'A shared team server, one sandbox per session',
             text: 'An admin connects one server and publishes a preset. Members start sessions from New Session, each session runs in its own Docker sandbox enrolled to that member, and the server’s keys stay with the admin.',
-            facts: ['Members start sandboxes from presets the Team approved', 'The Team sets a cap per person and how long sandboxes live', 'Remove someone and their next launch is refused'],
+            facts: ['Members start sandboxes from presets the Team approved', 'Each preset sets how many sandboxes run at once and how long they live', 'Remove someone and their next launch is refused'],
             link: { href: '/features/teams#shared-compute', label: 'How Teams share compute' },
         },
         cloud: {
             title: 'Cloud sandboxes members start on demand',
             text: 'A Team preset can create a Vercel, Daytona or E2B sandbox for one session when a member presses Send. The provider token stays on the custodian’s machine; members only ever see their own sandbox.',
-            facts: ['Created on Send, deleted on archive', 'Enrolled to the member who started it', 'No cloud token handed to members'],
+            facts: ['Created on Send; the preset decides when it is removed', 'Enrolled to the member who started it', 'No cloud token handed to members'],
             link: { href: '/features/machines#lazy-start', label: 'How a cloud sandbox starts' },
         },
     },
 });
+
+type Mark = { mark?: string; icon?: string };
+const MarkCanvas = ({ mark, icon }: Mark) =>
+    mark ? (
+        <canvas data-mark={mark} data-size={16} aria-hidden="true" />
+    ) : (
+        <canvas data-dot-icon={icon} data-size={16} aria-hidden="true" />
+    );
+
+type SessionRow = Mark & { title: string; status: string; st: 'run' | 'wait' | 'boot' };
+
+/** A session row in the compute map's own anatomy (compute-topology.css `.ctp-sess`): mark, title, status. */
+const Session = ({ row }: { row: SessionRow }) => (
+    <li className="ctp-sess" data-st={row.st}>
+        <span className="ctp-sess__mark">
+            <MarkCanvas mark={row.mark} icon={row.icon} />
+        </span>
+        <span className="ctp-sess__t">{row.title}</span>
+        <span className="ctp-sess__st">{row.status}</span>
+    </li>
+);
+
+const ON_DEMAND: ReadonlyArray<SessionRow> = [
+    { mark: 'docker', title: 'Review the checkout PR', status: 'Running · Ana · Docker on acme-shared', st: 'run' },
+    { mark: 'e2b', title: 'Fix the flaky upload test', status: 'Running · Ben · E2B sandbox', st: 'run' },
+    { mark: 'vercel', title: 'Try the Postgres 17 migration', status: 'Starting · You · Vercel sandbox', st: 'boot' },
+];
+
+type Place = Mark & { name: string; sub: string; tag: string };
+/** Shared hosts and personal laptops side by side, as the Machines list shows them. */
+const PLACES: ReadonlyArray<Place> = [
+    { mark: 'hetzner', name: 'hz-build', sub: 'Build host · Ana, Ben and 4 more', tag: 'Shared' },
+    { mark: 'digitalocean', name: 'do-ci-2', sub: 'CI runner · Platform Team', tag: 'Shared' },
+    { mark: 'apple', name: 'maya-mbp', sub: 'Maya’s laptop', tag: 'Personal' },
+];
+
+type Ownership = Mark & { label: string; value: string; code?: boolean };
+const YOURS: ReadonlyArray<Ownership> = [
+    { icon: 'server', label: 'Your infrastructure', value: 'happier.acme.internal · Kubernetes, Postgres, S3' },
+    { icon: 'key', label: 'Your key', value: 'Made on your devices, never by the Home' },
+    { icon: 'lock', label: 'Your policy', value: '"permissionCeiling": "acceptEdits"', code: true },
+];
+
+type Way = { id: string; title: string; text: string; href: string; label: string; fig: 'demand' | 'places' | 'yours'; alt: string };
+
+/** Three ways to run, each shown as a small picture instead of a list: sandboxes per session, one host or a laptop, and
+ *  the parts you own. */
+const WAYS: ReadonlyArray<Way> = [
+    {
+        id: 'sandboxes-on-demand',
+        fig: 'demand',
+        title: 'Ephemeral and team sandboxes on demand',
+        text: 'Each session gets its own sandbox from a Team preset, on a shared server or a cloud provider, and nobody is handed the provider token.',
+        href: '/features/machines',
+        label: 'Machines and sandboxes',
+        alt: 'A Team preset running three sessions, each in its own sandbox: Docker on a shared server, E2B and Vercel.',
+    },
+    {
+        id: 'hosts-or-laptops',
+        fig: 'places',
+        title: 'A shared build host or developer laptops',
+        text: 'Connect build servers in your cloud or VPC, add any server over SSH, and keep engineers’ own laptops in the same workspace.',
+        href: '/features/servers',
+        label: 'Servers',
+        alt: 'Machines in one workspace: a shared Hetzner build host, a shared DigitalOcean CI runner and Maya’s MacBook.',
+    },
+    {
+        id: 'run-it-yourself',
+        fig: 'yours',
+        title: 'Your infrastructure, your key, your policy',
+        text: 'Run the Home inside your network, keep encryption keys on your devices, and lock managed desktops to your rules with one policy file.',
+        href: '/features/self-hosting',
+        label: 'Self-hosting guide',
+        alt: 'Your Home on your own Kubernetes cluster, encryption keys created on your devices, and a policy file that locks desktops to that Home.',
+    },
+];
+
+function WayFigure({ way }: { way: Way }) {
+    if (way.fig === 'demand') {
+        return (
+            <div className="ent-way__fig" role="img" aria-label={way.alt}>
+                <p className="ent-way__bar">
+                    <span>Preset · Team sandbox</span>
+                    <span className="tnum">3 of 8 running</span>
+                </p>
+                <ul className="ent-way__rows">
+                    {ON_DEMAND.map((row) => (
+                        <Session key={row.title} row={row} />
+                    ))}
+                </ul>
+            </div>
+        );
+    }
+    if (way.fig === 'places') {
+        return (
+            <div className="ent-way__fig" role="img" aria-label={way.alt}>
+                <ul className="ent-own">
+                    {PLACES.map((place) => (
+                        <li key={place.name}>
+                            <MarkCanvas mark={place.mark} />
+                            <b>{place.name}</b>
+                            <span>{place.sub}</span>
+                            <em data-tag={place.tag}>{place.tag}</em>
+                        </li>
+                    ))}
+                </ul>
+            </div>
+        );
+    }
+    return (
+        <div className="ent-way__fig" role="img" aria-label={way.alt}>
+            <ul className="ent-own">
+                {YOURS.map((row) => (
+                    <li key={row.label}>
+                        <MarkCanvas icon={row.icon} />
+                        <b>{row.label}</b>
+                        {row.code ? <code>{row.value}</code> : <span>{row.value}</span>}
+                    </li>
+                ))}
+            </ul>
+        </div>
+    );
+}
+
+/** Captures for the spotlights: lab (`lab`) or site media (`r11`); `crop` frames what the words are about and `mcrop` is the
+ *  tighter phone crop (editorialRenderer `fitted`). */
+const SHOWCASE = {
+    id: 'showcase',
+    label: 'Inside the workspace',
+    items: [
+        {
+            id: 'showcase-workspaces',
+            eyebrow: 'COMPUTE WITHOUT LOCK-IN',
+            title: 'Shared cloud sandboxes and team machines in one place.',
+            text: 'Launch isolated sandboxes on Daytona, E2B, Vercel or Docker, open folders on Coder workspaces and SSH hosts, connect Hetzner or DigitalOcean build servers, or attach developer machines, without splitting your team across separate tools.',
+            points: [
+                'Share a live session with teammates at Can view, Can steer or Admin, with tool approvals kept separate',
+                'Following is separate from access: people follow only what they care about and keep the access their role gives them',
+                'Works with Claude Code, Codex, OpenCode, Cursor, Antigravity, and any ACP agent',
+            ],
+            fact: 'Same session, transcript, and permission model whether work runs in a cloud sandbox, a VPC server, or a laptop.',
+            link: { href: '/features/teams#shared-compute', label: 'How Teams share compute' },
+            palette: 'daybreak',
+            disc: '0.78,0.28,0.85',
+            pic: {
+                lab: 'remote-workspaces/add-menu',
+                size: [2880, 1880],
+                crop: [40, 80, 1420, 1130],
+                alt: 'Happier workspace picker showing shared cloud sandboxes, remote servers, and container environments',
+            },
+            cap: 'Open a folder on a Coder workspace or an SSH host straight from the Projects menu.',
+        },
+        {
+            id: 'showcase-credentials',
+            eyebrow: 'BROKERED MODEL CREDENTIALS',
+            title: 'Share model accounts without handing out keys.',
+            text: 'Share a connected account or provider with a Team, a Group or chosen people through Happier’s broker: they run models with it while the key stays on the machine that holds it. When someone truly needs a value, give it as a saved secret, encrypted end to end.',
+            points: [
+                'Limits per credential, member, Group or person, on requests, tokens or cost',
+                'Request policy narrows models, request formats and reasoning effort',
+                'Remove someone and their next brokered request stops',
+            ],
+            fact: 'Brokered by default. Giving someone the value directly is a separate choice, and the share sheet says so.',
+            link: { href: '/features/teams#keys', label: 'How key sharing works' },
+            palette: 'indigo',
+            disc: '0.24,0.32,0.82',
+            pic: {
+                r11: 'teams/cred-share',
+                size: [2880, 1880],
+                crop: [880, 80, 1120, 800],
+                alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine',
+            },
+            cap: 'Teammates use the account through your machine; the key never leaves it.',
+        },
+        {
+            id: 'showcase-approvals',
+            eyebrow: 'PRODUCTION GOVERNANCE',
+            title: 'Production asks a person first. Staging moves on its own.',
+            text: 'Let agents prepare releases, apply server setup and diagnose services. For every action, choose who may run it from the app, from agents, automations, voice or the CLI, and override it per machine.',
+            points: [
+                'Off, Ask first or Allowed, set separately for agents, automations, voice and the CLI',
+                'Per machine: shop-prod asks first while a development server runs without asking',
+                'Approve or deny from desktop, browser or phone, with the change shown when the action reports one',
+            ],
+            fact: 'Turn a capability off for the whole Home from server policy, and every app hides it instead of failing mid-run.',
+            palette: 'aurora',
+            disc: '0.76,0.68,0.86',
+            pic: {
+                lab: 'servers/approvals-setting',
+                size: [2880, 2006],
+                crop: [900, 100, 1700, 1440],
+                alt: 'Approval settings for Apply Machine setup: agents, voice and the CLI set to Ask first, with shop-prod asking first and vps-1 allowed',
+            },
+            cap: 'Apply Machine setup asks first for agents, and production asks even when a development server does not.',
+        },
+        {
+            id: 'showcase-reviews',
+            eyebrow: 'REVIEWS WITH PEOPLE AND AGENTS',
+            title: 'Teammates, agents and review engines on the same change.',
+            text: 'Review a turn, a branch, a commit or a pull request with coding agents that each run on the model, key and machine you pick, a Bot, a teammate and a review engine such as CodeRabbit. Findings are verified, and the fixes you approve go back to the session that can make them.',
+            points: [
+                'Teammates leave line comments and a verdict in Happier, next to the agents’ findings',
+                'Add a double-check step that verifies the first reviewers’ findings',
+                'Round two shows what was fixed, what is still there and what is new',
+            ],
+            fact: 'Reviewers read the changes without editing them, and report back in one place.',
+            link: { href: '/features/reviews', label: 'How Reviews work' },
+            palette: 'daybreak',
+            disc: '0.5,0.12,1.15',
+            // Phones end the list at CodeRabbit (mcrop), so the words and the list share one screen.
+            pic: {
+                lab: 'reviews/start-sheet',
+                size: [2880, 3640],
+                crop: [840, 970, 1180, 1240],
+                mcrop: [840, 970, 1180, 1110],
+                alt: 'Who reviews: Claude and Codex in new sessions with their own model and key, an existing session, the Release desk Bot, teammate Ari Novak and the CodeRabbit review engine',
+            },
+            cap: 'Pick reviewers from sessions, Bots, people and engines in one list.',
+        },
+        {
+            id: 'showcase-databases',
+            eyebrow: 'DATA ACCESS',
+            title: 'Decide who can change each database, and how far agents may go.',
+            text: 'Turn on editing for an Environment, pick the people, Groups or Teams who may change data, and set agents to None, Read, or Read and write. Everyone else who can open the Environment reads only.',
+            points: [
+                'Agent writes ask first, with the exact SQL on the approval card',
+                'Reads run through a read-only database role; credentials never reach a transcript',
+                'Rows and SQL travel end to end encrypted from the machine to your device',
+            ],
+            fact: 'Parameter values are never stored on the server, not even in approval history.',
+            palette: 'glacier',
+            disc: '0.26,0.66,0.84',
+            // The cut 75 capture shows one database's access popover: Can edit, the review note and the agents' level.
+            pic: {
+                lab: 'databases/dbAccess-sheet',
+                size: [2880, 1880],
+                crop: [170, 192, 790, 368],
+                alt: 'Access to the capture database: you can edit rows, every change is reviewed before it is applied, and agents are set to Read and write, asking first',
+            },
+            cap: 'Edit access and how far agents may go, for one database.',
+        },
+    ],
+};
+
+type Layer = Mark & { name: string; who: string; sets: ReadonlyArray<string> };
+
+/** Who decides what: each layer has one owner, from the device up to a single action. */
+const LAYERS: ReadonlyArray<Layer> = [
+    {
+        icon: 'homes',
+        name: 'Home',
+        who: 'Home owner and admins',
+        sets: ['Sign-in providers', 'Who may join', 'Who may create Teams', 'Encryption policy', 'Retention', 'Features on or off'],
+    },
+    {
+        icon: 'team',
+        name: 'Team',
+        who: 'Team owners and admins',
+        sets: ['Roles and Groups', 'Directory sync', 'Default sharing', 'Sharing outside the Team', 'Shared credentials and limits'],
+    },
+    {
+        icon: 'machines',
+        name: 'Machine',
+        who: 'Its owner',
+        sets: ['Who may use it, and at which role', 'Sandbox presets', 'Capacity and lifetime'],
+    },
+    {
+        icon: 'devices',
+        name: 'Device',
+        who: 'Your MDM, with a policy file',
+        sets: ['Locked to your Home', 'Allowed agents', 'Highest permission mode', 'Default settings for new sessions'],
+    },
+    {
+        icon: 'check',
+        name: 'Action',
+        who: 'The approval policy',
+        sets: ['Off', 'Ask first', 'Allowed', 'Per agent, automation, voice and CLI', 'Per machine'],
+    },
+];
+
+/** Account, device and token controls the audit found missing from this page; each links to where it is explained. */
+const PROTECTIONS = [
+    {
+        icon: 'clock',
+        title: 'Administration activity',
+        text: 'The Home records each policy, sign-in and account change with who made it, and never the secret values.',
+        href: '/features/self-hosting',
+    },
+    {
+        icon: 'devices',
+        title: 'Device sign-ins',
+        text: 'See every device and terminal signed in to an account and sign them out. Signing out everywhere can also revoke its API tokens.',
+        href: '/security',
+    },
+    {
+        icon: 'key',
+        title: 'Recovery key',
+        text: 'A recovery key restores an encrypted account on a new device. The Home cannot do it for you, because it cannot read your sessions.',
+        href: '/security',
+    },
+    {
+        icon: 'terminal',
+        title: 'Scoped API tokens',
+        text: 'Account tokens carry only the access they were granted, expire when you choose and can be revoked. Team credentials issue their own broker keys.',
+        href: '/features/cli-sdk',
+    },
+    {
+        icon: 'lock',
+        title: 'Secret and credential activity',
+        text: 'Saved secrets and Team credentials show who used a value and who revealed it, as separate events.',
+        href: '/features/secrets',
+    },
+    {
+        icon: 'team',
+        title: 'Offboarding',
+        text: 'Suspend an account and sign it out everywhere. Directory sync removes people from Teams, and their next brokered request is refused.',
+        href: '/features/teams',
+    },
+];
+
+const SECURITY_SPOTS = {
+    id: 'security-controls',
+    label: 'Sign-in, sharing and retention',
+    items: [
+        {
+            id: 'sign-in-providers',
+            eyebrow: 'SIGN-IN PROVIDERS',
+            title: 'Choose how people sign in, and what Teams may connect.',
+            text: 'Add OIDC providers such as Okta and Entra ID, GitHub sign-in with organisation rules, WorkOS for a Team’s company sign-in, or certificates your proxy verifies with mTLS. Decide whether Teams may use the Home’s providers.',
+            points: [
+                'Require membership of any or all GitHub organisations, checked again on the interval you set',
+                'Identity providers may sit on private addresses only when you list the hosts',
+                'Providers set by your deployment show as read-only',
+            ],
+            palette: 'indigo',
+            disc: '0.3,0.4,0.9',
+            pic: {
+                r11: 'self-hosting/hcSignin-RA',
+                size: [1440, 1500],
+                density: 1,
+                crop: [640, 150, 610, 680],
+                mcrop: [650, 400, 430, 268],
+                alt: 'Sign-in providers for a Home: GitHub sign-in ready, WorkOS needing a client ID, Okta tested, Entra ID needing a retest, Acme SSO set by the deployment, and a GitHub App verified on two organisations',
+            },
+            cap: 'GitHub, WorkOS and company sign-in for one Home.',
+        },
+        {
+            id: 'team-policy',
+            eyebrow: 'TEAM POLICY',
+            title: 'Set what a Team shares by default, and what new members see.',
+            text: 'Start sessions private, shared or always shared with the Team, choose who may share outside it, and decide whether new members see earlier sessions or only what is shared after they join.',
+            points: [
+                'Reviews have their own default audience',
+                'Invite by link or email, or admit people from your directory',
+                'Archive a Team to stop its access while keeping members, Groups and history',
+            ],
+            link: { href: '/features/teams', label: 'How Teams and Groups work' },
+            palette: 'daybreak',
+            disc: '0.6,0.24,1',
+            pic: {
+                r11: 'teams/team-settings',
+                size: [2880, 1880],
+                crop: [1320, 850, 1170, 610],
+                alt: 'Team settings for Platform: new sessions start private, anyone may share outside Platform, and new members see sessions from when they join',
+            },
+            cap: 'Sharing defaults for one Team; nothing already shared changes.',
+        },
+        {
+            id: 'retention',
+            eyebrow: 'RETENTION',
+            title: 'See what retention would delete before it runs.',
+            text: 'Set how long the Home keeps inactive sessions, usage records, automation runs and audit history. Dry-run mode counts what each rule would delete, so you can check the numbers first.',
+            points: [
+                'Rules run on timestamps and activity, without decrypting a transcript',
+                'Changes apply from the next clean-up',
+            ],
+            palette: 'glacier',
+            disc: '0.3,0.6,0.9',
+            pic: {
+                r11: 'self-hosting/hcData-D',
+                size: [1440, 940],
+                density: 1,
+                crop: [650, 170, 590, 360],
+                mcrop: [655, 424, 465, 104],
+                alt: 'Data settings: automatic deletion on, a dry run that ran at 10:42 and deleted nothing, and inactive sessions that would be deleted after 90 days: 1,204 of 5,000 examined',
+            },
+            cap: 'A dry run: 1,204 inactive sessions would go, and nothing has been deleted.',
+        },
+    ],
+};
 
 type MoreItem = { icon: string; title: string; body: string; href: string };
 
@@ -374,89 +492,265 @@ const MORE_ITEMS: ReadonlyArray<MoreItem> = [
     { icon: 'server', title: 'Servers', body: 'Provision, harden, watch and update your own servers, with every change shown first.', href: '/features/servers' },
     { icon: 'database', title: 'Databases', body: 'Browse, tune and back up databases, with editing and agent access set per Environment.', href: '/features/databases' },
     { icon: 'pulse', title: 'Monitoring', body: 'Health checks and traces; a failing check becomes a session with the evidence attached.', href: '/features/monitoring' },
-    { icon: 'gauge', title: 'Usage & cost', body: 'Spend and quotas per account, and account pools that switch before a limit stops work.', href: '/features/usage-limits' },
-    { icon: 'apps', title: 'Plugins, MCP & Code Mode', body: 'MCP servers, skills and plugins set up once follow each person to every machine.', href: '/features/plugins' },
-    { icon: 'terminal', title: 'CLI, API & SDK', body: 'Drive sessions, reviews and workflows from scripts and CI.', href: '/features/cli-sdk' },
+    { icon: 'gauge', title: 'Usage & cost', body: 'Spend and quotas per account, and account pools that switch when one reaches its limit.', href: '/features/usage-limits' },
+    { icon: 'apps', title: 'Plugins, MCP & Code Mode', body: 'MCP servers, skills and plugins, including ones from your private Git repositories, follow each person to every machine.', href: '/features/plugins' },
+    { icon: 'terminal', title: 'CLI, API & SDK', body: 'Drive sessions, reviews and workflows from scripts and CI with scoped API tokens.', href: '/features/cli-sdk' },
     { icon: 'agent', title: 'Every coding agent', body: `Claude Code, Codex, Antigravity, OpenCode and ${NAMED_AGENTS.length - 4} more, under the same rules and approvals.`, href: '/agents' },
 ];
 
+type FaqItem = {
+    q: string;
+    a: ReadonlyArray<string>;
+};
+
+const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
+    {
+        q: 'Does Happier work with Zero Data Retention (ZDR), Bedrock, Vertex AI, or our private LLM gateway?',
+        a: [
+            'Yes. Organisations with Zero Data Retention contracts, Amazon Bedrock, Google Cloud Vertex AI, Microsoft Foundry, or an internal LLM gateway often cannot enable vendor-hosted remote-control features because those require storing transcripts on the model vendor’s servers.',
+            'With Happier, agent processes run on your own cloud sandboxes, team servers, or developer machines and call the model endpoint you configure. Happier adds no model proxy of its own; a Team’s brokered credentials run through the machine that holds the key. When you self-host the Home, session metadata stays inside your network too. Whether a setup qualifies for ZDR depends on your provider contract and where you run the Home.',
+        ],
+    },
+    {
+        q: 'How does end-to-end encryption work with retention and compliance policies?',
+        a: [
+            'Fresh Happier servers default to end-to-end encrypted storage only: transcripts and session payloads are encrypted on client devices before upload, and plaintext writes are rejected. The people and machines you give a session to can read it, because that is how they work on it.',
+            'Retention policies run on session metadata timestamps and activity state, so your server can automatically purge inactive sessions on the schedule you set without ever needing to decrypt a transcript. Organisations that manage encryption at the infrastructure layer and require server-side indexing can explicitly select that storage policy; on a plaintext session the server can read the transcript.',
+        ],
+    },
+    {
+        q: 'How are SSO, offboarding, and mTLS client certificates enforced?',
+        a: [
+            'Turn off anonymous signup and require OIDC, WorkOS or GitHub organisation sign-in. GitHub organisation membership is checked again on the interval you set, and people who no longer qualify are refused. Directory sync keeps a Team’s membership in step with your directory; SSO alone does not remove people, so pair it with directory sync or removal.',
+            'Home admins can suspend an account and sign it out of every device. For device-level trust, terminate mTLS at your reverse proxy using client certificates issued by your MDM and forward the verified identity to Happier with issuer and domain allowlists.',
+        ],
+    },
+    {
+        q: 'Is there an audit log?',
+        a: [
+            'Yes. The Home’s Activity view lists administration events (policy, settings, sign-in providers and account changes) with who made each one, and never includes secret values. Team credentials and saved secrets keep their own activity, showing who used a value and who revealed it, and Database Workbench records each write.',
+            'Audit records follow the Home’s retention rules, which you can preview with a dry run before anything is deleted.',
+        ],
+    },
+    {
+        q: 'How do brokered model credentials and usage limits protect our API keys?',
+        a: [
+            'Admins share Anthropic, OpenAI, Google or private gateway connections with a Team or Group through Happier’s broker, with limits on requests, tokens or cost. Bedrock and Vertex AI connect through launch profiles or Claude Code’s own settings.',
+            'Brokered use runs through the machine that holds the key, so members never receive it. Each brokered request checks current access and the use recorded so far, so removing someone stops their next request; requests already running at the same moment can take a limit slightly over. Giving someone the value itself is a separate choice, made as an end-to-end encrypted saved secret.',
+        ],
+    },
+    {
+        q: 'Can we deploy on Kubernetes and manage desktop apps with MDM?',
+        a: [
+            'Yes. Start small with one MIT-licensed Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.',
+            'For managed macOS, Windows and Linux workstations, your MDM places one policy file that sets and can lock the Account service and Home, preselects defaults for new sessions, lists the agents that may run, sets the highest permission mode they may use, and turns features off. It configures the installed desktop app, CLI and daemon on that machine.',
+        ],
+    },
+    {
+        q: 'Is Happier open source, and can our security team audit the code?',
+        a: [
+            'Yes. The core client, CLI, protocol, and self-hosted server are MIT-licensed and inspectable in our public repository. We do not claim third-party certifications we do not hold; every security and access control on this page is backed by inspectable code and documentation.',
+        ],
+    },
+];
+
 const ENTERPRISE_PAGE_CSS = `
-  .ent-deploy-grid {
+  /* Three ways to run: a picture first, then a title, a sentence and a link. */
+  .ent-ways {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 16px;
-    align-items: stretch;
+    margin-top: clamp(28px, 3vw, 40px);
   }
-  .ent-deploy-card {
+  .ent-way {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     min-width: 0;
-    padding: clamp(24px, 2.4vw, 32px);
+    padding: 14px 14px clamp(20px, 2vw, 26px);
     text-align: left;
   }
-  .ent-deploy-card__head {
+  .ent-way__fig {
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    min-height: 232px;
+    margin-bottom: 8px;
+    padding: 16px;
+    border-radius: calc(var(--r-3) - 6px);
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--line);
+    overflow: hidden;
   }
-  .ent-deploy-card__head canvas {
-    width: 24px;
-    height: 24px;
-    flex: none;
-    margin-top: 2px;
-  }
-  .ent-deploy-card h3 {
-    margin: 0;
-    min-width: 0;
-    font-size: clamp(20px, 1.7vw, 24px);
-    line-height: 1.18;
-    letter-spacing: -0.024em;
+  .ent-way h3 {
+    margin: 0 6px;
+    font-size: clamp(19px, 1.6vw, 22px);
+    line-height: 1.2;
+    letter-spacing: -0.022em;
     color: var(--fg);
+    text-wrap: pretty;
   }
-  .ent-deploy-card__p {
+  .ent-way > p {
+    margin: 0 6px;
     font-size: 15px;
     line-height: 1.55;
     color: var(--fg-2);
     text-wrap: pretty;
   }
-  .ent-deploy-card__pts {
-    list-style: none;
-    margin: 4px 0 0;
-    padding: 16px 0 0;
-    border-top: 1px solid var(--line);
+  .ent-way > a {
+    margin: auto 6px 0;
+    padding-top: 6px;
+  }
+  .ent-way__bar {
     display: flex;
-    flex-direction: column;
-    gap: 11px;
-    flex: 1;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-3);
   }
-  .ent-deploy-card__pts li {
-    position: relative;
+  .ent-way__rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+  }
+  .ent-way__rows .ctp-sess {
+    background: var(--card-fill);
+  }
+  .ent-own canvas {
     display: block;
-    width: 100%;
-    box-sizing: border-box;
-    padding-left: 16px;
-    font-size: 14.5px;
-    line-height: 1.55;
+    width: 16px;
+    height: 16px;
+  }
+  .ent-own {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+  }
+  .ent-own li {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    column-gap: 10px;
+    row-gap: 2px;
+    align-items: center;
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--card-fill);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .ent-own b {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .ent-own span,
+  .ent-own code {
+    grid-column: 2;
+    min-width: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--fg-3);
+    overflow-wrap: anywhere;
+  }
+  .ent-own em {
+    grid-row: 1 / span 2;
+    grid-column: 3;
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    color: var(--fg-3);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .ent-own em[data-tag="Shared"] {
+    color: var(--sun-ink);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 45%, transparent);
+  }
+  .ent-own code {
+    font-family: var(--mono);
+    font-size: 11px;
     color: var(--fg-2);
-    text-wrap: pretty;
   }
-  .ent-deploy-card__pts li::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0.62em;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--sun) 70%, var(--fg-3));
+  .ent-topo { margin: 0; }
+
+  /* Who decides what: one row per layer, its owner, and what that owner sets. */
+  .ent-layers {
+    list-style: none;
+    margin: 0;
+    padding: clamp(8px, 1vw, 12px) clamp(20px, 2.4vw, 32px);
   }
-  .ent-deploy-card__foot {
-    margin-top: auto;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
+  .ent-layers li {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+    column-gap: clamp(20px, 3vw, 48px);
+    align-items: center;
+    padding: 16px 0;
   }
-  .ent-topo { margin: 0 0 clamp(28px, 3vw, 40px); }
+  .ent-layers li + li { border-top: 1px solid var(--line); }
+  .ent-layers__who {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 1px;
+    align-items: center;
+  }
+  .ent-layers__who canvas {
+    grid-row: 1 / span 2;
+    display: block;
+    width: 24px;
+    height: 24px;
+  }
+  .ent-layers__who b {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+  }
+  .ent-layers__who small {
+    font-size: 13px;
+    color: var(--fg-3);
+  }
+  .ent-layers__sets {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ent-layers__sets li {
+    display: inline-flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    color: var(--fg-2);
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--line);
+    white-space: nowrap;
+  }
+  .ent-layers__sets li + li { border-top: 0; }
+  .ent-layers-fig { margin: 0; }
+  .ent-layers-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px 24px;
+    margin-top: 14px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--fg-3);
+  }
+  .ent-protect { margin-top: clamp(36px, 4vw, 56px); }
+
   .ent-cta-box {
     padding: clamp(40px, 5vw, 68px) clamp(24px, 4vw, 56px);
     border-radius: var(--r-4);
@@ -492,15 +786,19 @@ const ENTERPRISE_PAGE_CSS = `
     max-width: 680px;
   }
   @media (max-width: 960px) {
-    .ent-deploy-grid {
+    .ent-ways {
       grid-template-columns: minmax(0, 1fr);
     }
+    .ent-way__fig { height: auto; }
   }
-  /* Phone: each place to run keeps its name, sentence and link; the bullets repeat the pillars above. */
+  /* Phone: each way keeps its picture, title and link; each layer puts what it sets under its name. */
   @media (max-width: 720px) {
-    .ent-deploy-card__pts {
-      display: none;
-    }
+    .ent-way > p { display: none; }
+    .ent-layers { padding: 4px 16px; }
+    .ent-layers li { grid-template-columns: minmax(0, 1fr); row-gap: 10px; padding: 14px 0; }
+    .ent-layers__sets li { height: 26px; padding: 0 9px; font-size: 12.5px; }
+    /* The first three things each owner sets carry the idea; the rest are on the feature pages. */
+    .ent-layers__sets li:nth-child(n + 4) { display: none; }
   }
 `;
 
@@ -523,8 +821,8 @@ export function R11EnterprisePage() {
                             <h1>Built for engineering teams that need real control.</h1>
                             <p className="ed-hero__lede">
                                 Run coding agents across shared cloud sandboxes, dedicated team servers, or developer
-                                laptops, with SSO, directory sync, end-to-end encryption, shared model access without handing out keys, and approval
-                                gates before anything touches production.
+                                laptops, with SSO, directory sync, end-to-end encryption, shared model access without
+                                handing out keys, and approvals on the actions you choose.
                             </p>
                             <div className="ed-acts">
                                 <button
@@ -543,7 +841,7 @@ export function R11EnterprisePage() {
                     </div>
                 </header>
 
-                <section className="ed-sec ed-sec--benefits" id="pillars" aria-labelledby="pillars-h">
+                <section className="ed-sec ed-sec--extras" id="pillars" aria-labelledby="pillars-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
                             <p className="ed-eyebrow">ENTERPRISE CAPABILITIES</p>
@@ -553,20 +851,7 @@ export function R11EnterprisePage() {
                                 hundreds, without forcing everyone onto a single vendor cloud.
                             </p>
                         </div>
-                        <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
-                            {CORE_PILLARS.map((pillar) => (
-                                <li key={pillar.title} className="ed-bn__item ed-bn__item--link">
-                                    <a className="ed-bn__link" href={pillar.href}>
-                                        <div className="ed-bn__head">
-                                            <canvas data-dot-icon={pillar.icon} data-size={22} aria-hidden="true" />
-                                            <h3>{pillar.title}</h3>
-                                        </div>
-                                        <p>{pillar.body}</p>
-                                        <span className="ed-bn__jump" aria-hidden="true">→</span>
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
+                        <div dangerouslySetInnerHTML={{ __html: extrasListHTML(CAPABILITIES) }} />
                     </div>
                 </section>
 
@@ -582,89 +867,62 @@ export function R11EnterprisePage() {
                             </p>
                         </div>
                         <div className="ent-topo" data-quiet="" dangerouslySetInnerHTML={{ __html: COMPUTE_MAP_HTML }} />
-                        <div className="ent-deploy-grid" data-quiet="">
-                            {DEPLOYMENT_OPTIONS.map((opt) => (
-                                <article key={opt.id} className="ent-deploy-card ed-glass">
-                                    <p className="ed-eyebrow">{opt.eyebrow}</p>
-                                    <div className="ent-deploy-card__head">
-                                        <canvas data-dot-icon={opt.icon} data-size={24} aria-hidden="true" />
-                                        <h3>{opt.title}</h3>
-                                    </div>
-                                    <p className="ent-deploy-card__p">{opt.summary}</p>
-                                    <ul className="ent-deploy-card__pts">
-                                        {opt.points.map((pt) => (
-                                            <li key={pt}>{pt}</li>
-                                        ))}
-                                    </ul>
-                                    <div className="ent-deploy-card__foot">
-                                        <a className="ed-quiet" href={opt.footerHref}>
-                                            <span>Explore</span> {opt.footerLabel}{' '}
-                                            <span className="arrow" aria-hidden="true">→</span>
-                                        </a>
-                                    </div>
+                        <div className="ent-ways" data-quiet="">
+                            {WAYS.map((way) => (
+                                <article key={way.id} id={way.id} className="ent-way ed-glass">
+                                    <WayFigure way={way} />
+                                    <h3>{way.title}</h3>
+                                    <p>{way.text}</p>
+                                    <a className="ed-quiet" href={way.href}>
+                                        {way.label} <span className="arrow" aria-hidden="true">→</span>
+                                    </a>
                                 </article>
                             ))}
                         </div>
                     </div>
                 </section>
 
-                <section className="ed-sec" id="showcase" aria-labelledby="showcase-h">
+                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(SHOWCASE, PAGE) }} />
+
+                <section className="ed-sec" id="security" aria-labelledby="security-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">INSIDE HAPPIER 0.3</p>
-                            <h2 id="showcase-h">Built for shared work, scoped secrets, and production safety.</h2>
+                            <p className="ed-eyebrow">SECURITY &amp; ADMINISTRATION</p>
+                            <h2 id="security-h">Every layer has an owner, and changes are on record.</h2>
                             <p className="ed-lede">
-                                Every control is part of the daily workspace, so engineers move fast while security and
-                                platform teams keep clear boundaries.
+                                The Home owner decides who gets in and what is kept, Team admins decide what is shared,
+                                your MDM decides what each desktop may run, and approvals guard each action.
                             </p>
                         </div>
-
-                        <div className="ed-spots">
-                            {SHOWCASE_ITEMS.map((item) => (
-                                <article
-                                    key={item.id}
-                                    id={item.id}
-                                    className={`ed-spot${item.flip ? ' ed-spot--flip' : ''}`}
-                                    data-quiet=""
-                                >
-                                    <div className="ed-spot__text">
-                                        <p className="ed-eyebrow">{item.eyebrow}</p>
-                                        <h3>{item.title}</h3>
-                                        <p>{item.body}</p>
-                                        <ul className="ed-spot__pts">
-                                            {item.points.map((pt) => (
-                                                <li key={pt}>{pt}</li>
+                        <figure className="ent-layers-fig" data-quiet="">
+                            <ul className="ent-layers ed-glass" aria-label="Who decides what">
+                                {LAYERS.map((layer) => (
+                                    <li key={layer.name}>
+                                        <p className="ent-layers__who">
+                                            <canvas data-dot-icon={layer.icon} data-size={24} aria-hidden="true" />
+                                            <b>{layer.name}</b>
+                                            <small>{layer.who}</small>
+                                        </p>
+                                        <ul className="ent-layers__sets">
+                                            {layer.sets.map((s) => (
+                                                <li key={s}>{s}</li>
                                             ))}
                                         </ul>
-                                        <p className="ed-spot__fact">{item.fact}</p>
-                                        {item.link ? (
-                                            <a className="ed-quiet" href={item.link.href}>
-                                                {item.link.label}
-                                            </a>
-                                        ) : null}
-                                    </div>
-
-                                    <figure className="ed-spot__fig">
-                                        <div
-                                            className="ed-plate ed-spot__stage"
-                                            data-palette={item.palette}
-                                            data-disc={item.disc}
-                                        >
-                                            <canvas className="art" aria-hidden="true" />
-                                            <div
-                                                className="ed-spot__pic"
-                                                dangerouslySetInnerHTML={{ __html: fitted({ ...item.shot, alt: item.alt }) }}
-                                            />
-                                        </div>
-                                        <figcaption className="ed-cap">
-                                            <span>{item.caption}</span>
-                                        </figcaption>
-                                    </figure>
-                                </article>
-                            ))}
-                        </div>
+                                    </li>
+                                ))}
+                            </ul>
+                            <figcaption className="ent-layers-foot">
+                                <span>Each layer is set by its owner, and every change to Home settings is recorded in Activity.</span>
+                                <a className="ed-quiet" href="/security">
+                                    How the encryption works <span className="arrow" aria-hidden="true">→</span>
+                                </a>
+                            </figcaption>
+                        </figure>
+                        <div className="ent-protect" dangerouslySetInnerHTML={{ __html: extrasListHTML(PROTECTIONS) }} />
                     </div>
                 </section>
+
+                <div dangerouslySetInnerHTML={{ __html: spotlightsHTML(SECURITY_SPOTS, PAGE) }} />
 
                 <section className="ed-sec" id="more" aria-labelledby="more-h">
                     <div className="wrap">
@@ -692,33 +950,6 @@ export function R11EnterprisePage() {
                         </ul>
                     </div>
                 </section>
-                <section className="ed-sec" id="governance" aria-labelledby="governance-h">
-                    <div className="wrap">
-                        <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">SECURITY &amp; GOVERNANCE CHECKLIST</p>
-                            <h2 id="governance-h">Verify every layer before you roll out to your team.</h2>
-                            <p className="ed-lede">
-                                Inspect the architecture, team permissions, credential brokering, self-hosting topology,
-                                and licensing in detail.
-                            </p>
-                        </div>
-
-                        <ul className="ed-gets__list" data-quiet="">
-                            {GOVERNANCE_ITEMS.map((item) => (
-                                <li key={item.href}>
-                                    <a className="ed-gets__row" href={item.href}>
-                                        <canvas data-dot-icon={item.icon} data-size={36} aria-hidden="true" />
-                                        <b>
-                                            {item.title}
-                                            <span className="ed-gets__jump" aria-hidden="true">→</span>
-                                        </b>
-                                        <span>{item.body}</span>
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
-                </section>
 
                 <section className="ed-sec" id="faq" aria-labelledby="faq-h">
                     <div className="wrap">
@@ -727,8 +958,8 @@ export function R11EnterprisePage() {
                                 <p className="ed-eyebrow">COMMON QUESTIONS</p>
                                 <h2 id="faq-h">Straight answers for security &amp; platform teams.</h2>
                                 <p className="ed-lede">
-                                    No hand-waving. If a control is configurable, we say how it behaves; if a
-                                    certification is not in place, we say so plainly.
+                                    If a control is configurable, we say how it behaves; if a certification is not in
+                                    place, we say so plainly.
                                 </p>
                             </div>
                             <div className="ed-faq__list">
@@ -754,10 +985,10 @@ export function R11EnterprisePage() {
                     <div className="wrap">
                         <div className="ent-cta-box" data-quiet="">
                             <p className="ed-eyebrow">GET STARTED</p>
-                            <h2 id="ent-cta-h">Bring Happier 0.3 to your engineering organisation.</h2>
+                            <h2 id="ent-cta-h">Bring Happier to your engineering organisation.</h2>
                             <p>
-                                Join the 0.3 Alpha for early access to shared sandboxes, Teams &amp; Groups, and
-                                brokered credentials, or talk directly with us about self-hosting, SSO, and MDM rollout.
+                                Run the Home on your own infrastructure under the MIT licence, or let Happier Cloud run it
+                                for you. Talk to us about SSO, MDM rollout and self-hosting.
                             </p>
                             <div className="ed-acts" style={{ justifyContent: 'center', marginTop: 8 }}>
                                 <button
