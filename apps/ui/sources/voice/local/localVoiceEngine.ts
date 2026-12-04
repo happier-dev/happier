@@ -263,6 +263,11 @@ async function stopLocalVoiceInput(sessionId: string): Promise<void> {
   // Disable endpointing before stopping recognition so discarded input cannot submit or re-arm.
   deviceSttController.clearHandsFreeSession(sessionId);
   sherpaSttController.clearHandsFreeSession(sessionId);
+  if (inputShutdown) {
+    // The turn already owns this capture's stop. Hang-up has revoked delivery above this layer.
+    await inputShutdown;
+    return;
+  }
   const activeRecorder = recorder;
   const stopRecorder = async () => {
     if (!activeRecorder) return;

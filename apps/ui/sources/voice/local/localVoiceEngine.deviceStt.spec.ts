@@ -326,6 +326,48 @@ describe('local voice engine device STT (experimental)', () => {
         expect(speechRecAbort).not.toHaveBeenCalled();
     });
 
+    it('hangs up during device transcription without stopping the recognizer twice', async () => {
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        const { voice } = settings;
+        const { local_conversation } = voice.adapters;
+        storage.__setState({
+            settings: {
+                ...settings,
+                voice: {
+                    ...voice,
+                    adapters: {
+                        ...voice.adapters,
+                        local_conversation: {
+                            ...local_conversation,
+                            transcriptDelivery: 'composer',
+                            stt: { ...local_conversation.stt, provider: 'device' },
+                        },
+                    },
+                },
+            },
+        });
+        const { toggleLocalVoiceTurn, stopLocalVoiceSession, getLocalVoiceState } = await import('./localVoiceEngine');
+        const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
+        let draft = 'existing';
+        const unsubscribe = subscribeToVoiceComposerDraft('s1', (update) => { draft = update(draft); });
+        try {
+            await toggleLocalVoiceTurn('s1');
+            emitSpeechRecEvent('result', { results: [{ transcript: 'discarded' }] });
+            const transcribing = toggleLocalVoiceTurn('s1');
+            const hangingUp = stopLocalVoiceSession();
+            emitSpeechRecEvent('end');
+
+            await Promise.all([transcribing, hangingUp]);
+            expect(speechRecStop).toHaveBeenCalledTimes(1);
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
+            expect(draft).toBe('existing');
+            expect(submitMessage).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it('waits for configured silence window before auto-stopping a hands-free turn', async () => {
         const storage = await getStorage();
         storage.__setState({
