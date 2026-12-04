@@ -331,6 +331,7 @@ function PoolEditorBody({ draft, setEdited, ...props }: PoolEditorProps & Return
     return <VirtualizedList
         testID="multi-provider-pools"
         data={rows}
+        extraData={props.legUsageByGroupKey}
         keyExtractor={row => row.key}
         style={LIST_STYLE}
         keyboardShouldPersistTaps="handled"

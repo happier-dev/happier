@@ -8,8 +8,7 @@ import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/c
 import { createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { parseServerFeatures } from '@/sync/api/capabilities/serverFeaturesParse';
+import { getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -30,6 +29,14 @@ vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testk
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@legendapp/list/react-native', async () => (
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true })
+));
+const route = vi.hoisted(() => ({ poolId: undefined as string | undefined }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return { ...createExpoRouterMock().module, useLocalSearchParams: () => route };
+});
 installDisconnectedServerSocketBoundary();
 
 const snapshot = QualifiedConnectedAccountQuotaSnapshotV4Schema.parse({
@@ -60,20 +67,13 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         ] });
     }
 
-    function installFeatures(protocolVersion = 4) {
+    function installFeatures() {
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: boundary.account.home.serverIdentityId! },
             connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } },
         } });
-        // Malformed/future wire advertisements must cross the real feature decoder, not masquerade as admitted facts.
-        const advertised = { ...features, capabilities: { ...features.capabilities,
-            connectedServices: { ...features.capabilities.connectedServices, qualifiedAccounts: { protocolVersion } },
-        } };
-        boundary.features.mockImplementation(async () => Response.json(advertised));
-        const parsed = parseServerFeatures(advertised);
-        primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId, snapshot: parsed
-            ? { status: 'ready', features: parsed }
-            : { status: 'unsupported', reason: 'invalid_payload' } });
+        boundary.features.mockImplementation(async () => Response.json(features));
+        primeServerFeaturesSnapshot({ serverId: getActiveServerSnapshot().serverId, snapshot: { status: 'ready', features } });
         storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
     }
 
@@ -94,6 +94,7 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         __resetConnectedServiceQuotaSnapshotStore();
         __resetQualifiedConnectedAccountQuotaSnapshotStore();
         resetServerFeaturesClientForTests();
+        route.poolId = undefined;
         selectedPool = undefined;
         boundary = await createQualifiedQuotaTestHarness({ request: async input => {
             if (new URL(String(input)).pathname === '/v4/connect/qualified/group' && selectedPool) {
@@ -222,6 +223,54 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(boundary.read).toHaveBeenCalledTimes(20);
         expect(boundary.refresh).not.toHaveBeenCalled();
+    });
+
+    it('observes held quota across the edited pool legs without work when another pool changes', async () => {
+        await selectFixtureHome();
+        const { ConnectedServicesMultiProviderPoolsView } = await import('@/components/settings/connectedServices/ConnectedServicesMultiProviderPoolsView');
+        const accounts = ['primary', 'secondary', 'unrelated'].map(accountId => ({ ...ref, accountId }));
+        const groups = accounts.map(account => QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service: account.service, groupId: `${account.accountId}-pool` }, displayName: `${account.accountId} pool`,
+            policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: account.accountId,
+            incarnation: `${account.accountId}-pool-row`, generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
+            members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+        }));
+        storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountGroupsV4: groups,
+            connectedAccountsV4: accounts.map(account => QualifiedConnectedAccountProfileV4Schema.parse({
+                ...storage.getState().profile.connectedAccountsV4[0], ref: account,
+            })),
+        });
+        route.poolId = 'two-leg-pool';
+        storage.getState().applySettingsLocal({ multiProviderPoolsV1: [{ id: route.poolId, label: 'Two legs',
+            legs: groups.slice(0, 2).map(group => ({ group: group.ref })), models: [],
+        }] });
+        const readQuota = async (account: typeof ref) => {
+            const context = boundary.context(account);
+            const key = buildQualifiedQuotaSnapshotScopeKey(context);
+            await act(async () => { loadQualifiedQuotaSnapshotOnce(key, context); });
+            await vi.waitFor(() => expect(getQualifiedQuotaSnapshotEntry(key).read).toBe(true));
+        };
+        boundary.read.mockImplementation(async account => Response.json(quotaTestResponse({ ...snapshot, fetchedAt: Date.now(), ref: account })));
+        await readQuota(accounts[0]!);
+        const renders = vi.fn();
+        const page = await renderScreen(React.createElement(Wrapper, { children: React.createElement(React.Profiler, { id: 'editor', onRender: renders },
+            React.createElement(ConnectedServicesMultiProviderPoolsView)) }));
+        try {
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(page.findByTestId('multi-provider-pool:leg:0:account:primary:meters'), page.getTextContent()).toBeTruthy();
+            expect(page.findByTestId('multi-provider-pool:leg:1:account:secondary'), page.getTextContent()).toBeTruthy();
+            expect(page.findByTestId('multi-provider-pool:leg:1:account:secondary:meters')).toBeNull();
+            expect(boundary.read).toHaveBeenCalledTimes(1);
+            expect(boundary.refresh).not.toHaveBeenCalled();
+            renders.mockClear();
+            await readQuota(accounts[2]!);
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(renders).not.toHaveBeenCalled();
+            await readQuota(accounts[1]!);
+            await vi.waitFor(() => expect(page.findByTestId('multi-provider-pool:leg:1:account:secondary:meters')).toBeTruthy());
+            expect(boundary.read).toHaveBeenCalledTimes(3);
+            expect(boundary.refresh).not.toHaveBeenCalled();
+        } finally { await page.unmount(); }
     });
 
     it('shares visible summary and Session quota demand, retains facts on reopen, and revalidates once', async () => {
@@ -443,10 +492,20 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
     });
 
     it('performs no quota operation when the advertised qualified protocol is not 4', async () => {
-        installFeatures(5);
+        await boundary.dispose();
+        boundary = await createQualifiedQuotaTestHarness({
+            serverUrl: 'https://qualified-quota-future.test',
+            serverIdentityId: 'srv_qualified_quota_future',
+            qualifiedAccountsProtocol: 5,
+        });
+        installAccountProfile();
+        storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        await selectFixtureHome();
+        expect(await getServerFeaturesSnapshot()).toEqual({ status: 'unsupported', reason: 'invalid_payload' });
         await renderHook(() => useConnectedServiceQuotaSnapshots(profileInput), { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(boundary.read).not.toHaveBeenCalled();
+        expect(boundary.refresh).not.toHaveBeenCalled();
         expect(boundary.controls).toEqual([]);
         expectNoLegacyQuotaRequest();
     });

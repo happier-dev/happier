@@ -75,8 +75,8 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     accountId?: string;
     credentials?: AuthCredentials;
     accountMode?: 'plain' | 'e2ee';
-    /** A successful predecessor feature response has no qualified-accounts capability. */
-    qualifiedAccountsProtocol?: 4 | null;
+    /** Null models a predecessor Home, other versions are sent through the real wire decoder. */
+    qualifiedAccountsProtocol?: number | null;
     request?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
     configureSocket?: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']>;
 }> = {}) {
@@ -84,12 +84,18 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     const serverIdentityId = options.serverIdentityId ?? 'srv_qualified_quota_fixture';
     const accountId = options.accountId ?? 'quota-account';
     const requests: Array<{ path: string; method: string }> = [];
-    const features = vi.fn(async () => Response.json(createRootLayoutFeaturesResponse({
+    const protocolVersion = options.qualifiedAccountsProtocol === undefined ? 4 : options.qualifiedAccountsProtocol;
+    const featureResponse = createRootLayoutFeaturesResponse({
         capabilities: { serverIdentity: { serverIdentityId }, connectedServices: {
             credentialDelete: { revisionGuard: true },
-            ...(options.qualifiedAccountsProtocol === null ? {} : { qualifiedAccounts: { protocolVersion: 4 } }),
         } },
-    })));
+    });
+    const features = vi.fn(async () => Response.json(protocolVersion === null ? featureResponse : {
+        ...featureResponse,
+        capabilities: { ...featureResponse.capabilities, connectedServices: {
+            ...featureResponse.capabilities.connectedServices, qualifiedAccounts: { protocolVersion },
+        } },
+    }));
     const read = vi.fn(async (_ref: QualifiedConnectedAccountRef): Promise<Response> => new Response(JSON.stringify(quotaTestResponse(options.snapshot)), { status: 200 }));
     const refresh = vi.fn(async (_ref: QualifiedConnectedAccountRef): Promise<Response> => new Response(JSON.stringify({ success: true }), { status: 200 }));
     const usageRead = vi.fn(async (_recordId: string): Promise<Response> => Response.json(quotaTestProviderUsageResponse()));
