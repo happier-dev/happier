@@ -6,6 +6,15 @@ import type { ActionOperationStore } from './actionOperationStore';
 export function createPendingSessionBirth(store: ActionOperationStore, isActive: (id: string) => boolean) {
   const readers = new Map<string, () => Promise<SessionSpawnNewResultV1 | null>>();
   const pending = new Map<string, Promise<void>>();
+  const retainDestination = (scope: ActionOperationScope, id: string, result: SessionSpawnNewActionResultV1): void => {
+    if (!('sessionId' in result) || result.sessionId === undefined) return;
+    const domainRef = store.get(scope, id)?.domainRef;
+    if (domainRef?.kind !== 'spawnAttempt') return;
+    const firstTurnLocalId = result.type === 'success' && 'localId' in result.initialInput
+      ? result.initialInput.localId : undefined;
+    store.updateSubject(id, { domainRef: { ...domainRef, destinationSessionId: result.sessionId,
+      ...(firstTurnLocalId ? { firstTurnLocalId } : {}) } });
+  };
   const settleFailure = (id: string, result: Extract<SessionSpawnNewActionResultV1, { type: 'error' }>): void => {
     if (result.code === 'cancelled') {
       store.cancel(id);
@@ -31,6 +40,7 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
       // Explicit same-key resume may have acquired execution while I/O was in flight.
       if (isActive(id) || store.get(scope, id)?.state !== 'running' || !result || result.type === 'pending') return;
       const projected = projectSessionSpawnNewActionResultV1(result);
+      retainDestination(scope, id, projected);
       if (result.type === 'success') store.succeed(id, projected);
       else if (projected.type === 'error') settleFailure(id, projected);
       readers.delete(id);
@@ -38,5 +48,6 @@ export function createPendingSessionBirth(store: ActionOperationStore, isActive:
     pending.set(id, observation);
     await observation;
   };
-  return { retain(id: string, read: () => Promise<SessionSpawnNewResultV1 | null>) { readers.set(id, read); }, reconcile, settleFailure };
+  return { retain(id: string, read: () => Promise<SessionSpawnNewResultV1 | null>) { readers.set(id, read); },
+    reconcile, settleFailure, retainDestination };
 }

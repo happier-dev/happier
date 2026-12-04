@@ -49,6 +49,15 @@ const baseSnapshot = {
 } as const;
 
 describe('Action operation v1 contract', () => {
+  it('retains the spawn destination and first input identity only in the current operation projection', () => {
+    const domainRef = { kind: 'spawnAttempt' as const, id: 'creation-request', destinationSessionId: 'created-session',
+      firstTurnLocalId: 'initial-input' };
+    const operation = ActionOperationSnapshotV1Schema.parse({ ...baseSnapshot, domainRef });
+    expect(operation.domainRef).toEqual(domainRef);
+    expect(projectActionOperationSnapshotForV1Reader(operation).domainRef).toEqual({ kind: 'spawnAttempt', id: 'creation-request' });
+    expect(ActionOperationSnapshotV1Schema.parse({ ...baseSnapshot, domainRef: { kind: 'spawnAttempt', id: 'creation-request' } }).domainRef)
+      .toEqual({ kind: 'spawnAttempt', id: 'creation-request' });
+  });
   it('accepts a known outcome only at a newer revision of the same uncertain operation', () => {
     const link = { operationId: baseSnapshot.operationId, runId: 'setup-run' };
     const base = { ...baseSnapshot, actionId: 'machines.setup.apply', startedAt: 110, settledAt: 120, result: link };

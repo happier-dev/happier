@@ -47,7 +47,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createDeploymentChildExecutionProofV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SessionSpawnNewResultV1Schema as preObservationSpawnResult } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnResultBeforeCommitObservation';
+import { SessionSpawnNewActionResultV1Schema as preObservationSpawnResult } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnResultBeforeCommitObservation';
+import { ActionOperationGetV1ResponseSchema as predecessorOperationGet } from './testFixtures/predecessorActionOperationV1';
 
 describe('finite host operation custody', () => {
   it('retains the admitted Project Source through in-flight listing and the full Open result after navigation', async () => {
@@ -1214,6 +1215,7 @@ describe('finite host operation custody', () => {
     expect(nativeModes).toEqual([undefined, true]);
     expect(await runtime.handlers.getV2({ operationId: 'actual-spawn-operation' })).toMatchObject({ kind: 'found', operation: {
       state: 'succeeded', result: { type: 'success', sessionId: 'actual-session' },
+      domainRef: { kind: 'spawnAttempt', id: 'original-creation', destinationSessionId: 'actual-session' },
     } });
     expect(runtime.store.get({ accountId: 'requester', machineId: 'guest' }, 'actual-spawn-operation'))
       .not.toHaveProperty('observation');
@@ -1275,7 +1277,8 @@ describe('finite host operation custody', () => {
       runtime.handlers.get({ operationId: 'birth-observation' })]);
     expect(read).toMatchObject({ kind: 'found', operation: {
       state: outcome === 'born' ? 'succeeded' : outcome === 'refused' ? 'failed' : outcome === 'cancelled' ? 'cancelled' : 'running',
-      ...(outcome === 'born' ? { result: { sessionId: 'born-before-failed-turn' } } : {}),
+      ...(outcome === 'born' ? { result: { sessionId: 'born-before-failed-turn' },
+        domainRef: { kind: 'spawnAttempt', id: 'lost-birth-response', destinationSessionId: 'born-before-failed-turn' } } : {}),
     } });
     expect(reads).toBe(2);
     expect(launches).toBe(1);
@@ -1303,11 +1306,12 @@ describe('finite host operation custody', () => {
       await completion;
       admissions += 1;
       return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'created-session',
-        executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+        executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
         initialInput: { status: 'accepted', localId: 'original-owned-input' } } };
     };
     const observed: Record<string, unknown> = {};
     const invoke = (name: string, opted: boolean) => runtime.observeExecution({ actionId: 'session.spawn_new',
+      sessionId: 'requesting-session',
       input: { ...input, ...(opted ? { observeSessionCommit: true } : {}) }, actionRequestId: input.creationKey,
       execute }).then(value => { observed[name] = value; return value; });
     const original = invoke('first', first === 'opted');
@@ -1326,7 +1330,9 @@ describe('finite host operation custody', () => {
       if (first === 'terminal') expect(observed).not.toHaveProperty('first');
       expect(executions).toBe(1);
       expect(admissions).toBe(0);
-      expect(runtime.store.get({ accountId: 'requester', machineId: 'guest' }, 'committed-spawn-operation')).toMatchObject({ state: 'running' });
+      expect(runtime.store.get({ accountId: 'requester', machineId: 'guest', sessionId: 'requesting-session' }, 'committed-spawn-operation')).toMatchObject({ state: 'running',
+        scope: { sessionId: 'requesting-session' },
+        domainRef: { kind: 'spawnAttempt', id: 'committed-creation', destinationSessionId: 'created-session' } });
       release();
       await expect(terminal).resolves.toMatchObject({ ok: true, result: { type: 'success',
         initialInput: { status: 'accepted', localId: 'original-owned-input' } } });
@@ -1335,6 +1341,12 @@ describe('finite host operation custody', () => {
       expect(preObservationSpawnResult.parse(legacyResult.result)).toMatchObject({ type: 'success', sessionId: 'created-session' });
       await opted;
       await original;
+      expect(await runtime.handlers.getV2({ operationId: 'committed-spawn-operation' })).toMatchObject({ kind: 'found', operation: {
+        state: 'succeeded', scope: { sessionId: 'requesting-session' },
+        domainRef: { kind: 'spawnAttempt', id: 'committed-creation', destinationSessionId: 'created-session', firstTurnLocalId: 'original-owned-input' },
+      } });
+      expect(predecessorOperationGet.parse(await runtime.handlers.get({ operationId: 'committed-spawn-operation' })))
+        .toMatchObject({ kind: 'found', operation: { domainRef: { kind: 'spawnAttempt', id: 'committed-creation' } } });
       expect(admissions).toBe(1);
       expect(executions).toBe(1);
     } finally { release(); await original; }
@@ -1393,7 +1405,7 @@ describe('finite host operation custody', () => {
     const completion = new Promise<void>(resolve => { release = resolve; });
     let accepted!: () => void;
     const acceptance = new Promise<void>(resolve => { accepted = resolve; });
-    const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
+    const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false, sessionId: 'refused-session',
       launchError: { kind: 'launch_error' as const, code: cause, message: cause } };
     let executions = 0;
     const request = runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'refused-creation',
@@ -1410,7 +1422,8 @@ describe('finite host operation custody', () => {
     await expect(request).resolves.toEqual({ ok: true, result: refusal });
     expect(await runtime.handlers.getV2({ operationId: 'refused-spawn-operation' }))
       .toMatchObject({ kind: 'found', operation: { state: 'failed',
-        error: { errorCode: 'spawn_failed' }, result: refusal } });
+        error: { errorCode: 'spawn_failed' }, result: refusal,
+        domainRef: { kind: 'spawnAttempt', id: 'refused-creation', destinationSessionId: 'refused-session' } } });
     expect(await runtime.observeExecution({ actionId: 'session.spawn_new', input: {}, actionRequestId: 'refused-creation',
       execute: async () => { executions++; return { ok: true, result: refusal }; } }))
       .toMatchObject({ ok: false, errorCode: 'spawn_failed', error: refusal.launchError.message, details: refusal });

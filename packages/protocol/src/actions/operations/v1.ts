@@ -16,6 +16,8 @@ import { MachineServiceAdoptResultV1Schema } from '../../local/services/adoption
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
 import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionIdSchema } from '../../sessions/idsV1.js';
+import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { MachineServiceHealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
 import { MachineDeploymentDomainReferenceV1Schema } from '../../machines/machineDeploymentDomainReferenceV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -476,7 +478,12 @@ export const ActionOperationDomainRefV1Schema = lazyZodSchema(() => z.discrimina
     id: ActionOperationIdentifierV1Schema,
     strategy: z.optional(SessionForkStrategySchema),
   }),
-  z.strictObject({ kind: z.literal('spawnAttempt'), id: ActionOperationIdentifierV1Schema }),
+  z.strictObject({ kind: z.literal('spawnAttempt'), id: ActionOperationIdentifierV1Schema,
+    /** Committed destination, distinct from the requester Session in scope. */
+    destinationSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+    /** Initial input identity supplied by the Session creation owner, when known. */
+    firstTurnLocalId: z.optional(PendingLocalIdSchema),
+  }),
   z.strictObject({ kind: z.literal('managedMachine'), id: ActionOperationIdentifierV1Schema,
     childSessionId: z.optional(ActionOperationIdentifierV1Schema),
     /** The guest Session launched with its runnable CLI while an optional update remains visible. */
@@ -804,8 +811,8 @@ export function readActionOperationTerminalResultV1(snapshot: ActionOperationSna
 export function projectActionOperationSnapshotForV1Reader(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
   const { actor: _actor, originRunId: _originRunId, domainRef, setupReview: _review, observation: _observation, operationCredentialUses: _credentialUses,
     error, progress, result, ...projection } = snapshot;
-  const legacyDomainRef = domainRef?.kind === 'forkRequest' || domainRef?.kind === 'spawnAttempt'
-    || domainRef?.kind === 'handoff' ? domainRef : undefined;
+  const legacyDomainRef = domainRef?.kind === 'spawnAttempt' ? { kind: domainRef.kind, id: domainRef.id }
+    : domainRef?.kind === 'forkRequest' || domainRef?.kind === 'handoff' ? domainRef : undefined;
   const legacyProgress = progress?.kind === 'phase'
     ? { kind: progress.kind, phase: progress.phase, label: progress.label }
     : progress;

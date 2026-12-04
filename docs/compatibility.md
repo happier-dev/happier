@@ -15085,6 +15085,15 @@ at `37a6541578749067b49d4579be8c752c9591b8c8`: only `forkRequest`,
 `setupReview`, `observation`, `operationCredentialUses`, and failure `details`; it never rewrites retained
 custody, state, revisions, or revision notifications.
 
+The unreleased 0.3 V2 `spawnAttempt` reference can retain optional
+`destinationSessionId` once creation commits and `firstTurnLocalId` when its
+initial-input identity is known. Acceptance, terminal settlement and passive
+birth reconciliation update the same retained operation. The requester Session
+in `scope.sessionId` stays unchanged. Current readers accept earlier references
+without these leaves; V1 list/get omit both leaves for their strict predecessor
+reader. Matching current daemon, Protocol and UI readers are required to display
+this association. It adds no stored record, event kind or polling loop.
+
 The unreleased 0.3 V2 operation snapshot can carry a `deploymentEnvironment`
 reference once teardown reads the Environment. The Home, Project Source and
 Environment IDs let Inbox open the same Overview as the Deployments recovery

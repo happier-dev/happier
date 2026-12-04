@@ -391,6 +391,10 @@ export function createActionOperationRunner(deps: Readonly<{
               ...(resumeActionRequest && previousRestoreSnapshot ? { previousRestoreSnapshot } : {}), accept: (result) => {
               if (isFiniteProjectCommand(action.actionId)) acceptFinite();
               else {
+                if (action.actionId === 'session.spawn_new') {
+                  const receipt = SessionSpawnNewActionResultV1Schema.safeParse(result);
+                  if (receipt.success) sessionBirth.retainDestination(request.scope, operationId, receipt.data);
+                }
                 // The combined composer has started its Run. Retain the link
                 // before releasing acceptance so a replacement can reopen it.
                 if (action.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1) {
@@ -527,6 +531,7 @@ export function createActionOperationRunner(deps: Readonly<{
             const settlement = SessionSpawnNewActionResultV1Schema.safeParse(
               executionResult.ok ? executionResult.result : executionResult.details,
             );
+            if (settlement.success) sessionBirth.retainDestination(request.scope, operationId, settlement.data);
             if (settlement.success && settlement.data.type === 'error') {
               sessionBirth.settleFailure(operationId, settlement.data);
               return executionResult;
