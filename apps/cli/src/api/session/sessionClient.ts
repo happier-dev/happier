@@ -267,6 +267,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { holdSessionProjectAccountRows, isProjectAccountRowsAccountWake, type SessionProjectAccountRowsHold } from '@/workspaces/projectAccountRows';
 import { createCredentialAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead,
     type CredentialAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import type { MetadataEnvelopeTupleInvalidation } from './sessionStateUpdateHandling';
 import { holdSessionNotificationFacts, isNotificationFactsAccountWake,
     type SessionNotificationFactsHold } from '@/notifications/activity/heldSessionNotificationFacts';
 import {
@@ -619,6 +620,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly readAccountEncryptionCurrentnessForRead: () => Promise<AccountEncryptionCurrentnessResponse>;
     /** Owner Account currentness held on this client's Account update socket (read-only reuse). */
     private heldAccountEncryptionCurrentness: CredentialAccountEncryptionCurrentness | null = null;
+    private inFlightTupleCommitDepth = 0;
+    private deferredTupleInvalidation: { metadataVersion?: number; agentStateVersion?: number; force?: boolean } | null = null;
     private notificationFactsHold: SessionNotificationFactsHold | null = null;
     private projectAccountRowsHold: SessionProjectAccountRowsHold | null = null;
     private agentState: AgentState | null;
@@ -1331,7 +1334,14 @@ export class ApiSessionClient extends EventEmitter {
             setAgentStateVersion: (version) => {
                 this.agentStateVersion = version;
             },
-            syncMetadataEnvelopeTupleFromServer: async () => {
+            syncMetadataEnvelopeTupleFromServer: async (invalidation) => {
+                if (this.inFlightTupleCommitDepth > 0) {
+                    this.recordDeferredTupleInvalidation(invalidation);
+                    return;
+                }
+                if (invalidation && !invalidation.force && !this.isTupleInvalidationBeyondLocal(invalidation)) {
+                    return;
+                }
                 await this.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
             },
             getPendingQueueState: () => this.materializationRuntime.getPendingQueueState(),
@@ -3704,46 +3714,87 @@ export class ApiSessionClient extends EventEmitter {
             );
         }
         let acquired: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>> | null = null;
-        const updated = await this.runSessionRequest(async () => {
-            const cryptoContext = this.getMetadataTupleCryptoContext();
-            const admission = await this.acquireMetadataTupleWriterSnapshot(credentials, operation);
-            acquired = admission;
-            const { initialSnapshot, accountEncryptionCurrentness, acceptedTeamCredentialBinding } = admission;
-            return await this.traceMetadataTuplePhase(operation, 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
-                token: this.token,
-                currentness: { signal: this.socketAckAbortController.signal },
-                sessionId: this.sessionId,
-                authority: {
-                    kind: 'owner',
-                    credentials,
-                    accountEncryptionCurrentness,
-                },
-                ...cryptoContext,
-                initialSnapshot,
-                acceptedTeamCredentialBinding,
-                onOwnerSnapshotContextChanged: (refreshed) => { Object.assign(admission, refreshed); },
-                mutation: {
-                    kind: 'metadata',
-                    ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-                    update: handler,
-                },
-                ...(publisherPrecondition
-                    ? { publisherPrecondition }
-                    : {}),
-            }));
+        await this.withInFlightTupleCommit(async () => {
+            const updated = await this.runSessionRequest(async () => {
+                const cryptoContext = this.getMetadataTupleCryptoContext();
+                const admission = await this.acquireMetadataTupleWriterSnapshot(credentials, operation);
+                acquired = admission;
+                const { initialSnapshot, accountEncryptionCurrentness, acceptedTeamCredentialBinding } = admission;
+                return await this.traceMetadataTuplePhase(operation, 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
+                    token: this.token,
+                    currentness: { signal: this.socketAckAbortController.signal },
+                    sessionId: this.sessionId,
+                    authority: {
+                        kind: 'owner',
+                        credentials,
+                        accountEncryptionCurrentness,
+                    },
+                    ...cryptoContext,
+                    initialSnapshot,
+                    acceptedTeamCredentialBinding,
+                    onOwnerSnapshotContextChanged: (refreshed) => { Object.assign(admission, refreshed); },
+                    mutation: {
+                        kind: 'metadata',
+                        ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
+                        update: handler,
+                    },
+                    ...(publisherPrecondition
+                        ? { publisherPrecondition }
+                        : {}),
+                }));
+            });
+            if (updated.mode === 'shared_editor') {
+                throw Object.assign(
+                    new Error('Owner session metadata mutation changed to shared-editor authority'),
+                    {
+                        code: 'metadata_privacy_upgrade_required',
+                        retryable: false,
+                    },
+                );
+            }
+            if (updated.metadataLayoutVersion === 1) {
+                this.applyMetadataEnvelopeTupleSnapshot(updated);
+                this.retainCommittedOwnerTuple(updated, acquired);
+            }
         });
-        if (updated.mode === 'shared_editor') {
-            throw Object.assign(
-                new Error('Owner session metadata mutation changed to shared-editor authority'),
-                {
-                    code: 'metadata_privacy_upgrade_required',
-                    retryable: false,
-                },
-            );
+    }
+
+    private isTupleInvalidationBeyondLocal(invalidation: MetadataEnvelopeTupleInvalidation): boolean {
+        if (invalidation.force) return true;
+        if (invalidation.metadataVersion !== undefined && invalidation.metadataVersion > this.metadataVersion) return true;
+        if (invalidation.agentStateVersion !== undefined && invalidation.agentStateVersion > this.agentStateVersion) return true;
+        return false;
+    }
+
+    private recordDeferredTupleInvalidation(invalidation?: MetadataEnvelopeTupleInvalidation): void {
+        const next = this.deferredTupleInvalidation ?? {};
+        if (!invalidation || invalidation.force) {
+            next.force = true;
         }
-        if (updated.metadataLayoutVersion === 1) {
-            this.applyMetadataEnvelopeTupleSnapshot(updated);
-            this.retainCommittedOwnerTuple(updated, acquired);
+        if (invalidation?.metadataVersion !== undefined) {
+            next.metadataVersion = Math.max(next.metadataVersion ?? -1, invalidation.metadataVersion);
+        }
+        if (invalidation?.agentStateVersion !== undefined) {
+            next.agentStateVersion = Math.max(next.agentStateVersion ?? -1, invalidation.agentStateVersion);
+        }
+        this.deferredTupleInvalidation = next;
+    }
+
+    private async withInFlightTupleCommit<T>(commit: () => Promise<T>): Promise<T> {
+        this.inFlightTupleCommitDepth += 1;
+        try {
+            return await commit();
+        } finally {
+            this.inFlightTupleCommitDepth -= 1;
+            if (this.inFlightTupleCommitDepth === 0 && this.deferredTupleInvalidation !== null) {
+                const deferred = this.deferredTupleInvalidation;
+                this.deferredTupleInvalidation = null;
+                if (!this.closed && this.isTupleInvalidationBeyondLocal(deferred)) {
+                    void this.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' }).catch((error) => {
+                        logger.debug('[SOCKET] Failed to refresh deferred owner metadata tuple invalidation', { error });
+                    });
+                }
+            }
         }
     }
 
@@ -3770,28 +3821,30 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
-        const updated = await this.runSessionRequest(async () => updateSessionMetadataEnvelopeTupleWithRetry({
-            token: this.token,
-            currentness: { signal: this.socketAckAbortController.signal },
-            sessionId: this.sessionId,
-            authority: { kind: 'shared_editor' },
-            ...this.getMetadataTupleCryptoContext(),
-            initialSnapshot: await this.acquireSharedMetadataSnapshot(),
-            mutation: {
-                kind: 'metadata',
-                update: handler,
-            },
-        }));
-        if (updated.mode !== 'shared_editor') {
-            throw Object.assign(
-                new Error('Shared-editor session metadata mutation changed authority'),
-                {
-                    code: 'metadata_privacy_upgrade_required',
-                    retryable: false,
+        await this.withInFlightTupleCommit(async () => {
+            const updated = await this.runSessionRequest(async () => updateSessionMetadataEnvelopeTupleWithRetry({
+                token: this.token,
+                currentness: { signal: this.socketAckAbortController.signal },
+                sessionId: this.sessionId,
+                authority: { kind: 'shared_editor' },
+                ...this.getMetadataTupleCryptoContext(),
+                initialSnapshot: await this.acquireSharedMetadataSnapshot(),
+                mutation: {
+                    kind: 'metadata',
+                    update: handler,
                 },
-            );
-        }
-        this.applySharedMetadataSnapshot(updated);
+            }));
+            if (updated.mode !== 'shared_editor') {
+                throw Object.assign(
+                    new Error('Shared-editor session metadata mutation changed authority'),
+                    {
+                        code: 'metadata_privacy_upgrade_required',
+                        retryable: false,
+                    },
+                );
+            }
+            this.applySharedMetadataSnapshot(updated);
+        });
     }
 
     private async acquireSharedMetadataSnapshot(): Promise<SessionMetadataSharedEditorSnapshot> {
@@ -4449,7 +4502,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         logger.debugLargeJson('Updating agent state', this.agentState);
         const queuedAt = performance.now();
-        return this.metadataLock.inLock(async () => {
+        return this.metadataLock.inLock(() => this.withInFlightTupleCommit(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'agent_state', phase: 'lock_wait',
                 durationMs: Math.round(performance.now() - queuedAt) });
             if (
@@ -4516,7 +4569,7 @@ export class ApiSessionClient extends EventEmitter {
                 this.retainCommittedOwnerTuple(updated, acquired);
             }
             this.agentStateRequestStore?.confirmAppliedCompletions();
-        });
+        }));
     }
 
     /** Persist exact ordinary cancellation before one canonical delivery attempt. */

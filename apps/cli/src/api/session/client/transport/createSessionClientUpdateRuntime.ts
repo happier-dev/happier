@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import type { AgentState, Metadata, Update } from '../../../types';
 import { handleSessionNewMessageUpdate } from '../../sessionNewMessageUpdate';
-import { handleSessionStateUpdate } from '../../sessionStateUpdateHandling';
+import { handleSessionStateUpdate, type MetadataEnvelopeTupleInvalidation } from '../../sessionStateUpdateHandling';
 import { readPendingExecutionRunIds, type KnownPendingQueueState, type PendingQueueState } from '../../pendingQueueState';
 import { extractAssistantTextSnapshotFromSessionContent } from '../../turns/extractAssistantTextSnapshot';
 import type { TurnAssistantTextSnapshotStore } from '../../turns/assistantTextSnapshot';
@@ -34,7 +34,7 @@ export function createSessionClientUpdateRuntime(
         setAgentState: (agentState: AgentState | null) => void;
         getAgentStateVersion: () => number;
         setAgentStateVersion: (version: number) => void;
-        syncMetadataEnvelopeTupleFromServer?: () => Promise<void>;
+        syncMetadataEnvelopeTupleFromServer?: (invalidation?: MetadataEnvelopeTupleInvalidation) => Promise<void>;
         getPendingQueueState?: () => PendingQueueState;
         applyPendingQueueState: (state: KnownPendingQueueState) => boolean;
         onPendingChangedDrainTrigger?: (
@@ -166,10 +166,10 @@ export function createSessionClientUpdateRuntime(
                     onMetadataUpdated: () => {
                         shouldEmitMetadataUpdated = true;
                     },
-                    onMetadataEnvelopeTupleInvalidated: () => {
+                    onMetadataEnvelopeTupleInvalidated: (invalidation) => {
                         const refresh = deps.syncMetadataEnvelopeTupleFromServer;
                         if (!refresh) return;
-                        void refresh().catch((error) => {
+                        void refresh(invalidation).catch((error) => {
                             logger.debug('[SOCKET] Failed to refresh invalidated owner metadata tuple', {
                                 error,
                             });
