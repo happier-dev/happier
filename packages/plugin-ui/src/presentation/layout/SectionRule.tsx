@@ -18,6 +18,8 @@ export const HAPPIER_SECTION_RULE_METRICS = Object.freeze({
   connectorMarkGapPx: HAPPIER_SPACE_STEPS.s10,
   /** Between the release prefix, mark and target label. */
   connectorLabelGapPx: HAPPIER_SPACE_STEPS.s4,
+  /** The target's bare mark (lab `.mk5`, 12 px). */
+  connectorMarkPx: 12,
   /** The bare mark rides a pixel high, on the meta words' cap line (deploy-flow-final `.r3s .cn5 .mk5`). */
   connectorMarkLiftPx: 1,
 });
@@ -29,8 +31,11 @@ export type HappierSectionRuleProps = Readonly<{
    * where it is released — the line broken by the release words and target's bare mark on one axis.
    */
   variant?: 'page' | 'connector';
-  /** Connector only: the target's bare mark (no circle, no tile). */
-  mark?: ReactNode;
+  /**
+   * Connector only: the target's bare mark (no circle, no tile). A glyph is drawn through the render form, which the
+   * connector inks in its release words' secondary ink at its mark size; a brand mark keeps its own colours.
+   */
+  mark?: ReactNode | ((ink: Readonly<{ color: string; size: number }>) => ReactNode);
   /**
    * Connector only: localized words before the mark. A pair is the verb and its joiner (`['Release', 'on']`): the verb
    * in medium, the joiner quiet, as the lab draws "Release on"; a string is drawn whole in the verb's style.
@@ -61,7 +66,7 @@ export function HappierSectionRule(props: HappierSectionRuleProps) {
     const meta = resolveHappierTypeRoleStyle('meta', theme ?? null, typography);
     const secondary = theme?.colors.secondaryText;
     const quiet = theme?.colors.mutedText;
-    const lineColor = palette?.rowDivider ?? theme?.colors.divider;
+    const lineColor = palette?.listRowRule ?? palette?.rowDivider ?? theme?.colors.divider;
     const [verb, joiner] = typeof props.prefix === 'string' ? [props.prefix, undefined] : props.prefix ?? [undefined, undefined];
     const spoken = [[verb, joiner].filter(Boolean).join(' '), typeof props.label === 'string' ? props.label : '']
       .filter(Boolean).join(' ') + (props.account ? ` · ${props.account}` : '');
@@ -77,7 +82,11 @@ export function HappierSectionRule(props: HappierSectionRuleProps) {
             {verb ? <HappierText style={{ ...resolveHappierTextStepStyle({ ...resolveHappierTypeScale('meta', Platform.OS), weight: 'medium' }, typography), color: secondary }}>{verb}</HappierText> : null}
             {joiner ? <HappierText style={{ ...meta, color: quiet }}>{joiner}</HappierText> : null}
             {props.mark === undefined || props.mark === null ? null : (
-              <View style={styles.connectorMark}>{props.mark}</View>
+              <View style={styles.connectorMark}>
+                {typeof props.mark === 'function'
+                  ? props.mark({ color: secondary ?? theme?.colors.text ?? '', size: HAPPIER_SECTION_RULE_METRICS.connectorMarkPx })
+                  : props.mark}
+              </View>
             )}
             {typeof props.label === 'string' ? (
               <HappierText numberOfLines={1} style={{ ...meta, color: secondary, flexShrink: 1 }}>

@@ -1476,6 +1476,7 @@ export {
   HAPPIER_DECISION_BLOCK_METRICS,
   HappierDecisionBlock,
   type HappierDecisionBlockConsent,
+  type HappierDecisionBlockItem,
   type HappierDecisionBlockProps,
 } from './form/DecisionBlock.js';
 // The Work primitives (INT I3 status language, the Work pane anatomy, the Work row and the work

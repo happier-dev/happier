@@ -2,7 +2,7 @@ import type { Theme } from '@/theme';
 import { parseThemeColor } from '../../../theme/parseThemeColor';
 import { deriveThemePaint, fixedThemePaint, tokenThemePaint, type ThemePaint } from '../../../theme/profiles/themePaint';
 
-export type RoundButtonDisplay = 'default' | 'secondary' | 'destructive' | 'inverted' | 'quietDestructive';
+export type RoundButtonDisplay = 'default' | 'secondary' | 'destructive' | 'inverted' | 'quietDestructive' | 'ghost';
 
 /** The disabled primary keeps 38% of its ink over the page, as one solid colour. */
 const DISABLED_PRIMARY_PRESENCE = 0.38;
@@ -48,7 +48,7 @@ export function resolveRoundButtonPaint(theme: Pick<Theme, 'colors'>, input: Rea
     const outlined = display === 'secondary' || display === 'destructive';
     return {
         background: outlined ? input.secondaryFill : fixedThemePaint('transparent'),
-        foreground: tokenThemePaint(theme, destructive ? 'state.danger.textForeground' : 'text.primary'),
+        foreground: tokenThemePaint(theme, destructive ? 'state.danger.textForeground' : display === 'ghost' ? 'text.secondary' : 'text.primary'),
         border: outlined ? tokenThemePaint(theme, destructive ? 'state.danger.border' : 'border.strong') : fixedThemePaint('transparent'),
     };
 }

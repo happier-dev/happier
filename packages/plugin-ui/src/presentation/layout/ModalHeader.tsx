@@ -13,6 +13,7 @@ import {
   resolveHappierTypeScale,
   HAPPIER_TYPE_WEIGHT,
 } from '../text/typeScale.js';
+import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 
 /**
  * The spacing steps the title band is drawn with. A same-realm host passes its own density-scaled
@@ -177,7 +178,9 @@ function useModalHeaderTitleLineHeight(): number | undefined {
   return typeof style.lineHeight === 'number' ? style.lineHeight : undefined;
 }
 
-const QUESTION_TEXT_STYLE = Object.freeze({ textAlign: 'center' }) satisfies HappierPortableStyle;
+// The question and its lead wrap balanced on web (lab `.hd3 .tt, .hd3 .ld`); a host drawing its own text spreads
+// HAPPIER_BALANCED_TEXT_WRAP into it. Native wraps greedily (no balanced wrapping there).
+const QUESTION_TEXT_STYLE = Object.freeze({ textAlign: 'center', ...HAPPIER_BALANCED_TEXT_WRAP }) satisfies HappierPortableStyle;
 
 function resolveUnhostedRoleStyle(role: 'display' | 'heading' | 'reading' | 'body'): HappierPortableStyle {
   const step = resolveHappierTypeScale(role, Platform.OS);
@@ -266,6 +269,12 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
         {close !== null ? (
           <View testID={`${testID}-close-slot`} style={{ position: 'absolute', top: phone?.closeTopPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, right: phone?.closeRightPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
             {close}
+          </View>
+        ) : null}
+        {props.leading ? (
+          // A flow's way back stands opposite the close, at its mirrored inset (a phone flow sheet's back chevron).
+          <View testID={`${testID}-leading-slot`} style={{ position: 'absolute', top: phone?.closeTopPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx, left: phone?.closeRightPx ?? HAPPIER_MODAL_HEADER_METRICS.question.closeInsetPx }}>
+            {props.leading}
           </View>
         ) : null}
       </View>

@@ -130,4 +130,24 @@ describe('metadata presentations', () => {
     // No dotted leaders in a price line.
     expect(view.container.querySelector('[data-testid$=":leader"]')).toBeNull();
   });
+  it('lets a long leader value wrap right-aligned on a phone, the leader keeping its minimum (deploy-flow-final phone `.pf3`)', () => {
+    const wide = window.innerWidth;
+    window.innerWidth = 390;
+    window.dispatchEvent(new Event('resize'));
+    onTestFinished(() => {
+      window.innerWidth = wide;
+      window.dispatchEvent(new Event('resize'));
+    });
+    const view = mountThroughReactNativeWeb(
+      <HappierMetadata presentation="leaders" theme={theme} testID="plan"
+        entries={[{ label: 'deploys with no machine online', value: 'Vercel, Railway, Cloudflare', testID: 'deploys' }]} />,
+    );
+    onTestFinished(() => view.unmount());
+    const row = rowOf(view.container, 'deploys');
+    const value = Array.from(row.querySelectorAll<HTMLElement>('div, span')).find((node) => node.textContent === 'Vercel, Railway, Cloudflare' && node.children.length === 0)!;
+    expect(getComputedStyle(value).whiteSpace).not.toBe('nowrap');
+    expect(getComputedStyle(value).textAlign).toBe('right');
+    expect(row.style.height).toBe('');
+    expect(Number.parseFloat(getComputedStyle(row).minHeight)).toBe(25);
+  });
 });

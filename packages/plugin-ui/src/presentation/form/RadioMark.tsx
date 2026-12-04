@@ -18,8 +18,6 @@ type RadioMarkInks = Readonly<{
   ink: string;
   /** The unchosen ring's colour. */
   quiet: string;
-  /** The centre: the surface the mark stands on. */
-  surface: string;
   disabled?: boolean;
 }>;
 
@@ -35,7 +33,8 @@ export function resolveHappierRadioMarkStyle(input: RadioMarkInks): HappierPorta
     borderRadius: size / 2,
     borderWidth: ringWidth,
     borderColor: input.selected ? input.ink : input.quiet,
-    backgroundColor: input.surface,
+    // The interior stays clear, so the chosen dot sits on the row's own tint (lab `.rd`).
+    backgroundColor: 'transparent',
     opacity: input.disabled ? 0.4 : 1,
     flexShrink: 0,
   };
@@ -88,7 +87,6 @@ export function HappierRadioMark(
       selected={props.selected}
       ink={props.theme.colors.text}
       quiet={palette?.radioInactive ?? props.theme.colors.mutedText}
-      surface={props.theme.colors.surface}
       {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(props.style === undefined ? {} : { style: props.style })}

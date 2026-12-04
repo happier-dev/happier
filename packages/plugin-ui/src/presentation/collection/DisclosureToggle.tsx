@@ -41,6 +41,13 @@ export type HappierDisclosureToggleProps = Readonly<{
    * without a Happier UI theme in scope binds its own.
    */
   renderLabel?: (label: string) => ReactNode;
+  /**
+   * `meta` (default): the quiet meta line beside a label ("Details"). `body`: a body line among a flow's fields, the
+   * label in the secondary ink (f-d1 "More build settings").
+   */
+  size?: 'meta' | 'body';
+  /** What the closed disclosure holds, quiet after the label ("app folder, framework · as found"). */
+  summary?: string;
   /** Absent, the environment theme's focus ink. */
   focusColor?: string;
   /** How far the hit area may reach past the drawn line; `{ top: 0 }` under an action that owns the gap above. */
@@ -63,14 +70,15 @@ export function HappierDisclosureToggle(props: HappierDisclosureToggleProps) {
       testID={props.testID}
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      {...(props.summary ? { accessibilityHint: props.summary } : {})}
       expanded={props.open}
       hitReach={props.hitReach}
       onPress={props.onPress}
       style={(state) => [
         {
           alignSelf: props.align === 'center' ? 'center' : 'flex-start',
-          // The meta line's height, declared so the hit area reaches its target before layout measures the row.
-          minHeight: HAPPIER_TYPE_SCALE.meta.lineHeight,
+          // The line's height, declared so the hit area reaches its target before layout measures the row.
+          minHeight: HAPPIER_TYPE_SCALE[props.size === 'body' ? 'body' : 'meta'].lineHeight,
           justifyContent: 'center',
         },
         happierDiscretePressStyle(state.pressed, reducedMotion),
@@ -98,10 +106,15 @@ export function HappierDisclosureToggle(props: HappierDisclosureToggleProps) {
         >
           {props.caret}
           {props.renderLabel?.(props.label) ?? (
-            <HappierText accessible={false} variant="meta" tone="secondary">
+            <HappierText accessible={false} variant={props.size === 'body' ? 'body' : 'meta'} tone="secondary">
               {props.label}
             </HappierText>
           )}
+          {props.summary ? (
+            <HappierText accessible={false} variant="meta" tone="muted" numberOfLines={1} style={{ flexShrink: 1 }}>
+              {props.summary}
+            </HappierText>
+          ) : null}
         </View>
       )}
     </HappierPressable>

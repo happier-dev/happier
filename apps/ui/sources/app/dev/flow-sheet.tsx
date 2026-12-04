@@ -4,14 +4,17 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 import {
   HappierChoiceField,
+  HappierDisclosureToggle,
   HappierField,
   HappierFieldRow,
   HappierFlowResultLine,
   HappierRadioChoiceList,
   HappierSectionRule,
+  HappierSegmentedChoice,
   HappierTextField,
   HappierToggle,
 } from '@happier-dev/plugin-ui/presentation';
+import { useOptionalHappierUiPalette } from '@happier-dev/plugin-ui/environment';
 
 import { isDevRouteEnabled } from '@/auth/routing/devRoutePolicy';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -23,8 +26,11 @@ import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useDeviceType } from '@/utils/platform/responsive';
+
+import { BrandMark } from './flow-parts';
 
 /**
  * Specimen of the flow sheet's shared parts in the real modal frame, with the owner-approved deploy lab's scene data
@@ -44,6 +50,7 @@ export default function FlowSheetScreen() {
         header: 'question',
         phonePresentation: 'sheet',
         scrollHost: 'bounded',
+        bodyScroll: 'auto',
         dimensions: { size: 'md' },
         testID: 'flow-sheet',
       },
@@ -111,6 +118,7 @@ function FlowSheet(
       kind: 'card',
       header: 'question',
       screenKey: step,
+      ...(back ? { back } : {}),
       title: chrome.title,
       subtitle: chrome.subtitle,
       headerTop:
@@ -126,9 +134,6 @@ function FlowSheet(
         ),
       footer: (
         <ModalCardFooterActions note={chrome.note}>
-          {back ? (
-            <RoundButton display="inverted" {...back} />
-          ) : null}
           {step === 'result' ? (
             <RoundButton
               display="inverted"
@@ -187,7 +192,7 @@ function ResultLine() {
 function useBodyStyle() {
   const { theme } = useUnistyles();
   return {
-    paddingHorizontal: theme.space.s24,
+    paddingHorizontal: useFlowSheetGutterPx(),
     paddingBottom: 0,
     gap: theme.space.s16,
   } as const;
@@ -217,15 +222,16 @@ function StartBody(
             detail: (
               <HappierField label="Machine" theme={pluginTheme}>
                 <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
-                  options={[{ value: 'vps-1', label: 'vps-1' }, { value: 'vps-ams', label: 'vps-ams' }]} theme={pluginTheme} />
+                  options={[{ value: 'vps-1', label: 'vps-1' }, { value: 'vps-ams', label: 'vps-ams' }]}
+                  leading={<BrandMark brand="hetzner" size={16} />} theme={pluginTheme} />
               </HappierField>
             ),
           },
           { id: 'server', title: 'A new server', description: 'Created on your Hetzner or DigitalOcean account', leading: glyph('plus') },
           { id: 'own', title: 'Your own server', description: 'Connect one with an install command · free', leading: glyph('laptop') },
-          { id: 'vercel', title: 'Vercel', description: 'fathom · Hobby plan', leading: glyph('cloud') },
-          { id: 'workers', title: 'Cloudflare Workers', description: 'fathom · Free plan', leading: glyph('cloud') },
-          { id: 'railway', title: 'Railway', description: 'fathom · Hobby plan', leading: glyph('cube') },
+          { id: 'vercel', title: 'Vercel', description: 'fathom · Hobby plan', leading: <BrandMark brand="vercel" size={16} /> },
+          { id: 'workers', title: 'Cloudflare Workers', description: 'fathom · Free plan', leading: <BrandMark brand="cloudflare" size={16} /> },
+          { id: 'railway', title: 'Railway', description: 'fathom · Hobby plan', leading: <BrandMark brand="railway" size={16} /> },
         ]}
       />
     </View>
@@ -245,6 +251,9 @@ function SetupBody(
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const [production, setProduction] = React.useState(true);
+  const [builder, setBuilder] = React.useState<'compose' | 'railpack'>('railpack');
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  const palette = useOptionalHappierUiPalette(pluginTheme);
   const glyph = (name: IconName, size = 14) => <Icon name={name} size={size} color={theme.colors.text.primary} />;
   const body = useBodyStyle();
   const group = { gap: body.gap } as const;
@@ -258,8 +267,19 @@ function SetupBody(
             options={[{ value: 'main', label: 'main' }]} leading={glyph('git-branch')} theme={pluginTheme} />
         </HappierField>
         <HappierField label="Build with" theme={pluginTheme}>
-          <HappierChoiceField label="Build with" value="railpack" onChange={() => undefined}
-            options={[{ value: 'compose', label: 'Compose' }, { value: 'railpack', label: 'Railpack' }]} theme={pluginTheme} />
+          <HappierSegmentedChoice accessibilityLabel="Build with" fill
+            segments={(['compose', 'railpack'] as const).map((key) => ({
+              key, label: key === 'compose' ? 'Compose' : 'Railpack', selected: builder === key, disabled: false,
+            }))}
+            onSelect={(index) => setBuilder(index === 0 ? 'compose' : 'railpack')}
+            colors={{
+              track: palette?.segmentTrack ?? pluginTheme.colors.surface,
+              thumb: palette?.segmentThumb ?? pluginTheme.colors.surface,
+              ...(palette?.segmentThumbLift ? { thumbLift: palette.segmentThumbLift } : {}),
+              label: pluginTheme.colors.secondaryText,
+              activeLabel: pluginTheme.colors.text,
+              focusRing: pluginTheme.colors.focus,
+            }} />
         </HappierField>
       </HappierFieldRow>
       <HappierFieldRow>
@@ -270,14 +290,19 @@ function SetupBody(
           <HappierTextField label="Port" value={props.port} onChangeText={props.onPort} monospace theme={pluginTheme} />
         </HappierField>
       </HappierFieldRow>
+      <View style={{ marginTop: theme.space.s2 }}>
+        <HappierDisclosureToggle label="More build settings" summary="app folder, framework · as found" size="body"
+          open={moreOpen} onPress={() => setMoreOpen((open) => !open)}
+          caret={<Icon name={moreOpen ? 'caret-down' : 'caret-right'} size={12} color={theme.colors.text.tertiary} />} />
       </View>
-      <HappierSectionRule theme={pluginTheme} variant="connector" mark={glyph('hard-drives', 12)}
+      </View>
+      <HappierSectionRule theme={pluginTheme} variant="connector" mark={(ink) => <Icon name="hard-drives" size={ink.size} color={ink.color} />}
         prefix={['Release', 'on']} label="vps-1" />
       <View style={group}>
       <HappierFieldRow>
         <HappierField label="Machine" theme={pluginTheme}>
           <HappierChoiceField label="Machine" value="vps-1" onChange={() => undefined}
-            options={[{ value: 'vps-1', label: 'vps-1' }]} theme={pluginTheme} />
+            options={[{ value: 'vps-1', label: 'vps-1' }]} leading={<BrandMark brand="hetzner" size={16} />} theme={pluginTheme} />
         </HappierField>
         <HappierField label="Looked after by" theme={pluginTheme}>
           <HappierChoiceField label="Looked after by" value="maya-mbp" onChange={() => undefined}

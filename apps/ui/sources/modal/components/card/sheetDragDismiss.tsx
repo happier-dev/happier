@@ -100,9 +100,11 @@ export function SheetDragZone(props: Readonly<{ style?: StyleProp<ViewStyle>; te
     return <View testID={props.testID} style={props.style} {...panHandlers}>{props.children}</View>;
 }
 
-const GRABBER_PAD_TOP_PX = 8;
+// The grabber stands 6 from the sheet's top (deploy-flow-final f-*-390); the zone keeps its 17, so what sits under it
+// does not move.
+const GRABBER_PAD_TOP_PX = 6;
 const GRABBER_HEIGHT_PX = 5;
-const GRABBER_PAD_BOTTOM_PX = 4;
+const GRABBER_PAD_BOTTOM_PX = 6;
 /** The height the grabber's zone takes above a dismissible sheet's content, so a body sized to the sheet fits under it. */
 export const SHEET_GRABBER_ZONE_PX = GRABBER_PAD_TOP_PX + GRABBER_HEIGHT_PX + GRABBER_PAD_BOTTOM_PX;
 

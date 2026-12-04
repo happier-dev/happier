@@ -13,6 +13,11 @@ type ModalBackButtonProps = Readonly<{
     testID?: string;
     accessibilityLabel?: string;
     size?: number;
+    /**
+     * `flow`: a phone flow sheet's head, the close glyph's twin: a chevron in the close's tertiary ink (deploy-flow-final
+     * f-*-390). Absent, the platform's back glyph in the primary ink.
+     */
+    presentation?: 'flow';
 }>;
 
 /** The glyph's breathing room inside the drawn square, the same square `ModalCloseButton` draws. */
@@ -57,7 +62,8 @@ export function ModalBackButton(props: ModalBackButtonProps) {
             }}
         >
             {hitArea.frame}
-            <Icon name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'} size={size} color={theme.colors.text.primary} />
+            <Icon name={Platform.OS === 'ios' || props.presentation === 'flow' ? 'caret-left' : 'arrow-left'} size={size}
+                color={props.presentation === 'flow' ? theme.colors.text.tertiary : theme.colors.text.primary} />
         </Pressable>
     );
 }

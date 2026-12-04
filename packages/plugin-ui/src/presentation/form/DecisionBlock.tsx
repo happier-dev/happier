@@ -39,7 +39,29 @@ export const HAPPIER_DECISION_BLOCK_METRICS = Object.freeze({
   consentMinHeightPx: 28,
   /** `divided`: from the hairline above the block to its title. */
   dividedPaddingTopPx: HAPPIER_SPACE_STEPS.s14,
+  /** A review item's mark, set a pixel down onto its title's first line (deploy-flow-final `.rv12`). */
+  itemGlyphPx: 16,
+  itemGlyphOffsetPx: 1,
+  /** Between an item's mark and its words. */
+  itemGlyphGapPx: HAPPIER_SPACE_STEPS.s12,
+  /** Between review items. */
+  itemGapPx: HAPPIER_SPACE_STEPS.s10,
+  /** From an item's title to its detail. */
+  itemDetailGapPx: HAPPIER_SPACE_STEPS.s2,
 });
+
+export type HappierDecisionBlockItem = Readonly<{
+  id: string;
+  /** What will happen or needs the person, in a few words ("Deploys main"). */
+  title: string;
+  /** One quiet line that finishes it. */
+  detail?: string;
+  /** The item's glyph, drawn in the ink and size the block gives it. */
+  glyph?: (ink: Readonly<{ color: string; size: number }>) => ReactNode;
+  /** `warning`: the item needs the person first; its mark takes the warning text ink. */
+  tone?: 'warning';
+  testID?: string;
+}>;
 
 export type HappierDecisionBlockConsent = Readonly<{
   /** What the person allows, as the switch's words ("Allow Happier Cloud to use this bot token"). */
@@ -60,6 +82,8 @@ export type HappierDecisionBlockProps = Readonly<{
   lead?: string;
   /** The facts the card holds (a `HappierMetadata presentation="leaders"` list). */
   children?: ReactNode;
+  /** A review's items in the card (f-d12 "Deploy with these?"): mark, title and its quiet detail, one under another. */
+  items?: readonly HappierDecisionBlockItem[];
   /** One explicit consent switch at the card's foot, under a hairline when facts sit above it. */
   consent?: HappierDecisionBlockConsent;
   /** A hairline above the block: the billing block that closes a sheet above its primary. */
@@ -94,10 +118,12 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
   const leadText = priced ? bodyText : metaText;
   const frame = props.frame ?? 'card';
   const { colors } = props.theme;
+  const hasItems = props.items !== undefined && props.items.length > 0;
   const hasFacts =
-    props.children !== undefined &&
+    hasItems ||
+    (props.children !== undefined &&
     props.children !== null &&
-    props.children !== false;
+    props.children !== false);
   const hasCard = hasFacts || props.consent !== undefined;
   const headingGap = frame === 'none'
     ? HAPPIER_DECISION_BLOCK_METRICS.groupedGapPx
@@ -167,6 +193,28 @@ export function HappierDecisionBlock(props: HappierDecisionBlockProps) {
               : { borderColor: palette.controlBorder },
           ]}
         >
+          {hasItems ? (
+            <View style={styles.items}>
+              {props.items!.map((item) => (
+                <View key={item.id} testID={item.testID} style={styles.item}>
+                  {item.glyph ? (
+                    <View style={styles.itemGlyph}>
+                      {item.glyph({
+                        color: item.tone === 'warning' ? props.theme.statusText?.warning ?? colors.warning : colors.secondaryText,
+                        size: HAPPIER_DECISION_BLOCK_METRICS.itemGlyphPx,
+                      })}
+                    </View>
+                  ) : null}
+                  <View style={styles.itemWords}>
+                    <HappierText style={{ ...bodyText, color: colors.text }}>{item.title}</HappierText>
+                    {item.detail ? (
+                      <HappierText style={{ ...metaText, color: colors.mutedText }}>{item.detail}</HappierText>
+                    ) : null}
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
           {hasFacts ? props.children : null}
           {props.consent ? (
             <View
@@ -233,6 +281,10 @@ const styles = StyleSheet.create({
     paddingTop: HAPPIER_DECISION_BLOCK_METRICS.quietPaddingVerticalPx,
     paddingBottom: HAPPIER_DECISION_BLOCK_METRICS.quietPaddingVerticalPx,
   },
+  items: { gap: HAPPIER_DECISION_BLOCK_METRICS.itemGapPx },
+  item: { flexDirection: 'row', gap: HAPPIER_DECISION_BLOCK_METRICS.itemGlyphGapPx },
+  itemGlyph: { paddingTop: HAPPIER_DECISION_BLOCK_METRICS.itemGlyphOffsetPx },
+  itemWords: { flex: 1, gap: HAPPIER_DECISION_BLOCK_METRICS.itemDetailGapPx },
   consent: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -49,6 +49,8 @@ export type HappierMetadataTotal = Readonly<{
  */
 export const HAPPIER_METADATA_LEADER_METRICS = Object.freeze({
   rowHeightPx: 25,
+  /** A phone's row: a long value wraps under itself, right-aligned, and the row grows with this room (lab phone `.pf3`). */
+  wrappedRowPaddingVerticalPx: HAPPIER_SPACE_STEPS.s4,
   sumRowHeightPx: 28,
   sumGapPx: HAPPIER_SPACE_STEPS.s4,
   /** Between glyph, key, leader and value (lab `.pf3` gap 7: the mono meta face's own word space). */
@@ -147,13 +149,15 @@ export function HappierMetadataLeaders(
   const { colors } = props.theme;
   // A list without glyphs (a plan print) keeps no empty glyph column: its keys start at the row edge.
   const glyphs = hasGlyphs(props.entries);
+  // On a phone a long value wraps right-aligned under itself; the key keeps its line and the leader its minimum.
+  const wrap = resolveHappierViewportClass(useWindowDimensions()) === 'compact';
   return (
     <View role="group" accessibilityLabel={props.title} testID={props.testID}>
       {props.entries.map((entry, index) => (
         <View
           key={`${entry.label}\u0000${index}`}
           testID={entry.testID}
-          style={styles.leaderRow}
+          style={wrap ? [styles.leaderRow, styles.wrappedLeaderRow] : styles.leaderRow}
         >
           {glyphs ? <Glyph glyph={entry.glyph} /> : null}
           <HappierText
@@ -165,7 +169,7 @@ export function HappierMetadataLeaders(
           <Leader color={colors.text} testID={entry.testID === undefined ? undefined : `${entry.testID}:leader`} />
           <HappierText
             selectable
-            numberOfLines={1}
+            {...(wrap ? {} : { numberOfLines: 1 })}
             tabularNumbers
             style={{ ...text, color: colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
           >
@@ -429,6 +433,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: HAPPIER_METADATA_LEADER_METRICS.gapPx,
     height: HAPPIER_METADATA_LEADER_METRICS.rowHeightPx,
+  },
+  wrappedLeaderRow: {
+    height: 'auto',
+    minHeight: HAPPIER_METADATA_LEADER_METRICS.rowHeightPx,
+    paddingVertical: HAPPIER_METADATA_LEADER_METRICS.wrappedRowPaddingVerticalPx,
   },
   sumRow: {
     height: HAPPIER_METADATA_LEADER_METRICS.sumRowHeightPx,

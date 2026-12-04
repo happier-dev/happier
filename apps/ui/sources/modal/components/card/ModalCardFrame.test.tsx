@@ -279,6 +279,23 @@ describe('ModalCardFrame', () => {
         }));
         expect(screen.findByTestId('sub')?.props.numberOfLines).toBeUndefined();
     });
+    it('draws a flow\'s way back once: the head chevron on a phone sheet, the footer\'s ghost Back before the primary elsewhere', async () => {
+        const { ModalCardFrame } = await import('./ModalCardFrame');
+        const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
+        const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(ModalCardFrame, {
+            children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation, back,
+            footer: React.createElement(ModalCardFooterActions, { note: 'Deploys main on vps-1 · free' },
+                React.createElement('Primary', { testID: 'flow.primary' })),
+        });
+        const wide = await renderScreen(frame('card'));
+        expect(wide.findByTestId('flow.back')).toBeTruthy();
+        expect(wide.findByTestId('flow.back-head')).toBeFalsy();
+        const phone = await renderScreen(frame('sheet'));
+        expect(phone.findByTestId('flow.back-head')).toBeTruthy();
+        expect(phone.findByTestId('flow.back')).toBeFalsy();
+    });
+
     it('announces its title as the heading its section titles nest under', async () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const screen = await renderScreen(React.createElement(ModalCardFrame, {

@@ -91,6 +91,8 @@ function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolea
  * row or page header carries (it matches the page field trigger). `destructive` is the same inline
  * action for an irreversible operation. `inverted` is a bare text button. `quietDestructive` is the bare
  * text button in the danger ink: a leave or remove action beside the view's primary one (Turn off · Done).
+ * `ghost` is the quiet way back beside a primary (a flow sheet footer's Back or Cancel): the button's box and padding
+ * with no fill or edge, its words in the secondary ink (deploy-flow-final `.btn.ghost`).
  */
 
 const LABEL_INK_ROOM = (theme: Readonly<{ space: Readonly<{ s2: number }> }>) => theme.space.s2;
@@ -447,7 +449,7 @@ export const RoundButton = React.memo((props: {
                             resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
                             !theme.dark,
                         ) : null,
-                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' }), !theme.dark) : null,
+                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), !theme.dark) : null,
                         ownFillOnPicture && Platform.OS === 'web' ? glassThemeInkWebStyle(theme.colors.text) as ViewStyle : null,
                         pressFeedback.animatedStyle,
                         rootSurfaceStyle,
@@ -468,7 +470,7 @@ export const RoundButton = React.memo((props: {
                             style={StyleSheet.absoluteFillObject}
                         />
                     ) : null}
-                    {!display.gradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
+                    {!display.gradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
                     <View
                         style={[
                             styles.contentContainer,

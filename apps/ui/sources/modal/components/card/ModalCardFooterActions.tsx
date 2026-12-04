@@ -9,6 +9,15 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useIsBottomSheet } from './sheetDragDismiss';
 
+/** A flow's way back one step, declared once on the card chrome (`back`). */
+export type ModalCardFlowBack = Readonly<{ onPress: () => void; title?: string; testID?: string; disabled?: boolean }>;
+
+/**
+ * The card frame hands a flow's Back to its footer here when the footer draws it: beside the primary, as the quiet
+ * ghost action. A phone flow sheet draws it as the head's chevron instead, and hands the footer nothing.
+ */
+export const ModalCardFlowBackContext = React.createContext<ModalCardFlowBack | null>(null);
+
 /** Core's sheet, localized dismissal and text bindings for the shared short-card footer. */
 export function ModalCardFooterActions(props: Readonly<{
   /** The quiet dismissal; `title` names it when it is not Cancel (Back one step in, Close after a run). */
@@ -35,6 +44,12 @@ export function ModalCardFooterActions(props: Readonly<{
   const { theme } = useUnistyles();
   const phoneSheet = useIsBottomSheet();
   const phone = useDeviceType() === 'phone';
+  const flowBack = React.useContext(ModalCardFlowBackContext);
+  const back = flowBack && !phoneSheet
+    ? <RoundButton display="ghost" onPress={flowBack.onPress} title={flowBack.title ?? t('common.back')}
+        {...(flowBack.testID === undefined ? {} : { testID: flowBack.testID })}
+        {...(flowBack.disabled === undefined ? {} : { disabled: flowBack.disabled })} />
+    : null;
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
@@ -48,23 +63,27 @@ export function ModalCardFooterActions(props: Readonly<{
         {noteLink}
       </View>
     : noteLink;
+  // A phone sheet's note stands centred on its own line above the full-width actions (deploy-flow-final f-*-390).
+  const noteAlign = phoneSheet ? 'center' as const : undefined;
   const note = noteLines.length === 0 ? null : noteLines.length === 1
-    ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2} style={{ color: theme.colors.text.secondary }}>{noteLines[0]}</Text>
+    ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2} style={{ color: theme.colors.text.secondary, textAlign: noteAlign }}>{noteLines[0]}</Text>
     : <View testID={props.noteTestID}>{noteLines.map((line) => <Text key={line} variant="meta" numberOfLines={1}
         style={{ color: theme.colors.text.secondary }}>{line}</Text>)}</View>;
-  // A two-line note carries what the primary costs: a phone sheet keeps it, joined, on its own line above the actions.
+  // A phone sheet keeps its note (a two-line one joined) on its own line above the actions.
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
-    : phoneSheet && note && typeof props.note !== 'string' && !props.lead && !noteAction ? note : null;
+    : phoneSheet && note && !props.lead && !noteAction ? note : null;
   if (ownLine) return <View style={{ gap: theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-      cancel={props.cancel ? <RoundButton {...props.cancel} display="inverted" title={props.cancel.title ?? t('common.cancel')} /> : null}>
+      cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}>
+      {back}
       {props.children}
     </HappierModalCardFooterActions>
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-    cancel={props.cancel ? <RoundButton {...props.cancel} display="inverted" title={props.cancel.title ?? t('common.cancel')} /> : null}
+    cancel={props.cancel ? <RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /> : null}
     note={props.lead ?? status ?? noteAction ?? note}>
+    {back}
     {props.children}
   </HappierModalCardFooterActions>;
 }

@@ -45,15 +45,15 @@ export default function FlowPartsScreen() {
 
 /** The bundled plugin whose packaged mark stands for each brand the scenes show. */
 const BRAND_PLUGINS = {
-  vercel: ['happier.machine.vercel', 'Vercel'],
-  railway: ['happier.machine.railway', 'Railway'],
-  cloudflare: ['happier.provider.cloudflare-ai-gateway', 'Cloudflare'],
+  vercel: ['happier.deploy.vercel', 'Vercel'],
+  railway: ['happier.deploy.railway', 'Railway'],
+  cloudflare: ['happier.deploy.cloudflare', 'Cloudflare'],
   github: ['happier.scm.forge.github', 'GitHub'],
   hetzner: ['happier.machine.hetzner', 'Hetzner'],
 } as const;
 
-/** A brand's packaged mark at a scene's size, through the one bundled-brand owner. */
-function BrandMark(props: Readonly<{ brand: keyof typeof BRAND_PLUGINS; size: number }>) {
+/** A brand's packaged mark at a scene's size, through the one bundled-brand owner (the flow-sheet specimen draws it too). */
+export function BrandMark(props: Readonly<{ brand: keyof typeof BRAND_PLUGINS; size: number }>) {
   const [pluginId, name] = BRAND_PLUGINS[props.brand];
   const brand = useBundledPluginBrandPresentation(pluginId, name);
   if (!brand) return <View style={{ width: props.size, height: props.size }} />;
@@ -150,7 +150,7 @@ function FlowParts() {
             </HappierField>
           </HappierFieldRow>
         </View>
-        <HappierSectionRule theme={pluginTheme} variant="connector" mark={glyph('hard-drives', 12)}
+        <HappierSectionRule theme={pluginTheme} variant="connector" mark={(ink) => <Icon name="hard-drives" size={ink.size} color={ink.color} />}
           prefix={['Release', 'on']} label="vps-1" testID="release-connector" />
         <View style={{ gap: theme.space.s16 }}>
           <HappierFieldRow>
@@ -178,23 +178,15 @@ function FlowParts() {
           prefix={['Release', 'on']} label="Vercel" account="fathom" testID="release-connector-platform" />
 
         {scene('f-d12 · Deploy with these? (review card)')}
-        <HappierDecisionBlock theme={pluginTheme} divided title="Deploy with these?" lead="Three things Setup didn’t show yet." testID="flow-parts-review">
-          <View style={{ gap: theme.space.s10 }}>
-            {([
-              ['warning', 'Vercel can’t see fathom/storefront yet', 'Give Vercel’s GitHub app access, or deploy by Upload.'],
-              ['git-branch', 'Deploys main', 'Vercel hasn’t confirmed main as its production branch.'],
-              ['hard-drives', 'A step runs on vps-ams', 'Happier reaches Vercel from this Machine.'],
-            ] as const).map(([icon, title, what]) => (
-              <View key={title} style={{ flexDirection: 'row', gap: theme.space.s12 }}>
-                <View style={{ paddingTop: 1 }}><Icon name={icon} size={16} color={theme.colors.text.secondary} /></View>
-                <View style={{ flex: 1, gap: theme.space.s2 }}>
-                  <Text variant="body" style={{ color: theme.colors.text.primary }}>{title}</Text>
-                  <Text variant="meta" style={{ color: theme.colors.text.tertiary }}>{what}</Text>
-                </View>
-              </View>
-            ))}
-          </View>
-        </HappierDecisionBlock>
+        <HappierDecisionBlock theme={pluginTheme} divided title="Deploy with these?" lead="Three things Setup didn’t show yet." testID="flow-parts-review"
+          items={([
+            ['access', 'warning', 'Vercel can’t see fathom/storefront yet', 'Give Vercel’s GitHub app access, or deploy by Upload.', 'warning'],
+            ['branch', 'git-branch', 'Deploys main', 'Vercel hasn’t confirmed main as its production branch.', undefined],
+            ['step', 'hard-drives', 'A step runs on vps-ams', 'Happier reaches Vercel from this Machine.', undefined],
+          ] as const).map(([id, icon, title, detail, tone]) => ({
+            id, title, detail, glyph: (ink: Readonly<{ color: string; size: number }>) => <Icon name={icon} size={ink.size} color={ink.color} />,
+            ...(tone ? { tone } : {}),
+          }))} />
 
         {scene('f-d4 · token information (quiet box, title only)')}
         <HappierDecisionBlock theme={pluginTheme} frame="quiet" title="How Happier Cloud protects this Hetzner token" testID="flow-parts-token">

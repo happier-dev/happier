@@ -91,4 +91,23 @@ describe('section rule', () => {
     expect(connector.textContent).toContain('fathom');
     expect(connector.getAttribute('aria-label')).toBe('Release on Vercel · fathom');
   });
+  it('inks a glyph mark itself, in the release words\' secondary ink at the connector\'s mark size', () => {
+    const drawn: Array<Readonly<{ color: string; size: number }>> = [];
+    const view = mountThroughReactNativeWeb(
+      <HappierSectionRule
+        theme={theme}
+        variant="connector"
+        mark={(ink) => {
+          drawn.push(ink);
+          return <span data-testid="target-mark" />;
+        }}
+        prefix={['Release', 'on']}
+        label="vps-ams"
+        testID="connector"
+      />,
+    );
+    onTestFinished(() => view.unmount());
+    expect(view.container.querySelector('[data-testid="target-mark"]')).not.toBeNull();
+    expect(drawn.at(-1)).toEqual({ color: theme.colors.secondaryText, size: HAPPIER_SECTION_RULE_METRICS.connectorMarkPx });
+  });
 });

@@ -1,14 +1,16 @@
 import * as React from 'react';
 import { type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_BALANCED_TEXT_WRAP, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { ModalBackButton } from './ModalBackButton';
 import { ModalCloseButton } from './ModalCloseButton';
+import type { ModalCardFlowBack } from './ModalCardFooterActions';
 import { SheetHeadBand } from './SheetHeadBand';
 
 type ModalCardHeaderProps = Readonly<{
@@ -18,6 +20,8 @@ type ModalCardHeaderProps = Readonly<{
     top?: React.ReactNode;
     leading?: React.ReactNode;
     leadingPlacement?: 'above' | null;
+    /** `question` only: a phone flow sheet's way back, the chevron opposite the close (the frame decides when). */
+    back?: ModalCardFlowBack;
     title?: React.ReactNode;
     subtitle?: React.ReactNode;
     subtitleLines?: 1 | 2;
@@ -50,11 +54,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('display'),
         color: theme.colors.text.primary,
         textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
     },
     lead: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
         textAlign: 'center',
+        ...HAPPIER_BALANCED_TEXT_WRAP,
     },
 }));
 
@@ -86,14 +92,18 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
     return (
         <HappierModalHeader
             {...(question ? { presentation: 'question' as const, top: props.top, backdrop: <SheetHeadBand /> } : {})}
-            leading={props.leading}
+            leading={question && props.back
+                ? <ModalBackButton onPress={props.back.onPress} size={QUESTION_CLOSE_GLYPH_PX} presentation="flow"
+                    {...(props.back.title === undefined ? {} : { accessibilityLabel: props.back.title })}
+                    {...(props.back.testID === undefined ? {} : { testID: `${props.back.testID}-head` })} />
+                : props.leading}
             {...(props.leadingPlacement ? { leadingPlacement: props.leadingPlacement } : {})}
             title={props.title}
             subtitle={props.subtitle}
             actions={props.actions}
             close={props.completion != null ? props.completion : typeof props.onClose === 'function'
-                // A flow sheet's close is the lab's 18 px glyph (deploy-flow-final), set in by the question head.
-                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX } : {})} />
+                // A flow sheet's close is the lab's 18 px glyph in the tertiary ink (deploy-flow-final), set in by the question head.
+                ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX, tone: 'tertiary' as const } : {})} />
                 : null}
             compact={compact}
             space={theme.space}

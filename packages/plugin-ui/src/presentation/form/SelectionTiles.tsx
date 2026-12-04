@@ -1035,7 +1035,7 @@ function CardChoiceMark<I extends string>(props: Readonly<{
   const { size } = HAPPIER_RADIO_MARK_METRICS;
   return (
     <View style={[
-      resolveHappierRadioMarkStyle({ selected: false, ink: props.colors.selection, quiet: props.colors.actionBorderHovered, surface: 'transparent' }),
+      resolveHappierRadioMarkStyle({ selected: false, ink: props.colors.selection, quiet: props.colors.actionBorderHovered }),
       CARD_PAINT_TRANSITION,
       props.selected ? { borderColor: props.colors.selection, backgroundColor: props.colors.selection } : null,
       { alignItems: 'center', justifyContent: 'center' },
@@ -1153,7 +1153,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         // an operation ("…") never pushes the check off the corner.
         const markBeside = trailing && props.selectionMark !== 'outline';
         const selectionMark = action !== undefined ? null : sheet && !(selected && props.selectionMode === 'multiple')
-          ? <HappierRadioMarkShape selected={selected} ink={props.colors.selection} quiet={props.colors.glyph} surface="transparent" />
+          ? <HappierRadioMarkShape selected={selected} ink={props.colors.selection} quiet={props.colors.glyph} />
           : props.selectionMark === 'outline' ? null
           // A single choice shows every card's mark: an empty ring that becomes the filled check (option F),
           // one size, so choosing changes only the outline and the mark.

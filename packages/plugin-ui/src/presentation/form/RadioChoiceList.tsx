@@ -242,7 +242,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
             key={option.id}
             testID={testID === undefined ? undefined : `${testID}:row`}
             style={[
-              index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ruled ? palette.rowDivider : 'transparent' } : null,
+              index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ruled ? palette.listRowRule ?? palette.rowDivider : 'transparent' } : null,
               selected ? { backgroundColor: chosenFill } : null,
             ]}
           >

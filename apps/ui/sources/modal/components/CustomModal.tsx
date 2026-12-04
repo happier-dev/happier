@@ -169,6 +169,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             headerInset={chrome?.headerInset}
             leading={chrome?.leading}
             leadingPlacement={chrome?.leadingPlacement}
+            back={chrome?.back}
             title={chrome?.title}
             subtitle={chrome?.subtitle}
             subtitleLines={chrome?.subtitleLines}

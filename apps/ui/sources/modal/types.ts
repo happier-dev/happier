@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { ReactNode, ComponentType } from 'react';
 import type { ModalCardDimensionOptions } from './components/card/useModalCardDimensions';
+import type { ModalCardFlowBack } from './components/card/ModalCardFooterActions';
 import type { ModalPortalTarget } from './portal/ModalPortalTarget';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
@@ -136,6 +137,11 @@ export type CustomModalChromeCardConfig = Readonly<{
      * and subtitle stand beneath it on the page gutter, instead of sharing one narrow row.
      */
     leadingPlacement?: 'above' | null;
+    /**
+     * A flow's way back one step (`header: 'question'`): the frame draws it as a phone sheet's head chevron, or hands it to
+     * the footer (`ModalCardFooterActions`) as the ghost Back beside the primary.
+     */
+    back?: ModalCardFlowBack;
     title?: ReactNode;
     subtitle?: ReactNode;
     /**

@@ -16,11 +16,27 @@ import { ModalCardBody } from './ModalCardBody';
 import { PopoverScrollSourceProvider, usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
 import { PopoverBoundaryProvider, usePopoverBoundary } from '@/components/ui/popover/PopoverBoundary';
 import { ModalCardHeader } from './ModalCardHeader';
-import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
+import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFooterActions';
+import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
+import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+
+/** A flow sheet's one gutter: a phone bottom sheet's 20 (the question head's words stand on it too), else 24. */
+function resolveFlowSheetGutterPx(theme: Readonly<{ space: Readonly<{ s24: number }> }>, bottomSheet: boolean): number {
+    return bottomSheet ? HAPPIER_MODAL_HEADER_METRICS.question.compact.gutterPx : theme.space.s24;
+}
+
+/**
+ * The edge a flow sheet's (`header: 'question'`) body content stands on, the same edge as its footer: bodies take
+ * their horizontal padding from here, never a literal of their own (deploy-flow-final: 24 wide, 20 on a phone).
+ */
+export function useFlowSheetGutterPx(): number {
+    const { theme } = useUnistyles();
+    return resolveFlowSheetGutterPx(theme, useIsBottomSheet());
+}
 
 const NO_POPOVER_BOUNDARY: React.RefObject<unknown> = { current: null };
 
@@ -55,6 +71,12 @@ type ModalCardFrameProps = Readonly<{
     /** A form's completion control in the close control's place (see `ModalCardHeader`). */
     completion?: React.ReactNode;
     footer?: React.ReactNode;
+    /**
+     * A flow's way back one step, declared once: a phone flow sheet (`header: 'question'`) draws it as the head's
+     * chevron opposite the close (deploy-flow-final f-*-390); everywhere else the footer draws it as the ghost Back
+     * beside its primary (`ModalCardFooterActions`).
+     */
+    back?: ModalCardFlowBack;
     scrollHost?: 'overlay' | 'body' | 'bounded';
     /**
      * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
@@ -145,11 +167,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s16,
         paddingVertical: theme.space.s12,
     },
-    // A flow sheet's footer stands on its body's 24 edge, 24 below the last field (deploy-flow-final: every scene); the
-    // body adds no bottom padding of its own. A phone sheet keeps the same edge and room, with the home-indicator strip
+    // A flow sheet's footer stands on its body's gutter (`useFlowSheetGutterPx`), 24 below the last field
+    // (deploy-flow-final: every scene); the body adds no bottom padding of its own. A phone sheet keeps the same edge and room, with the home-indicator strip
     // added under it by `SheetSafeAreaFoot`.
     questionFooter: {
-        paddingHorizontal: theme.space.s24,
         paddingTop: theme.space.s24,
         paddingBottom: theme.space.s20,
     },
@@ -280,7 +301,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // window, so popovers there keep whatever boundary they inherit.
     const inheritedPopoverBoundary = usePopoverBoundary();
     const ownsPopoverBoundary = framed && !sheet && !fullscreen;
-    const hasHeader = framed && props.header !== 'none' && (props.leading != null
+    const headBack = props.back !== undefined && sheet && props.header === 'question' ? props.back : null;
+    const hasHeader = framed && props.header !== 'none' && (props.leading != null || headBack !== null
         || (props.header === 'question' && props.headerTop != null)
         || props.title != null
         || props.subtitle != null
@@ -360,6 +382,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         presentation={props.header === 'question' ? 'question' : 'band'}
                         top={props.header === 'question' ? props.headerTop : undefined}
                         leading={props.leading}
+                        {...(headBack ? { back: headBack } : {})}
                         leadingPlacement={props.leadingPlacement}
                         title={props.title}
                         subtitle={props.subtitle}
@@ -401,10 +424,13 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 </ContainedPageScopeProvider>
 
                 {framed && props.footer != null ? (
-                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question' ? styles.questionFooter : null, props.footerStyle]}>
+                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question'
+                        ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet) }] : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}
-                        <RoundButtonSizeScope size="normal" presentation="uniform">{props.footer}</RoundButtonSizeScope>
+                        <ModalCardFlowBackContext.Provider value={headBack === null ? props.back ?? null : null}>
+                            <RoundButtonSizeScope size="normal" presentation="uniform">{props.footer}</RoundButtonSizeScope>
+                        </ModalCardFlowBackContext.Provider>
                     </View>
                 ) : null}
                 {sheet ? (

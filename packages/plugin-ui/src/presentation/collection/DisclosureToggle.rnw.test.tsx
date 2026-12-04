@@ -1,7 +1,9 @@
 import { act, useState } from 'react';
 import { describe, expect, it } from 'vitest';
 
+import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '../../environment/index.public.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { createSurfaceContextFixture } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
 import { HappierDisclosureToggle } from './DisclosureToggle.js';
 
 function Harness() {
@@ -88,6 +90,25 @@ describe('HappierDisclosureToggle', () => {
       expect(body()).toBeNull();
     } finally {
       mount.unmount();
+    }
+  });
+  it('reads as a body line with what it holds after it, quiet, when it sits among fields (f-d1 "More build settings")', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierUiEnvironmentProvider environment={projectHappierUiEnvironment(createSurfaceContextFixture())}>
+        <HappierDisclosureToggle testID="more" label="More build settings" summary="app folder, framework · as found"
+          size="body" open={false} onPress={() => undefined} caret={<i />} />
+      </HappierUiEnvironmentProvider>,
+    );
+    try {
+      const words = (text: string) => Array.from(view.container.querySelectorAll<HTMLElement>('div, span'))
+        .find((node) => node.textContent === text && node.children.length === 0)!;
+      expect(words('More build settings').style.fontSize).toBe('13px');
+      expect(words('app folder, framework · as found').style.fontSize).toBe('12px');
+      expect(getComputedStyle(words('app folder, framework · as found')).color)
+        .not.toBe(getComputedStyle(words('More build settings')).color);
+      expect(view.container.querySelector('[data-testid="more"]')!.getAttribute('aria-label')).toBe('More build settings');
+    } finally {
+      view.unmount();
     }
   });
 });

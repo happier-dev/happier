@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createSurfaceContext } from '../../surfaceFixture.testSupport.js';
-import { HappierDecisionBlock } from './DecisionBlock.js';
+import { HAPPIER_DECISION_BLOCK_METRICS, HappierDecisionBlock } from './DecisionBlock.js';
 
 const theme = createSurfaceContext().theme;
 
@@ -115,5 +115,29 @@ describe('decision block', () => {
     onTestFinished(() => grouped.unmount());
     expect(grouped.container.querySelector('[data-testid="grouped:card"]')).toBeNull();
     expect(grouped.container.querySelector('[data-testid="lists"]')).not.toBeNull();
+  });
+  it('lists a review\'s items in its card: the mark inked by tone, the title over its quiet detail (f-d12)', () => {
+    const inks: Record<string, Readonly<{ color: string; size: number }>> = {};
+    const glyph = (id: string) => (ink: Readonly<{ color: string; size: number }>) => {
+      inks[id] = ink;
+      return <span data-testid={`glyph-${id}`} />;
+    };
+    const view = mountThroughReactNativeWeb(
+      <HappierDecisionBlock theme={theme} title="Deploy with these?" lead="Three things Setup didn’t show yet." testID="review"
+        items={[
+          { id: 'access', title: 'Vercel can’t see fathom/storefront yet', detail: 'Give Vercel’s GitHub app access.', glyph: glyph('access'), tone: 'warning' },
+          { id: 'branch', title: 'Deploys main', detail: 'Vercel hasn’t confirmed main as its production branch.', glyph: glyph('branch') },
+        ]} />,
+    );
+    onTestFinished(() => view.unmount());
+    const card = view.container.querySelector<HTMLElement>('[data-testid="review:card"]')!;
+    expect(card.textContent).toContain('Deploys main');
+    expect(card.textContent).toContain('Vercel hasn’t confirmed main as its production branch.');
+    expect(card.querySelector('[data-testid="glyph-access"]')).not.toBeNull();
+    expect(inks.access).toEqual({ color: theme.statusText?.warning ?? theme.colors.warning, size: HAPPIER_DECISION_BLOCK_METRICS.itemGlyphPx });
+    expect(inks.branch).toEqual({ color: theme.colors.secondaryText, size: HAPPIER_DECISION_BLOCK_METRICS.itemGlyphPx });
+    const words = (text: string) => Array.from(card.querySelectorAll<HTMLElement>('div, span')).find((node) => node.textContent === text && node.children.length === 0)!;
+    expect(words('Deploys main').style.fontSize).toBe('13px');
+    expect(words('Vercel hasn’t confirmed main as its production branch.').style.fontSize).toBe('12px');
   });
 });

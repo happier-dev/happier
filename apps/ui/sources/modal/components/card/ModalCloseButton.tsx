@@ -13,6 +13,8 @@ type ModalCloseButtonProps = Readonly<{
     testID?: string;
     accessibilityLabel?: string;
     size?: number;
+    /** `tertiary`: the flow sheet's question head draws its close in the quietest ink (deploy-flow-final `.x3`). */
+    tone?: 'secondary' | 'tertiary';
 }>;
 
 /** The glyph's breathing room inside the drawn close square (the same square an `IconButton` draws). */
@@ -56,7 +58,7 @@ export function ModalCloseButton(props: ModalCloseButtonProps) {
             }}
         >
             {hitArea.frame}
-            <Icon name="x" size={size} color={theme.colors.text.secondary} />
+            <Icon name="x" size={size} color={props.tone === 'tertiary' ? theme.colors.text.tertiary : theme.colors.text.secondary} />
         </Pressable>
     );
 }
