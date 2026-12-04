@@ -1,7 +1,7 @@
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, isPluginErrorData } from '@happier-dev/plugin-sdk/errors';
-import { isPluginError, readPluginErrorRequestIdV1, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 
 import type { PluginTranslate } from '../environment/translation.js';
@@ -20,7 +20,7 @@ export type PluginActionExecution<Result = unknown> =
   | Readonly<{ status: 'idle' }>
   | Readonly<{ status: 'pending' }>
   | Readonly<{ status: 'success'; result: Result; requestId?: string }>
-  | Readonly<Omit<PluginActionFailureAuthorPayloadV1, 'diagnostics'> & { effectAttempted?: boolean; status: 'error'; code: string; message: string; authoredMessage?: string; retryable: boolean; diagnostics?: readonly PluginDiagnosticData[]; requestId?: string }>
+  | Readonly<PluginActionFailureAuthorPayloadV1 & { status: 'error'; code: string; message: string; authoredMessage?: string; retryable: boolean; requestId?: string }>
   | Readonly<PluginActionFailureAuthorPayloadV1 & { effectAttempted?: boolean; status: 'outcomeUnknown'; code: string; message: string; authoredMessage?: string; requestId?: string }>;
 
 /**
@@ -126,7 +126,6 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
     message,
     retryable: (error as { retryable?: unknown } | null)?.retryable === true,
     ...(requestId === undefined ? {} : { requestId }),
-    ...(isPluginError(error) && error.diagnostics !== undefined ? { diagnostics: error.diagnostics } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import { isPluginError as isCanonicalPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginContributionRef } from './registration/contracts.js';
@@ -11,12 +12,8 @@ export type PluginRemediationData =
     | Readonly<{ kind: 'installDependency'; dependencyId: string }>
     | Readonly<{ kind: 'openUrl'; url: string }>;
 
-export type PluginDiagnosticData = Readonly<{
-    code: string;
-    severity: 'info' | 'warning' | 'error';
-    message?: string;
-    details?: JsonValue;
-    remediation?: PluginRemediationData;
+export type PluginDiagnosticData = Readonly<Omit<PluginDiagnosticDataV1, 'details'> & {
+    details?: JsonValue | undefined;
 }>;
 
 /**

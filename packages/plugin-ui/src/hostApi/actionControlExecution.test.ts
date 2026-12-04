@@ -1,8 +1,21 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it } from 'vitest';
-import { projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/actionSettlement';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectPluginActionControlExecutionV1, projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 const text = (_key: string, fallback?: string) => fallback ?? _key;
 describe('original host control settlement', () => {
+  it('copies readonly diagnostic JSON into the mutable failure envelope without aliasing its source', () => {
+    const details = normalizeStrictJsonValue({ nested: [{ values: [null, true, 2, 'detail'] }], empty: [] });
+    const execution = projectPluginActionRejectionV1(new PluginError({
+      code: 'denied', diagnostics: [{ code: 'reason', severity: 'error', details }],
+    }), text);
+    expect(execution.status).toBe('error');
+    if (execution.status !== 'error') throw new Error('Expected a refusal');
+    const projected = execution.diagnostics?.[0]?.details;
+    expect(projected).toEqual(details);
+    expect(projected).not.toBe(details);
+    expect(Object.isFrozen(projected)).toBe(false);
+  });
   it('preserves success', () => {
     expect(projectPluginActionControlExecutionV1({ ok: true, result: { changed: true } }, text))
       .toEqual({ status: 'success', result: { changed: true } });

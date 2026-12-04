@@ -1,3 +1,4 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentTargetOptionsResource } from './resources.js';
 import type { PluginDynamicResourceInvocationOptionsV1 } from './services/resources.js';
@@ -87,7 +88,7 @@ describe('createDeploymentTargetOptionsResource credentialPrincipal projection (
             errorClass: 'Error',
             errorCode: 'deployment_access_denied',
             httpStatus: 403,
-        };
+        } satisfies ActionFailureCauseV1;
         const readAction = vi.fn<ReadResourceAction>(async () => ({
             ok: false,
             errorCode: 'deployment_access_denied',
