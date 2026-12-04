@@ -162,7 +162,9 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     homeCarrierEndpointId: string | null;
     request: ServerFetch;
     isCurrent: () => boolean;
+    staged?: true;
 }>) {
+    let published = options.staged !== true;
     const unavailable = (step: 'socket_observation' | 'socket_binding_before_read' | 'socket_binding_after_read' = 'socket_observation') => {
         recordAccountEncryptionCurrentnessObservation({ event: 'observation_refused', ...observation.getDiagnosticState() });
         recordAccountEncryptionCurrentnessRefusal(step);
@@ -183,8 +185,9 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         observation.invalidate();
     };
     accountEncryptionModeCacheInvalidationListeners.add(invalidate);
-    const notify = (reason?: AccountEncryptionInvalidation['reason']) =>
-        publishAccountEncryptionInvalidation({ serverId: options.serverId, reason }, observation, binding);
+    const notify = (reason?: AccountEncryptionInvalidation['reason']) => {
+        if (published) publishAccountEncryptionInvalidation({ serverId: options.serverId, reason }, observation, binding);
+    };
     const binding: AccountEncryptionObservationBinding = {
         credentials: options.credentials,
         credentialScopeKey: resolveAuthCredentialsScopeKey(options.credentials),
@@ -209,6 +212,11 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     };
     return {
         binding,
+        publish: () => {
+            if (published || !options.isCurrent() || !observation.peek()) return;
+            published = true;
+            notify('transport-withdrawal');
+        },
         connected: () => { if (options.isCurrent()) { observation.connected(); notify('transport-withdrawal'); } },
         disconnected: () => { observation.disconnected(); notify('transport-withdrawal'); },
         update: (raw: unknown) => {

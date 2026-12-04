@@ -108,7 +108,8 @@ import {
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { isHomeCredentialCurrent, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
-import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
+import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
+import { withTimeout } from '@/utils/timing/time';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import type { ScopedSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -454,13 +455,14 @@ class ApiSocket {
     // Connection Management
     //
 
-    connect() {
+    connect(options?: Readonly<{ verifyExisting: true; signal?: AbortSignal }>) {
         if (!this.config) {
             return;
         }
         // A Home whose Account left never reconnects on the credential it left with;
         // the connection owner re-initializes this socket for the Home's current one.
         if (!this.isConfiguredCredentialRetained()) return;
+        if (options?.verifyExisting && this.verifyOnlineAccountSocket(options.signal)) return;
         // Intentional disconnect cancels issued HTTP reads. Reconnecting the
         // same prepared Home admits new reads without reviving those requests.
         if (this.requestConfigurationAbortController.signal.aborted) {
@@ -1729,55 +1731,118 @@ class ApiSocket {
         });
     }
 
-    private ensureSocketTransport(forceNew = false): void {
-        if (!this.config) return;
-        const snapshot = this.config.request ? { serverId: this.config.serverId ?? this.config.endpoint,
-            serverUrl: this.config.endpoint, generation: this.config.generation ?? 0,
-            carrier: 'https' as const, runtimeOrigin: this.config.endpoint } : getActiveServerSnapshot();
+    private readSocketTransportTarget(config: SyncSocketConfig) {
+        const snapshot = config.request ? { serverId: config.serverId ?? config.endpoint,
+            serverUrl: config.endpoint, generation: config.generation ?? 0,
+            carrier: 'https' as const, runtimeOrigin: config.endpoint } : getActiveServerSnapshot();
         const hasCapturedServerTarget = Boolean(
-            this.config.serverId && this.config.generation !== undefined,
+            config.serverId && config.generation !== undefined,
         );
-        if (!this.config.request && !isServerRuntimeTransportPublished({
-            serverId: this.config.serverId ?? snapshot.serverId,
-            carrier: this.config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier),
+        const carrier = config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier);
+        if (!config.request && !isServerRuntimeTransportPublished({
+            serverId: config.serverId ?? snapshot.serverId,
+            carrier,
         })) throw new ServerScopedTransportUnavailableError();
-        const transportEndpoint = this.config.runtimeOrigin
+        const transportEndpoint = config.runtimeOrigin
             || (hasCapturedServerTarget ? null : resolveActiveServerRuntimeOrigin(snapshot))
-            || this.config.endpoint;
+            || config.endpoint;
         // A replaced carrier is a replaced transport even when the endpoint URL
         // is unchanged — which is exactly the browser Iroh case, where the URL is
         // always the canonical Home URL — so it belongs in the identity key.
-        const homeCarrier = 'homeCarrier' in this.config
-            ? this.config.homeCarrier ?? null
-            : this.config.request ? null : getActiveServerHomeCarrier();
-        const socketRole: HappierSocketRole = this.config.socketRole ?? { clientType: 'user-scoped' };
+        const homeCarrier = 'homeCarrier' in config
+            ? config.homeCarrier ?? null
+            : config.request ? null : getActiveServerHomeCarrier();
+        const socketRole: HappierSocketRole = config.socketRole ?? { clientType: 'user-scoped' };
         const roleKey = socketRole.clientType === 'user-scoped'
             ? socketRole.clientType
             : socketRole.clientType === 'session-scoped'
                 ? JSON.stringify([socketRole.clientType, socketRole.sessionId, socketRole.machineId ?? null])
                 : JSON.stringify([socketRole.clientType, socketRole.machineId]);
-        const key = `${transportEndpoint}|${this.config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
+        const key = `${transportEndpoint}|${config.token}|${homeCarrier?.endpointId ?? ''}|${roleKey}`;
+        return { key, socketRole, transportEndpoint, homeCarrier, carrier, token: config.token };
+    }
+
+    private verifyOnlineAccountSocket(signal?: AbortSignal): boolean {
+        const config = this.config;
+        const incumbent = this.socket;
+        const supervisor = this.activeConnectionSupervisor;
+        const credentials = config?.credentials;
+        if (!config || !credentials || !incumbent?.connected || !supervisor?.verifyOnlineTransport
+            || !this.getAccountEncryptionObservationBinding(credentials) || this.socketClientType !== 'user-scoped') return false;
+        const isCurrent = () => this.config === config && this.socket === incumbent
+            && this.activeConnectionSupervisor === supervisor && config.isCurrent?.() !== false
+            && this.isConfiguredCredentialRetained();
+        const key = this.socketTransportKey;
+        const verify = async (socket: Socket) => { await socket.timeout(SERVER_PEER_LIVENESS_WINDOW_MS).emitWithAck('ping'); };
+        supervisor.verifyOnlineTransport({
+            signal,
+            graceMs: FOREGROUND_SOCKET_VERIFICATION_GRACE_MS,
+            isCurrent: () => {
+                if (!isCurrent()) return false;
+                try { return this.readSocketTransportTarget(config).key === key; }
+                catch { return false; } // The carrier owner withdrew admission while probing.
+            },
+            verifyIncumbent: () => verify(incumbent),
+            createCandidate: () => {
+                const target = this.readSocketTransportTarget(config);
+                console.info('[socket-resume]', { event: 'candidate-dial', graceMs: FOREGROUND_SOCKET_VERIFICATION_GRACE_MS });
+                const candidate = this.createSocketTransport(target);
+                const observation = this.createAccountObservationForSocket(config, target, credentials,
+                    () => this.socket === candidate.socket
+                        ? this.isInstalledAccountSocketCurrent(config, target, candidate.socket)
+                        : isCurrent(), true);
+                // During preparation only the candidate's Account witness may
+                // consume updates. The incumbent retains application delivery.
+                const observeCurrentness = (raw: unknown) => observation.update(raw);
+                candidate.socket.on('update', observeCurrentness);
+                const detachCurrentness = () => { candidate.socket.off('update', observeCurrentness); };
+                return {
+                    transport: candidate.transport,
+                    verify: async (verifySignal) => {
+                        // The server holds packets until credential currentness,
+                        // protected rooms and handlers are installed. This ACK
+                        // fences the candidate's own Account currentness read.
+                        await verify(candidate.socket);
+                        if (verifySignal.aborted) return;
+                        observation.connected();
+                        await withTimeout(
+                            observation.binding.readWitness(verifySignal),
+                            SERVER_PEER_LIVENESS_WINDOW_MS,
+                            'Resume Account currentness',
+                        );
+                    },
+                    isReady: () => observation.binding.peek() !== null,
+                    activate: () => {
+                        detachCurrentness();
+                        this.installSocketTransport(config, target, { ...candidate, observation });
+                    },
+                    discard: () => {
+                        detachCurrentness();
+                        observation.dispose();
+                    },
+                };
+            },
+        });
+        return true;
+    }
+
+    private ensureSocketTransport(forceNew = false): void {
+        if (!this.config) return;
+        const target = this.readSocketTransportTarget(this.config);
         // A managed reconnect asks for a new disposable transport after retiring
         // the previous one, even when its captured Session authority is unchanged.
-        if (!forceNew && this.socketTransport && this.socketTransportKey === key && this.socket) {
+        if (!forceNew && this.socketTransport && this.socketTransportKey === target.key && this.socket) {
             return;
         }
+        this.installSocketTransport(this.config, target);
+    }
 
-        for (const detach of this.detachSocketTransportListeners.splice(0)) {
-            detach();
-        }
-        this.accountEncryptionObservation?.dispose('transport-withdrawal');
-        this.accountEncryptionObservation = null;
-        void this.socketTransport?.disconnect({ intentional: true });
-        void this.socketTransport?.destroy();
-        this.socketTransport = null;
-        this.socket = null;
-        this.socketClientType = null;
-
-        const { socket, transport } = createHappierSocket({
+    private createSocketTransport(target: ReturnType<ApiSocket['readSocketTransportTarget']>) {
+        const { transportEndpoint, token, socketRole, carrier, homeCarrier } = target;
+        return createHappierSocket({
             endpoint: transportEndpoint,
             connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
-            token: this.config.token,
+            token,
             ...socketRole,
             clientPurpose: 'sync',
             authExtras: {
@@ -1788,18 +1853,66 @@ class ApiSocket {
                     deviceLabel: resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS }),
                 } : {}),
             },
-            transports: resolveSocketIoTransportsForCarrier(
-                this.config.carrier ?? (hasCapturedServerTarget ? undefined : snapshot.carrier),
-            ),
+            transports: resolveSocketIoTransportsForCarrier(carrier),
             ...(homeCarrier ? { websocketFactory: homeCarrier.createWebSocket } : {}),
         });
+    }
+
+    private isInstalledAccountSocketCurrent(
+        config: SyncSocketConfig, target: ReturnType<ApiSocket['readSocketTransportTarget']>, socket: Socket,
+    ): boolean {
+        return this.socket === socket && this.config === config && config.isCurrent?.() !== false
+            && this.socketTransportKey === target.key
+            && (config.runtimeOrigin || config.endpoint) === target.transportEndpoint
+            && ((config.homeCarrier ?? getActiveServerHomeCarrier())?.endpointId ?? null) === (target.homeCarrier?.endpointId ?? null);
+    }
+
+    private createAccountObservationForSocket(
+        config: SyncSocketConfig,
+        target: ReturnType<ApiSocket['readSocketTransportTarget']>,
+        credentials: AuthCredentials,
+        isCurrent: () => boolean,
+        staged?: true,
+    ) {
+        const { homeCarrier, transportEndpoint } = target;
+        return createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: config.serverId,
+            endpointUrl: config.endpoint,
+            runtimeOrigin: transportEndpoint,
+            homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
+            request: createServerFetchAtEndpoint({ endpointUrl: config.endpoint,
+                credentials, serverId: config.serverId, runtimeOrigin: config.runtimeOrigin,
+                recoverStoredCredentials: true,
+                ...(homeCarrier ? { homeCarrier } : {}),
+            }),
+            isCurrent,
+            staged,
+        });
+    }
+
+    private installSocketTransport(
+        transportConfig: SyncSocketConfig,
+        target: ReturnType<ApiSocket['readSocketTransportTarget']>,
+        candidate?: ReturnType<typeof createHappierSocket> & Readonly<{
+            observation: ReturnType<typeof createSocketAccountEncryptionObservation>;
+        }>,
+    ): void {
+        for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
+        this.accountEncryptionObservation?.dispose('transport-withdrawal', { retainAdmitted: candidate !== undefined });
+        if (!candidate) {
+            void this.socketTransport?.disconnect({ intentional: true });
+            void this.socketTransport?.destroy();
+        }
+        const { socket, transport } = candidate ?? this.createSocketTransport(target);
+        const { key, socketRole } = target;
         this.socket = socket;
         this.socketClientType = socketRole.clientType;
         this.socketTransport = transport;
         this.socketTransportKey = key;
         const accountScoped = socketRole.clientType === 'user-scoped';
         const statusDemandTransport = accountScoped ? registerExternalSessionStatusDemandTransport(
-            this.config.serverId ?? getActiveServerSnapshot().serverId,
+            transportConfig.serverId ?? getActiveServerSnapshot().serverId,
             (event, payload) => {
                 if (socket.connected) {
                     socket.emit(event, payload);
@@ -1807,32 +1920,46 @@ class ApiSocket {
             },
         ) : null;
         const messageContext: SyncSocketMessageContext = Object.freeze({
-            serverId: String(this.config.serverId ?? '').trim() || null,
+            serverId: String(transportConfig.serverId ?? '').trim() || null,
         });
         const machineRequestScope = accountScoped ? this.getMachineRequestScope() : null;
         const detachInboundRequests = this.installSocketEventHandlers(socket, statusDemandTransport?.observeEphemeral ?? (() => {}), messageContext, socketRole, machineRequestScope);
-        const transportConfig = this.config;
         const credentials = transportConfig.credentials;
-        const accountEncryptionObservation = accountScoped && credentials && credentials.token === transportConfig.token
-            ? createSocketAccountEncryptionObservation({
-                credentials,
-                serverId: transportConfig.serverId,
-                endpointUrl: transportConfig.endpoint,
-                runtimeOrigin: transportEndpoint,
-                homeCarrierEndpointId: homeCarrier?.endpointId ?? null,
-                request: createServerFetchAtEndpoint({ endpointUrl: transportConfig.endpoint,
-                    credentials, serverId: transportConfig.serverId, runtimeOrigin: transportConfig.runtimeOrigin,
-                    recoverStoredCredentials: true,
-                    ...(homeCarrier ? { homeCarrier } : {}),
-                }),
-                isCurrent: () => this.socket === socket && this.config === transportConfig
-                    && transportConfig.token === credentials.token && transportConfig.isCurrent?.() !== false
-                    && this.socketTransportKey === key
-                    && (transportConfig.runtimeOrigin || transportConfig.endpoint) === transportEndpoint
-                    && ((transportConfig.homeCarrier ?? getActiveServerHomeCarrier())?.endpointId ?? null) === (homeCarrier?.endpointId ?? null),
-            }) : null;
+        const accountEncryptionObservation = candidate?.observation
+            ?? (accountScoped && credentials && credentials.token === transportConfig.token
+                ? this.createAccountObservationForSocket(transportConfig, target, credentials,
+                    () => this.isInstalledAccountSocketCurrent(transportConfig, target, socket))
+                : null);
         this.accountEncryptionObservation = accountEncryptionObservation;
         const consumptionServerId = transportConfig.serverId ?? getActiveServerSnapshot().serverId;
+        const onConnected = () => {
+            if (this.socket !== socket || this.config !== transportConfig || transportConfig.isCurrent?.() === false) return;
+            if (candidate) candidate.observation.publish();
+            else if (accountEncryptionObservation) accountEncryptionObservation.connected();
+            else if (accountScoped && this.accountModeRevalidationOnConnect) {
+                invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
+            }
+            this.accountModeRevalidationOnConnect = false;
+            this.clearError();
+            this.updateStatus('connected');
+            if (accountScoped) syncPerformanceTelemetry.recordAppPhase('socket-connected');
+            if (machineRequestScope) clearMachineRequestReachabilityForScope(machineRequestScope);
+            if (accountScoped) notifyExecutionRunActivityReconnect(consumptionServerId);
+            // Reverse-RPC subscriptions belong to the concrete socket.
+            if (accountScoped) {
+                for (const prefixedMethod of this.inboundMachineRpcHandlers.keys()) {
+                    socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
+                }
+            }
+            statusDemandTransport?.resend();
+            if (this.hasConnectedOnce && (this.pendingReconnectNotification || candidate)) {
+                if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
+                    accountId: parseToken(transportConfig.token) });
+                this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
+            }
+            this.hasConnectedOnce = true;
+            this.pendingReconnectNotification = false;
+        };
 
         this.detachSocketTransportListeners = [
             detachInboundRequests,
@@ -1840,8 +1967,8 @@ class ApiSocket {
             // scope even when the transport's disconnect listener is detached.
             () => { if (machineRequestScope && !this.visibilityPauseOnDetach) withdrawMachinePresenceForScope(machineRequestScope); },
             ...(accountScoped ? [attachManagedSessionHumanPresenceSocket({
-                serverId: this.config.serverId ?? getActiveServerSnapshot().serverId,
-                token: this.config.token, socket, transport,
+                serverId: consumptionServerId,
+                token: transportConfig.token, socket, transport,
             })] : []),
             ...(accountScoped ? [attachManagedSessionConsumptionSocket({
                 serverId: consumptionServerId,
@@ -1852,34 +1979,7 @@ class ApiSocket {
                     for (const listener of this.sessionConsumptionAdmittedListeners) listener(event);
                 },
             })] : []),
-            transport.onConnected(() => {
-                if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
-                if (accountEncryptionObservation) accountEncryptionObservation.connected();
-                else if (accountScoped && this.accountModeRevalidationOnConnect) {
-                    invalidateAccountEncryptionModeCache({ serverId: transportConfig.serverId, reason: 'transport-withdrawal' });
-                }
-                this.accountModeRevalidationOnConnect = false;
-                this.clearError();
-                this.updateStatus('connected');
-                if (accountScoped) syncPerformanceTelemetry.recordAppPhase('socket-connected');
-                if (machineRequestScope) clearMachineRequestReachabilityForScope(machineRequestScope);
-                if (accountScoped) notifyExecutionRunActivityReconnect(transportConfig.serverId ?? getActiveServerSnapshot().serverId);
-                // Reconnect-safe: re-join every inbound reverse-RPC room on each (re)connect so a
-                // dropped socket does not silently stop answering daemon reverse calls.
-                if (accountScoped) {
-                    for (const prefixedMethod of this.inboundMachineRpcHandlers.keys()) {
-                        socket.emit(SOCKET_RPC_EVENTS.REGISTER, { method: prefixedMethod });
-                    }
-                }
-                statusDemandTransport?.resend();
-                if (this.hasConnectedOnce && this.pendingReconnectNotification) {
-                    if (accountScoped) reconnectUiActionAutomationsV1({ serverId: consumptionServerId,
-                        accountId: parseToken(transportConfig.token) });
-                    this.reconnectedListeners.forEach((listener) => this.observeSubscriberResult(listener()));
-                }
-                this.hasConnectedOnce = true;
-                this.pendingReconnectNotification = false;
-            }),
+            transport.onConnected(onConnected),
             transport.onDisconnected((event: TransportDisconnectEvent) => {
                 if (this.socket !== socket || this.config !== transportConfig || transportConfig?.isCurrent?.() === false) return;
                 const visibilityPause = this.visibilityPauseOnDetach || this.pausedSockets.has(transport);
@@ -1908,6 +2008,7 @@ class ApiSocket {
             }),
             () => statusDemandTransport?.dispose(),
         ];
+        if (candidate) onConnected();
     }
 
     private installSocketEventHandlers(
@@ -1993,7 +2094,12 @@ class ApiSocket {
                 if (request.socket === socket) controller.abort('rpc-target-disconnected');
             }
         };
-        socket.on?.('server:restarting', (payload: unknown) => {
+        const detachHandlers: Array<() => void> = [];
+        const listen = <Args extends unknown[]>(event: string, handler: (...args: Args) => void) => {
+            socket.on(event, handler);
+            detachHandlers.push(() => { socket.off(event, handler); });
+        };
+        listen('server:restarting', (payload: unknown) => {
             const config = this.config;
             if (!config || this.socket !== socket || config !== installedConfig || config.isCurrent?.() === false) return;
             if (config.request) {
@@ -2006,8 +2112,8 @@ class ApiSocket {
             reportServerRestarting(config.endpoint, readPlannedRestartRetryAfterMs(payload), config.token);
         });
         if (socketRole.clientType === 'user-scoped') {
-            socket.on('disconnect', abortInboundRequests);
-            socket.on(SOCKET_RPC_EVENTS.CANCEL, (payload: unknown) => {
+            listen('disconnect', abortInboundRequests);
+            listen(SOCKET_RPC_EVENTS.CANCEL, (payload: unknown) => {
                 if (this.socket !== socket || this.config !== installedConfig) return;
                 const parsed = SocketRpcCancellationPayloadSchema.safeParse(payload);
                 if (!parsed.success) return;
@@ -2015,7 +2121,7 @@ class ApiSocket {
                     if (request.socket === socket && request.requestId === parsed.data.requestId) controller.abort('rpc-caller-canceled');
                 }
             });
-            socket.on(
+            listen(
                 SOCKET_RPC_EVENTS.REQUEST,
                 async (
                     data: Readonly<{ method?: unknown; params?: unknown; requestId?: unknown }>,
@@ -2050,7 +2156,7 @@ class ApiSocket {
                 },
             );
         }
-        socket.onAny((event, data) => {
+        const onApplicationMessage = (event: string, data: unknown) => {
             if (this.socket !== socket || this.config !== installedConfig || installedConfig?.isCurrent?.() === false) return;
             if (event === 'update') {
                 this.accountEncryptionObservation?.update(data);
@@ -2091,8 +2197,11 @@ class ApiSocket {
                     }
                 },
             );
-        });
+        };
+        socket.onAny(onApplicationMessage);
         return () => {
+            socket.offAny(onApplicationMessage);
+            for (const detach of detachHandlers) detach();
             liveStreamLifetime.abort();
             abortInboundRequests();
         };

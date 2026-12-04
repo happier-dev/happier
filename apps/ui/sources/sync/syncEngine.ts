@@ -1660,6 +1660,7 @@ class Sync {
       private socketStatus: ApiSocketStatus = 'disconnected';
       /** A routine pause began with this socket connected and it has not been lost since. */
       private socketKeptWhileAway = false;
+      private foregroundSocketVerification: AbortController | null = null;
       /** A changes wake arrived while not in the foreground and has not been caught up yet. */
       private changesCatchUpOwedWhileAway = false;
       private postSubscriptionChangesCatchUpPending = false;
@@ -2143,6 +2144,8 @@ class Sync {
       }
 
       private pauseForRoutineTransition(tag?: string): void {
+          this.foregroundSocketVerification?.abort();
+          this.foregroundSocketVerification = null;
           if (this.isForeground && this.socketStatus === 'connected') this.socketKeptWhileAway = true;
           this.isForeground = false;
           this.pauseController.pause();
@@ -2183,6 +2186,11 @@ class Sync {
           const changesOwed = this.changesCatchUpOwedWhileAway;
           this.changesCatchUpOwedWhileAway = false;
           if (socketStayedConnected) {
+              if (Platform.OS === 'ios' || Platform.OS === 'android') {
+                  const verification = new AbortController();
+                  this.foregroundSocketVerification = verification;
+                  apiSocket.connect({ verifyExisting: true, signal: verification.signal });
+              }
               if (changesOwed) this.requestChangesCatchUp();
               return;
           }

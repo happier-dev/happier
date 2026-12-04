@@ -89,6 +89,8 @@ describe('apiSocket reconnect semantics', () => {
     });
 
     it('settles a pushed Plain refusal without throwing and retires it on explicit custody adoption', async () => {
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
         const { encodeBase64 } = await import('@/encryption/base64');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { fetchAccountEncryptionMode } = await import('../account/apiAccountEncryptionMode');
@@ -566,5 +568,145 @@ describe('apiSocket reconnect semantics', () => {
         const listener = vi.fn(); ownedSubscriptions.push(apiSocket.onStatusChange(listener)); listener.mockClear();
         apiSocket.connect();
         expect(listener).not.toHaveBeenCalledWith('connecting');
+    });
+
+    async function bootForForegroundVerification() {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
+        setRuntimeFetch(async () => Response.json(createPlainAccountEncryptionCurrentnessFixture()));
+        const credentials = { token: createAccountTokenForTests('resume-account') };
+        const result = await boot({ credentials });
+        await connect(result.socket);
+        const observation = result.apiSocket.getAccountEncryptionObservationBinding(credentials);
+        if (!observation) throw new Error('Expected the incumbent Account observation');
+        await observation.read();
+        return { ...result, credentials, observation };
+    }
+
+    it('does not dial a replacement when the incumbent acknowledges before the resume grace period', async () => {
+        const { apiSocket, socket } = await bootForForegroundVerification();
+        const initialDials = ioSpy.mock.calls.length;
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+
+        expect(socket.emitWithAck).toHaveBeenCalledWith('ping');
+        expect(ioSpy).toHaveBeenCalledTimes(initialDials);
+        expect(socket.connected).toBe(true);
+    });
+
+    it.each(['incumbent', 'candidate'] as const)('keeps the UI connected when the %s answers the resume race first', async (winner) => {
+        const { apiSocket, socket } = await bootForForegroundVerification();
+        const candidate = createSocketIoBoundaryStub({ autoConnect: false });
+        ioSpy.mockReturnValue(candidate.socket);
+        const status = vi.fn();
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onStatusChange(status), apiSocket.onReconnected(reconnected));
+        status.mockClear();
+        vi.useFakeTimers();
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const incumbentProbe = createDeferred<Record<string, never>>();
+        socket.emitWithAck.mockImplementation((event) => event === 'ping' ? incumbentProbe.promise : Promise.resolve({}));
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+        expect(candidate.socket.active).toBe(true);
+        expect(socket.connected).toBe(true);
+
+        if (winner === 'candidate') {
+            const candidateProbe = createDeferred<Record<string, never>>();
+            candidate.socket.emitWithAck.mockImplementation((event) => event === 'ping' ? candidateProbe.promise : Promise.resolve({}));
+            candidate.trigger('connect');
+            await vi.advanceTimersByTimeAsync(12);
+            expect(socket.connected).toBe(true);
+            expect(reconnected).not.toHaveBeenCalled();
+            candidateProbe.resolve({});
+            await vi.advanceTimersByTimeAsync(0);
+            expect(reconnected).toHaveBeenCalledTimes(1);
+        } else {
+            incumbentProbe.resolve({});
+            await vi.advanceTimersByTimeAsync(12);
+            expect(reconnected).not.toHaveBeenCalled();
+        }
+        expect(socket.connected).toBe(winner === 'incumbent');
+        expect(candidate.socket.connected).toBe(winner === 'candidate');
+        expect(candidate.socket.active).toBe(winner === 'candidate');
+        expect(status).not.toHaveBeenCalled();
+    });
+
+    it('demands the replacement Account witness after its protected-room ACK before detaching the incumbent', async () => {
+        const { apiSocket, socket, credentials, observation } = await bootForForegroundVerification();
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const replacement = createSocketIoBoundaryStub({ autoConnect: false });
+        const oldPing = createDeferred<Record<string, never>>();
+        const newPing = createDeferred<Record<string, never>>();
+        const witness = createDeferred<Response>();
+        const read = vi.fn(() => witness.promise);
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onReconnected(reconnected));
+        ioSpy.mockReturnValue(replacement.socket);
+        socket.emitWithAck.mockReturnValue(oldPing.promise);
+        replacement.socket.emitWithAck.mockReturnValue(newPing.promise);
+        setRuntimeFetch(read);
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+        replacement.trigger('connect');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).not.toHaveBeenCalled();
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).toBe(observation);
+
+        newPing.resolve({});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(socket.connected).toBe(true);
+        expect(reconnected).not.toHaveBeenCalled();
+
+        witness.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 })));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reconnected).toHaveBeenCalledTimes(1);
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBe(observation);
+        await expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.readWitness()).resolves.toMatchObject({ version: 2 });
+        expect(socket.connected).toBe(false);
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['background', 'liveness deadline'] as const)('disposes the unadmitted candidate and its pending HTTP read on %s', async (retirement) => {
+        const { apiSocket, socket } = await bootForForegroundVerification();
+        const candidate = createSocketIoBoundaryStub({ autoConnect: false });
+        ioSpy.mockReturnValue(candidate.socket);
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onReconnected(reconnected));
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const probe = createDeferred<Record<string, never>>();
+        const witness = createDeferred<Response>();
+        let issuedSignal: AbortSignal | undefined;
+        const read = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+            issuedSignal = init?.signal ?? undefined;
+            return witness.promise;
+        });
+        setRuntimeFetch(read);
+        socket.emitWithAck.mockReturnValue(probe.promise);
+        const signal = new AbortController();
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true, signal: signal.signal });
+        await vi.advanceTimersByTimeAsync(150);
+        candidate.trigger('connect');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(issuedSignal?.aborted).toBe(false);
+        if (retirement === 'background') signal.abort();
+        else await vi.advanceTimersByTimeAsync(60_000);
+        expect(issuedSignal?.aborted).toBe(true);
+        witness.resolve(Response.json(createPlainAccountEncryptionCurrentnessFixture()));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(candidate.socket.active).toBe(false);
+        expect(socket.connected).toBe(true);
+        expect(reconnected).not.toHaveBeenCalled();
     });
 });

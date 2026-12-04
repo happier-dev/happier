@@ -200,7 +200,7 @@ describe('sync AppState pause/resume', () => {
             return { sync, resumeSync, isServerReachabilityNetworkAllowed };
         };
 
-        it.each(['android', 'ios'] as const)('keeps the %s socket and resumes nothing when it stayed connected through the pause', async (os) => {
+        it.each(['android', 'ios'] as const)('verifies the retained %s socket without a full sync resume', async (os) => {
             const { sync, resumeSync, isServerReachabilityNetworkAllowed } = await startConnectedNativeSync(os);
             const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
 
@@ -212,7 +212,13 @@ describe('sync AppState pause/resume', () => {
             for (const handler of appStateHandlers) handler('active');
             expect(pauseController.isPaused()).toBe(false);
             expect(resumeSync).not.toHaveBeenCalled();
-            expect(apiSocketConnect).not.toHaveBeenCalled();
+            expect(apiSocketConnect).toHaveBeenCalledExactlyOnceWith({ verifyExisting: true, signal: expect.any(AbortSignal) });
+            const signal = apiSocketConnect.mock.lastCall?.[0]?.signal;
+            expect(signal?.aborted).toBe(false);
+
+            for (const handler of appStateHandlers) handler('background');
+            expect(signal?.aborted).toBe(true);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
         });
 
         it('tears connectivity down when the kept socket is lost while away and resumes fully on return', async () => {
