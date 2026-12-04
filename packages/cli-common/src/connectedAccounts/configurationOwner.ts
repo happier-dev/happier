@@ -3,10 +3,10 @@ import type { ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRunt
 import type { PluginContributionRef, JsonValue } from '../plugins/registration/contracts.js';
 import type { QualifiedConnectedAccountConfigurationPatchV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountScopeChangeResult } from './establishedRuntimeTypes.js';
+import type { PluginDiagnosticData } from '../plugins/errors.js';
 import type {
     FeaturesResponse,
     PluginConnectedAccountAuthenticationModeV2,
-    PluginDiagnosticDataV1,
 } from '@happier-dev/protocol';
 
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -152,7 +152,7 @@ type ConfigurationReplacement = Readonly<{
 type ConfigurationPersistenceRefusal = Readonly<{
     status: 'conflict' | 'unavailable';
     code: string;
-    diagnostic?: PluginDiagnosticDataV1;
+    diagnostic?: PluginDiagnosticData;
 }>;
 
 type ConfigurationPersistenceReplaceResult =

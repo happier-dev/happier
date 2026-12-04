@@ -825,7 +825,6 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     expectedRevision: command.expectedRevision,
                     values: command.values,
                     secretValues: command.secretValues,
-                    selectedSecrets: command.selectedSecrets,
                     ...(params.configurationConsequences.prepareScopeChange ? {
                         prepareScopeChange: input => params.configurationConsequences.prepareScopeChange!(input, options?.signal),
                     } : {}),
