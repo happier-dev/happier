@@ -210,11 +210,20 @@
     const identity = /^[a-zA-Z0-9:_-]+$/;
     const spans = [];
     for (const { name, atMs, fields } of events) {
-      if (name !== 'ui.sessionMessage.delivery.decision' || !Number.isFinite(atMs)) continue;
-      const { sessionId, requestedLocalId } = fields;
-      if (typeof sessionId !== 'string' || !identity.test(sessionId)
-        || typeof requestedLocalId !== 'string' || !identity.test(requestedLocalId)) continue;
-      spans.push({ module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs, sessionId, localId: requestedLocalId });
+      if (!Number.isFinite(atMs)) continue;
+      const isIdentity = value => typeof value === 'string' && identity.test(value);
+      if (name === 'ui.sessionMessage.delivery.decision') {
+        const { sessionId, requestedLocalId } = fields;
+        if (!isIdentity(sessionId) || !isIdentity(requestedLocalId)) continue;
+        spans.push({ module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs, sessionId, localId: requestedLocalId });
+      } else if (name === 'ui.sessionLaunch.accepted') {
+        const { operationId, startedAtMs } = fields;
+        if (!isIdentity(operationId) || !Number.isFinite(startedAtMs) || startedAtMs > atMs) continue;
+        spans.push({ module: 'session-launch', role: 'ui', phase: 'ui_start_to_acceptance', atMs, operationId,
+          startedAtMs, durationMs: atMs - startedAtMs });
+      } else if (name === 'ui.workflowRun.dispatch' && isIdentity(fields.runId)) {
+        spans.push({ module: 'workflow-run', role: 'ui', phase: 'ui_dispatch', atMs, runId: fields.runId });
+      }
     }
     return spans;
   };

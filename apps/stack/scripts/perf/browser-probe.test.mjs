@@ -81,13 +81,15 @@ test('diagnostics observe React tracks and LoAFs without a fiber hook, bind late
   context.__happierPerfProbe.stop();
 });
 
-test('timing captures project only exact Session send identity from in-memory UI diagnostics', async () => {
+test('timing captures project exact journey identities from in-memory UI diagnostics', async () => {
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
   const events = [
     { name: 'ui.sessionMessage.delivery.decision', atMs: 1050, fields: { sessionId: 'session-1', requestedLocalId: 'send-2', body: 'private' } },
     { name: 'ui.sessionMessage.delivery.decision', atMs: 1060, fields: { sessionId: 'session-1', requestedLocalId: null } },
     { name: 'ui.sessionMessage.delivery.decision', atMs: 1070, fields: { sessionId: 'private body', requestedLocalId: 'invalid' } },
     { name: 'other', atMs: 1080, fields: { sessionId: 'session-1', requestedLocalId: 'send-3' } },
+    { name: 'ui.sessionLaunch.accepted', atMs: 1015, fields: { operationId: 'op-1', startedAtMs: 1005, body: 'private' } },
+    { name: 'ui.workflowRun.dispatch', atMs: 1016, fields: { runId: 'run-1', body: 'private' } },
   ];
   const context = vm.createContext({ __HAPPIER_PERF_CAPTURE_MODE__: 'timing',
     __HAPPIER_SYNC_RELIABILITY__: { recentEvents: () => events },
@@ -97,12 +99,17 @@ test('timing captures project only exact Session send identity from in-memory UI
   assert.deepEqual(JSON.parse(JSON.stringify(collected.journeyPhases)), [{
     module: 'session-turn', role: 'ui', phase: 'ui_delivery_decision', atMs: 1050,
     sessionId: 'session-1', localId: 'send-2',
+  }, {
+    module: 'session-launch', role: 'ui', phase: 'ui_start_to_acceptance', atMs: 1015,
+    operationId: 'op-1', startedAtMs: 1005, durationMs: 10,
+  }, {
+    module: 'workflow-run', role: 'ui', phase: 'ui_dispatch', atMs: 1016, runId: 'run-1',
   }]);
   const nativeReplies = ['send-2', 'send-3'].map(localId => ({ module: 'session-turn', atMs: 1110,
     phase: 'first_assistant_text', sessionId: 'session-1', localId }));
   const { journeyPhases } = summarizeLogs([...collected.journeyPhases, ...nativeReplies], { startMs: 1000, endMs: 1150 });
   assert.deepEqual(journeyPhases.map(journey => journey.spans.map(span => span.phase)), [
-    ['ui_delivery_decision', 'first_assistant_text'], ['first_assistant_text'],
+    ['ui_start_to_acceptance'], ['ui_dispatch'], ['ui_delivery_decision', 'first_assistant_text'], ['first_assistant_text'],
   ]);
   context.__happierPerfProbe.stop();
 });

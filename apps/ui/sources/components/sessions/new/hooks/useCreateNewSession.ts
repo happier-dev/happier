@@ -81,6 +81,7 @@ import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/rev
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { nowServerMs } from '@/sync/runtime/time';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { canInvokePromptTemplate, resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashCommands/expandPromptTemplateInvocation';
@@ -733,6 +734,7 @@ export function useCreateNewSession(params: Readonly<{
     }, [mountedRef]);
 
     const handleCreateSession = React.useCallback(async (opts?: HandleCreateSessionOptions): Promise<void> => {
+        const startedAtMs = Date.now();
         let afterCreatedSettlementReported = false;
         let releaseManagedAccountOnRejection: (() => void) | undefined;
         const reportAfterCreatedSettlement = (settlement: NewSessionAfterCreatedSettlement): void => {
@@ -2103,8 +2105,14 @@ export function useCreateNewSession(params: Readonly<{
                             observation: {
                                 onAccepted: receipt => {
                                     if (!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) return;
-                                    if (receipt.operation) setManagedProgress({ signature: submittedIntent.signature,
-                                        value: { kind: 'session_starting', operationAddress: receipt.operation } });
+                                    if (receipt.operation) {
+                                        syncReliabilityTelemetry.record('ui.sessionLaunch.accepted', {
+                                            operationId: receipt.operation.operationId,
+                                            startedAtMs,
+                                        });
+                                        setManagedProgress({ signature: submittedIntent.signature,
+                                            value: { kind: 'session_starting', operationAddress: receipt.operation } });
+                                    }
                                     handOffBeforeFollowUp?.();
                                 },
                                 ...(presentsAtCommit ? {

@@ -22,6 +22,7 @@ import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeL
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { resolveMachinePool } from '@/sync/ops/machinePools';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -421,6 +422,7 @@ export function useWorkflowRunNowController(
                         admission.request = submitted;
                         requestState.publish(key);
                     }
+                    syncReliabilityTelemetry.record('ui.workflowRun.dispatch', { runId: submitted.input.runId });
                     try { return await startWorkflowRun(submitted, requestLifetime); }
                     catch (error) {
                         if (error instanceof WorkflowActionError && error.code === 'workflow_outcome_unresolved') {
