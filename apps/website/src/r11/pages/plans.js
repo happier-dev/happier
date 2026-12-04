@@ -144,17 +144,17 @@ function paintRibbon(cv) {
 
 /* ── Teams: the sum is the only thing that moves. ── */
 let people = 5; let prevPeople = 0;
-const FREE_SEATS = 3; const SEAT = 10;
+const FREE_SEATS = 3; const SEAT = 24;
 function seatCanvas(i) { const c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); paintBadge(c, 'own', { size: 48, number: i * 11 + 2, pitch: 1.7 }); if (i >= prevPeople) c.classList.add('seat-in'); return c; }
 function renderSeats() {
   const row = $('[data-seat-row]'); row.innerHTML = '';
   const group = (from, to, label) => { const g = document.createElement('div'); g.className = 'bracket'; const p = document.createElement('div'); p.className = 'bracket__ppl'; for (let i = from; i < to; i++) p.append(seatCanvas(i)); g.append(p); const l = document.createElement('div'); l.className = 'bracket__label'; l.textContent = label; g.append(l); row.append(g); };
-  group(0, Math.min(people, FREE_SEATS), 'Free');
-  if (people > FREE_SEATS) group(FREE_SEATS, people, '$10 each');
-  const paid = Math.max(0, people - FREE_SEATS);
+  const paid = people > FREE_SEATS ? people : 0;
+  if (paid === 0) group(0, people, 'Free');
+  else group(0, people, '$24/seat');
   $('[data-seat-count]').textContent = `${people} ${people === 1 ? 'person' : 'people'}`;
   $('[data-seat-bill]').textContent = `$${paid * SEAT}`;
-  $('[data-seat-note]').textContent = paid ? `a month for ${paid} paid ${paid === 1 ? 'seat' : 'seats'}` : 'a month, every feature included';
+  $('[data-seat-note]').textContent = paid ? `a month (${paid} seats billed at $${SEAT}/seat, Pro included)` : 'a month on Team Free (up to 3 members, basic sharing)';
   $('[data-seat-less]').disabled = people <= 1; $('[data-seat-more]').disabled = people >= 12;
   prevPeople = people;
 }

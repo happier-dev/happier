@@ -42,6 +42,13 @@ function productKind(item: PolarSubscription | PolarOrder): string | null {
     return typeof kind === "string" ? kind : null;
 }
 
+/** Monthly-only launch rule: reject yearly Polar subscriptions from granting a plan. */
+function isYearlySubscription(item: PolarSubscription): boolean {
+    if (item.recurring_interval?.toLowerCase() === "year") return true;
+    const interval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
+    return typeof interval === "string" && (interval.toLowerCase() === "year" || interval.toLowerCase() === "annual");
+}
+
 function toDate(value: string | null | undefined): Date | null {
     if (!value) return null;
     const date = new Date(value);
@@ -70,6 +77,7 @@ export function deriveBillingFacts(input: Readonly<{
     for (const subscription of input.subscriptions) {
         const kind = productKind(subscription);
         if (!kind || !isPlanKind(kind) || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
+        if (isYearlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
         livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true });
     }

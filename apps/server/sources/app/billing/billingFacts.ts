@@ -37,6 +37,9 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
     };
 }
 
+/** Monthly-only launch rule: ignore yearly store product identifiers when granting a plan. */
+const YEARLY_PRODUCT_IDENTIFIER = /(?:^|[._-])(?:year|yearly|annual)(?:$|[._-])/i;
+
 /** Entitlement ids identify Happier products. Only production purchases earn a permanent number. */
 export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, planOrder: readonly string[], now: Date): DerivedBillingFacts {
     const facts: DerivedBillingFacts[] = [];
@@ -55,7 +58,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
         const dates = purchases.map((item) => Date.parse(item.purchase_date));
         if (productionSubscription) dates.push(Date.parse(productionSubscription.purchase_date));
         facts.push({
-            plan: isPlan && live ? {
+            plan: isPlan && live && !YEARLY_PRODUCT_IDENTIFIER.test(entitlement.product_identifier) ? {
                 planId: kind,
                 source: sandbox ? `${store}_sandbox` : store,
                 endsAt,

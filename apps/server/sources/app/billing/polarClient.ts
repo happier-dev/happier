@@ -45,6 +45,7 @@ const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarSubscriptionSchema = z.object({
     id: z.string(),
     status: z.string(),
+    recurring_interval: z.nullish(z.string()),
     current_period_end: z.nullish(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),

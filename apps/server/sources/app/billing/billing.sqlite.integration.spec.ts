@@ -330,6 +330,26 @@ describe("Polar billing end to end on a real database", () => {
         expect(polar.state.calls).toBe(0);
         await app.close();
     });
+
+    it("blocks yearly Polar product tags from granting a plan while monthly-only is active", async () => {
+        const polar = createFakePolar();
+        const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
+        try {
+            const { accountId } = await createAccountWithSessions(0);
+            const headers = { "x-test-user-id": accountId };
+            polar.state.subscriptions.push(
+                subscription(accountId, "plus", { recurring_interval: "year" }),
+                subscription(accountId, "plus", { product: { metadata: { happier_kind: "plus", happier_interval: "year" } } }),
+            );
+            const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: accountId } } });
+            const delivered = await app.inject({ method: "POST", url: "/v1/billing/polar", payload, headers: signedWebhookHeaders(payload) });
+            expect(delivered.statusCode).toBe(200);
+            const plan = AccountPlanResponseV1Schema.parse((await app.inject({ method: "GET", url: "/v1/account/plan", headers })).json());
+            expect(plan.plan).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
 });
 describe("RevenueCat billing on SQLite", () => {
     let harness: LightSqliteHarness;

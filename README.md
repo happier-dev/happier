@@ -241,7 +241,7 @@ Any agent that speaks ACP (the Agent Client Protocol) can be added from the sett
                 provider directly
 ```
 
-The relay stores and forwards content it cannot read: session content is encrypted on your devices before it reaches the server. The server only processes what routing needs, such as session ids, timestamps, turn status and usage metadata. Your agents keep talking to their model providers directly.
+The relay stores and forwards content it cannot read: session content is encrypted on your devices before it reaches the server. The server only processes what routing needs, such as session ids, timestamps, turn status and usage metadata — plus inbound payloads, audio, or delegated secrets in transit when you explicitly opt into hosted features like Always-On webhooks/channels or Hosted Voice. Your agents keep talking to their model providers directly.
 
 ## Self-hosting
 
