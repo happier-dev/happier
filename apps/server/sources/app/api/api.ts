@@ -37,6 +37,7 @@ import { devRoutes } from "./routes/dev/devRoutes";
 import { versionRoutes } from "./routes/version/versionRoutes";
 import { voiceRoutes } from "./routes/voice/voiceRoutes";
 import { startVoiceBridgeInternalApi } from "./voiceBridgeInternalApi";
+import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
@@ -183,6 +184,7 @@ export function enableContentTypeParsers(
 }
 
 export function registerApiRoutes(typed: Fastify, params: Readonly<{
+    voiceBridgeCallbacksReady?: () => boolean;
     resolveHomeSearchCapability?: () => ReturnType<HomeSearchLifecycle['capability']> | undefined;
     homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     authEmailDelivery?: AuthEmailDelivery;
@@ -258,7 +260,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     });
     bugReportDiagnosticsRoutes(typed);
     sessionPendingRoutes(typed);
-    voiceRoutes(typed);
+    voiceRoutes(typed, params.voiceBridgeCallbacksReady ?? (() => false));
     userRoutes(typed);
     feedRoutes(typed);
     kvRoutes(typed);
@@ -323,6 +325,7 @@ export async function startApi(params: Readonly<{
 
     // Start API
     const app = createApiServer();
+    let voiceBridgeInternalApi: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
     const irohIngress = installHomeIrohIngress(app);
     enableContentTypeParsers(app);
     await enableApiCompression(app);
@@ -357,6 +360,7 @@ export async function startApi(params: Readonly<{
 
     // Routes
     registerApiRoutes(typed, {
+        voiceBridgeCallbacksReady: () => voiceBridgeInternalApi?.server.listening === true,
         resolveHomeSearchCapability: homeSearch ? () => homeSearch.capability() : undefined,
         homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
     });
@@ -370,9 +374,12 @@ export async function startApi(params: Readonly<{
 
     // Start HTTP 
     const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
-    let voiceBridgeInternalApi: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
-    app.addHook('onClose', async () => { await voiceBridgeInternalApi?.close(); });
+    let voiceLeaseSweeper: ReturnType<typeof startHostedVoiceLeaseSweeper> | undefined;
+    app.addHook('onClose', async () => {
+        await Promise.all([voiceBridgeInternalApi?.close(), voiceLeaseSweeper?.stop()]);
+    });
     await app.listen({ port, host: resolveApiListenHost(process.env) });
+    voiceLeaseSweeper = startHostedVoiceLeaseSweeper();
     voiceBridgeInternalApi = await startVoiceBridgeInternalApi().catch(() => {
         log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable; ordinary HTTP remains available');
         return null;

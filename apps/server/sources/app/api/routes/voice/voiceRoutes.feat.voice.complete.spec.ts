@@ -123,7 +123,7 @@ describe("voiceRoutes (session complete)", () => {
             method: "POST",
             path: "/v1/voice/session/complete",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { response: res, reply } = await route.invoke({
@@ -144,7 +144,7 @@ describe("voiceRoutes (session complete)", () => {
             method: "POST",
             path: "/v1/voice/session/complete",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { response: res, reply } = await route.invoke({
@@ -164,7 +164,7 @@ describe("voiceRoutes (session complete)", () => {
             method: "POST",
             path: "/v1/voice/session/complete",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { response: res, reply } = await route.invoke({
@@ -187,7 +187,7 @@ describe("voiceRoutes (session complete)", () => {
             method: "POST",
             path: "/v1/voice/session/complete",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { response: res, reply } = await route.invoke({

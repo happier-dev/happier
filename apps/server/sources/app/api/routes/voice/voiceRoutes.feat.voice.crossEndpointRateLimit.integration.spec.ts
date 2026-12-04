@@ -28,7 +28,7 @@ async function createTestApp(userId: string): Promise<any> {
         request.userId = userId;
     });
 
-    voiceRoutes(typed as any);
+    voiceRoutes(typed as any, () => true);
     await app.ready();
     return trackApp(typed);
 }

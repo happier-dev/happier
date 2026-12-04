@@ -7,7 +7,7 @@ it("does not expose bridge lease callbacks on public Home routes, even with the 
     vi.stubEnv("VOICE_BRIDGE_INTERNAL_SECRET", "private-callback-secret");
     const app = createAuthenticatedTestApp();
     app.register(fastifyRateLimit, { global: false });
-    voiceRoutes(app);
+    voiceRoutes(app, () => false);
     try {
         for (const action of ["claim", "heartbeat", "close"]) {
             for (const authorization of ["Bearer incorrect-secret", "Bearer private-callback-secret"]) {

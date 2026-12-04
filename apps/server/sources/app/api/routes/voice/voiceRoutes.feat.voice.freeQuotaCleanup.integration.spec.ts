@@ -76,7 +76,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             createdAt: new Date("2026-09-30T12:00:00.000Z"), expiresAt: new Date("2026-09-30T12:01:00.000Z"),
         } });
         const app = createTestApp();
-        voiceRoutes(app);
+        voiceRoutes(app, () => true);
         await app.ready();
         for (const quotas of [
             { VOICE_FREE_SESSIONS_PER_MONTH: "1", VOICE_FREE_MINUTES_PER_MONTH: "2" },
@@ -109,7 +109,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         const providerConversationId = "conv_freequota_1";
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         // 1) Consume the single monthly free session and complete it so a
@@ -180,7 +180,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
             },
         });
         const app = createTestApp();
-        voiceRoutes(app);
+        voiceRoutes(app, () => true);
         await app.ready();
 
         const freeMint = await app.inject({
@@ -207,7 +207,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const freeMint = await app.inject({
@@ -239,7 +239,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const augustMint = await app.inject({
@@ -279,7 +279,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const freeMint = await app.inject({
@@ -324,7 +324,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const freeMint = await app.inject({

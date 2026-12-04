@@ -24,7 +24,7 @@ it("projects the authenticated account balance and admits only known personas an
     } });
     const app = createAuthenticatedTestApp();
     app.register(fastifyRateLimit, { global: false });
-    voiceRoutes(app);
+    voiceRoutes(app, () => true);
     try {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const headers = { "x-test-user-id": account.id };
@@ -80,7 +80,7 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
     };
     const app = createAuthenticatedTestApp();
     app.register(fastifyRateLimit, { global: false });
-    voiceRoutes(app);
+    voiceRoutes(app, () => internalApp?.server.listening === true);
     const apiUrl = await app.listen({ host: "127.0.0.1", port: 0 });
     const internalApp = await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
     if (!internalApp) throw new Error("Internal listener did not start");
@@ -232,7 +232,7 @@ it("clamps the global UTC-day grant and refuses concurrent minting across accoun
         VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
     } });
     const app = createAuthenticatedTestApp();
-    registerVoiceMintRoute(app, "/v1/voice/token", undefined);
+    registerVoiceMintRoute(app, "/v1/voice/token", undefined, () => true);
     try {
         // Other PostgreSQL contract files share the disposable database.
         // Give this global census a UTC day of its own.

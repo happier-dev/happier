@@ -53,7 +53,7 @@ describe("voiceRoutes (secure)", () => {
             method: "POST",
             path: "/v1/voice/token",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { reply } = await route.invoke({ userId: "u1", body: { sessionId: "s1" } });
@@ -78,7 +78,7 @@ describe("voiceRoutes (secure)", () => {
             method: "POST",
             path: "/v1/voice/token",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { reply } = await route.invoke({ userId: "u1", body: { sessionId: "s1" } });
@@ -102,7 +102,7 @@ describe("voiceRoutes (secure)", () => {
             method: "POST",
             path: "/v1/voice/token",
             registerRoutes(app) {
-                voiceRoutes(app as any);
+                voiceRoutes(app as any, () => false);
             },
         });
         const { reply } = await route.invoke({ userId: "u1", body: { sessionId: "s1" } });

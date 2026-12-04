@@ -60,6 +60,7 @@ export function registerVoiceMintRoute(
     app: Fastify,
     path: "/v1/voice/token" | "/v1/voice/lease/mint",
     mintRateLimit: VoiceMintRateLimitHandler | undefined,
+    voiceBridgeCallbacksReady: () => boolean,
 ): void {
     app.post(path, {
         ...(mintRateLimit ? { onRequest: mintRateLimit } : null),
@@ -126,7 +127,7 @@ export function registerVoiceMintRoute(
             return reply.code(403).send({ allowed: false, reason: "voice_disabled" satisfies VoiceDenyReason });
         }
 
-        const bridge = createHostedRealtimeBridge(env);
+        const bridge = voiceBridgeCallbacksReady() ? createHostedRealtimeBridge(env) : null;
         if (!bridge) {
             return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
         }

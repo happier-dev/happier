@@ -116,7 +116,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u1" }, select: { id: true } });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const res = await app.inject({
@@ -148,7 +148,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-alias-u1" }, select: { id: true } });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const res = await app.inject({
@@ -174,7 +174,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u2" }, select: { id: true } });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const [r1, r2] = await Promise.all([
@@ -198,7 +198,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: String(maxConcurrent), HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const results = await Promise.all(
@@ -242,7 +242,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const results = await Promise.all(
@@ -277,7 +277,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const tokenRes = await app.inject({
@@ -333,7 +333,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-unbound");
@@ -352,7 +352,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-expired-complete");
@@ -374,7 +374,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-legacy-idempotent");
@@ -409,7 +409,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-stale-advisory");
@@ -436,7 +436,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const ownerMint = await mintVoiceLeaseWithBindingNonce(app, owner.id, "s-rollback-owner");
@@ -489,7 +489,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const ownerMint = await mintVoiceLeaseWithBindingNonce(app, owner.id, "s-collision-owner");
@@ -526,7 +526,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const first = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-concurrent-completion-1");
@@ -556,7 +556,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const ownerMint = await mintVoiceLeaseWithBindingNonce(app, owner.id, "s-owner");
@@ -582,7 +582,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
@@ -621,7 +621,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         harness.resetEnv({ VOICE_MAX_CONCURRENT_SESSIONS: "2", HAPPIER_VOICE_TOKEN_RATE_LIMIT_MAX: "100" });
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const firstLeaseId = await mintVoiceLease(app, user.id, "s-concurrent-1");
@@ -639,7 +639,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const fetchSpy = vi.fn();
         vi.stubGlobal("fetch", fetchSpy);
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const blankStart = await bindVoiceSession(app, user.id, "lease_validation", "   ");
@@ -694,7 +694,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect([...providerConversationId]).toHaveLength(191);
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, sessionId);
@@ -722,7 +722,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-terminal-reservation" }, select: { id: true } });
         const providerConversationId = "conv_terminal_reservation";
         const app = createTestApp();
-        voiceRoutes(app);
+        voiceRoutes(app, () => true);
         await app.ready();
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-terminal");
         const initialLease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } });
@@ -766,7 +766,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const other = await db.account.create({ data: { publicKey: "pk-voice-other-release" }, select: { id: true } });
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "token_without_id" }))));
         const app = createTestApp();
-        voiceRoutes(app);
+        voiceRoutes(app, () => true);
         await app.ready();
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-unidentified");
         const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } });
@@ -789,7 +789,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const firstTokenRes = await app.inject({
@@ -830,7 +830,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
 
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const tokenRes = await app.inject({
@@ -858,7 +858,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-binding-u1" }, select: { id: true } });
         const providerConversationId = "conv_binding_mismatch";
         const app = createTestApp();
-        voiceRoutes(app as any);
+        voiceRoutes(app as any, () => true);
         await app.ready();
 
         const tokenRes = await app.inject({
