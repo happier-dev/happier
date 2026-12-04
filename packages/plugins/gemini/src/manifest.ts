@@ -82,6 +82,7 @@ export const GEMINI_PLUGIN = definePlugin({
             fields: [{
               id: 'credentialsJson',
               title: 'Service-account JSON',
+              presentation: { control: 'textarea', placeholder: 'Paste the JSON, or drop the file here' },
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],

@@ -110,6 +110,8 @@ export type CustomModalShowConfig<C extends CustomModalComponentType<any>> = Omi
 
 export type CustomModalChromeCardConfig = Readonly<{
     kind: 'card';
+    /** Keep initial content mounted for layout, but reveal the card only when its first screen is ready. */
+    contentReady?: boolean;
     /**
      * Forms can request opaque paper while ordinary modal chrome retains the chosen glass material.
      * `overContent` is that glass hung without a scrim over whatever the page shows (a PDF, a picture, a

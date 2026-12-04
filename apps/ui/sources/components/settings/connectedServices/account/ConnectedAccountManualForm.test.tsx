@@ -40,6 +40,17 @@ const fields = z.array(PluginSettingFieldV2Schema).parse([
 ]).map(field => ({ ...field, secret: Boolean(field.secret) }));
 
 describe('ConnectedAccountManualForm', () => {
+    it('offers clear only for a filled secret and removes it after clearing', async () => {
+        const screen = await renderScreen(<ConnectedAccountManualForm embedded title="API key" submitting={false}
+            fields={[fields[1]]} guided={{ consoleUrl: 'https://provider.example/keys', steps: ['Create a key'] }}
+            onSubmit={vi.fn()} />);
+        expect(screen.findHostByTestId('connected-account-manual:token.clear')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('connected-account-manual:token', 'secret'); });
+        expect(screen.findHostByTestId('connected-account-manual:token.clear')).not.toBeNull();
+        await screen.pressByTestIdAsync('connected-account-manual:token.clear');
+        expect(screen.findHostByTestId('connected-account-manual:token')!.props.value).toBe('');
+        expect(screen.findHostByTestId('connected-account-manual:token.clear')).toBeNull();
+    });
     afterEach(async () => {
         const { clearActiveUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
         clearActiveUnsavedChangesGuard();

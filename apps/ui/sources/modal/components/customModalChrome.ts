@@ -38,6 +38,7 @@ export function areChromeConfigsEqual(
 
     if (a.kind === 'card' && b.kind === 'card') {
         return a.header === b.header
+            && a.contentReady === b.contentReady
             && a.headerTop === b.headerTop
             && a.headerInset === b.headerInset
             && a.material === b.material
@@ -91,6 +92,7 @@ export function mergeChromeConfig(
 
         return {
             kind: 'card',
+            contentReady: override.contentReady !== undefined ? override.contentReady : base.contentReady,
             material: override.material !== undefined ? override.material : base.material,
             header: override.header !== undefined ? override.header : base.header,
             headerTop: override.headerTop !== undefined ? override.headerTop : base.headerTop,

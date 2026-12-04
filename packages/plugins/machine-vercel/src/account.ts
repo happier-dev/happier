@@ -1,4 +1,5 @@
 import { PluginError, type PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   ConnectedAccountHealthResult, ConnectedAccountMaterialization, ConnectedAccountMaterializationRequest,
@@ -105,7 +106,7 @@ const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareSc
     const { code } = checked.diagnostic;
     return { status: 'refused', diagnostic: code === 'vercel_missing_permission' || code === 'vercel_scope_unavailable'
       || code === 'vercel_permissions_update_required'
-      ? diagnostic('scope_switch_requires_reconnect', 'Reconnect Vercel to grant access to this team.')
+      ? diagnostic(CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT, 'Reconnect Vercel to grant access to this team.')
       : checked.diagnostic };
   }
   return { status: 'accepted', values: { teamId }, selectedScopeId: teamId, organizationId: teamId,

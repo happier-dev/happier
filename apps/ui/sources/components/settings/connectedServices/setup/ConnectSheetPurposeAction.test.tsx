@@ -66,6 +66,55 @@ afterEach(async () => {
     resetConnectedAccountCatalogSnapshotsForTests();
 });
 
+it('keeps named saved choices visible and lays out an unscoped picker before revealing it during purpose loading', async () => {
+    const declaration = { pluginId: gitlab.id, pluginVersion: gitlab.version, packageName: '@happier-dev/plugins-scm-gitlab',
+        displayName: 'GitLab', entriesById: {}, normalizedManifest: gitlab };
+    let release!: (value: typeof declaration) => void;
+    const pending = new Promise<typeof declaration>(resolve => { release = resolve; });
+    onTestFinished(installBundledPluginUiDeclarationsForTests([
+        { ...declaration, normalizedManifest: undefined, presentationManifest: gitlab, loadDeclaration: () => pending },
+    ]));
+    const scope = await account.restore({ machines: [], currentAccount: true, features });
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const service = { pluginId: gitlab.id, localId: GITLAB_CONNECTED_ACCOUNT_ID };
+    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({
+        ref: { service, accountId: 'kept' }, status: 'connected', authenticationModeId: GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true, configurationRevision: null, displayName: 'Kept account',
+    })] });
+    const { ConnectSheetContent } = await import('./ConnectSheetContent');
+    const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
+    const container = document.createElement('div'); document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => { release(declaration); await act(async () => root.unmount()); container.remove(); });
+    const dismiss = () => {};
+    function Sheet({ namedService }: { namedService: boolean }) {
+        const [chrome, setChrome] = React.useState<import('@/modal/types').CustomModalChromeConfig | null>(null);
+        const content = React.useMemo(() => <ConnectSheetContent request={{ scope, ...(namedService ? { service } : {}),
+            intent: 'link', purposeRequest: { scope, purpose: { consumer: { pluginId: gitlab.id,
+                localId: GITLAB_TRIAGE_ACTION_IDS.listInstances }, purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE } } }}
+            setChrome={setChrome} onClose={dismiss} onResult={dismiss} />, [namedService]);
+        return <InjectedAuthProvider credentials={null}>
+            <ModalCardFrame testID={namedService ? 'named-sheet' : 'unscoped-sheet'} contentReady={chrome?.kind === 'card' ? chrome.contentReady : undefined}
+                footer={chrome?.kind === 'card' ? chrome.footer : null}>{content}</ModalCardFrame>
+        </InjectedAuthProvider>;
+    }
+    await act(async () => root.render(<><Sheet namedService /><Sheet namedService={false} /></>));
+    const named = container.querySelector('[data-testid="named-sheet"]')!;
+    const unscoped = container.querySelector('[data-testid="unscoped-sheet"]') as HTMLElement;
+    expect(named.querySelector('[data-testid="connect-sheet:saved:kept"]')).not.toBeNull();
+    expect(named.querySelector('[data-testid="connect-sheet:use"]')?.getAttribute('aria-busy')).toBe('true');
+    expect(unscoped.getAttribute('aria-hidden')).toBe('true');
+    expect(unscoped.inert).toBe(true);
+    await act(async () => { release(declaration); });
+    await vi.waitFor(() => expect(unscoped.querySelector('[data-testid="connect-sheet:saved:kept"]')).not.toBeNull());
+    for (const sheet of [named, unscoped]) {
+        expect(sheet.querySelector('[data-testid="connect-sheet:use"]')?.getAttribute('aria-busy')).not.toBe('true');
+        expect(sheet.getAttribute('aria-hidden')).not.toBe('true');
+        expect((sheet as HTMLElement).inert).toBe(false);
+    }
+});
+
 it.each([390, 1440])('changes an Account purpose through the plugin Host producer with a selected Machine and real Connect picker (%i px)', async (width) => {
     onTestFinished(installPurposeDeclarations());
     onTestFinished(await installRealActionExecutorModuleLoader());

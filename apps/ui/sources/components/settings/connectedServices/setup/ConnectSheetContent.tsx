@@ -8,6 +8,8 @@ import {
   RoundButtonSizeScope,
 } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -292,7 +294,8 @@ function ConnectAccountSheetLeaf(
         : chosenSignedOut ? t('connectedServicesSetup.savedReconnect', { name: chosenLabel })
         : t('connectedServicesSetup.keyUse', { name: chosenLabel })}
       // A purpose's choice waits for its catalog, as the purpose chooser does.
-      disabled={chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
+      disabled={model.loading || chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
+      loading={model.loading}
       onPress={usePrimary}
     />
   );
@@ -319,7 +322,8 @@ function ConnectAccountSheetLeaf(
     </ModalCardFooterActions>
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
-  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  }, [savedMode, mode, flowFooter, model.close, model.loading, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  const showSavedWhileLoading = savedMode && Boolean(props.request.service);
   useConnectSheetHeading(props, {
     title,
     subtitle: target.kind === 'reconnect' ? repairLine : props.request.reason ?? purpose,
@@ -334,9 +338,12 @@ function ConnectAccountSheetLeaf(
     ),
     leadingKey: selectedEntry?.serviceKey ?? 'catalog',
     footer: hosted ? footer : undefined,
+    contentReady: !model.loading || showSavedWhileLoading,
   });
 
-  if (!model.unavailableReason && model.loading) {
+  // A named service's Account inventory is already known while its purpose loads. Keep that list's
+  // final anatomy in place; only its primary waits for purpose admission.
+  if (!model.unavailableReason && model.loading && !showSavedWhileLoading) {
     return (
       <View style={styles.frame}>
         <SurfaceStateCard
@@ -549,13 +556,15 @@ function ConnectSheetSavedTeam(props: Readonly<{
             hasPopup="menu"
             onPress={toggle}
             disabled={busy}
+            busy={busy}
           ><HappierFieldBoxTrigger
             colors={colors}
             span="row"
             leading={props.mark}
             trailing={<View style={styles.teamTrailing}>
               {chosen.detail ? <Text variant="meta" numberOfLines={1} style={styles.teamDetail}>{chosen.detail}</Text> : null}
-              <Icon name="chevron-down" size={14} color={theme.colors.text.secondary} />
+              {busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
+                : <Icon name="chevron-down" size={14} color={theme.colors.text.secondary} />}
             </View>}
           >
             <Text testID="connect-sheet:saved-team:value" numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: chosen.label, placeholder: chosen.label, colors }).style, styles.teamValue]}>
@@ -567,7 +576,7 @@ function ConnectSheetSavedTeam(props: Readonly<{
       <ConnectedAccountActionApprovalNotice execution={execution} testID="connect-sheet:saved-team:approval" />
       {failure ? <SurfaceStateCard testID="connect-sheet:saved-team:failure" size="line" kind="error"
         title={resolveConnectedServiceSettingsErrorMessage(failure)} diagnosticCode={failureCode}
-        action={failureCode === 'scope_switch_requires_reconnect' ? {
+        action={failureCode === CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT ? {
           label: t('connectedServices.detail.actions.reconnect'), testID: 'connect-sheet:saved-team:reconnect', onPress: props.onReconnect,
         } : undefined} /> : null}
     </View>

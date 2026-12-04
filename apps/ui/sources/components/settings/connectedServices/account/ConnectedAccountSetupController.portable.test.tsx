@@ -1471,6 +1471,7 @@ it.each(['applied', 'refused', 'conflict'] as const)('settles the saved Team sel
             expect(screen.getTextContent()).not.toContain('Fixture team');
         } else {
             await vi.waitFor(() => expect(writes, screen.getTextContent()).toBe(1), { timeout: 10_000 });
+            expect(screen.findHostByTestId('connect-sheet:saved-team:select')!.props.accessibilityState).toMatchObject({ busy: true });
             expect(screen.findHostByTestId('connect-sheet:saved-team:value')?.props.children).toBe('Original Team');
             release();
             if (outcome === 'conflict') {

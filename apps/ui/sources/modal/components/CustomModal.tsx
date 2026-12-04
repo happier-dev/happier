@@ -1,5 +1,6 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { BaseModal } from './BaseModal';
 import { RetainedModalFrame } from './RetainedModalFrame';
 import {
@@ -161,7 +162,8 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     const { phoneSheet, phoneFullscreen } = presentation;
     // A card hung from its trigger closes like every popover (outside press, Escape, its own Done), so it draws no ×.
     const renderModal = (sharedDismiss: () => void) => {
-        const frame = (style?: React.ComponentProps<typeof ModalCardFrame>['style'], closeButton = true) => <ModalCardFrame
+        const frame = (style?: React.ComponentProps<typeof ModalCardFrame>['style'], closeButton = true) => <><ModalCardFrame
+            contentReady={chrome?.contentReady}
             framed={chrome !== null}
             material={chrome?.material}
             header={chrome?.header}
@@ -191,7 +193,12 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             style={style}
         >
             {content}
-        </ModalCardFrame>;
+        </ModalCardFrame>
+            {chrome?.contentReady === false ? <View accessibilityRole="progressbar" accessibilityLabel={t('common.loading')}
+                style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' }}>
+                <ActivitySpinner />
+            </View> : null}
+        </>;
         return <RetainedModalFrame frame={frame}>{retainedFrame => {
             if (presentation.anchor) {
                 return <AnchoredModalCard anchor={presentation.anchor} visible={visible && !suspended} onExited={suspended ? undefined : onExited} accessibilityLabel={accessibilityLabel} zIndexBase={zIndexBase ?? MODAL_Z_INDEX}

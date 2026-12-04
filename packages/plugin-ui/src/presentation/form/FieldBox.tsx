@@ -353,6 +353,8 @@ export type HappierFieldTextBoxProps = Readonly<{
   themeSurface?: SurfaceAddress;
   colors: Pick<HappierFieldBoxColors, 'borderColor' | 'backgroundColor' | 'edge'>;
   multiline?: boolean;
+  /** An empty document drop target draws a dashed edge. */
+  acceptsDrop?: boolean;
   /** The adapter's text input, styled with {@link resolveHappierFieldTextInputMetrics}. */
   children: ReactNode;
   /** The field's refusal, drawn by the adapter's text host (an alert), beneath the box. */
@@ -413,6 +415,7 @@ export function HappierFieldTextBox(props: HappierFieldTextBoxProps) {
           {...{ dataSet: surfaceBinding.dataSet }}
           style={[
             HAPPIER_FIELD_BOX_SHAPE,
+            props.acceptsDrop ? { borderStyle: 'dashed' } : null,
             scopeHeightPx !== null ? { minHeight: scopeHeightPx } : null,
             // A field is a control: it keeps its own fill on every plane, a popover's glass included (WF-ACCEPT-1119B 6).
             { justifyContent: 'center', borderColor: props.colors.borderColor, backgroundColor: paintColor(props.colors.backgroundColor, undefined, 'solidControl') },

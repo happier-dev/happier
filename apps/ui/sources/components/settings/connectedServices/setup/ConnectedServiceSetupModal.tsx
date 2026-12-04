@@ -115,6 +115,7 @@ export function presentConnectSheet(request: ConnectSheetRequest): Promise<Conne
             props: { request: capturedRequest, onResult: finish },
             // The body scroll its content publishes with its heading: a native card picks its body once, here.
             chrome: { ...createConnectSheetChrome({ title: t('settings.connectedServices'), testID: 'connect-sheet' }),
+                contentReady: 'purposeRequest' in request && request.purposeRequest ? false : undefined,
                 bodyScroll: resolveConnectSheetBodyScroll(request) },
             closeOnBackdrop: true,
             webPlacement: 'top',

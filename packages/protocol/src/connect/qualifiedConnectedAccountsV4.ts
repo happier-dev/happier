@@ -1,5 +1,8 @@
 import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+
+/** A listed scope that the saved credential cannot enter needs a fresh sign-in. */
+export const CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT = 'scope_switch_requires_reconnect';
 export { ConnectedAccountAccessModeV1Schema, type ConnectedAccountAccessModeV1 } from './connectedAccountAccessModeV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';

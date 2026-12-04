@@ -50,6 +50,24 @@ async function pressReturn(input: HTMLElement): Promise<KeyboardEvent> {
 }
 
 describe('FieldTextInput Return key', () => {
+    it('replaces the draft with a dropped text file only while editable', async () => {
+        const change = vi.fn();
+        const drop = async (input: HTMLElement) => {
+            const event = new Event('drop', { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'dataTransfer', { value: { files: [{ text: async () => '{"project_id":"studio"}' }] } });
+            await act(async () => { input.dispatchEvent(event); });
+            return event;
+        };
+        const input = await renderField(<FieldTextInput testID="field" value="" onChangeText={change}
+            accessibilityLabel="JSON" multiline acceptTextFileDrop />);
+        expect((await drop(input)).defaultPrevented).toBe(true);
+        expect(change).toHaveBeenCalledWith('{"project_id":"studio"}');
+        change.mockClear();
+        await act(async () => { root!.render(<FieldTextInput testID="field" value="" onChangeText={change}
+            accessibilityLabel="JSON" multiline acceptTextFileDrop editable={false} />); });
+        await drop(input);
+        expect(change).not.toHaveBeenCalled();
+    });
     it('inserts a newline in a multiline field and keeps focus', async () => {
         const input = await renderField(
             <FieldTextInput testID="field" value="first line" onChangeText={() => {}} accessibilityLabel="Notes" multiline />,

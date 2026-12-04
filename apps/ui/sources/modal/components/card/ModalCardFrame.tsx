@@ -42,6 +42,8 @@ const NO_POPOVER_BOUNDARY: React.RefObject<unknown> = { current: null };
 
 type ModalCardFrameProps = Readonly<{
     children: React.ReactNode;
+    /** Pending initial reads lay out without painting, preserving their mounted content. */
+    contentReady?: boolean;
     /** Raw custom-modal bodies retain this same ancestry when they publish card chrome. */
     framed?: boolean;
     /** `overContent`: the card's glass stands over whatever the page shows (see the chrome's `material`). */
@@ -256,6 +258,12 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // On the web a press or key anywhere in the card is heard in the capture phase, before a control moves the flow on.
     // react-native-web drops capture-phase pointer props, so the frame listens on its own element.
     const frameRef = React.useRef<unknown>(null);
+    React.useLayoutEffect(() => {
+        const element = frameRef.current;
+        if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && element instanceof HTMLElement) {
+            element.inert = props.contentReady === false;
+        }
+    }, [props.contentReady]);
     React.useEffect(() => {
         const element = frameRef.current;
         if (!bounded || Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement)) return;
@@ -334,6 +342,10 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         <Animated.View
             ref={frameRef as React.Ref<View>}
             testID={props.testID}
+            pointerEvents={props.contentReady === false ? 'none' : undefined}
+            aria-hidden={props.contentReady === false || undefined}
+            accessibilityElementsHidden={props.contentReady === false}
+            importantForAccessibility={props.contentReady === false ? 'no-hide-descendants' : 'auto'}
             {...(framed && Platform.OS === 'web'
                 ? ({ dataSet: { happyModalCardBoundary: 'true' } } as unknown as Record<string, unknown>)
                 : null)}
@@ -362,6 +374,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     }
                     : bounded ? { maxHeight: dimensions.maxHeight, ...(shownHeight > 0 ? { minHeight: Math.min(shownHeight, dimensions.maxHeight) } : null) } : null,
                 props.style,
+                props.contentReady === false ? { opacity: 0 } : null,
             ]}
         >
             {framed && !fullscreen && Platform.OS === 'web' ? <View style={styles.elevationPlate(sheet)} /> : null}

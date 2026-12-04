@@ -10,12 +10,15 @@ import {
     useHappierHitArea,
     type HappierFieldTextBoxProps,
 } from '@happier-dev/plugin-ui/presentation';
-import { Platform, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
+import { t } from '@/text';
+import { Icon } from '@/components/ui/icons/Icon';
 
 /**
  * An inline field action's square (reveal, clear, choose another): a quiet icon button at the field's end, inside the
@@ -43,6 +46,8 @@ export type FieldTextInputProps = Readonly<{
      */
     invalid?: boolean;
     multiline?: boolean;
+    /** A document field can replace its draft with the contents of a dropped text file on web. */
+    acceptTextFileDrop?: boolean;
     /** A multiline field's minimum height, in lines (default 3): a JSON document needs more room than a note. */
     minLines?: number;
     /** A multiline field grows with its text so the whole value stays visible (a decision, a title); `document` always does. */
@@ -98,12 +103,45 @@ export type FieldTextInputProps = Readonly<{
  */
 export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeof TextInput>, FieldTextInputProps>(
     function FieldTextInput(props, ref) {
+        const host = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
+        const [dropFailed, setDropFailed] = React.useState(false);
+        const attach = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
+            host.current = node;
+            if (typeof ref === 'function') ref(node);
+            else if (ref) ref.current = node;
+        }, [ref]);
+        React.useEffect(() => {
+            if (Platform.OS !== 'web' || !props.acceptTextFileDrop) return;
+            // RNW's host ref is a DOM input; native never enters this adapter.
+            const input = host.current as unknown as HTMLElement | null;
+            if (!input?.addEventListener) return;
+            let current = true;
+            const drag = (event: DragEvent) => { event.preventDefault(); };
+            const drop = (event: DragEvent) => {
+                event.preventDefault();
+                if (props.editable === false) return;
+                const file = extractWebAttachmentFilesFromDataTransfer(event.dataTransfer)[0];
+                if (!file) return;
+                void file.text().then(text => {
+                    if (current) { setDropFailed(false); props.onChangeText(text); }
+                }, () => { if (current) setDropFailed(true); });
+            };
+            input.addEventListener('dragover', drag);
+            input.addEventListener('drop', drop);
+            return () => {
+                current = false;
+                input.removeEventListener('dragover', drag);
+                input.removeEventListener('drop', drop);
+            };
+        }, [props.acceptTextFileDrop, props.editable, props.onChangeText]);
         const { theme } = useUnistyles();
         const styles = stylesheet;
         const surfaceState = resolveThemeSurfaceState('input', { disabled: props.editable === false });
         const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
         const textSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'input', part: 'text', state: surfaceState } : undefined);
-        const invalid = Boolean(props.error) || props.invalid === true;
+        const error = props.error || (dropFailed ? t('common.error') : null);
+        const invalid = Boolean(error) || props.invalid === true;
+        const emptyDrop = props.acceptTextFileDrop && !props.value;
         const presentation = props.presentation ?? 'field';
         // A surface that sets its controls at one height of its own (a signed-out step) draws this box at that height.
         const scopeHeightPx = useHappierFieldBoxScopeHeight();
@@ -132,32 +170,33 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 themeSurface={{ surface: 'input', part: 'root', state: surfaceState }}
                 presentation={presentation}
                 multiline={props.multiline}
+                acceptsDrop={emptyDrop}
                 colors={colors}
                 leading={props.leading}
                 trailing={props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
                 style={props.style as HappierFieldTextBoxProps['style']}
-                error={props.error ? (
+                error={error ? (
                     <Text
                         testID={props.testID ? `${props.testID}.error` : undefined}
                         accessibilityRole="alert"
                         accessibilityLiveRegion="polite"
                         style={styles.error}
                     >
-                        {props.error}
+                        {error}
                     </Text>
                 ) : undefined}
             >
                 <TextInput
                     {...{ dataSet: themeSurfaceDataSet('input', 'text', surfaceState) }}
-                    ref={ref}
+                    ref={attach}
                     testID={props.testID}
                     value={props.value}
                     onChangeText={props.onChangeText}
-                    placeholder={props.placeholder}
+                    placeholder={emptyDrop ? undefined : props.placeholder}
                     placeholderTextColor={theme.colors.input.placeholder}
                     accessibilityLabel={props.accessibilityLabel}
-                    accessibilityHint={props.error ?? props.accessibilityHint}
+                    accessibilityHint={error ?? props.accessibilityHint ?? (emptyDrop ? props.placeholder : undefined)}
                     accessibilityLabelledBy={props.accessibilityLabelledBy}
                     aria-describedby={props.accessibilityDescribedBy}
                     aria-invalid={invalid}
@@ -201,6 +240,10 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         textSurfaceStyle,
                     ]}
                 />
+                {emptyDrop ? <View pointerEvents="none" style={styles.dropPlaceholder} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                    <Icon name="paperclip" size={14} color={theme.colors.text.secondary} />
+                    <Text variant="body" style={{ color: theme.colors.text.secondary }}>{props.placeholder}</Text>
+                </View> : null}
             </HappierFieldTextBox>
         );
     },
@@ -210,6 +253,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
 const stylesheet = StyleSheet.create((theme) => ({
+    dropPlaceholder: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4 },
     input: {
         ...Typography.default(),
     },

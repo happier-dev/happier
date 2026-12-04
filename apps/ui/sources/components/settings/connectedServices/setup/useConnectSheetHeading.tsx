@@ -16,6 +16,7 @@ export function useConnectSheetHeading(
     leadingKey: string;
     /** The sheet's footer (null retires a previous step's); absent leaves the frame's own. */
     footer?: React.ReactNode | null;
+    contentReady?: boolean;
   }>,
 ) {
   const { setChrome } = props;
@@ -30,9 +31,10 @@ export function useConnectSheetHeading(
         testID: 'connect-sheet',
       }),
       headerTop: leadingRef.current,
+      contentReady: heading.contentReady,
       ...(heading.footer !== undefined ? { footer: heading.footer } : {}),
       // A sign-in's steps can outgrow the window: the body scrolls under the head (Share's list scrolls itself).
       bodyScroll,
     });
-  }, [bodyScroll, heading.footer, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
+  }, [bodyScroll, heading.contentReady, heading.footer, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
 }

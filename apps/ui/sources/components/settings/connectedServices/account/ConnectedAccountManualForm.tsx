@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierField } from '@happier-dev/plugin-ui/presentation';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { HappierField, HappierSegmentedChoice } from '@happier-dev/plugin-ui/presentation';
+import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useUnistyles } from 'react-native-unistyles';
 import { ConnectedServiceSetupFooterSlot } from '../setup/ConnectedServiceSetupFlowBody';
 import { StyleSheet } from 'react-native-unistyles';
@@ -22,7 +22,6 @@ import { Typography } from '@/constants/Typography';
 import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
 import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { Item } from '@/components/ui/lists/Item';
 import { usePageListInsets } from '@/components/ui/lists/listPresentation';
@@ -48,6 +47,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     accessories: { flexDirection: 'row', alignItems: 'center' },
     note: {  ...Typography.variant('meta'),  color: theme.colors.text.secondary },
     lead: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+    guide: { paddingBottom: theme.space.s8 },
 }));
 
 type ManualAuthenticationField =
@@ -151,6 +151,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
+    const segmentColors = useHappierSegmentedChoiceColors(theme);
     const footerHost = React.useContext(ConnectedServiceSetupFooterSlot);
     const configuration = useConnectedAccountConfigurationFields({
         ...(props.configuration ?? EMPTY_CONFIGURATION),
@@ -268,15 +269,19 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                 setInvalidFieldIds((current) => current.filter((id) => id !== field.id));
             }}
             editable={!props.submitting}
-            secureTextEntry={field.secret === true && !revealed}
+            secureTextEntry={field.secret === true && field.presentation?.control !== 'textarea' && !revealed}
             multiline={field.presentation?.control === 'textarea'}
+            monospace={field.secret === true && field.presentation?.control === 'textarea'}
+            acceptTextFileDrop={field.secret === true && field.presentation?.control === 'textarea'}
             placeholder={resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
             style={props.guided ? styles.field : undefined}
             trailing={props.guided && field.secret ? <View style={styles.accessories}>
-                <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
+                {field.presentation?.control !== 'textarea' ? <IconButton testID={`connected-account-manual:${field.id}.reveal`} iconName={revealed ? 'eye-slash' : 'eye'} variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t(revealed ? 'connectedServicesSettings.keyHide' : 'connectedServicesSettings.keyReveal')} disabled={props.submitting} onPress={() => setRevealed((value) => !value)} />
-                <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
+                : null}
+                {draft[field.id] ? <IconButton testID={`connected-account-manual:${field.id}.clear`} iconName="x" variant="plain" size={FIELD_INLINE_ACTION_SIZE_PX}
                     accessibilityLabel={t('connectedServicesSettings.keyClear')} disabled={props.submitting || !draft[field.id]} onPress={() => setDraft((value) => ({ ...value, [field.id]: '' }))} />
+                : null}
             </View> : undefined}
         />;
     };
@@ -378,24 +383,21 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                 one card of field rows (lab `s2svc:key`), an optional name and the billing fact; no stepper. */}
             {props.lead ? <SectionContentRow showDivider={false}><Text style={styles.lead}>{props.lead}</Text></SectionContentRow> : null}
             {offersSaved ? (
-                <SectionContentRow showDivider={false}>
-                    <SegmentedTabBar
-                        role="radiogroup"
-                        labelSize="field"
-                        segmentSizing="equal"
-                        accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
-                        tabs={[
-                            { id: 'new' as const, label: t('connectedServicesSetup.keyNew') },
-                            { id: 'saved' as const, label: t('connectedServicesSetup.keySaved') },
-                        ]}
-                        activeTabId={mode}
-                        disabled={props.submitting}
-                        onSelectTab={chooseSecretMode}
-                        testIDPrefix="connected-account-manual:mode"
-                    />
-                </SectionContentRow>
+                <HappierSegmentedChoice
+                    accessibilityLabel={t('connectedServicesSetup.keyHowToAdd')}
+                    fill
+                    colors={segmentColors}
+                    segments={(['new', 'saved'] as const).map(key => ({
+                        key,
+                        label: t(key === 'new' ? 'connectedServicesSetup.keyNew' : 'connectedServicesSetup.keySaved'),
+                        selected: mode === key,
+                        disabled: props.submitting,
+                        testID: `connected-account-manual:mode:${key}`,
+                    }))}
+                    onSelect={index => chooseSecretMode(index === 0 ? 'new' : 'saved')}
+                />
             ) : null}
-            {guided && mode === 'new' ? contentRow(<ConnectedAccountGuide guide={guided} />) : null}
+            {guided && mode === 'new' ? contentRow(<View style={inSheet ? styles.guide : undefined}><ConnectedAccountGuide guide={guided} /></View>) : null}
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}
