@@ -16418,6 +16418,8 @@ settingsSession: {
           skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Cel de dies: ${metric} per a ${plural({ count: Number(count), singular: 'cada dia', plural: 'cadascun dels dies' })} (${count})`,
           skyCaptionAgent: ({ metric }: { metric: string }) => `El color és l’agent que ha encapçalat el dia en ${metric}.`,
           skyCaptionIntensity: "Més amunt, més gran i més brillant indica un dia més ocupat.",
+          skyKeyRuns: "Ratxes de 5+ dies",
+          skyKeyAverage: "Mitjana de 7 dies",
           streakBestOngoing: ({ count }: { count: string | number }) => `Ratxa de ${count} dies · la millor del període, encara continua`,
           streakBest: ({ count }: { count: string | number }) => `Millor · ${count} ${Number(count) === 1 ? 'dia' : 'dies'}`,
           streakNow: ({ count }: { count: string | number }) => `Ara · ${count} ${Number(count) === 1 ? 'dia' : 'dies'}`,

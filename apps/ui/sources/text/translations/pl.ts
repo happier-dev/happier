@@ -17361,6 +17361,8 @@ settingsSession: {
       skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Niebo dni: ${metric} dla każdego dnia (liczba dni: ${count})`,
       skyCaptionAgent: ({ metric }: { metric: string }) => `Kolor oznacza agenta prowadzącego dany dzień według ${metric}.`,
       skyCaptionIntensity: "Wyżej, większy i jaśniejszy oznacza intensywniejszy dzień.",
+      skyKeyRuns: "Serie od 5 dni",
+      skyKeyAverage: "Średnia z 7 dni",
       streakBestOngoing: ({ count }: { count: string | number }) => `Seria ${count} ${Number(count) === 1 ? 'dzień' : 'dni'} · najlepsza w tym okresie, nadal trwa`,
       streakBest: ({ count }: { count: string | number }) => `Najlepsza · ${count} ${Number(count) === 1 ? 'dzień' : 'dni'}`,
       streakNow: ({ count }: { count: string | number }) => `Teraz · ${count} ${Number(count) === 1 ? 'dzień' : 'dni'}`,

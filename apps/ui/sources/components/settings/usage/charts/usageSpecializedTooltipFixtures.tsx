@@ -30,7 +30,7 @@ const dayLabels: UsageDayLabels = {
 };
 const skyLabels: UsageSkyLabels = {
     formatValue, month: String, day: String, levels: calendarLabels.levels, streakBestOngoing: String, streakBest: String, streakNow: String, streakShort: String,
-    key: { tie: 'Tie', notAttributed: 'Not attributed', noActivity: 'No activity', notRecorded: 'Not recorded', quieter: 'Quieter', busier: 'Busier' }, caption: 'Sky',
+    key: { tie: 'Tie', notAttributed: 'Not attributed', noActivity: 'No activity', notRecorded: 'Not recorded', quieter: 'Quieter', busier: 'Busier', runs: 'Runs of 5+ days', average: '7-day average' }, caption: 'Sky',
     values: { ...values, dateColumn: 'Day', valueColumn: 'Tokens', leaderColumn: 'Agent', noActivity: 'No activity', notRecorded: 'Not recorded', tie: 'Tie', notAttributed: 'Not attributed' },
 };
 const calendar = {

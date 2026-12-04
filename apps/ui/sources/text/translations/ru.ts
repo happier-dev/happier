@@ -18291,6 +18291,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Небо дней: ${metric} за каждый из ${count} дн.`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `Цвет — агент, лидировавший в этот день по показателю «${metric}».`,
             skyCaptionIntensity: "Выше, крупнее и ярче — более активный день.",
+            skyKeyRuns: "Серии от 5 дней",
+            skyKeyAverage: "Среднее за 7 дней",
             streakBestOngoing: ({ count }: { count: string | number }) => `Серия ${count} дн. · лучшая за период, продолжается`,
             streakBest: ({ count }: { count: string | number }) => `Лучшая · ${count} дн.`,
             streakNow: ({ count }: { count: string | number }) => `Сейчас · ${count} дн.`,

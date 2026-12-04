@@ -18493,6 +18493,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Himmel der Tage: ${metric} für jeden von ${count} ${plural({ count: Number(count), singular: 'Tag', plural: 'Tagen' })}`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `Die Farbe ist der Agent, der den Tag bei ${metric} angeführt hat.`,
             skyCaptionIntensity: "Höher, größer und heller ist ein aktiverer Tag.",
+            skyKeyRuns: "Serien ab 5 Tagen",
+            skyKeyAverage: "7-Tage-Durchschnitt",
             streakBestOngoing: ({ count }: { count: string | number }) => `${count}-Tage-Serie · beste in diesem Zeitraum, läuft noch`,
             streakBest: ({ count }: { count: string | number }) => `Beste · ${count} ${Number(count) === 1 ? 'Tag' : 'Tage'}`,
             streakNow: ({ count }: { count: string | number }) => `Jetzt · ${count} ${Number(count) === 1 ? 'Tag' : 'Tage'}`,

@@ -69,6 +69,8 @@ export const PUBLIC_USAGE_CHART_COPY_EN = {
   agentColumn: "Agent",
   spansColumn: "Worked",
   skyCaptionIntensity: 'Higher, larger and brighter is a busier day.',
+  skyKeyRuns: 'Runs of 5+ days',
+  skyKeyAverage: '7-day average',
   streakBestOngoing: ({ count }: {
     count: string | number;
   }) => `${count}-day streak · best this period, still going`,

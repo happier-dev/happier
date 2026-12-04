@@ -18719,6 +18719,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Cielo dei giorni: ${metric} per ${plural({ count: Number(count), singular: 'ogni giorno', plural: 'ciascuno dei giorni' })} (${count})`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `Il colore è l'agente in testa nel giorno per ${metric}.`,
             skyCaptionIntensity: "Più alto, più grande e più luminoso è un giorno più intenso.",
+            skyKeyRuns: "Serie di 5+ giorni",
+            skyKeyAverage: "Media su 7 giorni",
             streakBestOngoing: ({ count }: { count: string | number }) => `Serie di ${count} giorni · la migliore del periodo, ancora in corso`,
             streakBest: ({ count }: { count: string | number }) => `Migliore · ${count} ${Number(count) === 1 ? 'giorno' : 'giorni'}`,
             streakNow: ({ count }: { count: string | number }) => `Ora · ${count} ${Number(count) === 1 ? 'giorno' : 'giorni'}`,

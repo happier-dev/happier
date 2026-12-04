@@ -18452,6 +18452,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Céu de dias: ${metric} em ${plural({ count: Number(count), singular: 'cada dia', plural: 'cada um dos dias' })} (${count})`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `A cor é o agente que liderou o dia em ${metric}.`,
             skyCaptionIntensity: "Mais alto, maior e mais brilhante é um dia mais movimentado.",
+            skyKeyRuns: "Sequências de 5+ dias",
+            skyKeyAverage: "Média de 7 dias",
             streakBestOngoing: ({ count }: { count: string | number }) => `Sequência de ${count} dias · a melhor do período, ainda em andamento`,
             streakBest: ({ count }: { count: string | number }) => `Melhor · ${count} ${Number(count) === 1 ? 'dia' : 'dias'}`,
             streakNow: ({ count }: { count: string | number }) => `Agora · ${count} ${Number(count) === 1 ? 'dia' : 'dias'}`,

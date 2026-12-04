@@ -18627,6 +18627,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `日々の星空：${count}日間それぞれの${metric}`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `色はその日の${metric}で首位だったエージェントです。`,
             skyCaptionIntensity: "高く、大きく、明るいほど活発な日です。",
+            skyKeyRuns: "5日以上の連続",
+            skyKeyAverage: "7日平均",
             streakBestOngoing: ({ count }: { count: string | number }) => `${count}日連続 · この期間の最長、継続中`,
             streakBest: ({ count }: { count: string | number }) => `最長 · ${count}日`,
             streakNow: ({ count }: { count: string | number }) => `現在 · ${count}日`,

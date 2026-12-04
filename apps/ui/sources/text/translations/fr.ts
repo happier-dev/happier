@@ -18218,6 +18218,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `Ciel des jours : ${metric} pour ${plural({ count: Number(count), singular: 'chaque jour', plural: 'chacun des jours' })} (${count})`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `La couleur est l'agent en tête du jour pour ${metric}.`,
             skyCaptionIntensity: "Plus haut, plus grand et plus brillant signifie une journée plus chargée.",
+            skyKeyRuns: "Séries de 5 jours ou plus",
+            skyKeyAverage: "Moyenne sur 7 jours",
             streakBestOngoing: ({ count }: { count: string | number }) => `Série de ${count} jours · la meilleure de la période, toujours en cours`,
             streakBest: ({ count }: { count: string | number }) => `Meilleure · ${count} ${Number(count) === 1 ? 'jour' : 'jours'}`,
             streakNow: ({ count }: { count: string | number }) => `En cours · ${count} ${Number(count) === 1 ? 'jour' : 'jours'}`,

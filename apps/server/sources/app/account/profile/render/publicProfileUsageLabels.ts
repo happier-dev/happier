@@ -64,7 +64,7 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
             streakBest: value => charts.streakBest({ count: value }), streakNow: value => charts.streakNow({ count: value }),
             streakShort: (days, best) => (best ? charts.streakShortBest : charts.streakShort)({ count: count(days) }),
             key: { tie: charts.tie, notAttributed: charts.notAttributed, noActivity: charts.noActivity, notRecorded: charts.notRecorded,
-                quieter: charts.quieter, busier: charts.busier },
+                quieter: charts.quieter, busier: charts.busier, runs: charts.skyKeyRuns, average: charts.skyKeyAverage },
             caption: charts.skyCaptionIntensity,
             values: { ...values, dateColumn: charts.dateColumn, valueColumn: page.activityLevel, leaderColumn: charts.leaderColumn,
                 noActivity: charts.noActivity, notRecorded: charts.notRecorded, tie: charts.tie, notAttributed: charts.notAttributed },

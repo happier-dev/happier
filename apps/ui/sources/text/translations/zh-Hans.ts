@@ -17988,6 +17988,8 @@ settingsSession: {
             skyA11y: ({ metric, count }: { metric: string; count: string | number }) => `日之星空：${count} 天中每天的${metric}`,
             skyCaptionAgent: ({ metric }: { metric: string }) => `颜色表示当天在${metric}上领先的智能体。`,
             skyCaptionIntensity: "越高、越大、越亮表示当天越忙碌。",
+            skyKeyRuns: "连续 5 天及以上",
+            skyKeyAverage: "7 天平均",
             streakBestOngoing: ({ count }: { count: string | number }) => `连续 ${count} 天 · 本期最佳，仍在继续`,
             streakBest: ({ count }: { count: string | number }) => `最佳 · ${count} 天`,
             streakNow: ({ count }: { count: string | number }) => `当前 · ${count} 天`,

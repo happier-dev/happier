@@ -1,4 +1,5 @@
 import { useId, useMemo } from 'react';
+import { View } from 'react-native';
 import { useOptionalHappierUiLocalization } from '../../../environment/context.js';
 import {
   Circle,
@@ -103,6 +104,10 @@ export type UsageSkyLabels = Readonly<{
     notRecorded: string;
     quieter: string;
     busier: string;
+    /** The faint lines joining runs of five days or more, keyed only when drawn. */
+    runs: string;
+    /** The soft band of the 7-day average, keyed only when drawn. */
+    average: string;
   }>;
   /** How to read the sky, in one sentence (review 82 #8); the key carries the rest. */
   caption: string;
@@ -301,6 +306,18 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
       value: String(notRecorded),
       swatch: { kind: 'ring', color: ink.neutral },
     });
+  // The two line marks are keyed beside the day classes, so the one-sentence caption need not explain them (82 #8).
+  if (geometry?.runs.length) keyItems.push({
+    id: 'runs',
+    label: labels.key.runs,
+    swatch: { kind: 'line', color: usageChartMix(ink.text, props.paint.paper, 0.3) },
+  });
+  if (geometry?.milkyWay) keyItems.push({
+    id: 'average',
+    label: labels.key.average,
+    swatch: { kind: 'mark', node: <View style={{ width: 22, height: 8, borderRadius: 4,
+      backgroundColor: usageChartMix(ink.text, props.paint.paper, props.paint.dark ? 0.16 : 0.1) }} /> },
+  });
 
   const undatedBest = model.best && !model.best.startDate ? model.best : null;
   const undatedCurrent =
