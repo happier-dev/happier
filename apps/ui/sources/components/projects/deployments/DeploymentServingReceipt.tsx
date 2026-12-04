@@ -163,9 +163,8 @@ export const DeploymentServingReceipt = React.memo(
                     {props.address.statusNote}
                   </Text>
                 ) : null}
-                {!props.phone ? props.address.actions : null}
+                {props.address.actions}
               </View>
-              {props.phone ? <View style={styles.phoneActions}>{props.address.actions}</View> : null}
               {props.address.attention}
             </View>
           ) : null}
@@ -181,11 +180,11 @@ export const DeploymentServingReceipt = React.memo(
                     {props.pendingAddress.status}
                   </Text>
                   {props.pendingAddress.action ? (
-                    <RoundButton
+                    <TextLinkButton
                       testID={props.pendingAddress.action.testID}
-                      size="small"
-                      display="secondary"
-                      title={props.pendingAddress.action.label}
+                      size="meta"
+                      tone="quiet"
+                      label={props.pendingAddress.action.label}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -216,10 +215,7 @@ export const DeploymentServingReceipt = React.memo(
               narrow={props.phone}
               facts={
                 props.phone
-                  ? [
-                      ...facts.filter((fact) => fact.wide),
-                      ...facts.filter((fact) => !fact.wide),
-                    ]
+                  ? facts.map(({ wide: _wide, ...fact }) => fact)
                   : facts
               }
             />
@@ -342,11 +338,11 @@ export const DeploymentServingReceipt = React.memo(
                     {props.pendingAddress.status}
                   </Text>
                   {props.pendingAddress.action ? (
-                    <RoundButton
+                    <TextLinkButton
                       testID={props.pendingAddress.action.testID}
-                      size="small"
-                      display="secondary"
-                      title={props.pendingAddress.action.label}
+                      size="meta"
+                      tone="quiet"
+                      label={props.pendingAddress.action.label}
                       onPress={props.pendingAddress.action.onPress}
                     />
                   ) : null}
@@ -574,8 +570,10 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border.subtle,
     borderRadius: GROUPED_SURFACE_RADIUS_PX,
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: theme.space.s14,
-    paddingVertical: theme.space.s10,
+    paddingVertical: theme.space.s6,
     minWidth: 0,
   },
   framedAddressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },

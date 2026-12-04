@@ -13,9 +13,9 @@ import { t } from '@/text';
 
 import { deploymentStepWorkStatus } from './deploymentPresentation';
 
-const MINUTE_MS = 60_000;
+const SHORT_STEP_MS = 10_000;
 
-/** Active step elapsed time in tabular m:ss ("0:41", "1:02"). */
+/** Active or terminal step elapsed time in tabular m:ss ("0:41", "0:45", "0:58", "1:02"). */
 export function formatActiveStepElapsed(ms: number): string {
   const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
   const minutes = Math.floor(totalSeconds / 60);
@@ -23,10 +23,10 @@ export function formatActiveStepElapsed(ms: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** Step duration: under 60s keeps "4s"; 60s or more formats as m:ss ("1:02"). */
+/** Step duration: short completed steps (< 10s) keep "4s"/"6s"; 10s or more formats as m:ss ("0:41", "0:45", "0:58", "1:02"). */
 export function formatStepDuration(ms: number): string {
   const safe = Math.max(0, ms);
-  if (safe < MINUTE_MS) return formatElapsedDuration(safe);
+  if (safe < SHORT_STEP_MS) return formatElapsedDuration(safe);
   return formatActiveStepElapsed(safe);
 }
 
@@ -273,7 +273,9 @@ function DeploymentStepTracks(
                   style={styles.duration}
                   testID={`${props.testID}.${step.id}.duration`}
                 >
-                  {formatStepDuration(step.durationMs)}
+                  {tone === 'failed' || tone === 'stopped'
+                    ? formatActiveStepElapsed(step.durationMs)
+                    : formatStepDuration(step.durationMs)}
                 </Text>
               ) : null}
             </View>
@@ -399,7 +401,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   labelStopped: {
     color: theme.colors.text.tertiary,
-    textDecorationLine: 'line-through',
   },
   caption: {
     ...Typography.variant('meta'),

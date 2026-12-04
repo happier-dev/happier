@@ -13,6 +13,7 @@ import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployme
 import { t } from '@/text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -113,6 +114,8 @@ type FirstDeployCardProps = Readonly<{
   onAddAddress?: () => void;
   /** Optional handler for f-e16 "Check again" on a pending custom domain; always refreshes domains as well. */
   onCheckDomain?: (domainId: string) => void;
+  /** Starting 1-based line number for the log band gutter (defaults to 1). */
+  logLineStart?: number;
   /** Hosted inside ModalCardFrame: suppress duplicate inner title/lead header and serving chrome. */
   framedInModal?: boolean;
 }>;
@@ -327,6 +330,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
           facts={readOpenedDeploymentHistoryReceiptFactsV1(latest)}
           readLogs={readLogs}
           lines={RUN_LOG_LINES}
+          logLineStart={props.logLineStart}
           style={placement}
         />
       ) : null;
@@ -426,6 +430,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
             size="small"
             display="secondary"
             title={t('newApp.deploy.liveAddAddress')}
+            leading={<Icon name="globe" size={14} color={theme.colors.text.secondary} />}
             onPress={props.onAddAddress ?? props.onOpenEnvironment}
           />
         ),

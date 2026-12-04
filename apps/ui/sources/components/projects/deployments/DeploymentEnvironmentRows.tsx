@@ -203,6 +203,7 @@ type FlatRowProps = Readonly<{
   visibleColumns: readonly DeploymentEnvironmentColumn[];
   shownColumnKeySet: ReadonlySet<string>;
   contributedByline: ReturnType<typeof deploymentEnvironmentFields>['byline'];
+  highlighted?: boolean;
   onPress: (environmentId: string) => void;
   onSecondaryAction: (row: Row, tab: EnvironmentRowMenuTab) => void;
 }>;
@@ -253,15 +254,21 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
         <View style={[flatStyles.divider, { backgroundColor: theme.colors.border.divider }]} />
       ) : null}
       <View
+        testID={props.highlighted ? `${testID}.highlighted` : undefined}
         style={[
           flatStyles.row,
           hasByline ? flatStyles.rowTwoLine : flatStyles.rowOneLine,
+          props.highlighted ? [
+            flatStyles.rowHighlighted,
+            { backgroundColor: theme.colors.surface.selected, borderColor: theme.colors.border.focus },
+          ] : null,
         ]}
       >
         <Pressable
           testID={testID}
           accessibilityRole="button"
           accessibilityLabel={props.accessibilityLabel}
+          accessibilityState={props.highlighted ? { selected: true } : undefined}
           onPress={handlePress}
           style={({ pressed }) => [
             flatStyles.rowMain,
@@ -316,7 +323,7 @@ const DeploymentEnvironmentFlatRow = React.memo(function DeploymentEnvironmentFl
               cell = row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={metaStyle} /> : null;
             } else if (column.key === 'state') {
               cell = row.stateWord ? (
-                <DeploymentEnvironmentStateMark state={row.stateWord} testID={`${testID}.stateWord`} />
+                <DeploymentEnvironmentStateMark state={row.stateWord} variant="list" testID={`${testID}.stateWord`} />
               ) : row.removedAtMs === undefined ? null : (
                 <DeploymentRemovedState atMs={row.removedAtMs} testID={`${testID}.stateWord`} />
               );
@@ -466,6 +473,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
   const inSection = useItemGroupRowPosition() !== null;
   const enclosingEdgePx = React.useContext(HappierColumnEdgeContext);
   const sheetAfter = React.useContext(ServicesPageSheetAfterContext);
+  const highlightedEnvironmentId = React.useContext(DeploymentEnvironmentHighlightedIdContext);
   const sheetMarginTop = sheetAfter === 'purpose'
     ? HAPPIER_PAGE_METRICS.sectionGapPx
     : sheetAfter === 'line'
@@ -510,6 +518,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
               visibleColumns={visibleColumns}
               shownColumnKeySet={shownColumnKeySet}
               contributedByline={contributed.byline}
+              highlighted={highlightedEnvironmentId === row.environmentId}
               onPress={openRow}
               onSecondaryAction={openTab}
             />
@@ -586,7 +595,7 @@ function DeploymentRowAge(props: Readonly<{
 
 function DeploymentRemovedState(props: Readonly<{ atMs: number; testID: string }>) {
   const when = useCompactRelativeTime(props.atMs);
-  return <DeploymentEnvironmentStateMark testID={props.testID}
+  return <DeploymentEnvironmentStateMark testID={props.testID} variant="list"
     state={{ tone: 'quiet', text: t('projects.deployments.removedOn', { when }) }} />;
 }
 
@@ -637,6 +646,9 @@ const DEPLOYMENT_ENVIRONMENT_TITLE_MIN_WIDTH = 200;
  * The Services page states it once for every view; a list elsewhere (a section, Monitoring) states nothing.
  */
 export const ServicesPageSheetAfterContext = React.createContext<'purpose' | 'line' | undefined>(undefined);
+
+/** Optional Environment ID to highlight with the "it keeps going" outline emphasis (deploy-flow-final f-e4). */
+export const DeploymentEnvironmentHighlightedIdContext = React.createContext<string | null>(null);
 
 /** Every band of a Services list stands on its one sheet, under the one bar that names the columns (lab envList). */
 export const SERVICES_ONE_SHEET = { key: 'services', title: '' } as const;
@@ -718,16 +730,17 @@ const flatStyles = StyleSheet.create((theme) => ({
   },
   divider: {
     height: StyleSheet.hairlineWidth,
-    marginLeft:
-      HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx
-      + HAPPIER_PAGE_METRICS.rowLeadingColumnPx
-      + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+    marginLeft: 18,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
     gap: HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+  },
+  rowHighlighted: {
+    borderWidth: 1.5,
+    borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx,
   },
   rowMain: {
     flex: 1,

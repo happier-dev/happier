@@ -171,4 +171,54 @@ describe('DeployFlowSceneSpecimen', () => {
     expect(dnsText).toContain('fix(api): retry the Stripe webhook once');
     await dnsPending.unmount();
   });
+
+  it('numbers log band lines from real offsets (f-e1: 4..9, f-e6: 21..23) and wires Fix 9 live result controls', async () => {
+    const { NativeLogLines } = await import('@/components/machines/services/MachineServiceLogs');
+    const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
+    const e1 = await renderScreen(
+      <DeployFlowSceneModal scene="f-e1" onClose={vi.fn()} setChrome={vi.fn()} />,
+    );
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(e1.getTextContent()).toContain('Compiled successfully in 16.9s');
+      }, { timeout: 10_000 });
+    });
+    const e1Props = e1.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>;
+    expect(e1Props.lines.map((line) => line.number)).toEqual([4, 5, 6, 7, 8, 9]);
+    expect(e1Props.tailReserved).toBe(false);
+    expect(e1Props.tailTone).toBe('secondary');
+    expect(e1Props.tailDimOldest).toBe(false);
+    await e1.unmount();
+
+    const e6 = await renderScreen(
+      <DeployFlowSceneModal scene="f-e6" onClose={vi.fn()} setChrome={vi.fn()} />,
+    );
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(e6.getTextContent()).toContain('connection to vps-ams lost');
+      }, { timeout: 10_000 });
+    });
+    const e6Props = e6.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>;
+    expect(e6Props.lines.map((line) => line.number)).toEqual([21, 22, 23]);
+    expect(e6Props.tailReserved).toBe(false);
+    await e6.unmount();
+
+    const setChrome = vi.fn();
+    const e16 = await renderScreen(
+      <DeployFlowSceneModal scene="f-e16" onClose={vi.fn()} setChrome={setChrome} />,
+    );
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(e16.getTextContent()).toContain('shop.fathom.dev');
+      }, { timeout: 10_000 });
+    });
+    // Check again uses plain TextLinkButton, not tonal RoundButton (Fix 9).
+    const checkAgainLinks = e16.findAllByType(TextLinkButton).filter((node) => node.props.testID === 'newApp.deploy.live.checkAgain');
+    expect(checkAgainLinks).toHaveLength(1);
+    // Deploy log is passed via footer lead so it is underlined regular weight and centred on phone (Fix 9).
+    const lastChrome = setChrome.mock.calls.at(-1)?.[0];
+    expect(lastChrome?.footer?.props?.lead?.props?.testID).toBe('deploy-scene.deployLog');
+    expect(lastChrome?.footer?.props?.noteAction).toBeUndefined();
+    await e16.unmount();
+  });
 });

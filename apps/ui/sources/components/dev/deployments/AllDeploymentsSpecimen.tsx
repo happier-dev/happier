@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/deployment-protocol/testing/v1';
 
 import { AllDeploymentsView } from '@/components/projects/deployments/AllDeploymentsScreen';
+import { DeploymentEnvironmentHighlightedIdContext } from '@/components/projects/deployments/DeploymentEnvironmentRows';
 import { useDeploymentCollection } from '@/components/projects/deployments/useDeploymentReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAllMachines } from '@/sync/store/hooks';
@@ -246,6 +247,11 @@ export function AllDeploymentsSpecimen(props: Readonly<{ state: string; requests
   React.useEffect(() => {
     if (props.state === 'stale' && ready) void refresh();
   }, [props.state, ready, refresh]);
-  const body = <AllDeploymentsView read={read} serverId={serverId} lifetime={SPECIMEN_LIFETIME} />;
+  const rawBody = <AllDeploymentsView read={read} serverId={serverId} lifetime={SPECIMEN_LIFETIME} />;
+  const body = props.state === 'f-e4' ? (
+    <DeploymentEnvironmentHighlightedIdContext.Provider value="env-shop-production">
+      {rawBody}
+    </DeploymentEnvironmentHighlightedIdContext.Provider>
+  ) : rawBody;
   return props.requestsColumn ? <RequestsColumnSpecimen>{body}</RequestsColumnSpecimen> : body;
 }

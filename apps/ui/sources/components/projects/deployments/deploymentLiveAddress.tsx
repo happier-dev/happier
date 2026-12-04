@@ -55,7 +55,7 @@ export const DeploymentLiveAddressActions = React.memo(
             ? { display: 'secondary' as const }
             : {})}
           title={t('common.open')}
-          trailing={
+          leading={
             <Icon
               name="arrow-up-right"
               size={14}

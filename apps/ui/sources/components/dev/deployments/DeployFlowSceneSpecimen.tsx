@@ -32,6 +32,7 @@ import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import {
   DeploymentEnvironmentDraft,
   type DeploymentDraftFrame,
@@ -147,6 +148,7 @@ type FirstDeploySceneConfig = Readonly<{
   steps: readonly DeploymentStepV1[];
   activeLogStepId: string;
   logLines: readonly string[];
+  logLineStart?: number;
   liveUrl: string | null;
   pendingDomain?: boolean;
   durationMs: number;
@@ -177,6 +179,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'build',
     logLines: RUN_LOG_LINES,
+    logLineStart: 4,
     liveUrl: null,
     durationMs: 41_000,
     title: 'Deploying storefront',
@@ -200,6 +203,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'build',
     logLines: CANCELLED_LOG_LINES,
+    logLineStart: 9,
     liveUrl: null,
     durationMs: 62_000,
     title: 'Deploy canceled',
@@ -222,6 +226,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'rollout',
     logLines: OFFLINE_LOG_LINES,
+    logLineStart: 21,
     liveUrl: null,
     durationMs: 192_000,
     title: 'Deploying storefront',
@@ -244,6 +249,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'build',
     logLines: VERCEL_LOG_LINES,
+    logLineStart: 11,
     liveUrl: null,
     durationMs: 38_000,
     title: 'Deploying storefront',
@@ -267,6 +273,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'rollout',
     logLines: FAIL_LOG_LINES,
+    logLineStart: 9,
     liveUrl: null,
     durationMs: 117_000,
     title: 'Couldn’t deploy storefront',
@@ -311,6 +318,7 @@ const FIRST_DEPLOY_SCENES: Record<
     ],
     activeLogStepId: 'build',
     logLines: RUN_LOG_LINES,
+    logLineStart: 4,
     liveUrl: null,
     durationMs: 180_000,
     title: 'storefront is live',
@@ -759,7 +767,11 @@ function FirstDeploySceneModal(
       footer: (
         <ModalCardFooterActions
           note={config.note}
-          noteAction={config.showDeployLogAction ? { label: 'Deploy log', onPress: NOOP } : undefined}
+          lead={config.showDeployLogAction ? (
+            <HappierPressable testID="deploy-scene.deployLog" accessibilityRole="button" onPress={NOOP}>
+              <Text variant="meta" style={styles.deployLogLink}>Deploy log</Text>
+            </HappierPressable>
+          ) : undefined}
         >
           {config.cancelLabel ? (
             <RoundButton
@@ -810,6 +822,7 @@ function FirstDeploySceneModal(
           controller={controller}
           demand={SHOWN}
           readLogs={readLogs}
+          logLineStart={config.logLineStart}
           runCaption={runCaption}
           onOpenEnvironment={onClose}
           onPhase={handlePhase}
@@ -1222,4 +1235,9 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.space.s8,
   },
   morePlatformsText: { color: theme.colors.text.secondary },
+  deployLogLink: {
+    ...Typography.default('regular'),
+    color: theme.colors.text.secondary,
+    textDecorationLine: 'underline',
+  },
 }));

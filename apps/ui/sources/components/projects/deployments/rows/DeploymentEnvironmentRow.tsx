@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
@@ -50,16 +52,45 @@ export const DeploymentEnvironmentStateMark = React.memo(
   function DeploymentEnvironmentStateMark(
     props: Readonly<{
       state: DeploymentRowState;
+      variant?: 'inline' | 'list';
       testID?: string;
     }>,
   ) {
+    const { theme } = useUnistyles();
+    if (props.variant !== 'list') {
+      return (
+        <InlineStatus
+          tone={props.state.tone === 'quiet' ? 'secondary' : props.state.tone ?? 'neutral'}
+          label={props.state.text}
+          pulsing={props.state.tone === null}
+          {...(props.testID === undefined ? {} : { testID: props.testID })}
+        />
+      );
+    }
+    const { tone } = props.state;
+    const dotColor =
+      tone === 'danger' ? theme.colors.state.danger.foreground
+      : tone === 'warning' ? theme.colors.state.warning.foreground
+      : tone === 'attention' ? theme.colors.state.attention.foreground
+      : tone === 'success' ? theme.colors.state.success.foreground
+      : tone === 'info' ? theme.colors.state.info.foreground
+      : tone === 'quiet' ? theme.colors.text.tertiary
+      : theme.colors.text.primary;
+    const textColor =
+      tone === 'danger' ? theme.colors.state.danger.textForeground
+      : tone === 'warning' ? theme.colors.state.warning.textForeground
+      : tone === 'attention' ? theme.colors.state.attention.textForeground
+      : theme.colors.text.primary;
     return (
-      <InlineStatus
-        tone={props.state.tone === 'quiet' ? 'secondary' : props.state.tone ?? 'neutral'}
-        label={props.state.text}
-        pulsing={props.state.tone === null}
+      <View
+        style={styles.stateMark}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
-      />
+      >
+        <StatusDot color={dotColor} size={8} isPulsing={tone === null} />
+        <Text numberOfLines={1} style={[styles.stateMarkLabel, { color: textColor }]}>
+          {props.state.text}
+        </Text>
+      </View>
     );
   },
 );
@@ -264,5 +295,16 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.tertiary,
     flexShrink: 1,
     minWidth: 0,
+  },
+  stateMark: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    flexShrink: 0,
+  },
+  stateMarkLabel: {
+    ...Typography.default('regular'),
+    fontSize: 13,
+    lineHeight: 18,
   },
 }));

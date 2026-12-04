@@ -906,4 +906,40 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
     expect(state('d-old')).toBe('Unattached');
     controller.retire();
   });
+
+  it('highlights the Deploying row for f-e4 via context, renders 8px list status marks, and keeps ContextMenu as a sibling (Fix 10)', async () => {
+    const { DeploymentEnvironmentHighlightedIdContext } = await import('./DeploymentEnvironmentRows');
+    const { controller } = controllerFor(() => page([
+      environment('env-shop-production', 'source-shop', 'Production', { projectSourceName: 'storefront' }),
+      environment('env-shop-staging', 'source-shop', 'Staging', { projectSourceName: 'storefront' }),
+    ]));
+    const screen = await renderScreen(
+      <DeploymentEnvironmentHighlightedIdContext.Provider value="env-shop-production">
+        <Page controller={controller} />
+      </DeploymentEnvironmentHighlightedIdContext.Provider>,
+    );
+    try {
+      await act(async () => {
+        await waitForTestEvent(
+          screen.subscribe,
+          () => screen.findByTestId('all-deployments.row.env-shop-production.highlighted'),
+          (node) => node !== null,
+        );
+      });
+      expect(screen.findByTestId('all-deployments.row.env-shop-staging.highlighted')).toBeNull();
+      const rowPressable = screen.findByTestId('all-deployments.row.env-shop-production')!;
+      // Sibling ContextMenu is outside the Pressable row button (zero nested buttons).
+      expect(rowPressable.findAll((node) => node.props?.testID === 'all-deployments.row.env-shop-production.menu')).toHaveLength(0);
+      expect(screen.findByTestId('all-deployments.row.env-shop-production.menu')).not.toBeNull();
+      // List state mark uses 8px StatusDot and 13px primary ink label.
+      const stateMark = screen.findByTestId('all-deployments.row.env-shop-production.stateWord')!;
+      expect(stateMark.findAll((node) => node.props?.size === 8).length).toBeGreaterThan(0);
+      const labelNode = stateMark.findAll((node) => typeof node.props?.children === 'string')[0];
+      const flatLabelStyle = [labelNode?.props?.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(flatLabelStyle.some((part) => part.fontSize === 13)).toBe(true);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
 });

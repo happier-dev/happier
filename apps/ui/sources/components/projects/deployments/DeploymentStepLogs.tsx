@@ -39,6 +39,7 @@ import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachabilit
 import { t } from '@/text';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   useDeploymentStepLog,
@@ -113,6 +114,8 @@ export function DeploymentLogBand(
     readLogs: DeploymentReadLogs | null;
     /** The newest lines it holds. */
     lines: number;
+    /** Starting 1-based line number for the log band gutter (defaults to 1). */
+    logLineStart?: number;
     /** The card is presented (mounted, visible, focused): only then does a running log follow. */
     active: boolean;
     /** Where the band sits in its card (full bleed), applied only when there is a log to show. */
@@ -147,7 +150,7 @@ export function DeploymentLogBand(
     <View testID={props.testID} style={[styles.band, props.style]}>
       {/* With steps, the running step's track says it is at work; a deploy that records none says it on its log. */}
       <StepLogBody testID={props.testID} logs={logs} machineName={null} offlineLogMachine={null} tail={props.lines}
-        working={props.running && facts.steps.length === 0} running={props.running} />
+        logLineStart={props.logLineStart} working={props.running && facts.steps.length === 0} running={props.running} />
     </View>
   );
 }
@@ -205,6 +208,8 @@ export function DeploymentReceiptLogBand(
     running: boolean;
     readLogs: DeploymentReadLogs | null;
     lines: number;
+    /** Starting 1-based line number for the log band gutter (defaults to 1). */
+    logLineStart?: number;
     /** Facts opened by the current History snapshot for this exact receipt. */
     facts?: DeploymentReceiptFactsV1 | null;
     style?: StyleProp<ViewStyle>;
@@ -216,7 +221,7 @@ export function DeploymentReceiptLogBand(
     ? <DeploymentLogBandWaiting testID={props.testID} style={props.style} lines={props.lines} /> : null;
   return (
     <DeploymentLogBand testID={props.testID} serverId={props.serverId} facts={facts}
-      running={props.running} readLogs={props.readLogs} lines={props.lines}
+      running={props.running} readLogs={props.readLogs} lines={props.lines} logLineStart={props.logLineStart}
       active={props.demand.mounted && props.demand.visible && props.demand.focused} style={props.style} />
   );
 }
@@ -519,6 +524,8 @@ function StepLogBody(
     offlineLogMachine: string | null;
     /** The deploy card's band: only the newest lines, no scroll. */
     tail?: number;
+    /** Starting 1-based line number for the log band gutter (defaults to 1). */
+    logLineStart?: number;
     /** The band's deploy is still running: its last row says so, in the place of one log line. */
     working?: boolean;
     /** The band's deploy has not settled: its log may not be readable yet, and its follow may lag a step behind. */
@@ -528,10 +535,12 @@ function StepLogBody(
   }>,
 ) {
   const { logs, machineName } = props;
+  const phone = useDeviceType() === 'phone';
+  const effectiveTail = props.tail !== undefined ? (phone ? Math.min(props.tail, 4) : props.tail) : undefined;
   // A running deploy's band says it is at work rather than an unread or lagging log (DESIGN-ACCEPT-OWNED-1202 §1 a): the
   // step strip above it already shows where the deploy is, and the receipt keeps the whole log with its freshness. Once
   // the deploy settles, the band reads its final tail and a failure to read it is said.
-  const bandRunning = props.tail !== undefined && props.running === true;
+  const bandRunning = effectiveTail !== undefined && props.running === true;
   const id = `${props.testID}.log`;
   const projection = logs.projection;
   const retry = {
@@ -565,21 +574,28 @@ function StepLogBody(
     );
   }
   const viewer = logs.viewer;
-  // Tint error lines in the card's log band with the theme's danger ink via AnsiText's standard danger mapping (f-e9, f-e6).
+  // Tint error lines in the card's log band with the theme's danger ink via AnsiText's standard danger mapping (f-e9, f-e6),
+  // and offset line numbers from the log's real start line (Fix 6).
+  const lineNumberOffset = Math.max(0, (props.logLineStart ?? 1) - 1);
   const bandLines = React.useMemo(() => {
-    if (props.tail === undefined || !viewer?.lines) return viewer?.lines ?? null;
+    if (effectiveTail === undefined || !viewer?.lines) return viewer?.lines ?? null;
     let changed = false;
     const mapped = viewer.lines.map((line) => {
-      if (!DEPLOYMENT_LOG_ERROR_LINE.test(line.plainText)) return line;
-      if (line.tokens.some((token) => token.style.foreground !== undefined)) return line;
+      const shiftedNumber = lineNumberOffset > 0 ? line.number + lineNumberOffset : line.number;
+      const numberChanged = shiftedNumber !== line.number;
+      const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line.plainText)
+        && !line.tokens.some((token) => token.style.foreground !== undefined);
+      if (!numberChanged && !isError) return line;
       changed = true;
-      const tokens = line.tokens.length > 0
-        ? line.tokens.map((token) => ({ ...token, style: { ...token.style, foreground: '#ff0000' } }))
-        : [{ text: line.plainText, start: 0, end: line.plainText.length, style: { foreground: '#ff0000' } }];
-      return { ...line, tokens };
+      const tokens = isError
+        ? (line.tokens.length > 0
+            ? line.tokens.map((token) => ({ ...token, style: { ...token.style, foreground: '#ff0000' } }))
+            : [{ text: line.plainText, start: 0, end: line.plainText.length, style: { foreground: '#ff0000' } }])
+        : line.tokens;
+      return { ...line, number: shiftedNumber, tokens };
     });
     return changed ? mapped : viewer.lines;
-  }, [props.tail, viewer?.lines]);
+  }, [effectiveTail, lineNumberOffset, viewer?.lines]);
   if (!logs.index || !viewer) {
     const first = logs.first;
     let state: React.ReactNode;
@@ -647,8 +663,9 @@ function StepLogBody(
       getLineRanges={viewer.getLineRanges}
       revealedLine={viewer.viewState?.revealedLine ?? null}
       navigation={logs.navigation}
-      {...(props.tail !== undefined ? { tail: working ? Math.max(1, props.tail - 1) : props.tail, tailSettled: !working,
-        tailReserved: bandRunning } : { openAtCause: props.failedStep === true })}
+      {...(effectiveTail !== undefined ? { tail: working ? Math.max(1, effectiveTail - 1) : effectiveTail, tailSettled: !working,
+        tailReserved: false, tailClampLines: bandRunning || phone, tailTone: 'secondary' as const, tailDimOldest: false }
+        : { openAtCause: props.failedStep === true })}
     />
   );
   return (

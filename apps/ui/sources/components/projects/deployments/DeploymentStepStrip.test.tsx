@@ -87,14 +87,18 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
     }
   });
 
-  it('formats step durations >= 60s as m:ss ("1:02"), < 60s as "4s", and active step elapsed as m:ss ("0:41") (Fix 4)', async () => {
+  it('formats short completed step durations (< 10s) as "4s"/"6s" and active/terminal or >= 10s durations as m:ss (Fix 7)', async () => {
     expect(formatStepDuration(4_000)).toBe('4s');
-    expect(formatStepDuration(45_000)).toBe('45s');
+    expect(formatStepDuration(6_000)).toBe('6s');
+    expect(formatStepDuration(41_000)).toBe('0:41');
+    expect(formatStepDuration(45_000)).toBe('0:45');
+    expect(formatStepDuration(58_000)).toBe('0:58');
     expect(formatStepDuration(62_000)).toBe('1:02');
     expect(formatActiveStepElapsed(41_000)).toBe('0:41');
     const steps: readonly DeploymentStepV1[] = [
       { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
-      { id: 'build', label: 'Build', state: 'failed', durationMs: 62_000 },
+      { id: 'build', label: 'Build', state: 'failed', durationMs: 45_000 },
+      { id: 'cancel', label: 'Cancel', state: 'cancelled', durationMs: 58_000 },
       { id: 'run', label: 'Run', state: 'running', durationMs: 41_000 },
     ];
     const screen = await renderScreen(
@@ -102,8 +106,14 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
     );
     try {
       expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('4s');
-      expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('1:02');
+      expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('0:45');
+      expect(screen.findByTestId('strip.cancel.duration')?.props.children).toBe('0:58');
       expect(screen.findByTestId('strip.run.duration')?.props.children).toBe('0:41');
+      // Cancelled step label has no line-through decoration (Fix 7).
+      const cancelLabel = screen.findByTestId('strip.cancel')!
+        .findAll((node) => node.props?.children === 'Cancel')[0];
+      const flatStyle = [cancelLabel?.props?.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+      expect(flatStyle.some((part) => part.textDecorationLine === 'line-through')).toBe(false);
     } finally {
       await screen.unmount();
     }

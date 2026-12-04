@@ -352,13 +352,20 @@ export function NativeLogLines(
     tailSettled?: boolean;
     /** The band keeps the height of `tail` lines while fewer have arrived, so its card never grows as they come (R9 D4). */
     tailReserved?: boolean;
+    /** Clamp each tail line to 1 row (`numberOfLines={1}`) even when the band is sized to its lines. */
+    tailClampLines?: boolean;
+    /** Ink tone for non-error tail lines (defaults to `'neutral'`). */
+    tailTone?: 'neutral' | 'secondary';
+    /** Whether to dim the oldest line in a full tail (defaults to `true`). */
+    tailDimOldest?: boolean;
     /** A failed, finished log opens on its cause line (R10 D8). */
     openAtCause?: boolean;
   }>,
 ) {
   if (props.tail !== undefined) {
     return <NativeLogTail testID={props.testID} lines={props.lines} count={props.tail} settled={props.tailSettled === true}
-      reserved={props.tailReserved === true} />;
+      reserved={props.tailReserved === true} clampLines={props.tailClampLines ?? props.tailReserved === true}
+      tone={props.tailTone} dimOldest={props.tailDimOldest !== false} />;
   }
   return <NativeLogScroller {...props} />;
 }
@@ -441,7 +448,7 @@ const NO_RANGES: readonly FindTextRange[] = [];
 
 /** The newest `count` lines, drawn as the scroller draws them; a line that arrives after the first paint rises 4 px. */
 function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCiLogLineV1[]; count: number; settled: boolean;
-  reserved: boolean }>) {
+  reserved: boolean; clampLines: boolean; tone?: 'neutral' | 'secondary'; dimOldest: boolean }>) {
   const reducedMotion = useReducedMotionPreference();
   const shown = React.useMemo(() => newestWrittenLines(props.lines, props.count, props.settled),
     [props.lines, props.count, props.settled]);
@@ -454,14 +461,15 @@ function NativeLogTail(props: Readonly<{ testID: string; lines: readonly ForgeCi
     <View testID={props.testID} style={styles.tail}>
       {props.reserved ? <NativeLogTailSpacer count={props.count - shown.length} /> : null}
       {shown.map((line, index) => (
-        <Reanimated.View key={line.id} style={index === 0 && shown.length === props.count ? styles.tailOldest : null}
+        <Reanimated.View key={line.id} style={props.dimOldest && index === 0 && shown.length === props.count ? styles.tailOldest : null}
           entering={firstIds.current!.has(line.id) ? undefined : reducedMotion
             ? FadeIn.duration(motionTokens.inPlaceMorph.reducedCrossFadeMs) : logLineRise}>
           {/* While the run goes on, each line keeps one row (lab dt10): the band never grows as long lines arrive. Once
               it has ended, the lines that say what stopped it wrap so they can be read whole. */}
           <LogLine style={styles.tailLine} gutter={{ value: String(line.number), minChars: digits }}
             message={{ tokens: line.tokens, plainText: line.plainText, ranges: NO_RANGES,
-              ...(props.reserved ? { numberOfLines: 1 } : {}) }} />
+              ...(props.tone ? { tone: props.tone } : {}),
+              ...(props.clampLines ? { numberOfLines: 1 } : {}) }} />
         </Reanimated.View>
       ))}
     </View>

@@ -35,13 +35,13 @@ export const CATALOG_SURFACE_CARD_DIMENSIONS: ModalCardDimensionOptions = Object
 
 /**
  * A guided flow's card (Deploy an app): one frame for every step, so the dialog never changes width as the person walks
- * it. Wide enough for its two-sided steps (Where's two columns of places, Setup's "Your code" beside the platform card,
- * lab deploy-target-step-1129 dt5 width sweep); height follows the step.
+ * it. Width matches the approved `deploy-flow-final-1203` lab (560 px / `md`, UI SYSTEM ORCH 12:53Z ruling); height
+ * follows the step.
  */
 export const FLOW_CARD_DIMENSIONS: ModalCardDimensionOptions = Object.freeze({
-    width: 720,
+    width: 560,
     maxHeightRatio: 0.88,
-    size: 'lg',
+    size: 'md',
 });
 
 /**
