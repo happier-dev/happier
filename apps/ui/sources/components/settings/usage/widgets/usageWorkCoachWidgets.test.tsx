@@ -2912,7 +2912,17 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     </InjectedAuthProvider>);
     const text = screen.getTextContent();
     const label = screen.findByTestId('ledger.conservation')?.props.accessibilityLabel;
-    expect(label).toContain(state === 'reading' ? footer() : t('usage.board.charts.coveragePartialShort'));
+    if (state === 'reading') {
+      expect(label).toContain(t('usage.board.work.allProjects'));
+      expect(label).not.toContain(footer());
+      expect(label).not.toContain(t('usage.board.work.workUnavailableTitle'));
+      expect(label).not.toContain(t('usage.board.work.notLinked'));
+      // Outcomes still reports its own loading body. The ledger doesn't add a second progress line.
+      expect(text.split(footer())).toHaveLength(2);
+      expect(text).not.toContain(t('usage.board.work.workUnavailableTitle'));
+    } else {
+      expect(label).toContain(t('usage.board.charts.coveragePartialShort'));
+    }
     if (state === 'failed') expect(label).not.toContain(t('usage.board.page.notReadTitle'));
     if (state === 'partly read') expect(text).not.toContain(footer());
   });

@@ -163,8 +163,10 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
   const allocationRead = props.slice.workSummary?.pullRequestsRead === true;
   const noneLinked = !anyLinked && summary.allocated === 0 && summary.total !== null && summary.total > 0;
   const showAllocationParts = allocationRead && !noneLinked;
-  // An unread or partly read set of links is said once, here at the total, with the owner's cause; never on a row.
-  const allocationStatus = !allocationRead ? pageState ?? [linksNotice.title, linksNotice.cause, linksReadAt].filter(Boolean).join(' · ')
+  // The Usage page owns progress for its shared Work reads. The ledger still owns off-page progress and the settled result.
+  const linksStatus = pageHasDetail && linksNotice.state === 'reading' ? null
+    : pageState ?? [linksNotice.title, linksNotice.cause, linksReadAt].filter(Boolean).join(' · ');
+  const allocationStatus = !allocationRead ? linksStatus
     : noneLinked ? [t('usage.board.work.noneLinked'), linksNotice.cause, linksReadAt].filter(Boolean).join(' · ') : null;
   // A read set of links still says when it was read, in the total's one quiet line (J-A35).
   const totalNote = linksReadAt;
@@ -491,7 +493,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
         accessible
         accessibilityLabel={[
           `${t('usage.board.work.allProjects')}: ${format(summary.total)}`,
-          ...(allocationStatus ? [allocationStatus] : [
+          ...(allocationStatus ? [allocationStatus] : showAllocationParts ? [
             ...(linksReadAt ? [linksReadAt] : []),
             t('usage.board.work.conservation', {
               allocated: format(summary.allocated, summary.allocatedBasis),
@@ -499,7 +501,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
             }),
             ...reasons.map(reason =>
               `${format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])} ${usageWorkAllocationReasonLabel(reason)}`),
-          ]),
+          ] : []),
         ].join(', ')}
       >
         {/* Nothing linked: every part would repeat the total, so the total is said once with one
@@ -527,25 +529,27 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
               <Text style={[styles.totalLabel, title]}>{t('usage.board.work.allProjects')}</Text>
               <Text style={[styles.totalValue, title]}>{format(summary.total)}</Text>
             </View>}
-            {totalNoteText ? <Text style={[styles.reasonLabel, caption]}>{totalNoteText}</Text> : null}
-            <View style={styles.line}>
-              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.linkedToPrs')}</Text>
-              <Text style={[styles.partValue, caption]}>{format(summary.allocated, summary.allocatedBasis)}</Text>
-            </View>
-            <View style={styles.line}>
-              <Text style={[styles.partLabel, caption]}>{t('usage.board.work.notLinked')}</Text>
-              <Text style={[styles.partValue, caption]}>{format(summary.unallocated, summary.unallocatedBasis)}</Text>
-            </View>
-            {reasons.map((reason) => (
-              <View key={reason} style={[styles.line, styles.reason]}>
-                <Text style={[styles.reasonLabel, caption]}>
-                  {usageWorkAllocationReasonLabel(reason)}
-                </Text>
-                <Text style={[styles.reasonValue, caption]}>
-                  {format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])}
-                </Text>
+            {showAllocationParts ? <>
+              {totalNoteText ? <Text style={[styles.reasonLabel, caption]}>{totalNoteText}</Text> : null}
+              <View style={styles.line}>
+                <Text style={[styles.partLabel, caption]}>{t('usage.board.work.linkedToPrs')}</Text>
+                <Text style={[styles.partValue, caption]}>{format(summary.allocated, summary.allocatedBasis)}</Text>
               </View>
-            ))}
+              <View style={styles.line}>
+                <Text style={[styles.partLabel, caption]}>{t('usage.board.work.notLinked')}</Text>
+                <Text style={[styles.partValue, caption]}>{format(summary.unallocated, summary.unallocatedBasis)}</Text>
+              </View>
+              {reasons.map((reason) => (
+                <View key={reason} style={[styles.line, styles.reason]}>
+                  <Text style={[styles.reasonLabel, caption]}>
+                    {usageWorkAllocationReasonLabel(reason)}
+                  </Text>
+                  <Text style={[styles.reasonValue, caption]}>
+                    {format(summary.unallocatedByReason[reason], summary.unallocatedReasonBases[reason])}
+                  </Text>
+                </View>
+              ))}
+            </> : null}
           </>
         )}
       </View>)}
