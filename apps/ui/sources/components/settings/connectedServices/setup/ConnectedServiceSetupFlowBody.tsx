@@ -244,7 +244,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s16,
     },
     rowFlow: {
-        paddingTop: theme.space.s12,
+        // The choice row already leaves its own 12 px below the description.
         gap: theme.space.s16,
     },
 }));
