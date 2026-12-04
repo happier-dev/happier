@@ -180,16 +180,20 @@ function spanExceptions(value: unknown, scopeName: string | undefined): NonNulla
     return exceptions;
 }
 
+function redactOptionalText(value: string | undefined): string | undefined {
+    return value === undefined ? undefined : redactBugReportSensitiveText(value);
+}
+
 function resourceIdentity(values: Record<string, TelemetryValue>): NormalizedResourceIdentity {
     const serviceName = attributeText(values, 'service.name');
     const serviceVersion = attributeText(values, 'service.version');
     const deploymentEnvironment = attributeText(values, 'deployment.environment');
     const deploymentEnvironmentName = attributeText(values, 'deployment.environment.name') ?? deploymentEnvironment;
     return {
-        ...(serviceName ? { serviceName } : {}),
-        ...(serviceVersion !== undefined ? { serviceVersion } : {}),
-        ...(deploymentEnvironmentName !== undefined ? { deploymentEnvironmentName } : {}),
-        ...(deploymentEnvironment !== undefined ? { deploymentEnvironment } : {}),
+        ...(serviceName ? { serviceName: redactBugReportSensitiveText(serviceName) } : {}),
+        ...(serviceVersion !== undefined ? { serviceVersion: redactBugReportSensitiveText(serviceVersion) } : {}),
+        ...(deploymentEnvironmentName !== undefined ? { deploymentEnvironmentName: redactBugReportSensitiveText(deploymentEnvironmentName) } : {}),
+        ...(deploymentEnvironment !== undefined ? { deploymentEnvironment: redactBugReportSensitiveText(deploymentEnvironment) } : {}),
     };
 }
 
@@ -342,8 +346,8 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
         const resourceAttributes = resource.resource === undefined ? undefined : record(resource.resource).attributes;
         const values = attributes(resourceAttributes);
         const identityAttributes = attributes(resourceAttributes, true);
-        const resourceBase = { ...resourceIdentity(values), serviceInstanceId: attributeText(values, 'service.instance.id'),
-            resourceSchemaUrl: text(resource.schemaUrl) };
+        const resourceBase = { ...resourceIdentity(values), serviceInstanceId: redactOptionalText(attributeText(values, 'service.instance.id')),
+            resourceSchemaUrl: redactOptionalText(text(resource.schemaUrl)) };
         for (const rawScope of list(resource.scopeMetrics)) {
             const scope = record(rawScope);
             const instrumentation = scope.scope === undefined ? {} : record(scope.scope);
@@ -364,8 +368,8 @@ function normalizeMetricsEnvelope(input: Record<string, unknown>): NormalizedTel
                         const name = text(metric.name);
                         if (!name) throw new OtlpDecodeError('Metric name is missing');
                         if (data.isMonotonic !== undefined && typeof data.isMonotonic !== 'boolean') throw new OtlpDecodeError('Invalid Sum monotonicity');
-                        metrics.push(metricPoint(point, { ...resourceBase, streamIdentity, name, unit: text(metric.unit) ?? '',
-                            scopeName: text(instrumentation.name), scopeVersion: text(instrumentation.version), scopeSchemaUrl: text(scope.schemaUrl),
+                        metrics.push(metricPoint(point, { ...resourceBase, streamIdentity, name: redactBugReportSensitiveText(name), unit: redactBugReportSensitiveText(text(metric.unit) ?? ''),
+                            scopeName: redactOptionalText(text(instrumentation.name)), scopeVersion: redactOptionalText(text(instrumentation.version)), scopeSchemaUrl: redactOptionalText(text(scope.schemaUrl)),
                             temporality: metricType === 'gauge' ? 'unspecified' : metricTemporality(data.aggregationTemporality) }, metricType, data.isMonotonic === true));
                     } catch (error) { if (!(error instanceof OtlpDecodeError)) throw error; rejectedRecords += 1; }
                 }

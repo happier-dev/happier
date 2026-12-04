@@ -250,10 +250,13 @@ describe('OTLP HTTP ingress', () => {
             attributes: stringAttributes({ ...excludedAttributes, 'exception.type': 'Error', 'exception.stacktrace': stacktrace }),
         }, { body: { stringValue: 'checkout succeeded' } }];
         const resourceMetrics = [{
+            schemaUrl: `https://app:hunter2@schema.example/resource`,
+            resource: { attributes: stringAttributes({ 'service.name': `api ${bearer}` }) },
             scopeMetrics: [{
+                schemaUrl: `https://app:hunter2@schema.example/scope`,
                 metrics: [{
-                    name: 'http.server.request.duration',
-                    unit: 's',
+                    name: `http.server.request.duration.${apiKey}`,
+                    unit: `s ${bearer}`,
                     gauge: {
                         dataPoints: [{
                             timeUnixNano: '1700000000000000000',
@@ -291,6 +294,11 @@ describe('OTLP HTTP ingress', () => {
         expect(batches[1]?.logs[0]?.exception?.stacktrace).toBe(stacktrace);
         expect(batches[1]?.logs[1]?.body).toBe('checkout succeeded');
         expect.soft(batches[2]?.metrics?.[0]?.dimensions['http.route']).toBe('/users/[REDACTED]');
+        expect.soft(batches[2]?.metrics?.[0]?.serviceName).toBe('api Bearer [REDACTED]');
+        expect.soft(batches[2]?.metrics?.[0]?.name).toBe('http.server.request.duration.[REDACTED]');
+        expect.soft(batches[2]?.metrics?.[0]?.unit).toBe('s Bearer [REDACTED]');
+        expect.soft(batches[2]?.metrics?.[0]?.resourceSchemaUrl).toBe('https://[REDACTED]@schema.example/resource');
+        expect.soft(batches[2]?.metrics?.[0]?.scopeSchemaUrl).toBe('https://[REDACTED]@schema.example/scope');
         const normalized = JSON.stringify(batches);
         for (const excluded of ['hunter2', apiKey, 'secret-token-123', ...Object.entries(excludedAttributes).flat()]) {
             expect(normalized).not.toContain(excluded);
