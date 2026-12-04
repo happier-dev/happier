@@ -1,4 +1,7 @@
 import { normalizeSessionFollowFrontierV1, projectSessionFollowFrontierFromSourceV1, type SessionFollowFrontierV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
+import type { Prisma } from '@prisma/client';
+import { applySessionTranscriptPublicationCeilingToProjection, hasSessionTranscriptPublicationLiveFacts,
+    SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionFollowDeliveredTurnStatus } from '@/storage/enums.generated';
 
 /**
@@ -19,15 +22,16 @@ export type SessionFollowDeliveredColumns = Readonly<{
     deliveredTurnStatus: string | null;
 }>;
 
-/** The canonical source Session facts the frontier is projected from. */
-export type SessionFollowSourceFrontierRow = Readonly<{
-    seq: number;
-    latestReadyEventSeq: number | null;
-    agentStateVersion: number;
-    latestTurnId: string | null;
-    latestTurnStatus: string | null;
-    active?: boolean;
-}>;
+/** The source Session facts and their publication authority. */
+export const SESSION_FOLLOW_SOURCE_FRONTIER_SELECT = {
+    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+    latestReadyEventSeq: true,
+    agentStateVersion: true,
+    latestTurnId: true,
+    latestTurnStatus: true,
+    active: true,
+} as const;
+export type SessionFollowSourceFrontierRow = Prisma.SessionGetPayload<{ select: typeof SESSION_FOLLOW_SOURCE_FRONTIER_SELECT }>;
 
 export function readStoredSessionFollowFrontier(row: SessionFollowDeliveredColumns): SessionFollowFrontierV1 {
     return normalizeSessionFollowFrontierV1({
@@ -40,7 +44,10 @@ export function readStoredSessionFollowFrontier(row: SessionFollowDeliveredColum
 }
 
 export function readCurrentSourceSessionFollowFrontier(row: SessionFollowSourceFrontierRow): SessionFollowFrontierV1 {
-    return projectSessionFollowFrontierFromSourceV1(row);
+    if (hasSessionTranscriptPublicationLiveFacts(row)) return projectSessionFollowFrontierFromSourceV1(row);
+    const published = applySessionTranscriptPublicationCeilingToProjection(row, row);
+    return normalizeSessionFollowFrontierV1({ transcriptSeq: published.seq, readyEventSeq: published.latestReadyEventSeq,
+        agentStateVersion: 0, turn: null });
 }
 
 /**

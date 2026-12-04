@@ -49,8 +49,13 @@ import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import {
     readCurrentSourceSessionFollowFrontier,
     readStoredSessionFollowFrontier,
+    SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+    type SessionFollowSourceFrontierRow,
     writeSessionFollowFrontierColumns,
 } from "@/app/session/relations/sessionEdgeFrontier";
+import { isExternalShareableSessionTurnVisible, projectSessionTranscriptPublicationPreview,
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { projectSessionAgentStateForAccount } from '@/app/session/metadata/sessionMetadataRecipientProjection';
 import {
     hasCanonicalFollowProviderInputAcceptanceInTx,
     hasCanonicalFollowWakeEventAcceptanceInTx,
@@ -116,16 +121,10 @@ import {
  */
 
 const SESSION_SELECT = {
+    ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
     id: true,
-    accountId: true,
     archivedAt: true,
     publisherGeneration: true,
-    seq: true,
-    latestReadyEventSeq: true,
-    agentStateVersion: true,
-    latestTurnId: true,
-    latestTurnStatus: true,
-    active: true,
     lastActiveAt: true,
 } as const;
 
@@ -252,11 +251,11 @@ async function admitSessionFollowSourceForRunnerInTx(
         tx.session.findUnique({
             where: { id: input.request.sourceSessionId },
             select: withSessionContentSelect({
-                id: true, seq: true, encryptionMode: true, metadata: true, metadataLayoutVersion: true,
-                archivedAt: true, createdAt: true, updatedAt: true, active: true, lastActiveAt: true,
+                ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+                id: true, encryptionMode: true, metadata: true, metadataLayoutVersion: true,
+                archivedAt: true, active: true,
                 thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
                 latestTurnId: true, lastRuntimeIssue: true,
-                latestReadyEventSeq: true, latestReadyEventAt: true, meaningfulActivityAt: true,
                 agentStateVersion: true, agentState: true, pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
                 pendingRequestObservedAt: true, pendingCount: true, pendingBlockedCount: true,
                 runtimeActivityState: true, runtimeActivityActiveCount: true,
@@ -266,6 +265,7 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (!canSubmit) return null;
     if (muted !== false) return null;
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
+    const publication = projectSessionTranscriptPublicationPreview(source, source);
     // The Runner reports the observation it is hydrating, but those sequence
     // numbers are never read authority. Bound the lower bound by the exact
     // transaction-loaded edge frontier so a stale or malicious caller cannot
@@ -277,11 +277,11 @@ async function admitSessionFollowSourceForRunnerInTx(
     if (
         input.request.afterTranscriptSeq < (custody ? sessionFollowInputFrontiers(custody.delivery).expected.transcriptSeq
             : rule ? rule.observation.delivered.transcriptSeq : edge!.deliveredTranscriptSeq)
-        || input.request.observedTranscriptSeq > source.seq
+        || input.request.observedTranscriptSeq > publication.seq
         || custody && input.request.observedTranscriptSeq > sessionFollowInputFrontiers(custody.delivery).observed.transcriptSeq
         || rule && input.request.observedTranscriptSeq > rule.observation.observed.transcriptSeq
     ) return null;
-    return { edge, source, custody };
+    return { source, custody, accountId, publication };
 }
 
 export async function projectSessionFollowSourceForRunnerInTx(
@@ -289,13 +289,15 @@ export async function projectSessionFollowSourceForRunnerInTx(
 ): Promise<SessionFollowSourceProjectionResponseV1 | null> {
     const admission = await admitSessionFollowSourceForRunnerInTx(tx, input);
     if (!admission) return null;
-    const { source, custody } = admission;
-    const pendingReviewRuns = await readSessionPendingReviewRunCountsInTx(tx, [source.id]);
+    const { source, custody, publication, accountId } = admission;
+    const { hasLiveFacts } = publication;
+    const pendingReviewRuns = hasLiveFacts ? await readSessionPendingReviewRunCountsInTx(tx, [source.id]) : null;
     const sourceTurn = custody && 'sourceTurn' in custody.delivery.original ? custody.delivery.original.sourceTurn : null;
     const turn = sourceTurn ? await tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
         sessionId: source.id, turnId: sourceTurn.id,
-    } }, select: { status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }) : null;
-    if (sourceTurn && turn?.status !== sourceTurn.status) return null;
+    } }, select: { turnId: true, status: true, startedAt: true, updatedAt: true,
+        transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }) : null;
+    if (sourceTurn && (!turn || turn.status !== sourceTurn.status || !isExternalShareableSessionTurnVisible({ row: turn, publication: source }))) return null;
     const finalAssistantMessageSeq = turn ? parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson)?.finalAssistantMessageSeq : null;
     const messageSelect = { seq: true, localId: true, content: true, contentBytes: true, messageRole: true, createdAt: true,
         inputAdmissionReceipt: true, authorAccountId: true } as const;
@@ -328,25 +330,27 @@ export async function projectSessionFollowSourceForRunnerInTx(
             metadata: source.metadata,
             metadataLayoutVersion: source.metadataLayoutVersion,
             archivedAt: null,
-            createdAt: source.createdAt.getTime(), updatedAt: source.updatedAt.getTime(),
-            active: source.active, activeAt: source.lastActiveAt.getTime(),
-            thinking: source.thinking, thinkingAt: source.thinkingAt?.getTime() ?? null,
-            latestTurnStatus: source.latestTurnStatus,
-            latestTurnId: source.latestTurnId,
-            lastRuntimeIssue: parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue),
-            latestTurnStatusObservedAt: source.latestTurnStatusObservedAt === null ? null : Number(source.latestTurnStatusObservedAt),
-            latestReadyEventSeq: source.latestReadyEventSeq,
-            latestReadyEventAt: source.latestReadyEventAt?.getTime() ?? null,
-            meaningfulActivityAt: source.meaningfulActivityAt?.getTime() ?? null,
-            agentStateVersion: source.agentStateVersion,
-            agentState: source.agentState,
-            pendingReviewRuns: pendingReviewRuns.get(source.id) ?? 0,
-            pendingPermissionRequestCount: source.pendingPermissionRequestCount,
-            pendingUserActionRequestCount: source.pendingUserActionRequestCount,
-            pendingRequestObservedAt: source.pendingRequestObservedAt?.getTime() ?? null,
-            pendingCount: source.pendingCount, pendingBlockedCount: source.pendingBlockedCount,
-            runtimeActivityState: source.runtimeActivityState,
-            runtimeActivityActiveCount: source.runtimeActivityActiveCount,
+            createdAt: source.createdAt.getTime(), updatedAt: publication.updatedAt,
+            active: hasLiveFacts && source.active, activeAt: publication.activeAt,
+            thinking: hasLiveFacts && source.thinking, thinkingAt: hasLiveFacts ? source.thinkingAt?.getTime() ?? null : null,
+            latestTurnStatus: hasLiveFacts ? source.latestTurnStatus : null,
+            latestTurnId: hasLiveFacts ? source.latestTurnId : null,
+            lastRuntimeIssue: hasLiveFacts ? parseStoredSessionRuntimeIssue(turn ? turn.lastRuntimeIssueJson : source.lastRuntimeIssue) : null,
+            latestTurnStatusObservedAt: !hasLiveFacts || source.latestTurnStatusObservedAt === null ? null : Number(source.latestTurnStatusObservedAt),
+            latestReadyEventSeq: publication.latestReadyEventSeq ?? null,
+            latestReadyEventAt: publication.latestReadyEventAt?.getTime() ?? null,
+            meaningfulActivityAt: hasLiveFacts ? source.meaningfulActivityAt?.getTime() ?? null : publication.meaningfulActivityAt,
+            agentStateVersion: hasLiveFacts ? source.agentStateVersion : 0,
+            agentState: hasLiveFacts ? projectSessionAgentStateForAccount(source, accountId) : null,
+            ...(hasLiveFacts ? {
+                pendingReviewRuns: pendingReviewRuns?.get(source.id) ?? 0,
+                pendingPermissionRequestCount: source.pendingPermissionRequestCount,
+                pendingUserActionRequestCount: source.pendingUserActionRequestCount,
+                pendingRequestObservedAt: source.pendingRequestObservedAt?.getTime() ?? null,
+                pendingCount: source.pendingCount, pendingBlockedCount: source.pendingBlockedCount,
+                runtimeActivityState: source.runtimeActivityState,
+                runtimeActivityActiveCount: source.runtimeActivityActiveCount,
+            } : {}),
         },
         messages: page.map((message, index) => ({
             seq: message.seq,
@@ -388,17 +392,10 @@ export type SessionFollowSourceKeyPreparationAdmission = Readonly<{
     machineId: string;
 }>;
 
-type SessionRow = Readonly<{
+type SessionRow = SessionFollowSourceFrontierRow & Readonly<{
     id: string;
-    accountId: string;
     archivedAt: Date | null;
     publisherGeneration: bigint;
-    seq: number;
-    latestReadyEventSeq: number | null;
-    agentStateVersion: number;
-    latestTurnId: string | null;
-    latestTurnStatus: string | null;
-    active: boolean;
     lastActiveAt: Date;
 }>;
 

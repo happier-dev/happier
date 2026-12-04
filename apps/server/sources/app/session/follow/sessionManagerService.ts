@@ -9,7 +9,8 @@ import { evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, may
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { invalidateSessionRelationProjectionsInTx } from '../relations/sessionRelationChanges';
-import { readCurrentSourceSessionFollowFrontier, writeSessionFollowFrontierColumns } from '../relations/sessionEdgeFrontier';
+import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+    writeSessionFollowFrontierColumns } from '../relations/sessionEdgeFrontier';
 import { hasSessionFollowSessionSource, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { readAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
 
@@ -39,8 +40,7 @@ export interface SessionManagerSetInput {
 export type SessionManagerSetResult = SessionManagerSetResultV1;
 
 const SOURCE_SELECT = {
-    id: true, updatedAt: true, archivedAt: true, seq: true, latestReadyEventSeq: true,
-    agentStateVersion: true, latestTurnId: true, latestTurnStatus: true,
+    ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, id: true, updatedAt: true, archivedAt: true,
 } as const;
 
 function seedCurrentState(source: Parameters<typeof readCurrentSourceSessionFollowFrontier>[0]) {

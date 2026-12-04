@@ -113,6 +113,13 @@ export type SessionMetadataRecipientAuthority =
         ownerAccountMode?: SessionMetadataOwnerAccountMode;
       }>;
 
+/** Agent-state documents belong to the Session's owning Account. */
+export function projectSessionAgentStateForAccount(
+    session: Readonly<{ accountId: string; agentState: string | null }>, recipientAccountId: string | null,
+): string | null {
+    return session.accountId === recipientAccountId ? session.agentState : null;
+}
+
 /** A missing or invalid display leaf withdraws only display, never full content. */
 export function projectSessionDisplayForRecipient(params: Readonly<{
     session: Pick<SessionMetadataRecipientProjectionInput, 'accountId' | 'encryptionMode' | 'metadataVersion' | 'metadataLayoutVersion' | 'displayProjectionV1'>;
@@ -286,6 +293,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
     const isOwner =
         recipient.type !== "shared"
         && recipient.accountId === session.accountId;
+    const agentState = projectSessionAgentStateForAccount(session, isOwner ? recipient.accountId : null);
     const metadataLayoutVersion = session.metadataLayoutVersion ?? 0;
 
     if (metadataLayoutVersion === 0) {
@@ -304,7 +312,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
             metadata: session.metadata,
             metadataVersion: session.metadataVersion,
             metadataLayoutVersion: 0,
-            agentState: session.agentState,
+            agentState,
             agentStateVersion: session.agentStateVersion,
         };
     }
@@ -354,7 +362,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
             ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
             ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
             ...(botPausedAt !== undefined ? { botPausedAt } : {}),
-            agentState: session.agentState,
+            agentState,
             agentStateVersion: session.agentStateVersion,
         };
     }
@@ -365,7 +373,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
         ...(botPausedAt !== undefined ? { botPausedAt } : {}),
-        agentState: null,
+        agentState,
         ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
         agentStateVersion: session.agentStateVersion,
     };

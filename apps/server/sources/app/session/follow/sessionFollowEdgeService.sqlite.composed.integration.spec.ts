@@ -1006,6 +1006,48 @@ describe('SessionFollowEdge service', () => {
                 .sort().map(entityId => ({ entityId })));
     });
 
+    it('limits a shared Follow projection to the published source view', async () => {
+        const owner = await createAccount();
+        const receiver = await createAccount();
+        const source = await createSession(owner.id, { seq: 1, metadata: '{"v":1}', metadataLayoutVersion: 1,
+            ownerMetadata: '{"t":"plain","v":{"v":1}}' });
+        const destination = await createSession(receiver.id);
+        await grantAccess(source, receiver.id, 'view');
+        expect(await setSessionFollowSource({ accountId: receiver.id, sourceSessionId: source.id,
+            destinationSessionId: destination.id })).toMatchObject({ ok: true });
+
+        const request = { v: 1 as const, sourceSessionId: source.id, relation: 'follower' as const,
+            afterTranscriptSeq: 1, observedTranscriptSeq: 1, limit: 1 };
+        const project = (observedTranscriptSeq = 1) => inTx(tx => projectSessionFollowSourceForRunnerInTx(tx, {
+            principal: runtimePrincipal(receiver.id), destinationSessionId: destination.id,
+            request: { ...request, observedTranscriptSeq },
+        }));
+        await db.session.update({ where: { id: source.id }, data: {
+            active: true, thinking: true, agentState: '{"private":true}', agentStateVersion: 2,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingBlockedCount: 1,
+            latestTurnStatus: 'running', latestReadyEventSeq: 2,
+        } });
+        const hosted = await project();
+        expect(hosted).toMatchObject({ source: { active: true, pendingPermissionRequestCount: 1 } });
+        expect.soft(hosted?.source.agentState ?? null).toBeNull();
+
+        await db.session.update({ where: { id: source.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: BigInt(source.createdAt.getTime()), publishedThroughServerSeq: 1, seq: 2,
+        } });
+        const published = await project();
+        expect.soft(published).toMatchObject({ source: { active: false, thinking: false, latestTurnStatus: null,
+            latestReadyEventSeq: null, agentStateVersion: 0, updatedAt: source.createdAt.getTime() }, messages: [] });
+        expect.soft(published?.source.agentState ?? null).toBeNull();
+        expect.soft(published?.source.pendingPermissionRequestCount ?? 0).toBe(0);
+        expect.soft(published?.source.pendingUserActionRequestCount ?? 0).toBe(0);
+        expect.soft(published?.source.pendingBlockedCount ?? 0).toBe(0);
+        expect.soft(await project(2)).toBeNull();
+        expect(await inTx(tx => observeSessionFollowForDestinationInTx(tx, {
+            principal: runtimePrincipal(receiver.id), destinationSessionId: destination.id,
+        }))).toMatchObject({ currentSourceSessionIds: [source.id], observations: [] });
+    });
+
     it.each(['plain', 'e2ee'] as const)(
         'projects only the current edge-delivered to server-observed transcript range for a %s source and the current materialized Runner tuple',
         async (encryptionMode) => {

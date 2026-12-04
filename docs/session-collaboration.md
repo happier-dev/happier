@@ -409,6 +409,11 @@ source admission as a short id, without expanding the HTTP router's parameter li
 These undeployed source URLs replace the earlier JSON-in-path projection in place;
 Session-source routes and receiver mute bodies keep their existing contracts.
 
+Session Follow observations and source hydration use the published transcript
+frontier. For a finite snapshot, the receiver sees only published sequence
+facts and the snapshot's recency. Live runtime facts stay private. Agent-state
+documents are readable only by the source Session's owning Account.
+
 Follow list inspection in 0.3 development accepts an optional `limit` and a source-owned
 `cursor`. With no limit, the owner returns the complete admitted list. A limited read
 returns `continuation` while more source relations remain, and the Action reports partial

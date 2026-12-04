@@ -1,7 +1,8 @@
 import { compareSessionFollowFrontierProgressV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionFollowPendingReceiversResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
-import { readCurrentSourceSessionFollowFrontier, readStoredSessionFollowFrontier } from '@/app/session/relations/sessionEdgeFrontier';
+import { readCurrentSourceSessionFollowFrontier, readStoredSessionFollowFrontier,
+    SESSION_FOLLOW_SOURCE_FRONTIER_SELECT } from '@/app/session/relations/sessionEdgeFrontier';
 import { observePendingSessionFollowForInactiveDestinationInTx } from './sessionFollowEdgeService';
 import { readPendingStalledSessionFollowReceiverIdsInTx } from './sessionFollowStalledRule';
 
@@ -14,8 +15,7 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
             where: { destinationSession: { accountId: input.accountId, archivedAt: null } },
             select: { destinationSessionId: true, deliveredTranscriptSeq: true, deliveredReadyEventSeq: true,
                 deliveredAgentStateVersion: true, deliveredTurnId: true, deliveredTurnStatus: true,
-                sourceSession: { select: { seq: true, latestReadyEventSeq: true, agentStateVersion: true,
-                    latestTurnId: true, latestTurnStatus: true, active: true, archivedAt: true } },
+                sourceSession: { select: { ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT, archivedAt: true } },
                 sourceDiscussion: { select: { messageSeq: true, archivedAt: true } } },
         }),
         readPendingStalledSessionFollowReceiverIdsInTx(tx, input),
