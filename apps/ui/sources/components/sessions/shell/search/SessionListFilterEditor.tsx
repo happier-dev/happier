@@ -60,6 +60,7 @@ import { useProjectPickerOptions } from '@/components/projects/useProjectPickerO
 
 import { useSessionListFilterLocalOptions } from './useSessionListFilterLocalOptions';
 import { t } from '@/text';
+import { useSessionListFilterMachineOptions } from './useSessionListFilterMachineOptions';
 
 /*
  * Audience identity belongs to the filter state owner. This component consumes its
@@ -520,6 +521,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         props.onConditionValueCountRequest?.(request);
     }, [props.onConditionValueCountRequest]);
     const conditionLabels = props.labels.conditions;
+    const machines = useSessionListFilterMachineOptions(props.filters.machines);
     const choices = React.useMemo(() => buildSessionListConditionBindings({
         editorLabels: props.labels,
         copy: conditionLabels,
@@ -529,12 +531,13 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         projects,
         ...localOptions,
         audiences,
+        machines,
         fixedShow: props.fixedShow,
         attentionAvailable: props.queryEnabled,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,
         ...(props.evaluator ? { evaluator: props.evaluator } : {}),
-    }), [audiences, conditionLabels, localOptions, projects, props]);
+    }), [audiences, conditionLabels, localOptions, machines, projects, props]);
     const fixedShow = props.fixedShow;
     const heldModel = React.useMemo(
         () => buildSessionListConditionModel(props.filters, props.includeInactive, choices.bindings, props.conditionValueCounts),

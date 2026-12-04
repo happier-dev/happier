@@ -36,6 +36,7 @@ import { suggestSessionSpaceIcon } from './sessionSpaceIconSuggestion';
 import { SessionSpaceTabDropZone, type SessionSpaceDrop } from './SessionSpaceTabDropZone';
 import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
 import type { SessionListViewFilterController } from './useSessionListViewFilterController';
+import { useSessionListFilterMachineOptions } from './useSessionListFilterMachineOptions';
 
 export type SessionListConditionToken = Readonly<{
   rowId: string;
@@ -56,6 +57,7 @@ export function useSessionListConditionTokens(
   baseFilters: SessionListViewFilterController['filters'],
 ): readonly SessionListConditionToken[] {
   const projects = useProjectPickerOptions();
+  const machines = useSessionListFilterMachineOptions(controller.filters.machines);
   const language = usePreferredLanguage();
   return React.useMemo(() => {
     const labels = buildSessionListFilterEditorLabels();
@@ -75,6 +77,7 @@ export function useSessionListConditionTokens(
       projects,
       ...(controller.filters.sections ? { sections: buildSessionListFilterSectionOptions(controller.homeOptions, organizationProjectionsByServerId) } : {}),
       audiences: buildSessionListFilterAudienceOptions(controller.homeOptions, controller.viewContext),
+      machines,
       fixedShow: controller.fixedShow,
       attentionAvailable: controller.queryEnabled,
       inactiveVisibilityAvailable: controller.corpusStorage === 'active',
@@ -90,7 +93,7 @@ export function useSessionListConditionTokens(
       const field = row.operator === 'is_not' ? `${row.field.label} ${labels.conditions.operators.is_not}` : row.field.label;
       return [{ rowId: row.id, fieldId: row.fieldId, field, values }];
     });
-  }, [baseFilters, controller, language, organizationProjectionsByServerId, projects]);
+  }, [baseFilters, controller, language, machines, organizationProjectionsByServerId, projects]);
 }
 
 const isToggleToken = (token: SessionListConditionToken) => TOGGLE_FIELDS.has(token.fieldId);

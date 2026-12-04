@@ -27,8 +27,7 @@ const writers = () => ({
   setIncludeInactive: vi.fn(),
   resetFilters: vi.fn(),
 });
-const choices = (projects: Parameters<typeof buildSessionListConditionBindings>[0]['projects'] = []) =>
-  buildSessionListConditionBindings({
+const choicesInput = (projects: Parameters<typeof buildSessionListConditionBindings>[0]['projects'] = []) => ({
     editorLabels: buildSessionListFilterEditorLabels(),
     copy: buildSessionListConditionLabels(),
     scopesAvailable: {
@@ -50,7 +49,9 @@ const choices = (projects: Parameters<typeof buildSessionListConditionBindings>[
     attentionAvailable: true,
     inactiveVisibilityAvailable: true,
     sourceAvailable: true,
-  });
+  }) satisfies Parameters<typeof buildSessionListConditionBindings>[0];
+const choices = (projects: Parameters<typeof buildSessionListConditionBindings>[0]['projects'] = []) =>
+  buildSessionListConditionBindings(choicesInput(projects));
 
 describe('Sessions binding of the shared condition editor', () => {
   it('offers one Project choice per qualified key and keeps identically keyed Projects from different Homes', () => {
@@ -77,6 +78,19 @@ describe('Sessions binding of the shared condition editor', () => {
     expect(buildSessionListConditionModel(createSessionListViewFilterDefaults(stored), true, bindings).rows)
       .toContainEqual(expect.objectContaining({ fieldId: 'tagIds', operator: 'is_not', values: [tag] }));
   });
+  it('names a machine condition by the machine, not its id, and falls back to the id only when no name is known', () => {
+    const named = buildSessionListConditionBindings({
+      ...choicesInput(),
+      machines: [{ serverId: 'home-a', machineId: '44c1a7b5-b3e8-41c6-911f-c3545135e8a1', label: 'devbox-fsn1' }],
+    });
+    const model = buildSessionListConditionModel({ ...base, machines: { include: [
+      { serverId: 'home-a', machineId: '44c1a7b5-b3e8-41c6-911f-c3545135e8a1' },
+    ], exclude: [] } }, true, named.bindings);
+    const machines = model.rows.find(row => row.fieldId === 'machines')!;
+    expect(named.formatValue(machines.field, machines.values[0]!)).toBe('devbox-fsn1');
+    expect(named.formatValue(machines.field, { serverId: 'home-b', machineId: 'unknown-machine' })).toBe('unknown-machine');
+  });
+
   it('offers Project, Agent and Section as composable conditions with qualified values', () => {
     const available = choices();
     for (const id of ['projects', 'agents', 'sections']) expect(available.addableFieldIds.has(id)).toBe(true);

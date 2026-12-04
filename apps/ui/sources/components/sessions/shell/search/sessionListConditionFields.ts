@@ -84,6 +84,8 @@ export type SessionListConditionChoices = Readonly<{
   agents?: readonly SessionListFilterAgentOption[];
   sections?: readonly SessionListFilterSectionOption[];
   audiences: readonly SessionListFilterAudienceOption[];
+  /** Names of the machines the filter holds, from the machine display-name owner; an unnamed one reads as its id. */
+  machines?: readonly SessionListFilterMachineOption[];
   fixedShow?: SessionListViewFilters['show'];
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
@@ -112,6 +114,10 @@ function scopeLabel(
 
 const key = (value: JsonValue) => JSON.stringify(value);
 
+/** A machine a filter condition holds, with the name its display-name owner gives it. */
+export type SessionListFilterMachineOption = Readonly<{ serverId: string; machineId: string; label: string }>;
+const machineKey = (serverId: unknown, machineId: unknown) => JSON.stringify([serverId, machineId]);
+
 /** Field names and value choices for the Session registry, from the list's own option owners. */
 export function buildSessionListConditionBindings(
   input: SessionListConditionChoices,
@@ -137,6 +143,7 @@ export function buildSessionListConditionBindings(
         [buildQualifiedAudienceSelectionKey(audience), audience.label] as const,
     ),
   );
+  const machineLabels = new Map((input.machines ?? []).map((machine) => [machineKey(machine.serverId, machine.machineId), machine.label] as const));
   const fields: Record<
     string,
     {
@@ -271,6 +278,8 @@ export function buildSessionListConditionBindings(
         return value === false ? copy.inactiveHidden : copy.inactiveShown;
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, JsonValue>;
+        const machineName = field.id === 'machines' ? machineLabels.get(machineKey(record.serverId, record.machineId)) : undefined;
+        if (machineName) return machineName;
         const name =
           record.projectKey ??
           record.tagId ??
