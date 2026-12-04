@@ -2322,6 +2322,7 @@ const scopeSectionTranslations = {
     title: 'Compétences et serveurs MCP',
     descMachine:
       'Ce que reçoivent les sessions sur {machine}. Un interrupteur ici définit une règle pour {machine} uniquement ; les exceptions d’agent restent valables.',
+    sheetMachine: 'un interrupteur définit une règle pour {machine} uniquement',
     descProject:
       'Vos sessions dans {project} reçoivent ceci sur chaque machine. Un interrupteur ici définit une règle pour {project} uniquement ; les exceptions d’agent restent valables.',
     descProjectTeam:
@@ -2762,8 +2763,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "fr": {
-        ask: { title: 'Demander à un agent', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Une question sur ', '…'), description: 'Il peut lire ce que montre cette page et proposer des changements. Rien n’est arrêté ni supprimé sans ton accord.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' est hors ligne : un agent ne peut pas l’examiner pour l’instant.') },
+        ask: { title: 'Demander à un agent', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Une question sur ', '…'), description: 'Il peut lire ce que montre cette page et proposer des changements. Rien n’est arrêté ni supprimé sans ton accord.', compactDescription: 'il lit cette page et propose des changements ; rien ne s’arrête sans vous', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' est hors ligne : un agent ne peut pas l’examiner pour l’instant.') },
         askSuggestions: {
+            short: { memory: 'Pourquoi la mémoire augmente-t-elle ?', disk: 'Que puis-je libérer ?', storage: 'Que stocke Happier ?', leftBehind: 'Que puis-je nettoyer ?', guard: 'Que ferait l’activation de Guard ?', overview: 'Comment va-t-elle ?', processes: 'Qu’est-ce qui utilise le plus de mémoire ?', lastReport: 'Qu’a-t-elle signalé en dernier ?', lastStorageReport: 'Où en était son stockage ?', notifyWhenBack: 'Prévenez-moi quand elle revient', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Pourquoi ', ' manque-t-elle de mémoire ?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Trouve de l’espace à libérer sur ', ''),
@@ -9531,7 +9533,7 @@ const fr: MachineAgentsTranslation = {
     signInCancelled: "La connexion a été annulée. Vous pouvez la rouvrir quand vous voulez.",
     signInServiceUnsupported: "Ce service ne permet pas de connecter cet agent. Choisissez une autre méthode.",
     sectionTitle: 'Agents',
-    sectionDescription: 'Les agents de code de cette machine et la façon dont chacun se connecte.',
+    sectionDescription: 'ce que les sessions peuvent exécuter ici',
     addTitle: 'Ajouter un agent',
     addMore: ({ count }) => (count === 1 ? `1 de plus fonctionne ici` : `${count} de plus fonctionnent ici`),
     showAll: 'Tout afficher',
@@ -9858,8 +9860,8 @@ const machineDetailPageTranslations = { fr: translated({
                 apps: "Apps et plugins",
                 setup: "Configuration",
                 find: "Chercher un outil",
-                installedDescription: "Ce que Happier gère ici.",
-                setupDescription: "Modèles, recettes et connexions avec lesquels cette machine est configurée.",
+                installedDescription: "ce que Happier gère ici",
+                setupDescription: "modèles, recettes et connexions avec lesquels cette machine est configurée",
                 recipes: "Recettes",
                 recipesInPlace: ({ count }) => `${count} en place`,
                 signIns: "Connexions",
@@ -12143,7 +12145,7 @@ const machineDetailPageTranslations = { fr: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `Ce qui tourne selon un horaire sur ${machine}. Les commandes ne sont jamais affichées.`,
+            sheetDescription: ({ machine }) => `ce qui tourne selon un horaire sur ${machine} ; les commandes ne sont jamais affichées`,
             readAgain: "Relire",
             title: "Planifié",
             more: "Afficher plus",

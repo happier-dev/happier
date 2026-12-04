@@ -90,6 +90,11 @@ export interface ItemGroupProps {
      */
     titleAccessory?: React.ReactNode;
     /**
+     * Where a page section's description sits: under the title (default), or `inline`, read after the title and its
+     * accessory as the title row's quiet meta ("Agents 3  what sessions here can run"). Inline takes a short phrase.
+     */
+    descriptionPlacement?: 'below' | 'inline';
+    /**
      * An identity mark set before a page section title (a lead Session's agent mark, a run's glyph),
      * for sections that are about one thing. Page sections only.
      */
@@ -303,6 +308,14 @@ const stylesheet = StyleSheet.create((theme) => {
             ...happierPageTextMetrics('sectionDescription'),
             color: theme.colors.text.secondary,
             marginTop: theme.space.s2,
+        },
+        // The same description words read as the title row's meta (`descriptionPlacement="inline"`).
+        pageDescriptionInline: {
+            ...Typography.default('regular'),
+            ...happierPageTextMetrics('sectionDescription'),
+            color: theme.colors.text.secondary,
+            flexShrink: 1,
+            minWidth: 0,
         },
         // An inspector pane's section description reads at the meta step, under a body-sized row list.
         pageDescriptionInspector: {
@@ -690,6 +703,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
         action,
         actionLayout,
         titleAccessory,
+        descriptionPlacement,
         titleLeading,
         children,
         accessibilityRole,
@@ -713,6 +727,8 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const floatingSurface = useFloatingListSurface();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inspector = usePageRowDensityOverride() === 'inspector';
+    // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one.
+    const inlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
     const renderPageDescription = (content: React.ReactNode) => (
         <Text style={[styles.pageDescription, inspector ? styles.pageDescriptionInspector : null]}>{content}</Text>
     );
@@ -821,7 +837,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 {/* Header */}
                 {props.header === 'none' ? null : isPage && (title || description || action) ? (
                     <HappierPageSectionHeader
-                        title={(titleAccessory || titleLeading) && typeof title === 'string' ? (
+                        title={(titleAccessory || titleLeading || inlineDescription) && typeof title === 'string' ? (
                             <View style={styles.pageTitleRow}>
                                 {/* The mark stays beside the first line of its name; only the accessory wraps below. */}
                                 <View style={styles.pageTitleName}>
@@ -829,9 +845,10 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                     <Text accessibilityRole="header" aria-level={2} style={[styles.pageTitle, styles.pageTitleText, titleStyle]}>{title}</Text>
                                 </View>
                                 {titleAccessory}
+                                {inlineDescription ? <Text style={styles.pageDescriptionInline}>{description}</Text> : null}
                             </View>
                         ) : title}
-                        description={typeof description === 'string' ? description : description ? renderPageDescription(description) : undefined}
+                        description={inlineDescription ? undefined : typeof description === 'string' ? description : description ? renderPageDescription(description) : undefined}
                         action={action ?? undefined}
                         actionLayout={actionLayout}
                         columnWidthPx={pageFrameWidthPx}

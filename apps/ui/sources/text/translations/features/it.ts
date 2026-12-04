@@ -2314,6 +2314,7 @@ const scopeSectionTranslations = {
     title: 'Abilità e server MCP',
     descMachine:
       'Ciò che ricevono le sessioni su {machine}. Un interruttore qui imposta una regola solo per {machine}; le eccezioni per agente restano valide.',
+    sheetMachine: 'un interruttore imposta una regola solo per {machine}',
     descProject:
       'Le tue sessioni in {project} ricevono questi su ogni macchina. Un interruttore qui imposta una regola solo per {project}; le eccezioni per agente restano valide.',
     descProjectTeam:
@@ -2751,8 +2752,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "it": {
-        ask: { title: 'Chiedi a un agente', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Chiedi di ', '…'), description: 'Può leggere ciò che mostra questa pagina e proporre modifiche. Nulla viene fermato o eliminato senza la tua approvazione.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' è offline, quindi un agente non può esaminarla ora.') },
+        ask: { title: 'Chiedi a un agente', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Chiedi di ', '…'), description: 'Può leggere ciò che mostra questa pagina e proporre modifiche. Nulla viene fermato o eliminato senza la tua approvazione.', compactDescription: 'legge questa pagina e propone modifiche; niente si ferma senza di te', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' è offline, quindi un agente non può esaminarla ora.') },
         askSuggestions: {
+            short: { memory: 'Perché la memoria sale?', disk: 'Cosa posso liberare?', storage: 'Cosa conserva Happier?', leftBehind: 'Cosa posso ripulire?', guard: 'Cosa farebbe attivare Guard?', overview: 'Come sta andando?', processes: 'Cosa usa più memoria?', lastReport: 'Cosa ha segnalato l’ultima volta?', lastStorageReport: 'Com’era il suo spazio?', notifyWhenBack: 'Avvisami quando torna', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Perché ', ' ha poca memoria?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Trova spazio da liberare su ', ''),
@@ -9522,7 +9524,7 @@ const it: MachineAgentsTranslation = {
     signInCancelled: "Accesso annullato. Puoi riaprirlo quando vuoi.",
     signInServiceUnsupported: "Questo servizio non può autenticare questo agente. Scegli un altro metodo.",
     sectionTitle: 'Agenti',
-    sectionDescription: 'Gli agenti di programmazione su questa macchina e come accede ciascuno.',
+    sectionDescription: 'cosa possono eseguire le sessioni qui',
     addTitle: 'Aggiungi un agente',
     addMore: ({ count }) => (count === 1 ? `Ancora 1 funziona qui` : `Altri ${count} funzionano qui`),
     showAll: 'Mostra tutti',
@@ -9849,8 +9851,8 @@ const machineDetailPageTranslations = { it: translated({
                 apps: "App e plugin",
                 setup: "Configurazione",
                 find: "Cerca uno strumento",
-                installedDescription: "Ciò che Happier gestisce qui.",
-                setupDescription: "Preset, ricette e accessi con cui è configurata questa macchina.",
+                installedDescription: "ciò che Happier gestisce qui",
+                setupDescription: "preset, ricette e accessi con cui è configurata questa macchina",
                 recipes: "Ricette",
                 recipesInPlace: ({ count }) => `${count} applicate`,
                 signIns: "Accessi",
@@ -12134,7 +12136,7 @@ const machineDetailPageTranslations = { it: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `Ciò che gira a orario su ${machine}. I comandi non vengono mai mostrati.`,
+            sheetDescription: ({ machine }) => `ciò che gira a orario su ${machine}; i comandi non vengono mai mostrati`,
             readAgain: "Rileggi",
             title: "Pianificato",
             more: "Mostra altri",

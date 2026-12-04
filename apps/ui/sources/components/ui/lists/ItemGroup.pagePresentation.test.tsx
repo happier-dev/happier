@@ -70,6 +70,25 @@ describe('ItemGroup page presentation', () => {
         expect(textsInOrder(screen)).toEqual(['Session list', 'How sessions appear in the sidebar.', 'ROW']);
     });
 
+    it('reads an inline description in the title row, after the title and its count, and nothing under it', async () => {
+        const { ItemGroup } = await import('./ItemGroup');
+        const { ListPresentationProvider } = await import('./listPresentation');
+        const screen = await renderScreen(
+            <ListPresentationProvider value="page">
+                <ItemGroup title="Agents" titleAccessory={React.createElement('Text', { testID: 'count' }, '3')}
+                    description="what sessions here can run" descriptionPlacement="inline">
+                    {React.createElement('Text', null, 'ROW')}
+                </ItemGroup>
+            </ListPresentationProvider>,
+        );
+        expect(textsInOrder(screen)).toEqual(['Agents', '3', 'what sessions here can run', 'ROW']);
+        // One row holds the title, its count and the phrase: the phrase is meta on the title's line, not a second line.
+        const title = screen.findAllByType('Text' as never).find((node) => node.props.children === 'Agents')!;
+        const meta = screen.findAllByType('Text' as never).find((node) => node.props.children === 'what sessions here can run')!;
+        const row = (node: ReactTestInstance) => { let at: ReactTestInstance | null = node; while (at && !(at.findAll((child) => child.props?.testID === 'count').length > 0)) at = at.parent; return at; };
+        expect(row(meta)).toBe(row(title));
+    });
+
     it('reads a description with inline code as one description text, in the section description step', async () => {
         const screen = await renderGroup('page', {
             description: React.createElement(React.Fragment, null, 'Run it with ', React.createElement('Text', { testID: 'inline-code' }, 'happier project script run'), ' in a terminal.'),

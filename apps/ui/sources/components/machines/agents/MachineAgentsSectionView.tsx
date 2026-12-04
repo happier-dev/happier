@@ -112,6 +112,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                     <ManagedSectionCount testID={`${props.testID}.count`} count={installedCount} />
                 )}
                 description={t('machineAgents.sectionDescription')}
+                descriptionPlacement="inline"
                 action={canAdd && anyInstalled ? (
                     <SectionActionButton
                         testID={`${props.testID}.add`}

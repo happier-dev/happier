@@ -549,6 +549,12 @@ it('opens the one composer in place from the Overview’s compact line or a chip
         screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
 
     const byLine = await render();
+    // The head is one line: the title and what the agent does as its meta, not a sentence under it (lab b1 `ask`).
+    const head = byLine.root.findAll(node => node.props?.title === t('machineResources.ask.title') && 'description' in node.props)[0]!;
+    expect(head.props).toMatchObject({ description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' });
+    // Its chips are short and machine-free; the prompt each fills still names the machine.
+    const pills = list(byLine).props.suggestions as readonly { title: string; fill: { text: string } }[];
+    expect(pills.some(pill => pill.title.includes('Laptop'))).toBe(false);
     expect(composers(byLine)).toHaveLength(0);
     expect(byLine.findByTestId('machine-resources-ask.line')).not.toBeNull();
     expect(list(byLine).props.presentation).toBe('pills');

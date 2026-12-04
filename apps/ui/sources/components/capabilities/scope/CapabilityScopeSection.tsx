@@ -378,6 +378,8 @@ export const CapabilityScopeSection = React.memo(
               title={entry.title}
               titleAccessory={entry.list.state === 'ready' && entry.list.total > 0 ? <ManagedSectionCount count={entry.list.total} /> : undefined}
               description={props.place.t === 'machine' ? t('capabilities.scopeSection.sheetMachine', { machine: props.placeLabel }) : props.description}
+              // A machine's lists read their rule as the title row's meta (lab machine-surfaces b4).
+              descriptionPlacement={props.place.t === 'machine' ? 'inline' : 'below'}
               surface="none"
             >
               <ListPresentationProvider value="page" pageInsets="contained">

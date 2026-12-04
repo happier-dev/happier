@@ -2321,6 +2321,7 @@ const scopeSectionTranslations = {
     title: 'Skills und MCP-Server',
     descMachine:
       'Was Sitzungen auf {machine} bekommen. Ein Schalter hier setzt eine Regel nur für {machine}; Ausnahmen für Agenten gelten weiter.',
+    sheetMachine: 'ein Schalter legt eine Regel nur für {machine} fest',
     descProject:
       'Deine Sitzungen in {project} bekommen diese auf jeder Maschine. Ein Schalter hier setzt eine Regel nur für {project}; Ausnahmen für Agenten gelten weiter.',
     descProjectTeam:
@@ -2757,8 +2758,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "de": {
-        ask: { title: 'Einen Agenten fragen', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Frag etwas zu ', '…'), description: 'Er kann lesen, was diese Seite zeigt, und Änderungen vorschlagen. Ohne deine Zustimmung wird nichts beendet oder gelöscht.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' ist offline, daher kann ein Agent gerade nicht nachsehen.') },
+        ask: { title: 'Einen Agenten fragen', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Frag etwas zu ', '…'), description: 'Er kann lesen, was diese Seite zeigt, und Änderungen vorschlagen. Ohne deine Zustimmung wird nichts beendet oder gelöscht.', compactDescription: 'er liest diese Seite und schlägt Änderungen vor; ohne dich wird nichts beendet', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' ist offline, daher kann ein Agent gerade nicht nachsehen.') },
         askSuggestions: {
+            short: { memory: 'Warum steigt der Speicher?', disk: 'Was kann ich freigeben?', storage: 'Was speichert Happier?', leftBehind: 'Was kann ich aufräumen?', guard: 'Was würde Guard bewirken?', overview: 'Wie läuft es?', processes: 'Was braucht am meisten Speicher?', lastReport: 'Was hat sie zuletzt gemeldet?', lastStorageReport: 'Wie sah ihr Speicherplatz aus?', notifyWhenBack: 'Sag mir, wenn sie zurück ist', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Warum hat ', ' wenig Arbeitsspeicher?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Finde Speicherplatz, den ich auf ', ' freigeben kann'),
@@ -9526,7 +9528,7 @@ const de: MachineAgentsTranslation = {
     signInCancelled: "Die Anmeldung wurde abgebrochen. Du kannst sie jederzeit erneut öffnen.",
     signInServiceUnsupported: "Dieser Dienst kann diesen Agenten nicht anmelden. Wähle eine andere Anmeldemethode.",
     sectionTitle: 'Agenten',
-    sectionDescription: 'Die Coding-Agenten auf diesem Gerät und wie sich jeder anmeldet.',
+    sectionDescription: 'was Sitzungen hier ausführen können',
     addTitle: 'Agenten hinzufügen',
     addMore: ({ count }) => (count === 1 ? `1 weiterer läuft hier` : `${count} weitere laufen hier`),
     showAll: 'Alle anzeigen',
@@ -9853,8 +9855,8 @@ const machineDetailPageTranslations = { de: translated({
                 apps: "Apps und Plugins",
                 setup: "Einrichtung",
                 find: "Werkzeug suchen",
-                installedDescription: "Was Happier hier verwaltet.",
-                setupDescription: "Vorlagen, Rezepte und Anmeldungen, mit denen diese Maschine eingerichtet ist.",
+                installedDescription: "was Happier hier verwaltet",
+                setupDescription: "Vorlagen, Rezepte und Anmeldungen, mit denen diese Maschine eingerichtet ist",
                 recipes: "Rezepte",
                 recipesInPlace: ({ count }) => `${count} eingerichtet`,
                 signIns: "Anmeldungen",
@@ -12138,7 +12140,7 @@ const machineDetailPageTranslations = { de: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `Was auf ${machine} nach Zeitplan läuft. Befehle werden nie angezeigt.`,
+            sheetDescription: ({ machine }) => `was auf ${machine} nach Zeitplan läuft; Befehle werden nie angezeigt`,
             readAgain: "Neu lesen",
             title: "Geplant",
             more: "Mehr anzeigen",

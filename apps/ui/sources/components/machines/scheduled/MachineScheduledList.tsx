@@ -106,6 +106,7 @@ export function MachineScheduledList(
       testID="machine-scheduled"
       title={t('machineScheduled.title')}
       description={t('machineScheduled.sheetDescription', { machine: props.machineName })}
+      descriptionPlacement="inline"
       action={snapshot ? (
         <SectionActionButton testID="machine-scheduled.refresh" icon="arrow-clockwise"
           title={t('machineScheduled.readAgain')} onPress={props.onRefresh} />

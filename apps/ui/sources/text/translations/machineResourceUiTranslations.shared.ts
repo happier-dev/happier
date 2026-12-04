@@ -5,8 +5,9 @@ export const amountPhrase = (before: string, after: string) => ({ amount }: { am
 export const countPhrase = (before: string, after: string) => ({ count }: { count: number }) => `${before}${count}${after}`;
 
 export const en = {
-    ask: { title: 'Ask an agent', placeholder: machinePhrase('Ask about ', '…'), description: 'It can read what this page shows and propose changes. Nothing is stopped or deleted without your approval.', offline: machinePhrase('', ' is offline, so an agent can’t look at it right now.') },
+    ask: { title: 'Ask an agent', placeholder: machinePhrase('Ask about ', '…'), description: 'It can read what this page shows and propose changes. Nothing is stopped or deleted without your approval.', compactDescription: 'it reads this page and proposes changes; nothing stops without you', offline: machinePhrase('', ' is offline, so an agent can’t look at it right now.') },
     askSuggestions: {
+        short: { memory: 'Why is memory climbing?', disk: 'What can I free up?', storage: 'What is Happier storing?', leftBehind: 'What can I clean up?', guard: 'What would turning on Guard do?', overview: 'How is it doing?', processes: 'What uses the most memory?', lastReport: 'What did it last report?', lastStorageReport: 'What did its storage look like?', notifyWhenBack: 'Tell me when it’s back', },
         prompts: {
             memory: machinePhrase('Why is ', ' short on memory?'),
             disk: machinePhrase('Find space I can free on ', ''),

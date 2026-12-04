@@ -77,13 +77,17 @@ export const MachineResourcesAskBlock = React.memo(
       await openSessionAuthoringAction({ seed: { prompt: suggestion.prompt } }, lifetime);
     }, [props.serverId]);
 
+    const compact = props.presentation === 'compact';
     return (
       <ItemGroup
         surface="none"
         title={t('machineResources.ask.title')}
         // Offline, the machine page has already said so once (its Overview banner): the block just offers the prompts,
-        // which open a new session wherever the person chooses.
-        {...(online ? { description: t('machineResources.ask.description') } : {})}
+        // which open a new session wherever the person chooses. Compact (lab b1 `ask`), the head is one line: the title
+        // and what the agent does, as its meta.
+        {...(online ? compact
+          ? { description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' as const }
+          : { description: t('machineResources.ask.description') } : {})}
       >
         <View testID="machine-resources-ask" style={styles.stack}>
           {online ? (
@@ -94,11 +98,11 @@ export const MachineResourcesAskBlock = React.memo(
               machineName={props.machineName}
               directory={directory}
               subject={props.subject}
-              compact={props.presentation === 'compact'}
+              compact={compact}
             />
           ) : (
             <AskSuggestions {...props} online={online} directory={directory} onFill={fillGlobalComposer}
-              compact={props.presentation === 'compact'} />
+              compact={compact} />
           )}
         </View>
       </ItemGroup>
@@ -294,9 +298,11 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
           leftBehindCount,
           automationsEnabled: automations.enabled,
           subject: props.subject,
+          compact: props.compact === true,
         }, previousSuggestions.current),
       [
         language,
+        props.compact,
         props.subject,
         automations.enabled,
         calm,

@@ -75,6 +75,7 @@ type Section = Readonly<{
   key: string;
   title: string;
   description?: string;
+  descriptionPlacement?: 'below' | 'inline';
   rows: readonly InstalledRow[];
   /** Native family facts for a kind section; Machine/Project groups mix families and carry none. */
   family?: ManagedInventorySectionsState['families'][number];
@@ -111,6 +112,8 @@ export type ManagedInventoryKindSection = Readonly<{
   key: string;
   title: string;
   description?: string;
+  /** The description as the title row's meta (a page that reads its sections that way, lab machine-surfaces b4). */
+  descriptionPlacement?: 'below' | 'inline';
   kinds: readonly InstalledRow['kind'][];
   /** The section head's own action (Open in Installed ›), in place of All while every row is shown. */
   action?: React.ReactNode;
@@ -145,6 +148,7 @@ export function ManagedInventoryDirectory(
         if (rows.length === 0 && !loading) return [];
         const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
         return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
+          ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
           ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
       });
     }
@@ -499,6 +503,7 @@ function InventorySection(
       title={section.title}
       titleStyle={props.nested ? styles.nestedTitle : undefined}
       description={section.description}
+      descriptionPlacement={section.descriptionPlacement}
       titleAccessory={known && !canContinue && section.rows.length > 0 ? <Count value={section.rows.length} /> : undefined}
       action={all ?? section.action}
       // All / Fewer is a short continuation: it stays beside the title (lab ip:all), even above a description.

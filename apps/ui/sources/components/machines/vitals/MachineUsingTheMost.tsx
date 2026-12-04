@@ -2,7 +2,6 @@ import * as React from 'react';
 import { Collection, useHappierCollection } from '@happier-dev/plugin-ui';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
-import { StyleSheet } from 'react-native-unistyles';
 
 import {
   buildProcessesSummaryRows,
@@ -21,8 +20,6 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -148,11 +145,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
   return (
     <ItemGroup
       title={t('machineVitals.usingTheMost.title')}
-      titleAccessory={
-        <Text style={styles.meta}>
-          {t('machineVitals.usingTheMost.byWhatStartedIt')}
-        </Text>
-      }
+      description={t('machineVitals.usingTheMost.byWhatStartedIt')}
+      descriptionPlacement="inline"
       action={
         <SectionActionButton
           testID="machine-using-the-most-open"
@@ -187,10 +181,3 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
     </ItemGroup>
   );
 });
-
-const styles = StyleSheet.create((theme) => ({
-  meta: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
-  },
-}));

@@ -2236,6 +2236,7 @@ const scopeSectionTranslations = {
     title: '技能与 MCP 服务器',
     descMachine:
       '{machine} 上的会话会获得这些内容。这里的开关只为 {machine} 设置规则；针对智能体的例外仍然有效。',
+    sheetMachine: '开关只为 {machine} 设置规则',
     descProject:
       '你在 {project} 中的会话在每台机器上都会获得这些内容。这里的开关只为 {project} 设置规则；针对智能体的例外仍然有效。',
     descProjectTeam:
@@ -2647,8 +2648,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "zhHans": {
-        ask: { title: '询问智能体', placeholder: Shared_machineResourceUiTranslations.machinePhrase('询问关于 ', '…'), description: '它可以读取本页显示的内容并提出更改建议。未经你的批准，不会停止或删除任何内容。', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' 处于离线状态，智能体现在无法查看它。') },
+        ask: { title: '询问智能体', placeholder: Shared_machineResourceUiTranslations.machinePhrase('询问关于 ', '…'), description: '它可以读取本页显示的内容并提出更改建议。未经你的批准，不会停止或删除任何内容。', compactDescription: '它会读取此页面并提出更改；未经你同意不会停止任何内容', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' 处于离线状态，智能体现在无法查看它。') },
         askSuggestions: {
+            short: { memory: '为什么内存在上涨？', disk: '可以释放什么？', storage: 'Happier 存了什么？', leftBehind: '可以清理什么？', guard: '开启 Guard 会怎样？', overview: '它状态如何？', processes: '什么占用内存最多？', lastReport: '它最后报告了什么？', lastStorageReport: '它的存储情况如何？', notifyWhenBack: '它恢复后通知我', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('', ' 为什么内存不足？'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('查找可以在 ', ' 上释放的空间'),
@@ -9409,7 +9411,7 @@ const zhHans: MachineAgentsTranslation = {
     signInCancelled: "登录已取消。准备好后可以重新打开。",
     signInServiceUnsupported: "此服务无法为此代理登录。请选择其他登录方式。",
     sectionTitle: '智能体',
-    sectionDescription: '此机器上的编程智能体，以及各自的登录方式。',
+    sectionDescription: '此处会话可以运行的内容',
     addTitle: '添加智能体',
     addMore: ({ count }) => (count === 1 ? `还有 1 个可在此运行` : `还有 ${count} 个可在此运行`),
     showAll: '显示全部',
@@ -9736,8 +9738,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 apps: "应用和插件",
                 setup: "设置",
                 find: "查找工具",
-                installedDescription: "Happier 在这里管理的内容。",
-                setupDescription: "这台机器使用的预设、配方和登录。",
+                installedDescription: "Happier 在这里管理的内容",
+                setupDescription: "这台机器使用的预设、配方和登录",
                 recipes: "配方",
                 recipesInPlace: ({ count }) => `${count} 已应用`,
                 signIns: "登录",
@@ -12021,7 +12023,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `${machine} 上按计划运行的内容。从不显示命令。`,
+            sheetDescription: ({ machine }) => `${machine} 上按计划运行的内容；从不显示命令`,
             readAgain: "重新读取",
             title: "计划任务",
             more: "显示更多",

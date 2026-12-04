@@ -2319,6 +2319,7 @@ const scopeSectionTranslations = {
     title: 'Habilidades e servidores MCP',
     descMachine:
       'O que as sessões em {machine} recebem. Um interruptor aqui define uma regra só para {machine}; as exceções de agente continuam valendo.',
+    sheetMachine: 'um interruptor define uma regra só para {machine}',
     descProject:
       'Suas sessões em {project} recebem isto em todas as máquinas. Um interruptor aqui define uma regra só para {project}; as exceções de agente continuam valendo.',
     descProjectTeam:
@@ -2738,8 +2739,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "pt": {
-        ask: { title: 'Perguntar a um agente', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Pergunte sobre ', '…'), description: 'Ele pode ler o que esta página mostra e propor mudanças. Nada é parado ou excluído sem a sua aprovação.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' está offline, então um agente não pode verificá-la agora.') },
+        ask: { title: 'Perguntar a um agente', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Pergunte sobre ', '…'), description: 'Ele pode ler o que esta página mostra e propor mudanças. Nada é parado ou excluído sem a sua aprovação.', compactDescription: 'ele lê esta página e propõe mudanças; nada para sem você', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' está offline, então um agente não pode verificá-la agora.') },
         askSuggestions: {
+            short: { memory: 'Por que a memória está subindo?', disk: 'O que posso liberar?', storage: 'O que o Happier guarda?', leftBehind: 'O que posso limpar?', guard: 'O que ativar o Guard faria?', overview: 'Como ela está?', processes: 'O que usa mais memória?', lastReport: 'O que ela informou por último?', lastStorageReport: 'Como estava o armazenamento dela?', notifyWhenBack: 'Avise-me quando ela voltar', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Porque é que ', ' tem pouca memória?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Encontra espaço que posso libertar em ', ''),
@@ -9509,7 +9511,7 @@ const pt: MachineAgentsTranslation = {
     signInCancelled: "O login foi cancelado. Você pode abri-lo novamente quando quiser.",
     signInServiceUnsupported: "Este serviço não pode autenticar este agente. Escolha outro método de login.",
     sectionTitle: 'Agentes',
-    sectionDescription: 'Os agentes de programação desta máquina e como cada um entra.',
+    sectionDescription: 'o que as sessões aqui podem executar',
     addTitle: 'Adicionar um agente',
     addMore: ({ count }) => (count === 1 ? `Mais 1 funciona aqui` : `Mais ${count} funcionam aqui`),
     showAll: 'Mostrar todos',
@@ -9836,8 +9838,8 @@ const machineDetailPageTranslations = { pt: translated({
                 apps: "Apps e plugins",
                 setup: "Configuração",
                 find: "Encontrar uma ferramenta",
-                installedDescription: "O que o Happier gere aqui.",
-                setupDescription: "Predefinições, receitas e inícios de sessão com que esta máquina está configurada.",
+                installedDescription: "o que o Happier gere aqui",
+                setupDescription: "predefinições, receitas e inícios de sessão com que esta máquina está configurada",
                 recipes: "Receitas",
                 recipesInPlace: ({ count }) => `${count} aplicadas`,
                 signIns: "Inícios de sessão",
@@ -12121,7 +12123,7 @@ const machineDetailPageTranslations = { pt: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `O que corre com horário em ${machine}. Os comandos nunca são mostrados.`,
+            sheetDescription: ({ machine }) => `o que corre com horário em ${machine}; os comandos nunca são mostrados`,
             readAgain: "Ler novamente",
             title: "Agendado",
             more: "Mostrar mais",

@@ -10,6 +10,13 @@ export type MachineResourceSuggestionKind = 'memory' | 'disk' | 'storage' | 'lef
     | 'processes' | 'weeklyReview' | 'lastReport' | 'lastStorageReport' | 'notifyWhenBack'
     | 'setupDocker' | 'setupReview' | 'setupHarden' | 'securityAccess' | 'securityNetwork' | 'securityUpdates';
 
+/** The kinds a compact chip names in a few words (lab b1 `ask`); the prompt it fills still names the machine. */
+const SHORT_TITLE_KINDS = ['memory', 'disk', 'storage', 'leftBehind', 'guard', 'overview', 'processes', 'lastReport',
+    'lastStorageReport', 'notifyWhenBack'] as const satisfies readonly MachineResourceSuggestionKind[];
+type ShortTitleKind = typeof SHORT_TITLE_KINDS[number];
+const isShortTitleKind = (kind: MachineResourceSuggestionKind): kind is ShortTitleKind =>
+    (SHORT_TITLE_KINDS as readonly MachineResourceSuggestionKind[]).includes(kind);
+
 /** What the open tab is about: its Ask block suggests that subject (the resource tabs share resource prompts). */
 export type MachineResourceSuggestionSubject = 'resources' | 'setup' | 'security';
 const SUBJECT_PROMPTS = {
@@ -55,6 +62,8 @@ export type MachineResourceSuggestionFacts = Readonly<{
     automationsEnabled?: boolean;
     /** The open tab's subject; resource tabs when absent. */
     subject?: MachineResourceSuggestionSubject;
+    /** Chips on the Overview's compact Ask line: short titles; each still fills its full prompt. */
+    compact?: boolean;
 }>;
 
 /** Three current-report prompts online; offline, only prompts backed by retained reports. No side effects. */
@@ -70,9 +79,12 @@ export function deriveMachineResourceSuggestions(
     const placement: HomeComposerSuggestionPlacement | null = facts.online
         ? { serverId: machine.serverId, machineId: machine.machineId, directory: machine.directory }
         : null;
+    // An asleep machine's "Tell me when it wakes" is already short; its compact chip keeps it.
+    const shortTitle = (kind: MachineResourceSuggestionKind): string | null => facts.compact && isShortTitleKind(kind)
+        && !(kind === 'notifyWhenBack' && facts.asleep) ? t(`machineResources.askSuggestions.short.${kind}`) : null;
     const make = (kind: MachineResourceSuggestionKind, title: string, reason: string, text = title): MachineResourceComposerSuggestion => ({
         id: `machineResources:${machine.serverId ?? ''}:${machine.machineId}:${kind}`,
-        source: 'machineResources', kind, machine, title, reason,
+        source: 'machineResources', kind, machine, title: shortTitle(kind) ?? title, reason,
         ...(kind === 'weeklyReview' ? { intent: 'automation' as const } : {}),
         fill: { text, placement: kind === 'weeklyReview' ? null : placement },
     });

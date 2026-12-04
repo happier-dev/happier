@@ -2284,6 +2284,7 @@ const scopeSectionTranslations = {
     title: 'スキルと MCP サーバー',
     descMachine:
       '{machine} 上のセッションが受け取るものです。ここのスイッチは {machine} だけのルールを設定し、エージェントごとの例外は引き続き有効です。',
+    sheetMachine: 'スイッチは {machine} だけのルールを設定します',
     descProject:
       '{project} のセッションは、どのマシンでもこれらを受け取ります。ここのスイッチは {project} だけのルールを設定し、エージェントごとの例外は引き続き有効です。',
     descProjectTeam:
@@ -2702,8 +2703,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "ja": {
-        ask: { title: 'エージェントに聞く', placeholder: Shared_machineResourceUiTranslations.machinePhrase('', 'について質問…'), description: 'このページの内容を読んで変更を提案できます。あなたの承認なしに停止や削除は行われません。', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' はオフラインのため、今はエージェントが確認できません。') },
+        ask: { title: 'エージェントに聞く', placeholder: Shared_machineResourceUiTranslations.machinePhrase('', 'について質問…'), description: 'このページの内容を読んで変更を提案できます。あなたの承認なしに停止や削除は行われません。', compactDescription: 'このページを読んで変更を提案します。承認なしには何も止めません', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' はオフラインのため、今はエージェントが確認できません。') },
         askSuggestions: {
+            short: { memory: 'メモリが増えているのはなぜ？', disk: '何を空けられる？', storage: 'Happier は何を保存している？', leftBehind: '何を片付けられる？', guard: 'Guard をオンにするとどうなる？', overview: '調子はどう？', processes: '一番メモリを使っているのは？', lastReport: '最後の報告は？', lastStorageReport: '最後のストレージの状態は？', notifyWhenBack: '戻ったら知らせて', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('', ' のメモリが不足しているのはなぜ？'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('', ' で空けられる容量を探して'),
@@ -9469,7 +9471,7 @@ const ja: MachineAgentsTranslation = {
     signInCancelled: "サインインはキャンセルされました。準備ができたら開き直せます。",
     signInServiceUnsupported: "このサービスではこのエージェントにサインインできません。別の方法を選んでください。",
     sectionTitle: 'エージェント',
-    sectionDescription: 'このマシンのコーディングエージェントと、それぞれのサインイン方法。',
+    sectionDescription: 'ここでのセッションが実行できるもの',
     addTitle: 'エージェントを追加',
     addMore: ({ count }) => (count === 1 ? `ここで動くものがあと 1 つ` : `ここで動くものがあと ${count} つ`),
     showAll: 'すべて表示',
@@ -9796,8 +9798,8 @@ const machineDetailPageTranslations = { ja: translated({
                 apps: "アプリとプラグイン",
                 setup: "セットアップ",
                 find: "ツールを検索",
-                installedDescription: "Happier がここで管理しているもの。",
-                setupDescription: "このマシンの設定に使われているプリセット、レシピ、サインイン。",
+                installedDescription: "Happier がここで管理しているもの",
+                setupDescription: "このマシンの設定に使われているプリセット、レシピ、サインイン",
                 recipes: "レシピ",
                 recipesInPlace: ({ count }) => `${count} 適用済み`,
                 signIns: "サインイン",
@@ -12081,7 +12083,7 @@ const machineDetailPageTranslations = { ja: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `${machine} で定期実行されるもの。コマンドは表示されません。`,
+            sheetDescription: ({ machine }) => `${machine} で定期実行されるもの。コマンドは表示されません`,
             readAgain: "再読み込み",
             title: "スケジュール",
             more: "さらに表示",

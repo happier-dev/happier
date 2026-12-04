@@ -101,6 +101,7 @@ export function MachineInventoryBlock(
       key: 'installed',
       title: t('machineDetailPage.toolsTab.installed'),
       description: t('machineDetailPage.toolsTab.installedDescription'),
+      descriptionPlacement: 'inline' as const,
       kinds: INSTALLED_KINDS,
       action: (
         <SectionActionButton

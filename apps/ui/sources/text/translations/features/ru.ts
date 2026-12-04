@@ -2308,6 +2308,7 @@ const scopeSectionTranslations = {
     title: 'Навыки и серверы MCP',
     descMachine:
       'Что получают сессии на {machine}. Переключатель здесь задаёт правило только для {machine}; исключения для агентов по-прежнему действуют.',
+    sheetMachine: 'переключатель задаёт правило только для {machine}',
     descProject:
       'Ваши сессии в {project} получают это на каждой машине. Переключатель здесь задаёт правило только для {project}; исключения для агентов по-прежнему действуют.',
     descProjectTeam:
@@ -2748,8 +2749,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "ru": {
-        ask: { title: 'Спросить агента', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Спросите о ', '…'), description: 'Он может прочитать то, что показывает эта страница, и предложить изменения. Без вашего одобрения ничего не останавливается и не удаляется.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' не в сети, поэтому агент сейчас не может её проверить.') },
+        ask: { title: 'Спросить агента', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Спросите о ', '…'), description: 'Он может прочитать то, что показывает эта страница, и предложить изменения. Без вашего одобрения ничего не останавливается и не удаляется.', compactDescription: 'он читает эту страницу и предлагает изменения; без вас ничего не останавливается', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' не в сети, поэтому агент сейчас не может её проверить.') },
         askSuggestions: {
+            short: { memory: 'Почему растёт память?', disk: 'Что можно освободить?', storage: 'Что хранит Happier?', leftBehind: 'Что можно убрать?', guard: 'Что даст включение Guard?', overview: 'Как она?', processes: 'Что занимает больше всего памяти?', lastReport: 'Что она сообщила последним?', lastStorageReport: 'Что было с её диском?', notifyWhenBack: 'Сообщить, когда она вернётся', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Почему у ', ' мало памяти?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Найди место, которое можно освободить на ', ''),
@@ -9551,7 +9553,7 @@ const ru: MachineAgentsTranslation = {
     signInCancelled: "Вход отменён. Его можно открыть снова, когда будете готовы.",
     signInServiceUnsupported: "Эта служба не может выполнить вход для этого агента. Выберите другой способ.",
     sectionTitle: 'Агенты',
-    sectionDescription: 'Агенты для программирования на этой машине и как каждый из них выполняет вход.',
+    sectionDescription: 'что могут запускать сессии здесь',
     addTitle: 'Добавить агента',
     addMore: ({ count }) => (count === 1 ? `Ещё 1 работает здесь` : `Ещё ${count} работают здесь`),
     showAll: 'Показать все',
@@ -9878,8 +9880,8 @@ const machineDetailPageTranslations = { ru: translated({
                 apps: "Приложения и плагины",
                 setup: "Настройка",
                 find: "Найти инструмент",
-                installedDescription: "То, чем Happier управляет здесь.",
-                setupDescription: "Пресеты, рецепты и входы, с которыми настроена эта машина.",
+                installedDescription: "то, чем Happier управляет здесь",
+                setupDescription: "пресеты, рецепты и входы, с которыми настроена эта машина",
                 recipes: "Рецепты",
                 recipesInPlace: ({ count }) => `${count} применено`,
                 signIns: "Входы",
@@ -12163,7 +12165,7 @@ const machineDetailPageTranslations = { ru: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `Что запускается по расписанию на ${machine}. Команды никогда не показываются.`,
+            sheetDescription: ({ machine }) => `что запускается по расписанию на ${machine}; команды никогда не показываются`,
             readAgain: "Прочитать снова",
             title: "По расписанию",
             more: "Показать ещё",

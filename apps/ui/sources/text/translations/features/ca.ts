@@ -2321,6 +2321,7 @@ const scopeSectionTranslations = {
     title: 'Habilitats i servidors MCP',
     descMachine:
       'El que reben les sessions a {machine}. Un interruptor aquí defineix una regla només per a {machine}; les excepcions d’agent continuen vigents.',
+    sheetMachine: 'un interruptor fixa una regla només per a {machine}',
     descProject:
       'Les teves sessions a {project} reben això a totes les màquines. Un interruptor aquí defineix una regla només per a {project}; les excepcions d’agent continuen vigents.',
     descProjectTeam:
@@ -2744,8 +2745,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "ca": {
-        ask: { title: 'Pregunta a un agent', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Pregunta sobre ', '…'), description: 'Pot llegir el que mostra aquesta pàgina i proposar canvis. No s’atura ni s’elimina res sense la teva aprovació.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' està fora de línia, així que ara un agent no la pot consultar.') },
+        ask: { title: 'Pregunta a un agent', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Pregunta sobre ', '…'), description: 'Pot llegir el que mostra aquesta pàgina i proposar canvis. No s’atura ni s’elimina res sense la teva aprovació.', compactDescription: 'llegeix aquesta pàgina i proposa canvis; res s’atura sense tu', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' està fora de línia, així que ara un agent no la pot consultar.') },
         askSuggestions: {
+            short: { memory: 'Per què puja la memòria?', disk: 'Què puc alliberar?', storage: 'Què desa Happier?', leftBehind: 'Què puc netejar?', guard: 'Què faria activar Guard?', overview: 'Com va?', processes: 'Què fa servir més memòria?', lastReport: 'Què va informar per última vegada?', lastStorageReport: 'Com estava el seu emmagatzematge?', notifyWhenBack: 'Avisa’m quan torni', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Per què ', ' té poca memòria?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Troba espai que puc alliberar a ', ''),
@@ -9515,7 +9517,7 @@ const ca: MachineAgentsTranslation = {
     signInCancelled: "S’ha cancel·lat l’inici de sessió. Pots tornar-lo a obrir quan vulguis.",
     signInServiceUnsupported: "Aquest servei no pot iniciar sessió en aquest agent. Tria un altre mètode.",
     sectionTitle: 'Agents',
-    sectionDescription: 'Els agents de programació d’aquesta màquina i com inicia sessió cadascun.',
+    sectionDescription: 'el que poden executar les sessions d’aquí',
     addTitle: 'Afegeix un agent',
     addMore: ({ count }) => (count === 1 ? `1 més funciona aquí` : `${count} més funcionen aquí`),
     showAll: 'Mostra-ho tot',
@@ -9842,8 +9844,8 @@ const machineDetailPageTranslations = { ca: translated({
                 apps: "Apps i connectors",
                 setup: "Configuració",
                 find: "Cerca una eina",
-                installedDescription: "El que Happier gestiona aquí.",
-                setupDescription: "Plantilles, receptes i inicis de sessió amb què està configurada aquesta màquina.",
+                installedDescription: "el que Happier gestiona aquí",
+                setupDescription: "plantilles, receptes i inicis de sessió amb què està configurada aquesta màquina",
                 recipes: "Receptes",
                 recipesInPlace: ({ count }) => `${count} aplicades`,
                 signIns: "Inicis de sessió",
@@ -12127,7 +12129,7 @@ const machineDetailPageTranslations = { ca: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `El que s’executa amb horari a ${machine}. Les ordres no es mostren mai.`,
+            sheetDescription: ({ machine }) => `el que s’executa amb horari a ${machine}; les ordres no es mostren mai`,
             readAgain: "Torna a llegir",
             title: "Programat",
             more: "Mostra’n més",

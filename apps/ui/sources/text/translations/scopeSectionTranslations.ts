@@ -119,7 +119,7 @@ export const scopeSectionTranslations = {
     title: 'Skills and MCP servers',
     descMachine:
       'What sessions on {machine} get. A switch here sets a rule for {machine} only; agent exceptions still hold.',
-    sheetMachine: 'A switch sets a rule for {machine} only.',
+    sheetMachine: 'a switch sets a rule for {machine} only',
     descProject:
       'Your sessions in {project} get these on every machine. A switch here sets a rule for {project} only; agent exceptions still hold.',
     descProjectTeam:

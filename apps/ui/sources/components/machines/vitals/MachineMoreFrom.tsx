@@ -219,9 +219,8 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   return (
     <ItemGroup
       title={t('machineVitals.more.title', { machine: props.machineName })}
-      titleAccessory={
-        <Text style={styles.titleNote}>{t('machineVitals.more.reported')}</Text>
-      }
+      description={t('machineVitals.more.reported')}
+      descriptionPlacement="inline"
     >
       <View testID="machine-vitals-more">
         {facts.length > 0 ? <MachineFactCells cells={facts} /> : null}
@@ -265,10 +264,6 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
 });
 
 const styles = StyleSheet.create((theme) => ({
-  titleNote: {
-    ...Typography.variant('meta'),
-    color: theme.colors.text.secondary,
-  },
   rowDivider: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.subtle,

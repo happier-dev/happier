@@ -19,6 +19,21 @@ describe('machine resource suggestions', () => {
         expect(suggestions[2]!.reason).toContain('7');
     });
 
+    it('gives the compact chips short titles without the machine, and still asks about the machine by name', () => {
+        const facts = { ...calm, calm: false, memoryPressure: 'critical' as const, leftBehindCount: 2, guardEnabled: false };
+        const full = deriveMachineResourceSuggestions(facts);
+        const compact = deriveMachineResourceSuggestions({ ...facts, compact: true });
+        expect(compact.map((suggestion) => suggestion.kind)).toEqual(full.map((suggestion) => suggestion.kind));
+        expect(compact.map((suggestion) => suggestion.title)).toEqual([
+            t('machineResources.askSuggestions.short.memory'),
+            t('machineResources.askSuggestions.short.leftBehind'),
+            t('machineResources.askSuggestions.short.guard'),
+        ]);
+        expect(compact.every((suggestion) => !suggestion.title.includes(machine.name))).toBe(true);
+        expect(compact.map((suggestion) => suggestion.fill)).toEqual(full.map((suggestion) => suggestion.fill));
+        expect(compact.every((suggestion) => suggestion.fill.text.includes(machine.name))).toBe(true);
+    });
+
     it('uses owner severity rather than inventing a low-disk threshold, and keeps unknowns unknown', () => {
         const suggestions = deriveMachineResourceSuggestions({ machine, online: true,
             memoryPressure: 'not_reported', disk: { availableBytes: 0, totalBytes: 100, tone: 'calm' } });

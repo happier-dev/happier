@@ -2317,6 +2317,7 @@ const scopeSectionTranslations = {
     title: 'Umiejętności i serwery MCP',
     descMachine:
       'To, co dostają sesje na {machine}. Przełącznik tutaj ustawia regułę tylko dla {machine}; wyjątki dla agentów nadal obowiązują.',
+    sheetMachine: 'przełącznik ustawia regułę tylko dla {machine}',
     descProject:
       'Twoje sesje w {project} dostają to na każdej maszynie. Przełącznik tutaj ustawia regułę tylko dla {project}; wyjątki dla agentów nadal obowiązują.',
     descProjectTeam:
@@ -2756,8 +2757,9 @@ return { resourceProposalTranslations };
 const Domain_machineResourceUiTranslations = (() => {
 const machineResourceUiTranslations = {
   "pl": {
-        ask: { title: 'Zapytaj agenta', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Zapytaj o ', '…'), description: 'Może przeczytać, co pokazuje ta strona, i zaproponować zmiany. Nic nie zostanie zatrzymane ani usunięte bez Twojej zgody.', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' jest offline, więc agent nie może teraz jej sprawdzić.') },
+        ask: { title: 'Zapytaj agenta', placeholder: Shared_machineResourceUiTranslations.machinePhrase('Zapytaj o ', '…'), description: 'Może przeczytać, co pokazuje ta strona, i zaproponować zmiany. Nic nie zostanie zatrzymane ani usunięte bez Twojej zgody.', compactDescription: 'czyta tę stronę i proponuje zmiany; nic nie zostanie zatrzymane bez ciebie', offline: Shared_machineResourceUiTranslations.machinePhrase('', ' jest offline, więc agent nie może teraz jej sprawdzić.') },
         askSuggestions: {
+            short: { memory: 'Dlaczego pamięć rośnie?', disk: 'Co mogę zwolnić?', storage: 'Co przechowuje Happier?', leftBehind: 'Co mogę posprzątać?', guard: 'Co da włączenie Guard?', overview: 'Jak sobie radzi?', processes: 'Co zużywa najwięcej pamięci?', lastReport: 'Co ostatnio zgłosiła?', lastStorageReport: 'Jak wyglądało jej miejsce na dysku?', notifyWhenBack: 'Daj znać, gdy wróci', },
             prompts: {
                 memory: Shared_machineResourceUiTranslations.machinePhrase('Dlaczego na ', ' brakuje pamięci?'),
                 disk: Shared_machineResourceUiTranslations.machinePhrase('Znajdź miejsce do zwolnienia na ', ''),
@@ -9549,7 +9551,7 @@ const pl: MachineAgentsTranslation = {
     signInCancelled: "Logowanie anulowano. Możesz je otworzyć ponownie, gdy zechcesz.",
     signInServiceUnsupported: "Ta usługa nie może zalogować tego agenta. Wybierz inną metodę logowania.",
     sectionTitle: 'Agenci',
-    sectionDescription: 'Agenci programistyczni na tej maszynie i sposób logowania każdego z nich.',
+    sectionDescription: 'co mogą tu uruchamiać sesje',
     addTitle: 'Dodaj agenta',
     addMore: ({ count }) => (count === 1 ? `Jeszcze 1 działa tutaj` : `Jeszcze ${count} działa tutaj`),
     showAll: 'Pokaż wszystkie',
@@ -9876,8 +9878,8 @@ const machineDetailPageTranslations = { pl: translated({
                 apps: "Aplikacje i wtyczki",
                 setup: "Konfiguracja",
                 find: "Znajdź narzędzie",
-                installedDescription: "To, czym Happier tu zarządza.",
-                setupDescription: "Presety, przepisy i logowania, z którymi skonfigurowano tę maszynę.",
+                installedDescription: "to, czym Happier tu zarządza",
+                setupDescription: "presety, przepisy i logowania, z którymi skonfigurowano tę maszynę",
                 recipes: "Przepisy",
                 recipesInPlace: ({ count }) => `${count} zastosowane`,
                 signIns: "Logowania",
@@ -12161,7 +12163,7 @@ const machineDetailPageTranslations = { pl: translated({
             })[operation][outcome],
         },
         machineScheduled: {
-            sheetDescription: ({ machine }) => `Co działa według harmonogramu na ${machine}. Polecenia nigdy nie są pokazywane.`,
+            sheetDescription: ({ machine }) => `co działa według harmonogramu na ${machine}; polecenia nigdy nie są pokazywane`,
             readAgain: "Odczytaj ponownie",
             title: "Zaplanowane",
             more: "Pokaż więcej",
