@@ -93,10 +93,10 @@ export function createUsageAccountingReader(context: Readonly<{
                             if (wantsCatalog) knownCatalog = retainUsageModelPriceCatalog(priceCatalog);
                         }
                         const chunk = new Map<string, AccountingRead>();
-                        const complete = (id: string, value: AccountingRead) => {
-                            if (!wanted.delete(id)) throw invalid('duplicate_result', ['results']);
+                        const publishBorrowers = (id: string, value: AccountingRead, detailDemand?: boolean) => {
                             for (const key of selected.get(id)!.keys) {
                                 const [, detail, sessions] = JSON.parse(key) as [string, boolean, boolean];
+                                if (detailDemand !== undefined && detail !== detailDemand) continue;
                                 let delivered = value;
                                 // Keep older rich answers intact until they carry
                                 // the compact producer's grouped facts.
@@ -109,14 +109,20 @@ export function createUsageAccountingReader(context: Readonly<{
                                     : admitUsageAnalyticsServerPrices(delivered, selected.get(id)!.query));
                             }
                         };
+                        const complete = (id: string, value: AccountingRead, paged = false) => {
+                            if (!wanted.delete(id)) throw invalid('duplicate_result', ['results']);
+                            publishBorrowers(id, value, paged ? true : undefined);
+                        };
                         for (const row of batch.results) {
                             const id = getUsageAnalyticsQueryRequestKey(row.query);
                             if (!selected.has(id) || seen.has(id)) throw invalid('result_membership', ['results']);
                             seen.add(id);
                             if ('error' in row) { complete(id, { error: row.error }); continue; }
                             const value = { ...row.value, ...(priceCatalog ? { priceCatalog } : {}) };
-                            if (selected.get(id)!.detail && value.summary && value.contributions === undefined) pages.set(id, { value, rows: [] });
-                            else complete(id, value);
+                            if (selected.get(id)!.detail && value.summary && value.contributions === undefined) {
+                                pages.set(id, { value, rows: [] });
+                                publishBorrowers(id, value, false);
+                            } else complete(id, value);
                         }
                         for (const page of batch.contributionPages ?? []) {
                             const id = getUsageAnalyticsQueryRequestKey(page.query);
@@ -131,7 +137,7 @@ export function createUsageAccountingReader(context: Readonly<{
                                 ? held.rows.length !== page.totalCount : page.nextOffset !== held.rows.length || page.rows.length === 0))
                                 throw invalid('detail_completion', ['contributionPages', 'nextOffset']);
                             if (page.nextOffset === null) {
-                                complete(id, { ...held.value, contributions: held.rows });
+                                complete(id, { ...held.value, contributions: held.rows }, true);
                                 pages.delete(id);
                             }
                         }

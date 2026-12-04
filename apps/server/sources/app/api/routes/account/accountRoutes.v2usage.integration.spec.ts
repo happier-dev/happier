@@ -317,6 +317,23 @@ describe("accountRoutes v2 usage", () => {
             const chunks = streamedBody.trim().split('\n').map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
             expect(chunks.flatMap(chunk => chunk.results)).toHaveLength(1);
             expect(chunks.flatMap(chunk => chunk.contributionPages ?? []).map(page => page.rows.length)).toEqual([2, 2, 1]);
+            const aggregate = { ...query, topLimit: 3 };
+            let captures = 0;
+            databaseFault.onSnapshot = reader => { captures++; return reader; };
+            try {
+                const mixed = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { ...headers, accept: formatUsageAnalyticsBatchAccept() },
+                    payload: { queries: [query, aggregate], contributionQueries: [query] } });
+                expect(mixed.statusCode, mixed.body).toBe(200);
+                expect(captures).toBe(1);
+                const frames = mixed.body.trim().split('\n')
+                    .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+                expect(frames.slice(0, 3).map(frame => frame.results.map(result => result.query)))
+                    .toEqual([[], [query], [aggregate]]);
+                expect(frames.slice(0, 3).every(frame => frame.contributionPages === undefined)).toBe(true);
+                expect(frames.slice(3).flatMap(frame => frame.contributionPages ?? []))
+                    .toEqual(chunks.flatMap(frame => frame.contributionPages ?? []));
+            } finally { databaseFault.onSnapshot = null; }
             const priced = { ...query, includePriceCatalog: true };
             for (const media of ['application/json', 'application/x-ndjson']) {
                 const prices = (version?: string) => app.inject({ method: 'POST',

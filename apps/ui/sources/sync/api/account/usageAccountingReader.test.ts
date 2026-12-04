@@ -239,6 +239,53 @@ it('accepts a valid totals-only answer without inventing a missing contribution-
     await expect(accounting.read(query, undefined, true)).resolves.toEqual(value);
 });
 
+it('settles summary borrowers from a mixed accounting response while its exact detail is held', async () => {
+    const serverId = 'progressive-accounting';
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+        features: createRootLayoutFeaturesResponse({ features: { usage: { compactBatch: { enabled: true } } } }) } });
+    const row = { id: 'event', observedAtMs: 500, sessionId: 'session', turnId: 'turn', agentId: null,
+        modelId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
+        tokens: value.totals.tokens, cost: value.totals.cost };
+    let releasePages!: () => void;
+    const pagesReleased = new Promise<void>(resolve => { releasePages = resolve; });
+    let requests = 0;
+    let detailSettled = false;
+    const accounting = reader({ key: 'mixed', serverId, async read(_path, init, _options, consume) {
+        requests++;
+        const body = UsageAnalyticsQueryBatchRequestSchema.parse(JSON.parse(String(init?.body)));
+        const frames = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: [{ query,
+            value: { ...value, contributions: [row] } }] }, body, true)];
+        const encoder = new TextEncoder();
+        const text = (selected: typeof frames) => encoder.encode(selected.map(frame =>
+            JSON.stringify(encodeUsageAnalyticsBatchDelivery(frame, 'dictionary-v2')) + '\n').join(''));
+        return consume(new Response(new ReadableStream({
+            start(controller) { controller.enqueue(text(frames.filter(frame => !frame.contributionPages))); },
+            async pull(controller) {
+                await pagesReleased;
+                controller.enqueue(text(frames.filter(frame => frame.contributionPages)));
+                controller.close();
+            },
+        }), { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    } });
+    const summary = accounting.read(query, undefined, false, false);
+    const membership = accounting.read(query, undefined, false, true);
+    const detail = accounting.read(query).then(result => { detailSettled = true; return result; });
+    const published: UsageAnalyticsQueryResponse[] = [];
+    const summaries = Promise.all([summary.then(result => published.push(result)), membership.then(result => published.push(result))]);
+    try {
+        await expect.poll(() => published.length).toBe(2);
+        expect(requests).toBe(1);
+        expect(detailSettled).toBe(false);
+        expect(await summary).toMatchObject({ totals: value.totals });
+        expect(await summary).not.toHaveProperty('sessionMembership');
+        expect(await membership).toMatchObject({ sessionIds: ['session'], sessionMembership: { turns: expect.any(Array) } });
+        expect(await membership).not.toHaveProperty('contributions');
+        releasePages();
+        expect((await detail).contributions).toEqual([row]);
+        expect(requests).toBe(1);
+    } finally { releasePages(); await Promise.allSettled([summaries, detail]); resetServerFeaturesClientForTests(); }
+});
+
 it('publishes private membership only to the borrower that requested it', async () => {
     const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: [query], contributionQueries: [], sessionQueries: [query] });
     const response = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery({ v: 1, results: [{ query,

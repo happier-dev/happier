@@ -3674,8 +3674,8 @@ the amount. This keeps covered/unavailable cells truthful through Resource JSON;
 it does not add private report identities or new fields to legacy rich delivery.
 
 The captured UI transport requests `Accept: application/x-ndjson`. Each line is
-one closed V1 batch response: a shared catalog frame, then keyed query results and
-explicitly demanded `contributionPages`. A detail page carries its query, offset,
+one closed V1 batch response. Compact streams deliver the shared catalog and all
+keyed summary results before the requested `contributionPages`. A detail page carries its query, offset,
 total count and nullable next offset; its row count uses the query's existing
 `topLimit`. NDJSON delivers all pages from the same captured snapshot. JSON returns
 the first requested page and its explicit continuation; `contributionOffset`
