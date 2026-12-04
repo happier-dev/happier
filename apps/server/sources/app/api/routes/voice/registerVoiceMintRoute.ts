@@ -16,6 +16,7 @@ import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas"
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { readDailyHostedVoiceUsage, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
 
 type VoiceDenyReason =
     | "voice_disabled"
@@ -152,27 +153,26 @@ export function registerVoiceMintRoute(
                     return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
                 }
 
-                const { periodKey, grantedBy, maxSessionSeconds, maxConcurrentSessions, freeSessions, freeSessionsPerMonth } = quota;
+                const { periodKey, maxSessionSeconds, maxConcurrentSessions } = quota;
                 const depleted = { ok: false as const, statusCode: 403 as const, reason: "voice_balance_depleted" satisfies VoiceDenyReason };
                 if (maxConcurrentSessions <= 0) {
                     return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
                 }
-                if (quota.balance.remainingSeconds <= 0) return depleted;
+                if (quota.balance.remainingSeconds <= 0) {
+                    return quota.monthlySessionLimitReached
+                        ? { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason }
+                        : depleted;
+                }
 
                 const dailyRemainingSeconds = maxMinutesPerDay > 0
                     ? maxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now, userId)
                     : maxSessionSeconds;
-                const accountRemainingSeconds = Math.min(maxSessionSeconds, quota.balance.remainingSeconds, dailyRemainingSeconds);
+                const accountRemainingSeconds = Math.min(maxSessionSeconds,
+                    hostedVoiceMaxDurationSeconds(quota.balance.remainingSeconds, purpose), dailyRemainingSeconds);
                 if (accountRemainingSeconds <= 0) return depleted;
 
-                const active = await tx.voiceSessionLease.count({
-                    where: { accountId: userId, expiresAt: { gt: now }, conversation: null },
-                });
-                if (active >= maxConcurrentSessions) {
+                if (quota.activeSessions >= maxConcurrentSessions) {
                     return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
-                }
-                if (freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth) {
-                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
                 }
 
                 // Serializable admission makes this census and its new reservation one
@@ -185,16 +185,20 @@ export function registerVoiceMintRoute(
                 }
 
                 const bindingNonce = createVoiceProviderBindingNonce();
+                const billedSeconds = hostedVoiceBilledSeconds(reservedSeconds, purpose);
+                const packReservedSeconds = Math.max(0, billedSeconds - quota.monthlyRemainingSeconds);
                 const expiresAt = new Date(Date.now() + reservedSeconds * 1000);
                 const { id: leaseId } = await tx.voiceSessionLease.create({
                     data: {
                         accountId: userId,
                         sessionId,
                         periodKey,
-                        grantedBy,
+                        grantedBy: billedSeconds === packReservedSeconds ? "pack" : quota.grantedBy,
                         providerId: hostedRealtimeBridgeProviderId,
                         providerBindingNonce: bindingNonce,
                         reservedSeconds,
+                        purpose,
+                        packReservedSeconds,
                         expiresAt,
                         createdAt: now,
                     },

@@ -2,6 +2,8 @@ import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
+import { recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { VoiceProviderConversationIdentityCollisionError, assertVoiceProviderConversationIdentityExactMatch, createVoiceProviderConversationIdentity } from "./voiceProviderConversationIdentity";
 
@@ -119,6 +121,10 @@ export async function completeVoiceSession(input: Readonly<{
                         providerBindingNonce: true,
                         providerConversationId: true,
                         attestedDurationSeconds: true,
+                        reservedSeconds: true,
+                        packReservedSeconds: true,
+                        purpose: true,
+                        providerUsage: true,
                         claimedAt: true,
                         endedAt: true,
                         expiresAt: true,
@@ -295,6 +301,8 @@ export async function completeVoiceSession(input: Readonly<{
                     throw new VoiceCompletionConflictError();
                 }
             } else if (!existingForConversation) {
+                const { monthlySeconds, packSeconds } = splitHostedVoiceCharge(currentLease, durationSeconds);
+                await recordVoicePackDebitInTx(tx, currentLease.accountId, currentLease.id, packSeconds);
                 await tx.voiceConversation.create({
                     data: {
                         accountId: lease.accountId,
@@ -305,7 +313,8 @@ export async function completeVoiceSession(input: Readonly<{
                         startedAt,
                         endedAt,
                         durationSeconds,
-                        billedUnits: null,
+                        billedUnits: monthlySeconds,
+                        providerUsage: currentLease.providerUsage ?? undefined,
                         grantedBy: currentLease.grantedBy,
                         grantPeriodKey: currentLease.periodKey,
                     },

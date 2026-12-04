@@ -8,6 +8,8 @@ import { AccountPlanResponseV1Schema, AccountSupporterResponseV1Schema } from "@
 import { db, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { inTx } from "@/storage/inTx";
+import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 
 const { emitUpdate } = vi.hoisted(() => ({ emitUpdate: vi.fn() }));
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -21,7 +23,7 @@ import { setSessionPin } from "@/app/session/organization/organizationMutations"
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { billingRoutes } from "./registerBillingRoutes";
 import { reconcileBillingForRef } from "./reconcileBilling";
-import type { PolarClient } from "./polarClient";
+import { createPolarClient, type PolarClient } from "./polarClient";
 
 const DAY_MS = 86_400_000;
 const WEBHOOK_KEY = Buffer.from("polar-webhook-test-key-0123456789");
@@ -329,6 +331,30 @@ describe("Polar billing end to end on a real database", () => {
         expect(JSON.stringify(plan)).not.toContain(code);
         expect(polar.state.calls).toBe(0);
         await app.close();
+    });
+    it("persists Voice-only cancellation and payment grace while preserving non-Voice access and replay idempotency", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const fake = createFakePolar();
+        const expiry = new Date(Date.now() + 30 * DAY_MS);
+        const sub = subscription(account.id, PLUS.id, { current_period_end: expiry.toISOString() });
+        fake.state.subscriptions.push(sub);
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
+        const read = () => inTx(tx => readHostedAccountLimitsInTx(tx, account.id, BASE_ENV));
+        for (const [status, cancelAtPeriodEnd, blocked] of [
+            ["active", false, false], ["past_due", false, true], ["active", true, true], ["active", false, false],
+        ] as const) {
+            sub.status = status;
+            sub.cancel_at_period_end = cancelAtPeriodEnd;
+            expect(await reconcileBillingForRef(account.id, { env: BASE_ENV, polar })).toEqual({ changed: true });
+            expect(await read()).toMatchObject({ ok: true, plan: { id: PLUS.id }, voiceBillingBlocked: blocked,
+                limits: { sessionRetentionDays: PLUS.limits.sessionRetentionDays, pinnedSessions: PLUS.limits.pinnedSessions } });
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id } }))
+                .toMatchObject({ planEndsAt: expiry, planVoiceBillingBlocked: blocked });
+            expect(await reconcileBillingForRef(account.id, { env: BASE_ENV, polar })).toEqual({ changed: false });
+        }
+        sub.status = "canceled";
+        await reconcileBillingForRef(account.id, { env: BASE_ENV, polar });
+        expect(await read()).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: true, plan: { id: PLUS.id } });
     });
 
     it("blocks yearly Polar product tags from granting a plan while monthly-only is active", async () => {

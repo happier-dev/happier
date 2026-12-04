@@ -14,6 +14,7 @@ export type AccountPlanColumns = Readonly<{
     planSource: AccountPlanSource | null;
     planEndsAt: Date | null;
     planRenews: boolean;
+    planVoiceBillingBlocked: boolean;
     supporterRing: boolean;
 }>;
 
@@ -27,12 +28,13 @@ function sameDate(left: Date | null, right: Date | null): boolean {
 export async function writeTeamPlanStateInTx(
     tx: Tx,
     teamId: string,
-    next: Readonly<{ paidSeats: number; planEndsAt: Date | null }>,
+    next: Readonly<{ paidSeats: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean }>,
 ): Promise<void> {
     const current = await tx.team.findUnique({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true },
+        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true },
     });
-    if (!current || (current.paidSeats === next.paidSeats && sameDate(current.planEndsAt, next.planEndsAt))) return;
+    if (!current || (current.paidSeats === next.paidSeats && sameDate(current.planEndsAt, next.planEndsAt)
+        && current.planVoiceBillingBlocked === next.planVoiceBillingBlocked)) return;
     await tx.team.update({ where: { id: teamId }, data: next });
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
@@ -61,7 +63,7 @@ export async function writeAccountPlanStateInTx(
 ): Promise<Readonly<{ changed: boolean }>> {
     const current = await tx.account.findUnique({
         where: { id: accountId },
-        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, supporterRing: true },
+        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true, supporterRing: true },
     });
     if (!current) return { changed: false };
 
@@ -70,6 +72,9 @@ export async function writeAccountPlanStateInTx(
     if (next.planSource !== undefined && next.planSource !== current.planSource) data.planSource = next.planSource;
     if (next.planEndsAt !== undefined && !sameDate(next.planEndsAt, current.planEndsAt)) data.planEndsAt = next.planEndsAt;
     if (next.planRenews !== undefined && next.planRenews !== current.planRenews) data.planRenews = next.planRenews;
+    if (next.planVoiceBillingBlocked !== undefined && next.planVoiceBillingBlocked !== current.planVoiceBillingBlocked) {
+        data.planVoiceBillingBlocked = next.planVoiceBillingBlocked;
+    }
     if (next.supporterRing !== undefined && next.supporterRing !== current.supporterRing) data.supporterRing = next.supporterRing;
     if (Object.keys(data).length === 0) return { changed: false };
 

@@ -1,0 +1,71 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { createPolarClient } from "@/app/billing/polarClient";
+import { readPolarVoicePackOrders, readVoicePacksConfig } from "./voicePacksConfig";
+
+const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
+const accountId = "cm123456789012345678901234";
+const config = { v: 1, packs: [{ minutes: 200, polarProductId: productId, amountMinor: 1200, currency: "usd" }] };
+const env = { HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify(config) };
+const paidOrder = {
+    id: "order-1", status: "paid", paid: true, product_id: productId, created_at: "2026-12-03T00:00:00Z", billing_reason: "purchase",
+    net_amount: 1200, refunded_amount: 0, applied_balance_amount: 0,
+    metadata: { reference_id: accountId }, customer: { external_id: accountId },
+};
+
+describe("Voice Pack provider facts", () => {
+    it("reads every order and dispute page, preserves paid partial refunds and ignores unowned or unpaid orders", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+            const url = new URL(String(input));
+            const second = url.searchParams.get("page") === "2";
+            if (url.pathname === "/v1/orders/") {
+                expect(url.searchParams.get("metadata[reference_id]")).toBe(accountId);
+                const items = second ? [
+                    { ...paidOrder, id: "unpaid", status: "pending", paid: false },
+                    { ...paidOrder, id: "other-account", customer: { external_id: "another-account" } },
+                    { ...paidOrder, id: "old-sku", product_id: "old-product" },
+                    { ...paidOrder, id: "recurring", subscription_id: "subscription-1", billing_reason: "subscription_cycle" },
+                ] : [paidOrder, { ...paidOrder, id: "partial", status: "partially_refunded", refunded_amount: 300, applied_balance_amount: 200 },
+                    { ...paidOrder, id: "chargeback" }];
+                return Response.json({ items, pagination: { max_page: 2, total_count: 6 } });
+            }
+            expect(url.pathname).toBe("/v1/disputes/");
+            expect(url.searchParams.getAll("order_id")).toContain("old-sku");
+            expect(url.searchParams.getAll("order_id")).not.toContain("other-account");
+            return Response.json({
+                items: second ? [{ id: "d2", order_id: "chargeback", status: "lost" }]
+                    : [{ id: "d1", order_id: paidOrder.id, status: "early_warning" }],
+                pagination: { max_page: 2, total_count: 2 },
+            });
+        });
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: "fixture", baseUrl: "https://api.polar.sh" }, fetchImpl);
+        const orders = await polar.listOrdersForRef(accountId);
+        expect(await readPolarVoicePackOrders(polar, orders, env, ["old-sku"], accountId)).toEqual([
+            { id: "order-1", grantSeconds: 12000, refund: null },
+            { id: "partial", grantSeconds: 12000, refund: { refundedMinor: 300, orderNetMinor: 1400 } },
+            { id: "chargeback", grantSeconds: 12000, refund: "full" },
+            { id: "unpaid", grantSeconds: null, refund: null },
+            { id: "old-sku", grantSeconds: null, refund: null },
+            { id: "recurring", grantSeconds: null, refund: null },
+        ]);
+        expect(fetchImpl).toHaveBeenCalledTimes(4);
+    });
+
+    it("re-reads reversals for a removed SKU and refuses malformed monetary facts", async () => {
+        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } }));
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fetchImpl);
+        const orders = [paidOrder, { ...paidOrder, id: "refunded", status: "refunded", refunded_amount: 1200 }];
+        expect(await readPolarVoicePackOrders(polar, orders, {}, ["refunded"], accountId)).toEqual([
+            { id: "refunded", grantSeconds: null, refund: "full" },
+        ]);
+        await expect(readPolarVoicePackOrders(polar, [{ ...paidOrder, status: "partially_refunded", refunded_amount: 100, net_amount: undefined }], env, [], accountId))
+            .rejects.toMatchObject({ name: "PolarRequestError" });
+    });
+
+    it("rejects ambiguous SKU catalogs and preserves an absent catalog as disabled checkout", () => {
+        expect(readVoicePacksConfig({})).toEqual({ ok: true, config: null });
+        expect(readVoicePacksConfig(env)).toEqual({ ok: true, config });
+        expect(readVoicePacksConfig({ HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ ...config, packs: [...config.packs, ...config.packs] }) }).ok).toBe(false);
+        expect(readVoicePacksConfig({ HAPPIER_VOICE_PACKS__CONFIG: '{"v":2,"packs":[]}' }).ok).toBe(false);
+    });
+});

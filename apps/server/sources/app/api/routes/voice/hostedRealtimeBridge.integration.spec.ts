@@ -1,18 +1,31 @@
 import fastifyRateLimit from "@fastify/rate-limit";
+import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createConnection, type AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { z } from "zod/mini";
+import { hostedVoiceBalanceSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { createVoiceRealtimeBridge, voiceHeartbeatIntervalMs } from "../../../../../../../packages/voice-realtime-bridge/src/index";
 import { createVoiceLeaseHttpCallbacks } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
+import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { voiceRoutes } from "./voiceRoutes";
 import { startVoiceBridgeInternalApi } from "../../voiceBridgeInternalApi";
+
+const paidVoicePlan = {
+    id: "plus", name: "Plus",
+    limits: { sessionRetentionDays: 365, subagentRetentionDays: null, toolOutputRetentionDays: null,
+        pinnedSessions: null, artifactStorageBytes: null, voiceMinutesPerMonth: 2 },
+    prices: [{ interval: "month", amountMinor: 2400, currency: "usd" }],
+};
 
 it("projects the authenticated account balance and admits only known personas and purposes", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-balance-", env: {
@@ -25,6 +38,8 @@ it("projects the authenticated account balance and admits only known personas an
     const app = createAuthenticatedTestApp();
     app.register(fastifyRateLimit, { global: false });
     voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
     try {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const headers = { "x-test-user-id": account.id };
@@ -40,13 +55,224 @@ it("projects the authenticated account balance and admits only known personas an
         expect((await mint({ purpose: "unknown" })).statusCode).toBe(400);
         const admission = await mint({ purpose: "dictation", personaId: "nora" });
         expect(admission.statusCode, admission.body).toBe(200);
-        expect(admission.json()).toMatchObject({ purpose: "dictation", personaId: "nora", reservedSeconds: 120 });
+        expect(admission.json()).toMatchObject({ purpose: "dictation", personaId: "nora", reservedSeconds: 240 });
         expect(jwt.verify(admission.json().token, "test-signing")).toMatchObject({ purpose: "dictation", personaId: "nora" });
         expect((await balance()).json()).toMatchObject({ status: "depleted", remainingSeconds: 0 });
+        const { leaseId } = admission.json();
+        const internalHeaders = { authorization: "Bearer test-internal" };
+        const callback = (action: string, payload: object) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`, headers: internalHeaders, payload,
+        });
+        const now = Date.now();
+        const claim = await callback("claim", { sessionId: "dictation-1" });
+        expect(claim.statusCode).toBe(200);
+        expect(claim.json().providerUsage).not.toHaveProperty("interruptedInputTokens");
+        expect(claim.json().providerUsage).not.toHaveProperty("interruptedOutputTokens");
+        const providerUsage = { inputTokens: 10, outputTokens: 4, cachedInputTokens: 2, sttAudioBytes: 240_000,
+            ttsCharacters: 0, llmUsageIncomplete: false };
+        expect((await callback("heartbeat", { sessionId: "dictation-1", durationSeconds: 12,
+            providerUsage: { ...providerUsage, interruptedInputTokens: 3, interruptedOutputTokens: 5 },
+        })).statusCode).toBe(200);
+        expect((await callback("close", {
+            sessionId: "dictation-1", durationSeconds: 15, startedAtMs: now, endedAtMs: now + 15_000,
+            providerUsage: { ...providerUsage, interruptedOutputTokens: 2 },
+        })).statusCode).toBe(200);
+        const complete = () => app.inject({
+            method: "POST", url: "/v1/voice/session/complete", headers,
+            payload: { leaseId, providerConversationId: "dictation-1" },
+        });
+        expect((await complete()).json()).toMatchObject({ durationSeconds: 15 });
+        expect((await complete()).json()).toMatchObject({ durationSeconds: 15 });
+        expect((await balance()).json()).toMatchObject({ remainingSeconds: 112 });
+        await db.voiceSessionLease.delete({ where: { id: leaseId } });
+        expect(await db.voiceConversation.findFirst({
+            where: { accountId: account.id, providerConversationId: "dictation-1" },
+        })).toMatchObject({
+            leaseId: null, durationSeconds: 15, billedUnits: 8,
+            providerUsage: { ...providerUsage, interruptedInputTokens: 3, interruptedOutputTokens: 5 },
+        });
         harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "0" });
         expect((await balance()).json()).toMatchObject({ status: "no_minutes_on_plan", remainingSeconds: 0, monthlyIncludedSeconds: 0 });
         expect((await mint({})).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
     } finally {
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("reserves and settles monthly seconds before spending the immutable pack credit", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-metering-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "1",
+        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "pack-test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "pack-test-internal",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const headers = { "x-test-user-id": account.id };
+        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: "test-order", grantSeconds: 60, refund: null }]));
+        const balance = async () => (await app.inject({ method: "GET", url: "/v1/voice/balance", headers })).json();
+        expect(await balance()).toMatchObject({ remainingSeconds: 120, packRemainingSeconds: 60, monthlyIncludedSeconds: 60, canPurchaseTopUp: false });
+        const mint = await app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
+        expect(mint.statusCode, mint.body).toBe(200);
+        const { leaseId } = mint.json();
+        expect(mint.json()).toMatchObject({ reservedSeconds: 120 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+        const sessionId = "pack-metering-session";
+        const callback = (action: string, payload: object) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer pack-test-internal" }, payload,
+        });
+        expect((await callback("claim", { sessionId })).statusCode).toBe(200);
+        const now = Date.now();
+        expect((await callback("close", { sessionId, startedAtMs: now, endedAtMs: now + 75_000, durationSeconds: 75 })).statusCode).toBe(200);
+        const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+            payload: { leaseId, providerConversationId: sessionId } });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45 });
+        expect(await db.voicePackCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { seconds: "desc" } }))
+            .toMatchObject([{ seconds: 60 }, { seconds: -15 }]);
+    } finally {
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it.each(["retention grace", "scheduled cancellation"] as const)("spends prepaid Pack seconds during personal plan %s", async (billingState) => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-grace-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
+        HAPPIER_VOICE_PACKS__CONFIG: undefined,
+        VOICE_MAX_SESSION_SECONDS: "120",
+        VOICE_MAX_CONCURRENT_SESSIONS: "1",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "pack-test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "pack-test-internal",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    try {
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain", plan: paidVoicePlan.id, planSource: "polar",
+            planEndsAt: new Date(Date.now() + 86_400_000),
+        } });
+        const headers = { "x-test-user-id": account.id };
+        const balance = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/voice/balance", headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return hostedVoiceBalanceSchema.parse(response.json());
+        };
+        const mint = () => app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: { purpose: "dictation" } });
+        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: randomUUID(), grantSeconds: 60, refund: null }]));
+        expect(await balance()).toMatchObject({ remainingSeconds: 180, monthlyIncludedSeconds: 120, packRemainingSeconds: 60 });
+
+        await db.account.update({ where: { id: account.id }, data: billingState === "retention grace"
+            ? { planEndsAt: new Date(Date.now() - 86_400_000) }
+            : { planVoiceBillingBlocked: true } });
+        expect(await balance()).toMatchObject({ status: "ready", remainingSeconds: 60, monthlyIncludedSeconds: 0,
+            packRemainingSeconds: 60, canPurchaseTopUp: false });
+        const admission = await mint();
+        expect(admission.statusCode, admission.body).toBe(200);
+        const { leaseId, reservedSeconds } = z.object({ leaseId: z.string(), reservedSeconds: z.number() }).parse(admission.json());
+        expect(reservedSeconds).toBe(120);
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+
+        const sessionId = `pack-${randomUUID()}`;
+        const callback = (action: string, payload: object) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer pack-test-internal" }, payload: { sessionId, ...payload },
+        });
+        expect((await callback("claim", {})).statusCode).toBe(200);
+        const now = Date.now();
+        expect((await callback("close", { startedAtMs: now, endedAtMs: now + 15_000, durationSeconds: 15 })).statusCode).toBe(200);
+        const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+            payload: { leaseId, providerConversationId: sessionId } });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 15 });
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 15 });
+        expect(await balance()).toMatchObject({ remainingSeconds: 52, packRemainingSeconds: 52, monthlyIncludedSeconds: 0 });
+    } finally {
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("keeps an active Team's monthly Voice through a scheduled cancellation period", async () => {
+    const signingKey = Buffer.from("team-voice-polar-fixture-key");
+    const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-team-period-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], supporter: null,
+            teams: { freeSeats: 0, limitsFromPlanId: paidVoicePlan.id, polarProductId: productId,
+                seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] } }),
+        POLAR_ACCESS_TOKEN: "fixture",
+        POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "team-test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "team-test-internal",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Scheduled cancellation" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "owner" } });
+        const periodEnd = new Date(Date.now() + 86_400_000);
+        const subscription = {
+            id: `sub-${randomUUID()}`, product_id: productId, status: "active", units: 1,
+            current_period_end: periodEnd.toISOString(), cancel_at_period_end: false,
+            metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+        };
+        billingRoutes(app, { env: process.env, fetchImpl: async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname !== "/v1/subscriptions/" || url.searchParams.get("metadata[team_id]") !== team.id) {
+                return new Response(null, { status: 404 });
+            }
+            return Response.json({ items: [subscription], pagination: { max_page: 1, total_count: 1 } });
+        } });
+        const deliver = async () => {
+            const body = JSON.stringify({ type: "subscription.updated", data: { metadata: subscription.metadata } });
+            const id = randomUUID();
+            const timestamp = String(Math.floor(Date.now() / 1000));
+            const signature = createHmac("sha256", signingKey).update(`${id}.${timestamp}.${body}`).digest("base64");
+            const response = await app.inject({ method: "POST", url: "/v1/billing/polar", payload: body,
+                headers: { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp,
+                    "webhook-signature": `v1,${signature}` } });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        const balance = async () => {
+            const response = await app.inject({ method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": account.id } });
+            expect(response.statusCode, response.body).toBe(200);
+            return hostedVoiceBalanceSchema.parse(response.json());
+        };
+
+        await deliver();
+        expect(await balance()).toMatchObject({ remainingSeconds: 120, monthlyIncludedSeconds: 120, planId: paidVoicePlan.id });
+        subscription.cancel_at_period_end = true;
+        await deliver();
+        expect(await balance()).toMatchObject({ remainingSeconds: 120, monthlyIncludedSeconds: 120, planId: paidVoicePlan.id });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 1, planEndsAt: periodEnd });
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(periodEnd);
+        expect(await balance()).toMatchObject({ remainingSeconds: 0, monthlyIncludedSeconds: 0, planId: paidVoicePlan.id });
+    } finally {
+        vi.useRealTimers();
         await app.close();
         await harness.close();
     }
@@ -158,8 +384,13 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         expect((await complete()).status).toBe(503);
         for (const [id, seconds] of [[sessionId, 14], [sessionId, 31], ["wrong-session", 20]] as const) {
             const response = await internal("/heartbeat", { sessionId: id, durationSeconds: seconds });
-            expect(response.status).toBe(200);
-            expect(await response.json()).toEqual({ ok: true });
+            if (id === sessionId) {
+                expect(response.status).toBe(200);
+                expect(await response.json()).toEqual({ ok: true });
+            } else {
+                expect(response.status).toBe(404);
+                expect(await response.json()).toEqual({ ok: false, reason: "not_found" });
+            }
         }
         expect(await row()).toMatchObject({ attestedDurationSeconds: 15, endedAt: null });
         bridge.close();

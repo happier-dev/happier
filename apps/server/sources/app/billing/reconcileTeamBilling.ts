@@ -31,7 +31,7 @@ export async function reconcileTeamBilling(
         const now = new Date();
         const planEndsAt = team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now;
         // Keep the last purchased quantity for Team history and storage grace.
-        await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats: team.paidSeats, planEndsAt }));
+        await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats: team.paidSeats, planEndsAt, planVoiceBillingBlocked: true }));
         return;
     }
 
@@ -47,6 +47,8 @@ export async function reconcileTeamBilling(
     );
     // Never write `planEndsAt = null` on `past_due`: keep the period end (or `now` if absent)
     // so an unpaid Team cannot stay entitled forever and downgrades cleanly after grace.
+    // An active Team that schedules cancellation keeps its paid Voice until that period ends.
     const planEndsAt = periodEnd ?? (subscription.status === "past_due" ? new Date() : null);
-    await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt }));
+    await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt,
+        planVoiceBillingBlocked: subscription.status === "past_due" }));
 }

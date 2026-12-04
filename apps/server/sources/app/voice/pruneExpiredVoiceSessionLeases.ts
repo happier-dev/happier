@@ -34,7 +34,9 @@ export async function pruneExpiredVoiceSessionLeases(
                 { conversation: { isNot: null } },
                 // Expiry releases concurrency and unused reservation. Retain attested
                 // usage for recovery until both quota windows have excluded the row.
-                { periodKey: { lt: periodKey }, createdAt: { lt: dayStart } },
+                { periodKey: { lt: periodKey }, createdAt: { lt: dayStart }, OR: [
+                    { packReservedSeconds: 0 }, { attestedDurationSeconds: null }, { attestedDurationSeconds: 0 },
+                ] },
             ],
         };
         const leases = await tx.voiceSessionLease.findMany({

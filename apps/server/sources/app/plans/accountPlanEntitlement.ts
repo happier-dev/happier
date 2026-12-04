@@ -68,7 +68,7 @@ export function poolTeamLimitsBySeats(limits: AccountLimitsV1, paidSeats: number
 export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, table: LimitTable, now: Date) {
     const account = await tx.account.findUnique({
         where: { id: accountId },
-        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, supporterRing: true },
+        select: { plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true, supporterRing: true },
     });
     if (!account) return null;
     const resolved = resolveAccountPlan({ account, table, now });
@@ -90,7 +90,7 @@ export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, 
     const membership = await tx.teamMembership.findFirst({
         where: { accountId, status: 'active', team: paidTeamWhere(table, now) },
         orderBy: [{ team: { paidSeats: 'desc' } }, { teamId: 'asc' }],
-        select: { team: { select: { id: true, paidSeats: true, planEndsAt: true } } },
+        select: { team: { select: { id: true, paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true } } },
     });
     if (!membership) return { account, resolved, team: null };
     const { team } = membership;
@@ -108,6 +108,8 @@ export type HostedAccountLimitsResult =
         ok: true;
         plan: PlanDefinitionV1 | null;
         inGrace: boolean;
+        /** The selected billing entitlement cannot fund Voice; other limits remain available. */
+        voiceBillingBlocked: boolean;
         team: Readonly<{ id: string; paidSeats: number; planEndsAt: Date | null }> | null;
         limits: AccountLimitsV1;
     }>
@@ -136,6 +138,8 @@ export async function readHostedAccountLimitsInTx(
         ok: true,
         plan: entitlement.resolved.plan,
         inGrace: entitlement.resolved.graceEndsAt !== null,
+        voiceBillingBlocked: entitlement.resolved.graceEndsAt !== null
+            || (entitlement.team ?? entitlement.account).planVoiceBillingBlocked,
         team: entitlement.team,
         limits: entitlement.resolved.limits,
     };

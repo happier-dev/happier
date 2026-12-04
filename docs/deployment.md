@@ -6086,9 +6086,24 @@ and restart the Home.
   warning and leaves ordinary Home HTTP available. The Home API recovers expired
   leases from saved usage attestations regardless of private listener availability.
   Both the private listener and recovery worker stop with the Home API.
-- Voice (server-minted ElevenLabs conversation tokens via `POST /v1/voice/token`):
-  - Required: `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID_PROD`
-  - Required when `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION=true`: `REVENUECAT_SECRET_KEY`
+  - Voice Packs (0.3 development) use the existing authenticated Polar checkout on web.
+    Set `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` and `HAPPIER_VOICE_PACKS__CONFIG` on Home.
+    The versioned catalog is `{"v":1,"packs":[{"minutes":200,"polarProductId":"<Polar product UUID>","amountMinor":1200,"currency":"usd"}]}`.
+    Set the corresponding fixed-price, one-time Polar product to the same amount and currency.
+    `amountMinor` describes that price, while Polar owns the actual checkout charge.
+    The minutes picker displays the configured sizes and prices. Omitted or malformed catalogs
+    disable new pack checkout.
+    Subscribe the signed `/v1/billing/polar` endpoint to `order.paid`, `order.updated`,
+    `order.refunded`, `dispute.created` and `dispute.updated` (Polar API `2026-10`).
+    Incoming events identify the Account. Reconciliation re-reads current paginated orders and pack disputes.
+    Refunds remove the refunded share of the original seconds, rounding the removed seconds up.
+    The refund ratio uses Polar's pre-tax principal (`net_amount + applied_balance_amount`)
+    and `refunded_amount`. Terminal disputes remove the full pack,
+    following [Polar's benefit revocation policy](https://polar.sh/docs/features/disputes).
+    Duplicate and out-of-order deliveries never grant the same order twice or restore reversed credit.
+    Removing a SKU stops new grants; orders already credited still receive refunds and chargebacks.
+    Prepaid Pack credit is available during plan grace and when a personal plan is set to end.
+    An active Team subscription set to cancel keeps its monthly Voice allowance until its paid period ends.
   - Optional controls:
     - `HAPPIER_FEATURE_VOICE__ENABLED` (`true`/`false`, default `true`)
     - `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION` (`true`/`false`, defaults to `true` when `NODE_ENV=production`)

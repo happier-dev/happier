@@ -1422,6 +1422,9 @@ model VoiceConversation {
     /// Optional normalized billing unit count (provider-specific).
     billedUnits           Int?
 
+    /// Bridge provider usage retained with the settled conversation.
+    providerUsage         Json?
+
     /// Grant classification copied from the verified lease at completion.
     /// Null means legacy/unknown and is never inferred as free quota usage.
     grantedBy             String?

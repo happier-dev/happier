@@ -4,6 +4,8 @@ import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
+import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
+import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
@@ -29,7 +31,7 @@ export function isBillingRef(ref: string): boolean {
     return ACCOUNT_ID_PATTERN.test(ref) || isSupporterCode(ref);
 }
 
-export type DerivedPlanFacts = Readonly<{ planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean }>;
+export type DerivedPlanFacts = Readonly<{ planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean }>;
 
 export type DerivedBillingFacts = Readonly<{
     /** Highest live plan across sources, or null when no plan source is live. */
@@ -79,7 +81,8 @@ export function deriveBillingFacts(input: Readonly<{
         if (!kind || !isPlanKind(kind) || !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
         if (isYearlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
-        livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true });
+        livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
+            voiceBillingBlocked: subscription.status === "past_due" || subscription.cancel_at_period_end === true });
     }
 
     const supportSubscriptions = input.subscriptions.filter((subscription) => isSupportKind(productKind(subscription)));
@@ -120,11 +123,12 @@ export function deriveBillingFacts(input: Readonly<{
  * grace and notice apply. `manual` and `team` plans are left alone unless a live source exists.
  */
 function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: string | null; planEndsAt: Date | null }>, plan: DerivedPlanFacts | null, now: Date): Partial<AccountPlanColumns> | null {
-    if (plan) return { plan: plan.planId, planSource: plan.source, planEndsAt: plan.endsAt, planRenews: plan.renews };
+    if (plan) return { plan: plan.planId, planSource: plan.source, planEndsAt: plan.endsAt, planRenews: plan.renews,
+        planVoiceBillingBlocked: plan.voiceBillingBlocked };
     if (current.plan === null) return null;
     if (current.planSource === "manual" || current.planSource === "team") return null;
     const endsAt = current.planEndsAt && current.planEndsAt.getTime() < now.getTime() ? current.planEndsAt : now;
-    return { planEndsAt: endsAt, planRenews: false };
+    return { planEndsAt: endsAt, planRenews: false, planVoiceBillingBlocked: true };
 }
 
 /**
@@ -154,6 +158,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     // An unreadable plan config must not turn paying people into unknown-plan rows or end their plan.
     if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
     const now = deps.now?.() ?? new Date();
+    const knownPackOrders = new Map(await Promise.all(refs.map(async id => [id,
+        ACCOUNT_ID_PATTERN.test(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
+    ] as const)));
     const read = async (id: string) => {
         const [subscriptions, orders, subscriber] = await Promise.all([
             deps.polar?.listSubscriptionsForRef(id) ?? [],
@@ -162,7 +169,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ]);
         const polar = deriveBillingFacts({ subscriptions, orders, planOrder: table.planOrder });
         const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
-        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder) };
+        const voicePackOrders = ACCOUNT_ID_PATTERN.test(id) && deps.polar
+            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
+        return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), voicePackOrders };
     };
     const [first, ...rest] = refs;
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
@@ -178,7 +187,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
         }
         let changed = movedFrom !== null;
-        for (const { id, facts } of [destination, ...sources]) {
+        for (const { id, facts, voicePackOrders } of [destination, ...sources]) {
             const account = ACCOUNT_ID_PATTERN.test(id)
                 ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                 : null;
@@ -191,18 +200,19 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             });
             changed ||= supporter.changed;
             if (!account) continue;
+            const voicePacksChanged = await reconcileVoicePackOrdersInTx(tx, account.id, voicePackOrders);
             const planColumns = nextPlanColumns(account, facts.plan, now);
             const clearRing = supporter.revokedNow || id === movedFrom;
             const plan = await writeAccountPlanStateInTx(tx, account.id, {
                 ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
             });
-            if (!plan.changed && (supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+            if (!plan.changed && (voicePacksChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
                 await markAccountChangedForPlanInTx(tx, account.id);
             }
-            changed ||= plan.changed;
+            changed ||= plan.changed || voicePacksChanged;
         }
         return { changed };
-    });
+    }, { isolationLevel: "Serializable" });
 
     try {
         return await apply();

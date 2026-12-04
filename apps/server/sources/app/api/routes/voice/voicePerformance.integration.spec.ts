@@ -18,7 +18,7 @@ function observeTransactions() {
         if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
         return Reflect.apply(target, receiver, [(tx: Tx) => callback(new Proxy(tx, { get(inner, name, txReceiver) {
             const value = Reflect.get(inner, name, txReceiver);
-            if (name !== "voiceSessionLease" && name !== "voiceConversation") return value;
+            if (name !== "voiceSessionLease" && name !== "voiceConversation" && name !== "voicePackCreditEntry") return value;
             return new Proxy(value, { get(delegate, method, delegateReceiver) {
                 const operation = Reflect.get(delegate, method, delegateReceiver);
                 if (typeof operation !== "function") return operation;
@@ -112,8 +112,10 @@ describe("Voice database cost contracts", () => {
             expect(response.json()).toMatchObject({ allowed: true, reservedSeconds: 60 });
             const admission = observed.calls.filter(call => call.method !== "findMany");
             expect(admission.length).toBeLessThanOrEqual(5);
-            expect(admission.filter(call => call.model === "voiceSessionLease" && call.method === "groupBy")).toHaveLength(2);
-            expect(admission.filter(call => call.model === "voiceConversation" && call.method === "groupBy")).toHaveLength(1);
+            expect(observed.calls.filter(call => call.model === "voiceSessionLease" && call.method === "findMany"
+                && (call.args as { select?: { packReservedSeconds?: boolean } }).select?.packReservedSeconds)).toHaveLength(1);
+            expect(admission.filter(call => call.model === "voiceConversation" && call.method === "groupBy")).toHaveLength(2);
+            expect(admission.filter(call => call.model === "voicePackCreditEntry" && call.method === "aggregate")).toHaveLength(1);
         } finally { observed.restore(); await app.close(); }
     });
 

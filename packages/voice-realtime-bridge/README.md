@@ -37,20 +37,17 @@ for the required secrets, provider settings and defaults.
 - A dictation lease accepts audio, commit, and clear. Its commit flushes the
   recognition stream and emits a final transcript, including an empty transcript
   for silence. Ship matching Home and bridge builds for dictation support.
-- Home's authenticated `GET /v1/voice/balance` projects spendable monthly
-  seconds after reservations. `low` means a partially spent balance cannot
-  fund the smaller of one configured session and the monthly allowance. Day
-  caps and concurrency are checked when starting a session.
+- Home's authenticated `GET /v1/voice/balance` reports spendable monthly and
+  prepaid Pack seconds after reservations. Conversation charges one second per
+  second. Dictation charges half the attested seconds, rounded up, from the same
+  balance. Home checks daily caps and concurrency when starting a session.
 
-Voice minute packs require extending the versioned `HAPPIER_PLANS__CONFIG`
-catalog with a one-time Polar product ID and the seconds granted by that product.
-Checkout and reconciliation use the existing `POLAR_ACCESS_TOKEN`,
-`POLAR_WEBHOOK_SECRET`, and `POLAR_SERVER` settings. A billing change must bind
-the product to checkout, reconcile paid and refunded orders to the Account's
-prepaid balance by order ID, and make the balance available to Voice admission
-and settlement. There is currently no accepted Voice SKU environment variable
-or checkout selector. The balance response reports `packRemainingSeconds: 0`
-and `canPurchaseTopUp: false`.
+Configure `HAPPIER_VOICE_PACKS__CONFIG` on Home to offer one-time Polar Packs
+through the hosted web app. Home uses `POLAR_ACCESS_TOKEN`,
+`POLAR_WEBHOOK_SECRET`, and `POLAR_SERVER` to reconcile paid orders, refunds,
+and chargebacks by order ID. Voice uses the monthly allowance before spending
+Pack credits. On grace or cancellation, existing Pack credits remain spendable.
+Without configured offers, the balance reports `canPurchaseTopUp: false`.
 
 ## Limits
 

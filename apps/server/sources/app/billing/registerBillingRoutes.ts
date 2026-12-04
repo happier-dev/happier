@@ -10,7 +10,7 @@ import { registerSupporterPerkRoutes } from "@/app/supporter/supporterPerks";
 import { registerStarAskRoutes } from "@/app/supporter/starAsk";
 import { log } from "@/utils/logging/log";
 
-import { createPolarClient, PolarRequestError } from "./polarClient";
+import { createPolarClient, PolarRequestError, type PolarOrder } from "./polarClient";
 import { verifyPolarWebhookSignature } from "./polarWebhookSignature";
 import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
@@ -18,6 +18,7 @@ import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient, RevenueCatRequestError } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
+import { registerPolarSessions } from "./registerPolarSessions";
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
@@ -59,10 +60,12 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const reconcile: BillingReconcile = async (ref, request, transferFrom) =>
         await reconcileBillingForRef(ref, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }, transferFrom);
 
+    registerPolarSessions(app, deps.env, polar);
     if (polar) registerTeamBillingRoutes(app, { env: deps.env, polar, canVerifyCheckout: Boolean(config.polar?.webhookSecret) });
     if (polar && config.polar?.webhookSecret) {
         registerPolarWebhookRoute(app as unknown as FastifyInstance, {
             secret: config.polar.webhookSecret,
+            readOrder: polar.getOrder,
             reconcile,
             reconcileTeam: async (teamId, request) =>
                 await reconcileTeamBilling(teamId, { polar, env: deps.env ?? await readRequestHomeEnv(request) }),
@@ -138,6 +141,7 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     secret: string;
     reconcile: BillingReconcile;
     reconcileTeam: BillingReconcile;
+    readOrder: (id: string) => Promise<PolarOrder>;
 }>): void {
     app.register(async (scope) => {
         scope.removeContentTypeParser("application/json");
@@ -161,13 +165,22 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                 return reply.code(400).send({ error: "invalid_payload" });
             }
             const isSubscription = envelope.type.startsWith("subscription.");
+            const isDispute = envelope.type === "dispute.created" || envelope.type === "dispute.updated";
             const teamId = isSubscription ? envelope.data.metadata?.team_id : undefined;
             const belongsToTeam = typeof teamId === "string";
-            const ref = belongsToTeam ? teamId : envelope.data.metadata?.reference_id;
+            let ref = belongsToTeam ? teamId : envelope.data.metadata?.reference_id;
             const relevant = isSubscription || envelope.type.startsWith("order.");
-            if (!relevant || typeof ref !== "string") return reply.code(202).send({ ok: true });
+            if (!isDispute && (!relevant || typeof ref !== "string")) return reply.code(202).send({ ok: true });
 
             try {
+                if (isDispute) {
+                    if (typeof envelope.data.order_id !== "string") return reply.code(202).send({ ok: true });
+                    // A dispute has no order metadata. Resolve its current order instead of trusting event claims.
+                    const order = await deps.readOrder(envelope.data.order_id);
+                    ref = order.metadata?.reference_id;
+                    if (typeof ref !== "string" || order.customer?.external_id !== ref) return reply.code(202).send({ ok: true });
+                }
+                if (typeof ref !== "string") return reply.code(202).send({ ok: true });
                 await (belongsToTeam ? deps.reconcileTeam : deps.reconcile)(ref, request);
             } catch (error) {
                 if (isProviderError(error)) {

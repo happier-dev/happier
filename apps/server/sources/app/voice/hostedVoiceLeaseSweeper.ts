@@ -1,29 +1,40 @@
-import { voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
+import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
+import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
 
-async function sweepHostedVoiceLeases(): Promise<void> {
-    // The hard lease deadline authorizes settlement when the bridge never sends a close.
-    const leases = await db.voiceSessionLease.findMany({
-        where: {
-            providerId: hostedRealtimeBridgeProviderId,
-            expiresAt: { lte: new Date() },
-            claimedAt: { not: null },
-            attestedDurationSeconds: { not: null },
-            providerConversationId: { not: null },
-            conversation: null,
-        },
+/** Recover lost callback/crashed bridge claims; settlement stays with the completion owner. */
+export async function sweepHostedVoiceLeases(now = new Date()): Promise<void> {
+    const active = { providerId: hostedRealtimeBridgeProviderId, conversation: null };
+    await inTx(async tx => {
+        const stale = await tx.voiceSessionLease.findMany({
+            where: { ...active, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
+            select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
+        });
+        for (const lease of stale) {
+            const lastHeartbeatAt = lease.lastHeartbeatAt ?? lease.claimedAt;
+            if (!lastHeartbeatAt) continue;
+            await tx.voiceSessionLease.updateMany({
+                where: { ...active, id: lease.id, providerConversationId: lease.providerConversationId,
+                    lastHeartbeatAt: lease.lastHeartbeatAt, endedAt: null },
+                data: { endedAt: new Date(Math.min(lease.expiresAt.getTime(), lastHeartbeatAt.getTime() + voiceHeartbeatGraceMs)) },
+            });
+        }
+    }, { isolationLevel: "Serializable" });
+    const ready = await db.voiceSessionLease.findMany({
+        where: { ...active, providerConversationId: { not: null }, claimedAt: { not: null }, OR: [
+            { expiresAt: { lte: now } },
+            { endedAt: { lte: new Date(now.getTime() - voiceReconnectWindowMs) } },
+        ] },
         select: { id: true, accountId: true, providerConversationId: true },
     });
-    for (const lease of leases) {
+    for (const lease of ready) {
         if (!lease.providerConversationId) continue;
-        const result = await completeVoiceSession({
-            userId: lease.accountId,
-            leaseId: lease.id,
-            providerConversationId: lease.providerConversationId,
-        });
+        const result = await completeVoiceSession({ userId: lease.accountId, leaseId: lease.id,
+            providerConversationId: lease.providerConversationId });
         if (!result.ok) {
             log({ module: "voice", level: "warn", reason: result.reason }, "Voice lease sweep settlement refused");
         }

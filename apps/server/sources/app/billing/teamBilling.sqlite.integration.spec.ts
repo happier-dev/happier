@@ -257,6 +257,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
             paidSeats: 1,
             planEndsAt: pastEnd,
+            planVoiceBillingBlocked: true,
         });
     });
 });

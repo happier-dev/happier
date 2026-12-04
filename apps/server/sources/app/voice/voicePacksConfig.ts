@@ -1,0 +1,79 @@
+import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { z } from "zod/mini";
+
+import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
+import { PolarRequestError, type PolarClient, type PolarOrder } from "@/app/billing/polarClient";
+import type { PolarVoicePackOrder } from "./voicePackLedger";
+
+const VoicePacksConfigSchema = z.strictObject({
+    v: z.literal(1),
+    packs: z.array(z.strictObject({
+        // Ledger seconds use Prisma Int, a signed 32-bit storage value on every supported engine.
+        minutes: z.int().check(z.positive(), z.maximum(Math.floor(2_147_483_647 / 60))),
+        polarProductId: z.uuid(),
+        amountMinor: z.int().check(z.positive()),
+        currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+    })),
+});
+
+export type VoicePacksConfig = z.infer<typeof VoicePacksConfigSchema>;
+export type VoicePacksConfigRead = Readonly<{ ok: true; config: VoicePacksConfig | null }>
+    | Readonly<{ ok: false; error: string }>;
+
+/** One operator catalog owns both checkout selection and seconds granted for each Polar SKU. */
+export function readVoicePacksConfig(env: NodeJS.ProcessEnv): VoicePacksConfigRead {
+    const raw = readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_VOICE_PACKS__CONFIG);
+    if (!raw) return { ok: true, config: null };
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG is not valid JSON" }; }
+    const parsed = VoicePacksConfigSchema.safeParse(value);
+    if (!parsed.success) return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG is invalid" };
+    const { packs } = parsed.data;
+    if (new Set(packs.map(pack => pack.minutes)).size !== packs.length
+        || new Set(packs.map(pack => pack.polarProductId)).size !== packs.length) {
+        return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG has duplicate minute sizes or products" };
+    }
+    return { ok: true, config: parsed.data };
+}
+
+/** Re-read only pack orders' disputes; signed events supply identity, never credit or payment facts. */
+export async function readPolarVoicePackOrders(
+    polar: PolarClient,
+    orders: readonly PolarOrder[],
+    env: NodeJS.ProcessEnv,
+    knownOrderIds: readonly string[],
+    accountId: string,
+): Promise<readonly PolarVoicePackOrder[]> {
+    const config = readVoicePacksConfig(env);
+    // A typo disables new grants while old credits still receive refunds and chargebacks.
+    const packs = new Map((config.ok ? config.config?.packs ?? [] : []).map(pack => [pack.polarProductId, pack]));
+    const known = new Set(knownOrderIds);
+    const relevant = orders.filter(order => order.metadata?.reference_id === accountId
+        && order.customer?.external_id === accountId
+        && (packs.has(order.product_id ?? "") || known.has(order.id)));
+    if (relevant.length === 0) return [];
+    if (!polar.listDisputesForOrders) throw new PolarRequestError("Polar dispute reader is unavailable", null);
+    const disputes = await polar.listDisputesForOrders(relevant.map(order => order.id));
+    // Polar revokes benefits on all terminal dispute outcomes, including won disputes.
+    const reversed = new Set(disputes.filter(dispute => dispute.status === "prevented" || dispute.status === "won" || dispute.status === "lost")
+        .map(dispute => dispute.order_id));
+    return relevant.map(order => {
+        const pack = packs.get(order.product_id ?? "");
+        const paid = order.paid === true && order.subscription_id == null && order.billing_reason === "purchase"
+            && (order.status === "paid" || order.status === "partially_refunded" || order.status === "refunded");
+        const grantSeconds = pack && paid ? pack.minutes * 60 : null;
+        let refund: PolarVoicePackOrder["refund"] = null;
+        if (order.status === "refunded" || reversed.has(order.id)) refund = "full";
+        else if (order.status === "partially_refunded") {
+            // Polar's paid/refunded principal excludes tax and includes any applied customer balance.
+            const orderNetMinor = (order.net_amount ?? Number.NaN) + (order.applied_balance_amount ?? 0);
+            const refundedMinor = order.refunded_amount;
+            if (!Number.isSafeInteger(orderNetMinor) || orderNetMinor <= 0
+                || refundedMinor === undefined || !Number.isSafeInteger(refundedMinor) || refundedMinor <= 0) {
+                throw new PolarRequestError("Invalid Polar Voice Pack refund amounts", null);
+            }
+            refund = { refundedMinor, orderNetMinor };
+        }
+        return { id: order.id, grantSeconds, refund };
+    });
+}

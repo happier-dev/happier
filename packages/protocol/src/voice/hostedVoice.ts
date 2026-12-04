@@ -49,6 +49,11 @@ export function isHostedVoiceStopCause(value: unknown): value is HostedVoiceStop
 }
 
 const seconds = z.number().check(z.int(), z.minimum(0));
+const hostedVoicePackOfferSchema = z.object({
+    minutes: z.int().check(z.positive()),
+    amountMinor: z.int().check(z.positive()),
+    currency: z.string().check(z.regex(/^[A-Z]{3}$/)),
+});
 export const hostedVoiceBalanceSchema = z.object({
     remainingSeconds: seconds,
     monthlyIncludedSeconds: seconds,
@@ -56,6 +61,7 @@ export const hostedVoiceBalanceSchema = z.object({
     resetsAt: z.iso.datetime(),
     planId: z.nullable(z.string()),
     canPurchaseTopUp: z.boolean(),
+    packOffers: z.optional(z.array(hostedVoicePackOfferSchema)),
     status: z.enum(["ready", "low", "depleted", "no_minutes_on_plan"]),
 });
 export type HostedVoiceBalance = z.infer<typeof hostedVoiceBalanceSchema>;
