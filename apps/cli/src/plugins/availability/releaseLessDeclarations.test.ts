@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST as LIMA_MANIFEST } from '@happier-dev/plugins-machine-lima/manifest';
 import { PLUGIN_MANIFEST as GOOGLE_MANIFEST } from '@happier-dev/plugins-google/manifest';
+import { manifest as RAILWAY_DEPLOY_MANIFEST } from '../../../../../packages/plugins/deploy-railway/src/index';
 
 import type { PluginSourceCustody } from '@/plugins/runtime/sourceAuthority';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
@@ -76,6 +77,24 @@ describe('release-less plugin declarations', () => {
             sourceCustodiesByPluginId: new Map(), registryMaterializationIdsByPluginId: {}, observedAt: 12,
         });
         expect(observedOnly.get(provisionerManifest.id)?.claimsAccountIntent).toBe(false);
+    });
+    it('claims the admitted deployment target declaration needed by brokered Team action admission (QA-CUT74-1202 Cut 81)', () => {
+        const railwayManifest = PluginManifestV2Schema.parse(RAILWAY_DEPLOY_MANIFEST);
+        const declarations = projectReleaseLessPluginDeclarations({
+            activationTargets: [{ pluginId: railwayManifest.id, manifest: railwayManifest }],
+            sourceCustodiesByPluginId: new Map([[railwayManifest.id, BUNDLED]]),
+            registryMaterializationIdsByPluginId: {}, observedAt: 12,
+        });
+        expect(declarations.get(railwayManifest.id)).toMatchObject({
+            claimsAccountIntent: true,
+            runtimeMaterialization: { enabled: true, trustState: 'trusted' },
+        });
+        const observedOnly = projectReleaseLessPluginDeclarations({
+            activationTargets: [{ pluginId: railwayManifest.id, manifest: railwayManifest,
+                sourceSpec: { kind: 'path', locator: '/plugins/deploy-railway', trustPolicy: 'local_trusted', installPolicy: 'link' } }],
+            sourceCustodiesByPluginId: new Map(), registryMaterializationIdsByPluginId: {}, observedAt: 12,
+        });
+        expect(observedOnly.get(railwayManifest.id)?.claimsAccountIntent).toBe(false);
     });
     it('observes metadata-only path declarations without promoting source policy to admitted trust or an Account claim', () => {
         const observed = projectReleaseLessPluginDeclarations({

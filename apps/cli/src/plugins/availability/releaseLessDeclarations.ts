@@ -70,6 +70,7 @@ function requiresAccountDeclaration(manifest: CanonicalPluginManifest): boolean 
         || manifest.contributes.webhooks.length > 0
         || manifest.contributes.events.length > 0
         || manifest.contributes.machineProvisioners.length > 0
+        || manifest.contributes.deploymentTargets.length > 0
         || manifest.contributes.voiceProviders.some(provider => provider.credentials?.sources.some(
             source => (source.rawGrants?.length ?? 0) > 0,
         ));
