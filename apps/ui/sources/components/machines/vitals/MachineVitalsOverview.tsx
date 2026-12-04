@@ -15,7 +15,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
-import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
+import { MACHINE_OFFLINE_HELP_COMMANDS, MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
+import { splitHappierBannerPoint } from '@happier-dev/plugin-ui/presentation';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -111,16 +112,15 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   const axisLive = view.kind === 'ready' && view.freshness === 'live';
   const axis = React.useMemo(() => resolveVitalsAxis(range, timeline, axisLive), [axisLive, range, timeline, language]);
   const { retry } = overview;
-  // Offline is said once, by the page header's presence ("Offline · Oct 13"); this quiet banner above what the machine
-  // last reported says only what that means and offers Try again (lab `rv` OS 3, TH D-I). With nothing reported this
-  // session the banner says that too, and no body follows.
+  // The Overview's one offline banner (lab b6, INTENT "Offline"): it names the machine, then the way back on it (the
+  // daemon status check, then an update) and Try again. What it last reported follows in last-known ink; with nothing
+  // reported this session no body follows.
   const offlineBanner = props.online === false && !props.offlineExplained ? (
     <MachineOfflineNotice
       testID="machine-vitals-offline"
-      title={t('machineVitals.states.offlineBackTitle')}
-      description={view.kind === 'offline_empty'
-        ? t('machineVitals.states.offlineNeverReported')
-        : t('machineVitals.states.offlineLastReported', { machine: props.machineName })}
+      iconName="warning"
+      title={t('machineDetailPage.offlineBannerTitle', { machine: props.machineName })}
+      description={splitHappierBannerPoint(t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }), MACHINE_OFFLINE_HELP_COMMANDS)}
       retry={props.offlineRetry ? { ...props.offlineRetry, testID: 'machine-vitals-offline-retry' } : null}
     />
   ) : null;

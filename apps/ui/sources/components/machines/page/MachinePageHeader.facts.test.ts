@@ -46,6 +46,17 @@ describe('machine page header facts', () => {
     expect(opened.some(fact => fact.pending)).toBe(false);
   });
 
+  it('keeps its presence first while offline, with when it was last seen (lab b6 "Offline · last seen 3 h ago")', () => {
+    const machine = createMachineFixture();
+    const facts = composeMachinePageHeaderFacts({ machine, online: false, managedMeta: undefined, replacedByMachineLabel: null,
+      offlineLastSeenAt: Date.now() - 3 * 3_600_000 });
+    expect(facts[0]).toMatchObject({ key: 'presence', testID: 'machine-detail-presence' });
+    expect(facts[0]!.text).toMatch(/^machineDetailPage\.offlineFact\(lastSeen=/);
+    // Unreachable from this Home (never seen offline) is not "Offline": no presence fact is invented.
+    const unknown = composeMachinePageHeaderFacts({ machine, online: false, managedMeta: undefined, replacedByMachineLabel: null });
+    expect(unknown.map(fact => fact.key)).not.toContain('presence');
+  });
+
   it('keeps generated hosts out of managed identity facts while retaining ordinary machine host facts', () => {
     const machine = createMachineFixture();
     machine.metadata = { ...machine.metadata!, displayName: 'Build box', host: 'lima-generated-host' };

@@ -9,6 +9,7 @@ import {
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { machineDiskName } from '@/components/machines/storage/storageViewModel';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 /**
@@ -267,8 +268,13 @@ export function describeMachineSentence(input: Readonly<{
     online?: boolean;
     /** The existing presence owner supplies the offline/last-seen line. */
     offlineLine?: string;
+    /** When the presence owner last saw it, for a machine it reports offline (lab b6 "Offline since 14:02. …"). */
+    offlineSinceAt?: number | null;
 }>): Readonly<{ lead: string; rest: string; tone: MachineAttentionTone; nextRefreshAtMs: number | null }> | null {
-    if (input.online === false) return {
+    if (input.online === false) return typeof input.offlineSinceAt === 'number' ? {
+        lead: t('machineDetailPage.offline'), rest: t('machineDetailPage.offlineSentence', { time: formatAsOfTime(input.offlineSinceAt, input.nowMs) }),
+        tone: 'calm', nextRefreshAtMs: null,
+    } : {
         lead: input.offlineLine ?? t('machineDetailPage.offline'), rest: '', tone: 'calm', nextRefreshAtMs: null,
     };
     if (!input.attention) return null;

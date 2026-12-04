@@ -7,6 +7,7 @@ import { GuardTab } from '@/components/machines/guard/GuardTab';
 import { MachineProcessesTab, parseMachineProcessesParams, ProcessesBarAccessory } from '@/components/machines/processes/MachineProcessesTab';
 import { MachineStorageTab, StorageTabBarAccessory } from '@/components/machines/storage/MachineStorageTab';
 import { MachineSandboxesTab } from '@/components/machines/sandboxes/MachineSandboxesTab';
+import { MachineSecurityTab } from '@/components/machines/security/MachineSecurityTab';
 import { MACHINE_ISOLATION_WORK_KINDS } from '@/components/machines/security/isolation/machineIsolationChoices';
 import { MachineScheduledTab } from '@/components/machines/scheduled/MachineScheduledTab';
 import { MachineSetupTab, parseMachineSetupParams } from '@/components/machines/setup/MachineSetupTab';
@@ -16,7 +17,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 
 
 import { MachineOverview } from './MachineOverview';
-import { MachineSecurityHubTab, MachineServicesHubTab } from './MachineTabCompositions';
+import { MachineServicesHubTab } from './MachineTabCompositions';
 import { MachineToolsTab } from './MachineToolsTab';
 import { MachineSettingsTab } from './MachineSettingsTab';
 import { MachinePluginPageTab } from './MachinePluginPageTab';
@@ -121,7 +122,7 @@ export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
         ownsScroll: params => params.id === 'storage' && params.page === 'suggestions' },
     { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesHubTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
     { id: 'tools', icon: 'sparkle', titleKey: 'machineDetailPage.tabs.tools', get Body() { return MachineToolsTab; }, suspendWhenHidden: true, parseParams: () => TOOLS_PARAMS },
-    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityHubTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },
+    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },
     { id: 'settings', icon: 'gear', titleKey: 'machineDetailPage.tabs.settings', get Body() { return MachineSettingsTab; }, suspendWhenHidden: true, parseParams: () => SETTINGS_PARAMS },
     // Folded into a tab above (machine-surfaces-1204, seven tabs): each keeps its links and its own pages, opened under
     // the tab that holds it now, which the bar shows selected.

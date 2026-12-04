@@ -9732,6 +9732,10 @@ const machineDetailPageTranslations = { ja: translated({
             online: 'オンライン',
             offline: 'オフライン',
             cliVersionFact: ({ version }) => `CLI ${version}`,
+            offlineSentence: ({ time }) => `（${time} から）。戻るまでセッションは待機します。`,
+            offlineFact: ({ lastSeen }) => `オフライン · 最終確認 ${lastSeen}`,
+            offlineBannerTitle: ({ machine }) => `${machine} はオフラインです`,
+            offlineBannerHelp: ({ machine }) => `${machine} で happier daemon status を実行し、古ければ happier self update を実行してください。`,
             replacedByFact: ({ machine }) => `${machine} に置き換え済み`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
             recovery: {
@@ -10605,9 +10609,6 @@ const machineDetailPageTranslations = { ja: translated({
             },
             states: {
                 offlineEmpty: ({ machine }) => `${machine} は、Happier を開いてからリソースを報告していません。`,
-                offlineBackTitle: '戻るとセッションは再開します',
-                offlineLastReported: ({ machine }) => `これは最後に報告された内容です。それまで ${machine} のアラートは一時停止します。`,
-                offlineNeverReported: 'Happier を開いてからリソースの報告がありません。',
                 olderTitle: ({ machine }) => `${machine} の状況を見る`,
                 olderReason: ({ machine }) => `CPU、メモリプレッシャー、ディスク、セッションの使用状況をライブで表示します。報告には ${machine} で Happier 0.3 が必要です。`,
                 askOwner: ({ machine }) => `${machine} の更新を依頼するメモをコピー`,

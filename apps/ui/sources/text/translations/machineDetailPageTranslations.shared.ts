@@ -307,6 +307,10 @@ export const english = {
         online: 'Online',
         offline: 'Offline',
         cliVersionFact: ({ version }: { version: string }) => `CLI ${version}`,
+        offlineSentence: ({ time }: { time: string }) => `since ${time}. Its sessions wait until it’s back.`,
+        offlineFact: ({ lastSeen }: { lastSeen: string }) => `Offline · last seen ${lastSeen}`,
+        offlineBannerTitle: ({ machine }: { machine: string }) => `${machine} is offline`,
+        offlineBannerHelp: ({ machine }: { machine: string }) => `On ${machine}, run happier daemon status; if it’s old, happier self update.`,
         replacedByFact: ({ machine }: { machine: string }) => `Replaced by ${machine}`,
         /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
         recovery: {
@@ -1185,9 +1189,6 @@ export const english = {
         },
         states: {
             offlineEmpty: ({ machine }: { machine: string }) => `${machine} hasn’t reported its resources since you opened Happier.`,
-            offlineBackTitle: 'Its sessions pick up again when it’s back',
-            offlineLastReported: ({ machine }: { machine: string }) => `This is what it last reported. Alerts for ${machine} are paused until then.`,
-            offlineNeverReported: 'It hasn’t reported its resources since you opened Happier.',
             olderTitle: ({ machine }: { machine: string }) => `See what ${machine} is doing`,
             olderReason: ({ machine }: { machine: string }) => `CPU, memory pressure, disk and what your sessions use, live. ${machine} needs Happier 0.3 to report them.`,
             askOwner: ({ machine }: { machine: string }) => `Copy a note asking to update ${machine}`,

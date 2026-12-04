@@ -209,6 +209,10 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     // checks for a machine that is online but cannot start sessions.
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
     expect(screen.findByTestId('machine-vitals-offline')).not.toBeNull();
+    // One banner names the machine and the way back (lab b6): the daemon status check, then the update, as commands.
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.offlineBannerTitle', { machine: 'Overview Machine' }));
+    expect(screen.findByTestId('machine-vitals-offline.description.code.0')?.props.children).toBe('happier\u00a0daemon\u00a0status');
+    expect(screen.findByTestId('machine-vitals-offline.description.code.1')?.props.children).toBe('happier\u00a0self\u00a0update');
     const vitalsOrder = () => screen.findAll(node => node.type === workType || node.type === vitalsType)
         .map(node => node.type === vitalsType ? 'vitals' : 'work');
     // The offline banner is the cause, so the vitals body that carries it leads the page.

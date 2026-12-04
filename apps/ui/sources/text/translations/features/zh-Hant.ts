@@ -9672,6 +9672,10 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             online: '線上',
             offline: '離線',
             cliVersionFact: ({ version }) => `CLI ${version}`,
+            offlineSentence: ({ time }) => `（自 ${time} 起）。它的工作階段會等到它恢復。`,
+            offlineFact: ({ lastSeen }) => `離線 · 上次上線 ${lastSeen}`,
+            offlineBannerTitle: ({ machine }) => `${machine} 已離線`,
+            offlineBannerHelp: ({ machine }) => `在 ${machine} 上執行 happier daemon status；如果版本較舊，執行 happier self update。`,
             replacedByFact: ({ machine }) => `已由 ${machine} 取代`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
             recovery: {
@@ -10545,9 +10549,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
             states: {
                 offlineEmpty: ({ machine }) => `自你開啟 Happier 以來，${machine} 一直沒有回報資源。`,
-                offlineBackTitle: '它回來後工作階段會繼續',
-                offlineLastReported: ({ machine }) => `這是它最後回報的內容。在此之前 ${machine} 的提醒已暫停。`,
-                offlineNeverReported: '自你開啟 Happier 以來，它尚未回報資源。',
                 olderTitle: ({ machine }) => `查看 ${machine} 正在做什麼`,
                 olderReason: ({ machine }) => `即時顯示 CPU、記憶體壓力、磁碟以及工作階段的使用量。${machine} 需要 Happier 0.3 才能回報。`,
                 askOwner: ({ machine }) => `複製請求更新 ${machine} 的留言`,

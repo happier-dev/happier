@@ -9812,6 +9812,10 @@ const machineDetailPageTranslations = { pl: translated({
             online: 'Online',
             offline: 'Offline',
             cliVersionFact: ({ version }) => `CLI ${version}`,
+            offlineSentence: ({ time }) => `od ${time}. Jej sesje czekają, aż wróci.`,
+            offlineFact: ({ lastSeen }) => `Offline · ostatnio widziana ${lastSeen}`,
+            offlineBannerTitle: ({ machine }) => `${machine} jest offline`,
+            offlineBannerHelp: ({ machine }) => `Na ${machine} uruchom happier daemon status; jeśli jest stary, happier self update.`,
             replacedByFact: ({ machine }) => `Zastąpiona przez ${machine}`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
             recovery: {
@@ -10685,9 +10689,6 @@ const machineDetailPageTranslations = { pl: translated({
             },
             states: {
                 offlineEmpty: ({ machine }) => `${machine} nie zgłosiła zasobów od otwarcia Happier.`,
-                offlineBackTitle: 'Jej sesje wznowią się, gdy wróci',
-                offlineLastReported: ({ machine }) => `To ostatnie, co zgłosiła. Alerty dla ${machine} są do tego czasu wstrzymane.`,
-                offlineNeverReported: 'Nie zgłosiła zasobów od otwarcia Happier.',
                 olderTitle: ({ machine }) => `Zobacz, co robi ${machine}`,
                 olderReason: ({ machine }) => `CPU, presja pamięci, dysk i to, czego używają Twoje sesje, na żywo. ${machine} wymaga Happier 0.3, aby je zgłaszać.`,
                 askOwner: ({ machine }) => `Skopiuj prośbę o aktualizację ${machine}`,

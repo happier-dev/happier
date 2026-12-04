@@ -44,12 +44,26 @@ export function MachineSandboxesTab(props: MachinePageTabBodyProps) {
     );
 }
 
+/**
+ * The sandboxes this Machine hosts, on Security under Isolation (machine-surfaces-1204 fix 9): the same records as the
+ * Sandboxes page, as one titled section. A host with none shows nothing; the Isolation row above is where one is added.
+ */
+export function MachineHostedSandboxesSection(props: Readonly<{ serverId: string; machine: Machine }>) {
+    const { machine } = props;
+    const controller = React.useMemo<ManagedControllerV1 | null>(() => machine.installationId
+        ? { machineId: machine.id, installationId: machine.installationId } : null, [machine.id, machine.installationId]);
+    return controller ? <MachineHostSandboxes serverId={props.serverId} controller={controller} empty={null} /> : null;
+}
+
 function MachineHostSandboxes(props: Readonly<{
-    serverId: string; controller: ManagedControllerV1; empty: React.ReactElement;
+    serverId: string; controller: ManagedControllerV1;
+    /** The tab's empty state; null in the Security section, which then shows nothing until a sandbox exists. */
+    empty: React.ReactElement | null;
 }>) {
     const host = useHostMachineSandboxes({ serverId: props.serverId, controller: props.controller });
     const live = host.sandboxes;
-    if (host.firstAnswerPending && live.length === 0) return <SkeletonRows testID="machine-sandboxes-loading" rows={3} />;
+    const section = props.empty === null;
+    if (host.firstAnswerPending && live.length === 0) return section ? null : <SkeletonRows testID="machine-sandboxes-loading" rows={3} />;
     const failed = host.entry && host.entry.status !== 'loading' && host.entry.status !== 'ready' ? host.entry : null;
     const failure = failed ? <SurfaceStateCard testID="machine-sandboxes-read-state"
         kind={failed.status === 'denied' ? 'denied' : 'unavailable'} size={live.length > 0 ? 'line' : undefined}
@@ -57,13 +71,19 @@ function MachineHostSandboxes(props: Readonly<{
         diagnosticCode={failed.errorCode}
         action={{ label: t('common.retry'), onPress: host.refresh, testID: 'machine-sandboxes-read-retry' }} /> : null;
     if (live.length === 0) return failure ?? props.empty;
+    const rows = live.map(sandbox => <MachineSandboxRow key={sandbox.id} serverId={props.serverId} sandbox={sandbox} />);
+    const count = t('machineDetailPage.isolation.host.count', { count: live.length });
+    if (section) return (
+        <>
+            {failure}
+            <ItemGroup testID="machine-sandboxes-list" title={t('machineDetailPage.isolation.host.tab')} description={count}>{rows}</ItemGroup>
+        </>
+    );
     return (
         <>
             {failure}
-            <MachineTabSubHead title={null} back={null} description={t('machineDetailPage.isolation.host.count', { count: live.length })} />
-            <ItemGroup testID="machine-sandboxes-list">
-                {live.map(sandbox => <MachineSandboxRow key={sandbox.id} serverId={props.serverId} sandbox={sandbox} />)}
-            </ItemGroup>
+            <MachineTabSubHead title={null} back={null} description={count} />
+            <ItemGroup testID="machine-sandboxes-list">{rows}</ItemGroup>
         </>
     );
 }

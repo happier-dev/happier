@@ -51,7 +51,7 @@ import type { MachineReachabilityScope } from '@/sync/domains/machines/reachabil
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { formatOSPlatform, readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
+import { formatLastSeen, formatOSPlatform, readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -144,12 +144,17 @@ export function composeMachinePageHeaderFacts(input: Readonly<{
     /** Opens an Environment a role chip names, when the chip names exactly one. */
     onOpenEnvironment?: (environment: MachineRoleEnvironment) => void;
     nowMs?: number;
+    /** When the presence owner last saw a machine it reports offline: the presence fact stays, saying so (lab b6). */
+    offlineLastSeenAt?: number | null;
     /** The presence fact's dot, drawn by the caller in the theme's presence ink. */
     presenceMark?: React.ReactNode;
 }>): PageHeaderMetaFact[] {
     const { machine } = input;
-    // The shared runtime sentence already names an unavailable or native-transition state.
-    const presence = input.managedPowerWord || (input.online ? t('machineDetailPage.online') : null);
+    // The shared runtime sentence already names an unavailable or native-transition state; offline keeps its place first
+    // ("Offline · last seen 3 h ago"), while a machine this Home can't reach (never seen offline) gets no invented fact.
+    const presence = input.managedPowerWord || (input.online ? t('machineDetailPage.online')
+        : typeof input.offlineLastSeenAt === 'number'
+            ? t('machineDetailPage.offlineFact', { lastSeen: formatLastSeen(input.offlineLastSeenAt, false, input.nowMs) }) : null);
     // Every fact carries its glyph (machine-surfaces-1204 header): the row reads as instruments, wrapping to the first
     // glyph's edge, with no "·" between facts. Presence is its dot.
     const facts: PageHeaderMetaFact[] = [...(!presence ? [] : [{
@@ -322,8 +327,10 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const meta = React.useMemo((): PageHeaderMetaFact[] => namePending
         ? [{ key: 'presence', text: t('machineDetailPage.online'), pending: true }] : machine ? composeMachinePageHeaderFacts({
         machine,
-        presenceMark: <StatusDot color={theme.colors.state.success.foreground} />,
+        presenceMark: <StatusDot color={target.online && !runtimePresence?.showStatus
+            ? theme.colors.state.success.foreground : theme.colors.text.tertiary} />,
         online: target.online && !runtimePresence?.showStatus,
+        offlineLastSeenAt: runtimePresence?.lastSeenAt ?? null,
         managedPowerWord,
         managedMeta: props.managedIdentity?.meta,
         replacedByMachineLabel: replacement.replacedByMachineLabel,
@@ -331,7 +338,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         daemonStateOpening: machine.metadata !== null && !hasCurrentMachineContent(machine),
         roleEnvironments,
         onOpenEnvironment: openRoleEnvironment,
-    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, target.online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
+    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, runtimePresence?.lastSeenAt, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, target.online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const { onRename, renaming } = props;
@@ -428,10 +435,13 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                 <View style={styles.actions}>
                     {attachedPresets?.length ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
                         onPress={() => router.setParams(machinePageTabRouteParams({ id: 'setup' }))} /> : null}
-                    {headerPrimary !== 'startSession' ? (
+                    {/* When offline is the reason it can't start (the spawn readiness owner's verdict), Start session leaves
+                        the header: the sentence says its sessions wait until it is back (lab b6). A removed, replaced or
+                        sessions-off machine keeps the button and its reason; a created machine that wakes on start keeps it. */}
+                    {headerPrimary !== 'startSession' && startReadiness?.status !== 'offline' ? (
                         <RoundButton
                             testID={startSessionPrimary.testID}
-                            // An offline machine keeps the action's place but not its weight: a disabled filled button would be the page's loudest thing.
+                            // Off the Overview, or not yet answered, it keeps the action's place but not its weight.
                             display="secondary"
                             title={startSessionPrimary.title}
                             disabled={startSessionPrimary.disabled}
@@ -525,7 +535,7 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     }, [attention, lastSeenAt, online]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed);
     const sentence = describeMachineSentence({ attention, working, nowMs, online,
-        offlineLine: online ? undefined : readOfflineLine(nowMs) });
+        offlineLine: online ? undefined : readOfflineLine(nowMs), offlineSinceAt: online ? null : lastSeenAt });
     if (!sentence) return <Text style={[styles.sentence, { color: theme.colors.text.secondary }]}>{props.fallback}</Text>;
     const leadColor = sentence.tone === 'calm' ? theme.colors.text.primary
         : resolveMachineAttentionWordColor(theme.colors);

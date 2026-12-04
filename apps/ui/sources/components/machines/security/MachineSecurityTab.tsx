@@ -19,6 +19,7 @@ import { MachineRolesSection } from '@/components/machines/security/MachineRoles
 import { describeMachineIsolationAvailability, MachineIsolationOfflineLine } from '@/components/machines/security/isolation/MachineIsolationAvailability';
 import { MachineIsolationPage } from '@/components/machines/security/isolation/MachineIsolationPage';
 import { MachineIsolationSummaryRow } from '@/components/machines/security/isolation/MachineIsolationSummaryRow';
+import { MachineHostedSandboxesSection } from '@/components/machines/sandboxes/MachineSandboxesTab';
 import { useMachineIsolationSummary } from '@/components/machines/security/isolation/useMachineIsolationSummary';
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
@@ -153,6 +154,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
           <>
             <MachineIsolationSummaryRow serverId={target.serverId} machine={machine} machineName={machineName}
               onOpen={() => open('isolation')} />
+            <MachineHostedSandboxesSection serverId={target.serverId} machine={machine} />
             <MachineSecurityReach serverId={target.serverId} machine={machine} machineName={machineName}
               needsManage={needsManage} onOpen={open} />
           </>

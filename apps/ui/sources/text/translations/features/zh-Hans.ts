@@ -9672,6 +9672,10 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             online: '在线',
             offline: '离线',
             cliVersionFact: ({ version }) => `CLI ${version}`,
+            offlineSentence: ({ time }) => `（自 ${time} 起）。它的会话会等到它恢复。`,
+            offlineFact: ({ lastSeen }) => `离线 · 上次在线 ${lastSeen}`,
+            offlineBannerTitle: ({ machine }) => `${machine} 已离线`,
+            offlineBannerHelp: ({ machine }) => `在 ${machine} 上运行 happier daemon status；如果版本较旧，运行 happier self update。`,
             replacedByFact: ({ machine }) => `已被 ${machine} 替换`,
             /** One recovery per state on the Machine page: the row says what is wrong, the button what fixes it. */
             recovery: {
@@ -10545,9 +10549,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             states: {
                 offlineEmpty: ({ machine }) => `自你打开 Happier 以来，${machine} 一直没有上报资源。`,
-                offlineBackTitle: '它回来后会话会继续',
-                offlineLastReported: ({ machine }) => `这是它最后报告的内容。在此之前 ${machine} 的提醒已暂停。`,
-                offlineNeverReported: '自你打开 Happier 以来，它尚未报告资源。',
                 olderTitle: ({ machine }) => `查看 ${machine} 正在做什么`,
                 olderReason: ({ machine }) => `实时显示 CPU、内存压力、磁盘以及会话的占用。${machine} 需要 Happier 0.3 才能上报。`,
                 askOwner: ({ machine }) => `复制请求更新 ${machine} 的留言`,

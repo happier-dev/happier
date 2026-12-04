@@ -26,24 +26,25 @@ it.each([
     { refusal: 'revoked', reasonKey: 'machineDetailPage.startUnavailable.removed' },
     { refusal: 'replaced', reasonKey: 'machineDetailPage.startUnavailable.replaced' },
     { refusal: 'roleInactive', reasonKey: 'machineDetailPage.startUnavailable.sessionsOff' },
-] as const)('keeps the canonical $refusal reason on an offline Machine at first render and after retained updates', async ({ refusal, reasonKey }) => {
+] as const)('keeps the canonical $refusal reason at first render and after retained updates', async ({ refusal, reasonKey }) => {
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://machine-readiness.test',
         accountId: 'owner', currentAccount: true }], route: () => undefined });
     const serverId = homes.homes.a!.id;
     const store = getStorage();
     const previous = store.getState();
-    const machine = createMachineFixture({ id: 'source', active: false, activeAt: 1_000, isShared: false });
+    const machine = createMachineFixture({ id: 'source', active: true, activeAt: Date.now(), isShared: false });
     const refused = createMachineFixture({ ...machine,
         ...(refusal === 'revoked' ? { revokedAt: 1 } : refusal === 'replaced' ? { replacedByMachineId: 'replacement' }
             : { metadata: { ...machine.metadata!, rolesV1: { active: ['broker'] } } }),
     });
     const publish = (current: typeof machine) => store.getState().applyMachines([current], true, { sourceServerId: serverId,
-        activityUpdates: [{ id: current.id, active: false, activeAt: current.activeAt }] });
+        activityUpdates: [{ id: current.id, active: true, activeAt: Date.now() }] });
     // The page is handed the admitted record, which carries the live presence the Home answered (a raw fixture has none).
     const content = (current: typeof machine) => <ModalProvider><MachinePageHeader target={{ machineId: current.id,
         requestedServerId: serverId, serverId, activeServerId: serverId, machine: store.getState().machines[current.id] ?? current, machineName: 'Source',
         machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
-        managedIdentity={null} renaming={false} onRename={() => {}} /></ModalProvider>;
+        // Off the Overview, Start session is the quiet control that carries its reason (offline it leaves the header).
+        managedIdentity={null} renaming={false} onRename={() => {}} tab="processes" /></ModalProvider>;
     publish(refused);
     const screen = await renderScreen(content(refused));
     const assertReason = (expected: string) => {
@@ -55,7 +56,7 @@ it.each([
         assertReason(t(reasonKey, { machine: 'Source' }));
         // Clearing and republishing the refusal exercises a header that stays mounted while its row changes.
         await act(async () => { publish(machine); await screen.update(content(machine)); });
-        assertReason(t('machineDetailPage.startUnavailable.offline', { machine: 'Source' }));
+        expect(screen.findByTestId('machine-detail-start-session')?.props.accessibilityHint).toBeUndefined();
         await act(async () => { publish(refused); await screen.update(content(refused)); });
         assertReason(t(reasonKey, { machine: 'Source' }));
         expect(screen.findByTestId('machine-detail-edit-roles') !== null).toBe(refusal === 'roleInactive');
@@ -118,8 +119,8 @@ it('keeps unobserved presence unknown, then follows offline and ready activity a
         await act(async () => store.getState().applyMachineActivityUpdates([
             { id: machine.id, active: false, activeAt: 2_000 },
         ], { sourceServerId: serverId }));
-        expect(screen.findByTestId('machine-detail-start-session')?.props.accessibilityHint)
-            .toBe(t('machineDetailPage.startUnavailable.offline', { machine: 'Source' }));
+        // Offline, the header drops Start session (lab b6): the sentence says its sessions wait until it is back.
+        expect(screen.findByTestId('machine-detail-start-session')).toBeNull();
         await act(async () => store.getState().applyMachineActivityUpdates([
             { id: machine.id, active: true, activeAt: Date.now() },
         ], { sourceServerId: serverId }));

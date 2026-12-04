@@ -10,7 +10,7 @@ import { MachinePageStateContext, type MachinePageState } from '../page/machineP
 import { MachineIsolationPage } from '../security/isolation/MachineIsolationPage';
 import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
 import { t } from '@/text';
-import { MachineSandboxesTab } from './MachineSandboxesTab';
+import { MachineHostedSandboxesSection, MachineSandboxesTab } from './MachineSandboxesTab';
 
 installApprovalCommonModuleMocks();
 const { router } = await import('expo-router');
@@ -146,4 +146,32 @@ it.each(['portable', 'profile'] as const)('settles a refused host inventory visi
     await screen.pressByTestIdAsync('machine-sandboxes-read-retry');
     await vi.waitFor(() => expect(screen.findByTestId('machine-sandboxes-empty')).not.toBeNull());
     expect(screen.findByTestId('machine-sandboxes-read-state')).toBeNull();
+});
+
+it('lists the hosted sandboxes under Isolation on Security as one titled section, and shows nothing for a host with none', async () => {
+    const homeId = 'srv_security_sandboxes';
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    let machines: unknown[] = [ManagedMachineReadV1Schema.parse({ homeId, custodianAccountId: 'owner', controller,
+        acquisitionMode: 'resource-bound', allocation: 'may-exist', creationState: 'active', desired: 'start', desiredWhen: 'now',
+        intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, id: 'guest', launch: {
+            provider: { pluginId: 'fixture.compute', localId: 'native' }, schemaVersion: 1, name: 'Build guest', choices: {} } })];
+    homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://security-sandboxes.test',
+        serverIdentityId: homeId, accountId: 'owner' }], route: request => request.path === '/v1/machines/managed/actions/list'
+            ? Response.json({ machines }) : undefined });
+    const serverId = homes.homes.home!.id;
+    const machine = createMachineFixture({ id: controller.machineId, installationId: controller.installationId });
+    const screen = await renderScreen(<MachineHostedSandboxesSection serverId={serverId} machine={machine} />);
+    await vi.waitFor(() => expect(screen.findByTestId('machine-sandbox-row-guest')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.host.tab'));
+    await standardCleanup(); await homes.dispose(); homes = undefined;
+
+    machines = [];
+    homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://security-sandboxes-none.test',
+        serverIdentityId: 'srv_security_sandboxes_none', accountId: 'owner' }], route: request => request.path === '/v1/machines/managed/actions/list'
+            ? Response.json({ machines }) : undefined });
+    const empty = await renderScreen(<MachineHostedSandboxesSection serverId={homes.homes.home!.id} machine={machine} />);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(empty.findByTestId('machine-sandboxes-empty')).toBeNull();
+    expect(empty.findByTestId('machine-sandboxes-list')).toBeNull();
+    expect(empty.findByTestId('machine-sandboxes-loading')).toBeNull();
 });

@@ -1,6 +1,6 @@
 import { HAPPIER_FRESHNESS_LINE_METRICS, HappierBanner, HappierPressable, happierPageTextMetrics, type HappierBannerPoint } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type TextStyle } from 'react-native';
 import { HAPPIER_PAGE_METRICS, readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -29,6 +29,20 @@ export type AttentionBannerAction = Readonly<{
     icon?: IconName;
 }>;
 
+/** A description's words as one string, commands included (the shared banner's accessible text and the strip's line). */
+function bannerDescriptionText(description: string | HappierBannerPoint | undefined): string | undefined {
+    return description === undefined || typeof description === 'string' ? description
+        : description.map((segment) => typeof segment === 'string' ? segment : segment.code).join('');
+}
+
+/** A line's words with its literal commands drawn as code; a command never breaks inside itself, the line wraps around it. */
+function renderBannerCodeSegments(line: HappierBannerPoint, testIDPrefix: string, codeStyle: StyleProp<TextStyle>): React.ReactNode {
+    return line.map((segment, segmentIndex) => typeof segment === 'string' ? segment : (
+        <Text key={segmentIndex} testID={`${testIDPrefix}.code.${line.slice(0, segmentIndex).filter((part) => typeof part !== 'string').length}`}
+            style={codeStyle}>{segment.code.replace(/ /g, '\u00a0')}</Text>
+    ));
+}
+
 /**
  * The one tinted notice a page shows above the content it concerns: something blocks use
  * (`warning`: offline, needs sign-in) or waits on someone (`neutral`: an approval, a read-only
@@ -47,7 +61,8 @@ export type AttentionBannerAction = Readonly<{
 export const AttentionBanner = React.memo(function AttentionBanner(props: Readonly<{
     testID: string;
     title: string;
-    description?: string;
+    /** Finishes the title's thought; a line that names literal commands keeps them apart (`splitHappierBannerPoint`) so they read as code. */
+    description?: string | HappierBannerPoint;
     /**
      * Checks or steps the reader can take, beneath the description: one hanging line each, so a long
      * point wraps under its own text rather than under the bullet.
@@ -133,7 +148,7 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
             <HappierBanner
                 testID={props.testID}
                 title={props.title}
-                description={props.description}
+                description={bannerDescriptionText(props.description)}
                 tone={tone}
                 theme={presentationTheme}
                 backgroundColor={grouped ? 'transparent' : palette.background}
@@ -142,15 +157,12 @@ export const AttentionBanner = React.memo(function AttentionBanner(props: Readon
                 accessibilityLiveRegion={props.accessibilityLiveRegion}
                 icon={props.icon ?? <Icon name={iconName} size={ICON_SIZE.md} color={palette.foreground} />}
                 titleContent={<Text style={textStyles.title}>{props.title}</Text>}
-                descriptionContent={props.description ? <Text style={textStyles.description}>{props.description}</Text> : undefined}
+                descriptionContent={props.description ? <Text style={textStyles.description}>{typeof props.description === 'string'
+                    ? props.description : renderBannerCodeSegments(props.description, `${props.testID}.description`, styles.code)}</Text> : undefined}
                 points={props.points}
                 renderPoint={(point, index) => (
                     <Text style={[textStyles.description, styles.pointText]}>
-                        {point.map((segment, segmentIndex) => typeof segment === 'string' ? segment : (
-                            <Text key={segmentIndex} testID={`${props.testID}.point.${index}.code.${point.slice(0, segmentIndex).filter((part) => typeof part !== 'string').length}`}
-                                // A command never breaks inside itself; the line wraps around it.
-                                style={styles.code}>{segment.code.replace(/ /g, '\u00a0')}</Text>
-                        ))}
+                        {renderBannerCodeSegments(point, `${props.testID}.point.${index}`, styles.code)}
                     </Text>
                 )}
                 action={actions}
@@ -247,7 +259,7 @@ function AttentionBannerStrip(props: React.ComponentProps<typeof AttentionBanner
             presentation="strip"
             testID={props.testID}
             title={props.title}
-            description={props.description}
+            description={bannerDescriptionText(props.description)}
             tone={tone}
             theme={presentationTheme}
             backgroundColor={tone === 'neutral' ? theme.colors.surface.inset : palette.background}
@@ -259,7 +271,7 @@ function AttentionBannerStrip(props: React.ComponentProps<typeof AttentionBanner
             titleContent={(
                 <Text style={stripStyles.text}>
                     {props.description || tone === 'danger' ? <Text style={stripStyles.lead}>{props.title}</Text> : props.title}
-                    {props.description ? ` ${props.description}` : null}
+                    {props.description ? ` ${bannerDescriptionText(props.description)}` : null}
                 </Text>
             )}
             action={hasActions ? (

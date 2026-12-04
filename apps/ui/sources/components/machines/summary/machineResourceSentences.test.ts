@@ -108,6 +108,13 @@ describe('machine sentences (MPG-28)', () => {
             online: false, offlineLine: 'Offline · last seen yesterday' }))
             .toMatchObject({ lead: 'Offline · last seen yesterday', rest: '', tone: 'calm' });
     });
+
+    it('says since when a machine is offline and what waits for it (lab b6), when it was last seen', () => {
+        const sentence = describeMachineSentence({ attention: fleet[1]!.attention, working: 2, nowMs: NOW,
+            online: false, offlineLine: 'Offline · last seen 3 h ago', offlineSinceAt: NOW - 3 * 3_600_000 });
+        expect(sentence).toMatchObject({ lead: 'Offline', tone: 'calm' });
+        expect(sentence!.rest).toMatch(/^since .+\. Its sessions wait until it’s back\.$/);
+    });
 });
 
 describe('a row’s one labelled value (owner bar 11-16: no unlabelled sparks in rows)', () => {

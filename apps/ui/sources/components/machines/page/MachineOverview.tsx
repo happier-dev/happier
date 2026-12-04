@@ -25,13 +25,11 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useMachinePageState } from './machinePageContext';
 import { MachineSetupTiles } from './MachineSetupTiles';
 import { MachineWorkHereSection } from './MachineWorkHereSection';
-import { MachineLookedAfterBySection } from './MachineLookedAfterBySection';
+import { MACHINE_OFFLINE_HELP_COMMANDS } from './MachineOfflineNotice';
 import { useMachinesDoor } from './machinesDoor';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
 
-/** The CLI commands the offline checks name; commands are never translated, so they are matched literally. */
-const OFFLINE_HELP_COMMANDS = ['happier daemon status', 'happier self update'] as const;
 const KEEP_ENCRYPTION_KEYS_COMMAND = 'happier auth keep-encryption-keys';
 
 /** The offline checks, one point per line of the translated help, with each command in the mono role. */
@@ -39,7 +37,7 @@ function offlineHelpPoints() {
     return t('machine.offlineHelp').split('\n')
         .map((line) => line.replace(/^\s*•\s*/, '').trim())
         .filter(Boolean)
-        .map((line) => splitHappierBannerPoint(line, OFFLINE_HELP_COMMANDS));
+        .map((line) => splitHappierBannerPoint(line, MACHINE_OFFLINE_HELP_COMMANDS));
 }
 
 /**
@@ -165,10 +163,6 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
 
             {/* What runs here (pfc-redesign mOv): the Environments this Machine runs, with the one environment row. */}
             <MachineWhatRunsHereSection serverId={props.serverId} machineId={props.machineId} lifetime={binding ?? null} />
-
-            {/* Always-On (lab f-f1): this Machine looks after itself, or the Home does, at the plan's price. */}
-            <MachineLookedAfterBySection serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
-                online={props.online === true} accountScope={machineAccountScope} />
 
             {/* The page answers first; the agent is there when it is not enough: one line and its prompts (lab b1 `ask`). */}
             <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
