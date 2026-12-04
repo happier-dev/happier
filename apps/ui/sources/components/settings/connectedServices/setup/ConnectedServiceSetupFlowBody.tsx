@@ -14,12 +14,10 @@ import { useOptionalHappierUiTypography } from '@happier-dev/plugin-ui/environme
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -30,6 +28,8 @@ export type ConnectedServiceSetupMethod = Readonly<{
     description?: string;
     /** Its title alone does not tell it apart (a code sign-in): the choice is listed with every sentence. */
     descriptionNeeded?: boolean;
+    /** Its glyph in a choice row: where the sign-in goes, or what it reads. */
+    icon?: IconName;
 }>;
 
 /**
@@ -192,6 +192,7 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
                             options={methods.map((method) => ({
                                 id: method.id,
                                 title: method.title,
+                                ...(method.icon ? { leading: <Icon name={method.icon} size={14} color={theme.colors.text.secondary} /> } : {}),
                                 ...(method.description ? { description: method.description } : {}),
                                 // The chosen method's own first step is its flow, opened in its row.
                                 detail: method.id !== activeMethodId || idleInRow && !machineField ? undefined : (
@@ -259,27 +260,13 @@ export type ConnectedServiceSetupFlowAction = Readonly<{
 }>;
 
 /**
- * A browser sign-in's first step (lab journey-deploy A2b): the service's mark, where the person goes,
- * what they do there and that they come back. The footer's primary carries the same words.
+ * A browser sign-in's first step: where the person goes, what they do there and that they come back, as one line of the
+ * body (no box: the sheet's head already names the service). The footer's primary carries the same words. A described
+ * method's row already says it.
  */
-export function ConnectedServiceBrowserHandoff(props: Readonly<{
-    mark: React.ReactNode;
-    title: string;
-    description: string;
-}>) {
+export function ConnectedServiceBrowserHandoff(props: Readonly<{ description: string }>) {
     if (React.useContext(MethodDescribedByRow)) return null;
-    return (
-        <ItemGroup header="none">
-            <Item
-                testID="connected-service-setup:browser-handoff"
-                icon={props.mark}
-                title={props.title}
-                subtitle={props.description}
-                subtitleLines={0}
-                showChevron={false}
-            />
-        </ItemGroup>
-    );
+    return <Text testID="connected-service-setup:browser-handoff" style={flowActionStyles.description}>{props.description}</Text>;
 }
 
 /** A sign-in flow's actions, handed to a host that draws them in its own footer. */

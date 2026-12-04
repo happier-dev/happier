@@ -152,7 +152,9 @@ function ConnectAccountSheetLeaf(
       : (model.catalog.find(
           (entry) => entry.serviceKey === target.serviceKey,
         ) ?? null);
+  const localizeOffer = useProjectedPluginLocalizedTextResolver();
   const { title, purpose } = presentConnectedServiceSetupHeading({
+    localizePluginText: localizeOffer,
     selected: selectedEntry,
     targetKind: target.kind,
     chrome: 'sheet',

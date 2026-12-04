@@ -49,4 +49,23 @@ describe('ModalCardFooterActions', () => {
     const note = screen.findByTestId('note')!;
     expect(flattenTestStyle(note.props.style).textAlign).toBe('center');
   });
+  // JOURNEYS-PARTS5-ACCEPT-1204 A1: a phone sheet drops Cancel (the head's X closes) but never the footer's lead (the
+  // Connect trust line, a Review start's Machine chip): it stands centred on its own line above the primary.
+  it('keeps a phone sheet\'s lead centred on its own line above the actions, and leaves Cancel to the head', async () => {
+    const { View } = await import('react-native');
+    const screen = await renderScreen(
+      <SheetDismissProvider isBottomSheet onDismiss={() => {}}>
+        <ModalCardFooterActions lead={<View testID="lead" />} cancel={{ onPress: () => {}, testID: 'cancel' }}>
+          <View testID="primary" />
+        </ModalCardFooterActions>
+      </SheetDismissProvider>,
+    );
+    const lead = screen.findByTestId('lead');
+    expect(lead).not.toBeNull();
+    expect(screen.findByTestId('primary')).not.toBeNull();
+    expect(screen.findByTestId('cancel')).toBeNull();
+    let line = lead!.parent;
+    while (line && flattenTestStyle(line.props.style).alignSelf !== 'center') line = line.parent;
+    expect(line).not.toBeNull();
+  });
 });

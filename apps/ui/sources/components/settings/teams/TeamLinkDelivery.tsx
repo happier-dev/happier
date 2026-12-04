@@ -1,7 +1,7 @@
 import { HappierLinkDelivery, type HappierLinkDeliveryBindings } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { QRCode } from '@/components/qr/QRCode';
 import { tryCreateQRMatrix } from '@/components/qr/qrMatrix';
@@ -36,26 +36,34 @@ import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
  */
 
 const QR_SIZE = 180;
-/** A flow sheet's QR sits under its link field, a step smaller than a page's (lab ready-a). */
+/** A flow sheet's QR sits under its link field, a step smaller than a page's (lab ready-a): its ink is this size. */
 const SHEET_QR_SIZE = 132;
+/** The modules a code's quiet zone adds around its ink (the encoder's own margin). */
+const QR_QUIET_MODULES = 4;
 
 const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
     url: string;
     accessibilityLabel: string;
     testID: string;
     size?: number;
+    /**
+     * `sheet`: the ink itself is `size` (lab ready-a). On a light sheet the code stands on the sheet with no tile; a dark
+     * sheet keeps a white quiet-zone tile around it, which a scanner needs.
+     */
+    presentation?: 'page' | 'sheet';
 }>) {
+    const { theme } = useUnistyles();
     // The encoder owns its own capacity rule, and its shared non-throwing
     // boundary is asked *before* the renderer is mounted. Wrapping the element
     // in try/catch would not work at all — the child renders after this
     // function returns — and approximating the limit from the link's length
     // would be a second, wrong answer to a question the encoder already owns.
-    const encodable = React.useMemo(
-        () => tryCreateQRMatrix(props.url, 'medium').ok,
+    const encoded = React.useMemo(
+        () => tryCreateQRMatrix(props.url, 'medium'),
         [props.url],
     );
 
-    if (!encodable) {
+    if (!encoded.ok) {
         return (
             <Item
                 testID={`${props.testID}-too-large`}
@@ -71,7 +79,11 @@ const TeamLinkQr = React.memo(function TeamLinkQr(props: Readonly<{
             accessible
             accessibilityLabel={props.accessibilityLabel}
         >
-            <QRCode data={props.url} size={props.size ?? QR_SIZE} />
+            {props.presentation !== 'sheet' ? <QRCode data={props.url} size={props.size ?? QR_SIZE} />
+                : theme.dark ? (
+                    <QRCode data={props.url} bleed={1}
+                        size={Math.round((props.size ?? SHEET_QR_SIZE) * (encoded.matrix.size + QR_QUIET_MODULES) / encoded.matrix.size)} />
+                ) : <QRCode data={props.url} size={props.size ?? SHEET_QR_SIZE} quietZone={false} bleed={1} backgroundColor="transparent" />}
         </View>
     );
 });
@@ -201,7 +213,7 @@ function TeamLinkSheetDelivery(props: Readonly<{
                 {...(props.share ? { share: { ...props.share, testID: `${prefix}-share-link` } } : {})}
             />
             <View style={styles.sheetQr}>
-                <TeamLinkQr url={props.url} accessibilityLabel={props.qrAccessibilityLabel} testID={`${prefix}-qr`} size={SHEET_QR_SIZE} />
+                <TeamLinkQr url={props.url} accessibilityLabel={props.qrAccessibilityLabel} testID={`${prefix}-qr`} size={SHEET_QR_SIZE} presentation="sheet" />
             </View>
             {props.description ? <Text variant="meta" style={styles.sheetNote}>{props.description}</Text> : null}
         </View>

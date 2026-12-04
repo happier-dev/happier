@@ -41,6 +41,8 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
     quietValue?: boolean;
     /** Field only: colour of the quieter second half. */
     secondaryColor?: string;
+    /** Field only: `end` sets the second half at the field's end, before the chevron (a Machine's state). */
+    secondaryAlign?: 'after' | 'end';
     /** Field only: colour of a quiet value. */
     quietValueColor?: string;
     /** Field only: the value is not known yet. A quiet bar keeps its place instead of any text. */
@@ -97,7 +99,8 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
                     {label.text}
                 </Text>}
                 {params.secondary && !label.placeholder && !params.loading ? (
-                    <Text style={[label.style, { flexGrow: 1, flexShrink: 1000, flexBasis: 'auto', marginLeft: 6, color: params.secondaryColor ?? label.style.color }]} numberOfLines={1}>
+                    <Text style={[label.style, { flexGrow: 1, flexShrink: 1000, flexBasis: 'auto', marginLeft: 6, color: params.secondaryColor ?? label.style.color },
+                        params.secondaryAlign === 'end' ? { textAlign: 'right' } : null]} numberOfLines={1}>
                         {params.secondary}
                     </Text>
                 ) : null}

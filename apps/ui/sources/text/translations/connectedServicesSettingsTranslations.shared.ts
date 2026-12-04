@@ -33,8 +33,9 @@ export const setupFidelityCopy = {
     keyClear: 'Clear key',
     manualUseSavedSecret: 'Use a saved secret',
     methodBrowser: 'With a browser',
-    methodCode: 'With a code',
+    methodCode: 'Sign in with a code',
     methodToken: 'With a setup token',
+    methodApiKey: 'API key',
     methodRecommended: 'Recommended',
 };
 
@@ -152,6 +153,9 @@ export const en = {
     methodBrowserPasteDescription: ({ service }: { service: string }) => `Opens ${service} in a new tab. Sign in there, then paste the code it shows you.`,
     methodCodeDescription: 'Enter a short code on another device.',
     methodImportDescription: 'Use the login already saved on one of your computers.',
+    methodApiKeyDescription: ({ service }: { service: string }) => `Paste an API key you create in ${service}.`,
+    methodPasteDescription: ({ service }: { service: string }) => `Paste the credential you create in ${service}.`,
+    setupServicePurposeEveryMachine: 'Your agents use it on every machine.',
     setupContinueOn: ({ service }: { service: string }) => `Continue on ${service}`,
     setupStartDevice: 'You’ll get a code to enter in your browser. Sign in there, and this finishes by itself.',
     setupStartBrowser: 'Sign in there and approve access. You come back here when you’re done; Happier never sees your password.',

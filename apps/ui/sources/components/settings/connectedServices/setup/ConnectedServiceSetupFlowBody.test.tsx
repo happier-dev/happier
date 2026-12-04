@@ -125,7 +125,7 @@ describe('Connected service setup flow body', () => {
   it('keeps a described method\'s own lead sentence out of its row, which already carries it', async () => {
     const flow = (
       <>
-        <ConnectedServiceBrowserHandoff mark={null} title="ChatGPT" description="handoff-sentence" />
+        <ConnectedServiceBrowserHandoff description="handoff-sentence" />
         <ConnectedServiceSetupFlowActions description="device-sentence" />
       </>
     );

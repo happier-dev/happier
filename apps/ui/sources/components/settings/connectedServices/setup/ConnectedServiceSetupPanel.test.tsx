@@ -120,6 +120,17 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             .toBe(`connectedServicesSettings.setupServiceTitle(service=${tool.label})`);
     });
 
+    // JOURNEYS-PARTS5-ACCEPT-1204 A3: a plan's sheet says which plan and that the agents use it everywhere, not each agent.
+    it('heads a plan service with its declared plan and where it is used, never the agent list', () => {
+        const claude: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.agent.claude/claude-subscription',
+            service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, legacyServiceId: 'claude-subscription',
+            label: 'Claude', usedBy: ['Claude', 'OpenCode'], usedByAgentIds: ['claude', 'opencode'], section: 'agents' };
+        const { purpose } = presentConnectedServiceSetupHeading({ selected: claude, targetKind: 'service', chrome: 'sheet', machineRequired: false });
+        expect(purpose).toMatch(/connectedServicesSettings\.setupServicePurposeEveryMachine$/);
+        expect(purpose).not.toContain('OpenCode');
+        expect(purpose.split(' connectedServicesSettings')[0]).toMatch(/^\S.*[.。]$/);
+    });
+
     it('labels the locked setup page cancel action and lets the person close it', async () => {
         const close = vi.fn();
         const screen = await renderScreen(<ConnectedServiceSetupPanel
@@ -313,7 +324,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         expect(screen.findByTestId('connected-service-setup:group-catalog:code-tools')).toBeTruthy();
     });
     // FLOW-GRAMMAR-DECISIONS-1203 §7, JOURNEYS-A-ACCEPT-1204 fix 10: the Connect sheet holds no grid of cards.
-    it('lists the sheet\'s services as choice rows with their marks and counts, choosing one opening its sign-in', async () => {
+    it('lists the sheet\'s services as choice rows with their marks and counts, Continue opening the chosen one\'s sign-in', async () => {
         const agentService: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.agent.claude/claude-subscription',
             service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, legacyServiceId: 'claude-subscription',
             label: 'Claude', usedBy: ['Claude'], usedByAgentIds: ['claude'], section: 'agents', connectedCount: 2 };
@@ -328,7 +339,10 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
         const rows = screen.root.findByType(HappierRadioChoiceList);
         expect(rows.props.options.map((option: { id: string; trailing?: string }) => [option.id, option.trailing]))
             .toEqual([[agentService.serviceKey, 'connectedServicesSettings.setupConnectedCount(count=2)'], [tool.serviceKey, undefined]]);
+        // JOURNEYS-PARTS5-ACCEPT-1204 A2: a row is a choice, the footer's primary confirms it.
         await screen.pressByTestIdAsync(`connected-service-setup:service:${tool.serviceKey}`);
+        expect(onTargetChange).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('connected-service-setup:catalog-continue');
         expect(onTargetChange).toHaveBeenCalledWith({ kind: 'service', serviceKey: tool.serviceKey });
         await screen.unmount();
     });

@@ -32,8 +32,10 @@ import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountS
 import { ConnectedServiceMark, formatAgentNames } from '../ConnectedServiceMark';
 import type { ConnectedServicesIndexSection } from '../model/buildConnectedServicesIndexModel';
 import { connectedServiceSetupCategory, connectedServiceSetupCategoryTitle, type ConnectedServiceSetupCategory } from './buildConnectedServiceSetupCatalog';
-import type { ConnectedServiceRegistryEntry, ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { getConnectedServiceSetupPresentation, type ConnectedServiceRegistryEntry, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { ConnectedServiceCatalogBlock, describeConnectedServiceCatalogEntry } from './ConnectedServiceCatalogBlock';
+import { ConnectedServiceSetupFlowActions } from './ConnectedServiceSetupFlowBody';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
@@ -104,6 +106,8 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
     chrome?: ConnectedServiceSetupPanelProps['chrome'];
     /** The chosen method's own demand: the same fact that shows the Machine chip. */
     machineRequired: boolean;
+    /** Resolves the service's declared offer ("Plus, Pro or Team plan.") in the reader's language. */
+    localizePluginText?: PluginLocalizedTextResolver;
 }>): Readonly<{ title: string; purpose: string }> {
     const { selected } = input;
     const title = !selected
@@ -120,11 +124,22 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
             // A key is not "your account": who can use it, as its Connect card says.
             ? t('connectedServicesSetup.serviceCanUse', { agents: formatAgentNames(selected.usedBy) })
         : selected.usedBy.length > 0
-            ? t('connectedServicesSettings.setupServicePurpose', { agents: formatAgentNames(selected.usedBy) })
+            // A plan people sign in with says which plan, then that their agents use it everywhere (lab connect-*:
+            // "Plus, Pro or Team plan. …"), not every agent by name.
+            ? presentPlanPurpose(selected, input.localizePluginText)
+                ?? t('connectedServicesSettings.setupServicePurpose', { agents: formatAgentNames(selected.usedBy) })
             // A service no agent signs in with says what it is for in its declaration's words.
             : resolveProjectedLocalizedText(selected.entry?.projectedDescription)
                 || t('connectedServicesSettings.setupServicePurposeNoAgents');
     return { title, purpose };
+}
+
+/** The first sentence of the service's declared catalog offer ("Plus, Pro or Team plan."), then where it is used. */
+function presentPlanPurpose(selected: ConnectedServiceSetupCatalogEntry, localizePluginText?: PluginLocalizedTextResolver): string | null {
+    const offer = resolveProjectedLocalizedText(getConnectedServiceSetupPresentation(selected.service, selected.entry)?.catalogDescription,
+        localizePluginText ? (value) => localizePluginText(selected.service.pluginId, value) : undefined);
+    const plan = offer.match(/^.*?[.!?。！？](?=\s|$)/u)?.[0]?.trim();
+    return plan ? `${plan} ${t('connectedServicesSettings.setupServicePurposeEveryMachine')}` : null;
 }
 
 const OWN_LOGIN_BLOCK_ID = '__own-login';
@@ -270,7 +285,8 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         else onClose();
     }, [onClose, onTargetChange, showBack]);
 
-    const { title, purpose } = presentConnectedServiceSetupHeading({ selected, targetKind: target.kind, chrome: props.chrome, machineRequired });
+    const { title, purpose } = presentConnectedServiceSetupHeading({ selected, targetKind: target.kind, chrome: props.chrome, machineRequired,
+        localizePluginText });
 
     const handleConnected = React.useCallback((account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => {
         if (selectedKey) {
@@ -339,12 +355,15 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     }
     const onGridOpenChange = (id: string | null) => onTargetChange(id ? { kind: 'service', serviceKey: id } : { kind: 'catalog' });
 
+    // The sheet catalog's choice, confirmed by the footer's primary (a row is a choice, not a step).
+    const [chosenServiceKey, setChosenServiceKey] = React.useState<string | null>(null);
     // Only a catalog with nothing else on it shows its one group bare, without a disclosure to open.
     const soleGroup = agentItems.length === 0 && groups.length === 1;
     // A flow sheet holds no grid of cards (FLOW-GRAMMAR-DECISIONS-1203 §7, JOURNEYS-A-ACCEPT-1204 fix 10): the services
     // are choice rows, each its mark, name, what it offers and how many you have, in the page catalog's order;
-    // choosing one opens its sign-in in the sheet.
+    // Continue opens the chosen one's sign-in in the sheet.
     const sheetCatalog = props.chrome !== 'page' ? (
+        <>
         <HappierRadioChoiceList<string>
             presentation="rows"
             theme={pluginTheme}
@@ -362,9 +381,19 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
                     disabled: !candidate.canAdd,
                 };
             })}
-            value={null}
-            onChange={(serviceKey) => onTargetChange({ kind: 'service', serviceKey })}
+            value={chosenServiceKey}
+            onChange={setChosenServiceKey}
         />
+        <ConnectedServiceSetupFlowActions
+            onCancel={onClose}
+            primary={{
+                testID: 'connected-service-setup:catalog-continue',
+                label: t('common.continue'),
+                disabled: chosenServiceKey === null,
+                onPress: () => { if (chosenServiceKey) onTargetChange({ kind: 'service', serviceKey: chosenServiceKey }); },
+            }}
+        />
+        </>
     ) : null;
     // A sheet's sign-in form takes the configuration rows' anatomy (label and helper beside a bordered field), as on a page.
     const body = direct && selected ? (props.chrome !== 'page'

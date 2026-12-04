@@ -58,6 +58,7 @@ import {
 import {
     resolveConnectedAccountModeTitle,
     resolveConnectedAccountSetupMethodDescription,
+    resolveConnectedAccountSetupMethodIcon,
     resolveConnectedAccountSetupMethodTitle,
 } from '../model/resolveConnectedAccountModeTitle';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
@@ -1882,7 +1883,9 @@ const ConnectedAccountServiceController = React.memo(
                     embedded={embedded}
                     key={`manual:${activeMode.id}`}
                     title={resolveProjectedLocalizedText(activeMode.title, localizeServiceText) || title}
-                    lead={activeMode.credentialOrigin === 'native_import' ? t('connectedServicesSettings.setupImportLead', { service: title }) : undefined}
+                    // In the Connect sheet the steps already say what an import reads; a page keeps its lead line.
+                    lead={activeMode.credentialOrigin === 'native_import' && !controllerProps.panel?.machineField
+                        ? t('connectedServicesSettings.setupImportLead', { service: title }) : undefined}
                     localize={localizeServiceText}
                     fields={activeMode.fields}
                     initialDraft={submittedManualDraftRef.current ?? undefined}
@@ -2103,10 +2106,7 @@ const ConnectedAccountServiceController = React.memo(
         const methodStart = startPrimary && startableMode ? startableMode.kind === 'oauthAuthorizationCode' ? (
             <>
                 <ConnectedServiceBrowserHandoff
-                    mark={<ConnectedServiceMark legacyServiceId={legacyServiceId} service={service} size="row" />}
-                    title={title}
-                    description={t(startableMode.allowRawAuthorizationCode === true
-                        ? 'connectedServicesSettings.setupStartBrowserPaste' : 'connectedServicesSettings.setupStartBrowser')}
+                    description={resolveConnectedAccountSetupMethodDescription(startableMode, brand)?.text ?? ''}
                 />
                 <ConnectedServiceSetupFlowActions onCancel={panelCancel}
                     primary={{
@@ -2168,6 +2168,7 @@ const ConnectedAccountServiceController = React.memo(
                     return {
                         id: entry.mode.id,
                         title: resolveConnectedAccountSetupMethodTitle(entry.mode, localizeServiceText),
+                        icon: resolveConnectedAccountSetupMethodIcon(entry.mode),
                         ...(description ? { description: description.text, descriptionNeeded: description.needed } : {}),
                     };
                 })}

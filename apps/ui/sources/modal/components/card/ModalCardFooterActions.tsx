@@ -69,9 +69,11 @@ export function ModalCardFooterActions(props: Readonly<{
     ? <Text testID={props.noteTestID} variant="meta" numberOfLines={2} style={{ color: theme.colors.text.secondary, textAlign: noteAlign }}>{noteLines[0]}</Text>
     : <View testID={props.noteTestID}>{noteLines.map((line) => <Text key={line} variant="meta" numberOfLines={1}
         style={{ color: theme.colors.text.secondary }}>{line}</Text>)}</View>;
-  // A phone sheet keeps its note (a two-line one joined) on its own line above the actions.
+  // A phone sheet keeps its note (a two-line one joined), or the control in its place (a Connect trust line, a Review
+  // start's Machine chip), centred on its own line above the actions; only Cancel leaves for the head's X.
   const ownLine = status && phoneSheet ? status : noteAction && phone ? noteAction
-    : phoneSheet && note && !props.lead && !noteAction ? note : null;
+    : phoneSheet && props.lead ? <View style={{ alignSelf: 'center', maxWidth: '100%' }}>{props.lead}</View>
+    : phoneSheet && note && !noteAction ? note : null;
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}

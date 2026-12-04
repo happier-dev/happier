@@ -23,11 +23,12 @@ export function resolveConnectedAccountModeTitle(
  * A declared title always wins, so two browser modes of one service never read the same.
  */
 export function resolveConnectedAccountSetupMethodTitle(
-    mode: Pick<PluginConnectedAccountAuthenticationModeV2, 'kind' | 'title'>,
+    mode: Pick<PluginConnectedAccountAuthenticationModeV2, 'kind' | 'title'> & Readonly<{ apiKey?: true }>,
     localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string,
 ): string {
     const projected = resolveProjectedLocalizedText(mode.title, localize);
     if (projected) return projected;
+    if (mode.kind === 'manual' && mode.apiKey === true) return t('connectedServicesSettings.methodApiKey');
     if (mode.kind === 'oauthAuthorizationCode') return t('connectedServicesSettings.methodBrowser');
     if (mode.kind === 'oauthDeviceCode') return t('connectedServicesSettings.methodCode');
     return resolveConnectedAccountModeTitle(mode, localize);
@@ -35,8 +36,8 @@ export function resolveConnectedAccountSetupMethodTitle(
 
 /**
  * How a setup method works, in one sentence under its name: a browser sign-in goes to the service's site, a code
- * sign-in is finished on another device, a native import reads a computer's saved login; a key or token form has
- * none, its title names what you paste. `needed`: the name alone does not tell the method apart (a code sign-in, whose
+ * sign-in is finished on another device, a native import reads a computer's saved login, a key or token form says
+ * where what you paste comes from. `needed`: the name alone does not tell the method apart (a code sign-in, whose
  * code goes somewhere its title does not say), so the choice lists every method with its sentence
  * (`ConnectedServiceSetupFlowBody`; UI SYSTEM ORCH ruling 12-04: ChatGPT as rows, Claude and Gemini segmented).
  */
@@ -50,5 +51,15 @@ export function resolveConnectedAccountSetupMethodDescription(
     }
     if (mode.kind === 'oauthDeviceCode') return { text: t('connectedServicesSettings.methodCodeDescription'), needed: true };
     if (mode.credentialOrigin === 'native_import') return { text: t('connectedServicesSettings.methodImportDescription'), needed: false };
-    return undefined;
+    return {
+        text: t(mode.apiKey === true ? 'connectedServicesSettings.methodApiKeyDescription' : 'connectedServicesSettings.methodPasteDescription', { service }),
+        needed: false,
+    };
+}
+
+/** A setup method's glyph in its choice row (lab connect-oauth): where the sign-in goes, or what it reads. */
+export function resolveConnectedAccountSetupMethodIcon(mode: PluginConnectedAccountAuthenticationModeV2): 'arrow-up-right' | 'key' | 'laptop' {
+    if (mode.kind === 'oauthAuthorizationCode') return 'arrow-up-right';
+    if (mode.kind === 'manual' && mode.credentialOrigin === 'native_import') return 'laptop';
+    return 'key';
 }

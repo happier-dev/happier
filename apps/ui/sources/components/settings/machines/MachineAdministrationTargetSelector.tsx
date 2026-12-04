@@ -552,6 +552,7 @@ function MachineTargetValue(props: MachineAdministrationTargetSelectorProps) {
                         placeholder: filter.valueLabel,
                         secondary: state,
                         secondaryColor: theme.colors.text.secondary,
+                        secondaryAlign: 'end',
                         open,
                         detailColor: theme.colors.text.primary,
                         chevronColor: theme.colors.text.secondary,

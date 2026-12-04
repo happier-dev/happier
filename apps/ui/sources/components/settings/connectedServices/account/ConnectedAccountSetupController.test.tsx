@@ -3264,10 +3264,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
         ] } } });
         const screen = await renderScreen(element());
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:browser-handoff')).not.toBeNull());
-        // The handoff row names the service; its label is said once, by the primary.
+        // The handoff is the method's one sentence (no card, JOURNEYS-PARTS5-ACCEPT-1204 A5); the label is said once, by the primary.
         expect(screen.getTextContent().split('connectedServicesSettings.setupContinueOn')).toHaveLength(2);
         expect(screen.getTextContent()).toContain(`connectedServicesSettings.setupContinueOn(service=${expectedName})`);
-        expect(screen.getTextContent()).toContain('connectedServicesSettings.setupStartBrowser');
+        expect(screen.getTextContent()).toContain(`connectedServicesSettings.methodBrowserDescription(service=${expectedName})`);
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();
     });
