@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -40,7 +41,7 @@ export type DeploymentCardAction = Readonly<{ label: string; onPress: () => void
  * 7f3e2b1"), its cause or commit, its steps from the pushed attempt, and the live log band of its receipt.
  */
 export type DeploymentCardRun = Readonly<{
-  kind: 'running' | 'failed';
+  kind: 'running' | 'failed' | 'cancelled';
   title: string;
   lead: string | null;
   startedAtMs: number | null;
@@ -75,8 +76,21 @@ export const DeploymentServingReceipt = React.memo(
       still: boolean;
       address: Readonly<{
         text: string;
+        /** Optional leading status indicator (e.g. health-warming spinner for f-e17). */
+        leading?: React.ReactNode;
+        /** Optional quiet status note beside the address (e.g. "answers soon" for f-e17). */
+        statusNote?: string | null;
+        /** Quiet body-weight text when no live address exists yet (f-e15). */
+        muted?: boolean;
         attention: React.ReactNode;
         actions: React.ReactNode;
+      }> | null;
+      /** Secondary pending custom address row (f-e16 DNS pending: second URL box + CNAME hint + Check again). */
+      pendingAddress?: Readonly<{
+        text: string;
+        status: string;
+        hint?: string | null;
+        action?: DeploymentCardAction | null;
       }> | null;
       byYou: boolean;
       phone: boolean;
@@ -90,6 +104,7 @@ export const DeploymentServingReceipt = React.memo(
       serverId: string;
     }>,
   ) {
+    const { theme } = useUnistyles();
     const { receipt } = props;
     const run = props.run ?? null;
     const timing = resolveInPlaceMorphTiming(useReducedMotionPreference());
@@ -129,13 +144,36 @@ export const DeploymentServingReceipt = React.memo(
                 </Text>
                 {props.address ? (
                   <>
-                    <Text
-                      variant="heading" style={styles.primary}
-                      numberOfLines={1}
-                      testID="project-deployments.environment.live"
-                    >
-                      {props.address.text}
-                    </Text>
+                    {props.address.leading || props.address.statusNote || props.address.muted ? (
+                      <View style={styles.addressRow}>
+                        {props.address.leading ? <View style={styles.addressLeading}>{props.address.leading}</View> : null}
+                        <Text
+                          variant={props.address.muted ? 'body' : 'heading'}
+                          style={[props.address.muted ? styles.secondary : styles.primary, styles.addressRowText]}
+                          numberOfLines={1}
+                          testID="project-deployments.environment.live"
+                        >
+                          {props.address.text}
+                        </Text>
+                        {props.address.statusNote ? (
+                          <Text
+                            variant="meta"
+                            style={styles.addressStatusNote}
+                            testID="project-deployments.environment.live.statusNote"
+                          >
+                            {props.address.statusNote}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <Text
+                        variant="heading" style={styles.primary}
+                        numberOfLines={1}
+                        testID="project-deployments.environment.live"
+                      >
+                        {props.address.text}
+                      </Text>
+                    )}
                     {/* When it went live is the Deployed cell's; the address line adds only what needs the person. */}
                     {props.address.attention}
                   </>
@@ -186,6 +224,33 @@ export const DeploymentServingReceipt = React.memo(
           </Reanimated.View>
         ) : (
           <Reanimated.View key="serving" entering={entering} exiting={exiting}>
+            {props.pendingAddress ? (
+              <View style={styles.pendingAddressWrap} testID="project-deployments.environment.pendingAddress">
+                <View style={styles.pendingAddressRow}>
+                  <StatusDot color={theme.colors.state.attention.foreground} size={6} />
+                  <Text variant="label" numberOfLines={1} style={styles.pendingAddressText}>
+                    {props.pendingAddress.text}
+                  </Text>
+                  <Text variant="meta" style={styles.pendingAddressStatus}>
+                    {props.pendingAddress.status}
+                  </Text>
+                  {props.pendingAddress.action ? (
+                    <RoundButton
+                      testID={props.pendingAddress.action.testID}
+                      size="small"
+                      display="secondary"
+                      title={props.pendingAddress.action.label}
+                      onPress={props.pendingAddress.action.onPress}
+                    />
+                  ) : null}
+                </View>
+                {props.pendingAddress.hint ? (
+                  <Text variant="meta" style={styles.pendingAddressHint}>
+                    {props.pendingAddress.hint}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
             <HappierPressable
               accessibilityRole="button"
               accessibilityLabel={t(
@@ -393,6 +458,21 @@ const styles = StyleSheet.create((theme) => ({
   card: { padding: PAGE_LIST_METRICS.cardPaddingPx, minWidth: 0 },
   top: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
   topText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+  addressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+  addressLeading: { flexShrink: 0 },
+  addressRowText: { flexShrink: 1, minWidth: 0 },
+  addressStatusNote: { color: theme.colors.text.tertiary, flexShrink: 0 },
+  pendingAddressWrap: {
+    marginTop: theme.space.s12,
+    paddingTop: theme.space.s12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+    gap: theme.space.s6,
+  },
+  pendingAddressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+  pendingAddressText: { color: theme.colors.text.primary, flex: 1, minWidth: 0 },
+  pendingAddressStatus: { color: theme.colors.state.attention.textForeground, flexShrink: 0 },
+  pendingAddressHint: { color: theme.colors.text.tertiary },
   phoneActions: { marginTop: theme.space.s8, flexDirection: 'row' },
   label: { color: theme.colors.text.tertiary },
   primary: { color: theme.colors.text.primary },

@@ -1,12 +1,23 @@
 import * as React from 'react';
-import type { StyleProp, ViewStyle } from 'react-native';
+import { ActivityIndicator, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
-import { readOpenedDeploymentHistoryReceiptFactsV1 } from '@happier-dev/deployments';
+import {
+  isDeploymentDomainAttachedV1,
+  projectDeploymentDomainDnsReadinessV1,
+  readOpenedDeploymentHistoryReceiptFactsV1,
+} from '@happier-dev/deployments';
+import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
 import { t } from '@/text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import {
   DeploymentServingReceipt,
@@ -22,9 +33,11 @@ import {
 import {
   deploymentActorIsViewer,
   deploymentCardRunWords,
+  deploymentEnvironmentHealthKind,
   deploymentRevisionLabel,
   deploymentStateLabel,
   deploymentStateNotice,
+  readDeploymentMachineOnline,
 } from './deploymentPresentation';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import { useDeploymentProjectRoute } from './useDeploymentProject';
@@ -92,6 +105,10 @@ type FirstDeployCardProps = Readonly<{
   onApprovalRequested?: (artifactId: string) => void;
   /** Optional .rcard .cap4 caption band (machine offline f-e6, provider build f-e7, Happier Cloud f-e8 AO seam). */
   runCaption?: DeploymentCardRun['caption'];
+  /** Optional handler for f-e15 "Add an address" on a live machine without an address; defaults to onOpenEnvironment. */
+  onAddAddress?: () => void;
+  /** Optional handler for f-e16 "Check again" on a pending custom domain; always refreshes domains as well. */
+  onCheckDomain?: (domainId: string) => void;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -108,6 +125,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   readLogs: DeploymentReadLogs | null;
   cancel?: ReturnType<typeof createDeploymentActions>['cancel'] | null;
 }>) {
+  const { theme } = useUnistyles();
   const { controller, demand, readLogs } = props;
   const environment = useDeploymentEnvironment(
     controller,
@@ -121,7 +139,11 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     ATTEMPTS_ONLY,
   );
   const detail = environment.snapshot.value;
-  const activeId = detail?.runtimeTargetLink?.activeDeploymentId ?? null;
+  const runtime = detail?.runtimeTargetLink ?? null;
+  const singleHostMachineId = runtime?.source.kind === 'host' && runtime.machines.length === 1 ? runtime.machines[0]! : null;
+  const machineOnline = useServerScopedMachine(props.serverId, singleHostMachineId, readDeploymentMachineOnline);
+  const machineLabel = useServerScopedMachineLabel(props.serverId, singleHostMachineId);
+  const activeId = runtime?.activeDeploymentId ?? null;
   const receipt = useReceiptRead(
     controller,
     props.environmentId,
@@ -191,10 +213,58 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const recordedBuilder = useDeploymentReceiptBuilderName(builtReceipt, props.serverId, props.platformTitle);
   // A platform release is built, never run, by whoever built it: "NLDW6 builds main", "Vercel builds main".
   const builder = recordedBuilder ? { name: recordedBuilder.name, machine: false } : subject.builder;
+  const servingMachineName = machineLabel ?? subject.builder?.name ?? t('projects.deployments.aMachine');
+  const derivedRunCaption = ((): DeploymentCardRun['caption'] => {
+    if (phase === 'cancelled' && !serving) {
+      return { text: t('projects.deployments.nothingChanged') };
+    }
+    if (phase !== 'deploying') return null;
+    const platformObs = runningReceipt?.content?.platform?.observation;
+    if (
+      props.platformTitle
+      && platformObs?.providerDeploymentId
+      && platformObs.uploadProvenance?.build.location !== 'controller'
+    ) {
+      const providerUrl = platformObs.urls?.[0] ?? null;
+      return {
+        text: `Pushed to ${props.platformTitle}. ${props.platformTitle} builds it on its side.`,
+        ...(providerUrl ? {
+          trailing: (
+            <TextLinkButton
+              testID="newApp.deploy.live.openProvider"
+              tone="quiet"
+              size="meta"
+              label={t('projects.deployments.platformLink.openProvider')}
+              onPress={() => {
+                void requestOpenExternalUrl(providerUrl, {
+                  serverId: props.serverId,
+                  expectedAccountId: props.accountId,
+                });
+              }}
+            />
+          ),
+        } : {}),
+      };
+    }
+    if (!runningReceipt?.content?.platform && machineOnline === false) {
+      return {
+        leading: <StatusDot color={theme.colors.text.tertiary} size={6} />,
+        text: t('projects.deployments.machineOffline', { machine: servingMachineName }),
+      };
+    }
+    return null;
+  })();
+  const effectiveRunCaption = props.runCaption ?? derivedRunCaption;
   const run = ((): DeploymentCardRun | null => {
-    if (phase === 'live' || phase === 'cancelled' || phase === 'unconfirmed' || !controller) return null;
-    const kind = phase === 'failed' ? 'failed' : 'running';
-    const words = deploymentCardRunWords(latest, kind, latest?.failure ?? null);
+    if (phase === 'live' || phase === 'unconfirmed' || !controller) return null;
+    if (phase === 'cancelled' && serving) return null;
+    const kind = phase === 'cancelled' ? 'cancelled' : phase === 'failed' ? 'failed' : 'running';
+    const words = kind === 'cancelled'
+      ? {
+          title: t('projects.deployments.deployCanceledLine'),
+          lead: t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle }),
+        }
+      : deploymentCardRunWords(latest, kind, latest?.failure ?? null);
     // Running, the card is about the app Setup named, and its facts line says who builds which branch at which commit
     // (lab dt10: "Deploying storefront" / "Cloudflare builds main at 7f3e2b1"); History's revision title is the fallback.
     const version = latest?.source ? deploymentRevisionLabel(latest.source) : null;
@@ -229,7 +299,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       lead: runningWords.lead,
       steps,
       startedAtMs: kind === 'running' ? (latest?.startedAtMs ?? null) : null,
-      ...(props.runCaption ? { caption: props.runCaption } : {}),
+      ...(kind === 'cancelled' ? { dimmed: true } : {}),
+      ...(effectiveRunCaption ? { caption: effectiveRunCaption } : {}),
       band,
       action: kind === 'running' ? cancel : null,
     };
@@ -241,39 +312,101 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       title={deploymentStateLabel('outcome_unknown')}
       reason={deploymentStateNotice('outcome_unknown', latest?.failure ?? null)?.text} />;
   }
-  // The person's own Cancel says canceled. A first deploy leaves nothing serving and the Environment saved; a redeploy
-  // leaves the earlier deploy serving, which stays on its receipt under the line (R5 E7, R8 D2).
+  // The person's own Cancel says canceled. A first deploy leaves nothing serving and keeps the dimmed step strip and
+  // stop log inside the card (f-e3); a redeploy leaves the earlier deploy serving under the stop line (R5 E7, R8 D2).
   const servingVersion = phase === 'cancelled' && serving
     ? history.result.items.find(item => item.id === activeId)?.source : undefined;
-  const cancelledLine = phase === 'cancelled' ? (
+  const cancelledLine = phase === 'cancelled' && serving ? (
     <SurfaceStateCard testID="newApp.deploy.live.cancelled" size="line" kind="empty" iconName="stop-circle"
       title={t('projects.deployments.deployCanceledLine')}
-      reason={!serving ? t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle })
-        : servingVersion ? t('projects.deployments.deployCanceledServing', { version: deploymentRevisionLabel(servingVersion) })
+      reason={servingVersion ? t('projects.deployments.deployCanceledServing', { version: deploymentRevisionLabel(servingVersion) })
         : undefined} />
   ) : null;
-  if (cancelledLine && !serving) return cancelledLine;
+  const healthWarming = Boolean(
+    serving
+    && liveUrl
+    && detail?.healthAggregate
+    && (
+      deploymentEnvironmentHealthKind(detail.healthAggregate) === 'unknown'
+      || (detail.healthAggregate.status === 'degraded' && detail.healthAggregate.down === 0 && detail.healthAggregate.unknown > 0)
+    ),
+  );
+  const pendingDomain = serving && activeReceipt
+    ? domains.result.items.find((item) => {
+        if (!isDeploymentDomainAttachedV1(item.domain, { runtimeTargetLinkId: activeReceipt.deployment.targetLinkId })) return false;
+        const domainUrl = readDeploymentDomainServingUrlV1(item.content);
+        if (!domainUrl || domainUrl === liveUrl) return false;
+        const dns = projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth);
+        return dns.state === 'missing' || item.domain.state === 'pending' || item.domain.state === 'applying';
+      }) ?? null
+    : null;
+  const pendingAddress = ((): React.ComponentProps<typeof DeploymentServingReceipt>['pendingAddress'] => {
+    if (!pendingDomain) return null;
+    const pendingUrl = readDeploymentDomainServingUrlV1(pendingDomain.content);
+    if (!pendingUrl) return null;
+    const dns = projectDeploymentDomainDnsReadinessV1(pendingDomain.domain.dnsHealth);
+    return {
+      text: formatDeploymentLiveAddress(pendingUrl),
+      status: dns.state === 'missing'
+        ? t('projects.deployments.domainDnsRowMissing')
+        : t('projects.deployments.domainStateSettingUp'),
+      hint: activeReceipt?.content.platform
+        ? 'Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.'
+        : t('projects.deployments.domainDnsMissingBody', { machine: servingMachineName }),
+      action: {
+        label: t('projects.deployments.domainCheckAgain'),
+        testID: 'newApp.deploy.live.checkAgain',
+        onPress: () => {
+          props.onCheckDomain?.(pendingDomain.domain.id);
+          void domains.refresh();
+        },
+      },
+    };
+  })();
+  const cardAddress = ((): React.ComponentProps<typeof DeploymentServingReceipt>['address'] => {
+    if (liveUrl) {
+      return {
+        text: formatDeploymentLiveAddress(liveUrl),
+        ...(healthWarming ? {
+          leading: <ActivityIndicator size="small" color={theme.colors.text.primary} testID="newApp.deploy.live.warmingSpinner" />,
+          statusNote: 'answers soon',
+        } : {}),
+        attention: null,
+        actions: (
+          <DeploymentLiveAddressActions
+            url={liveUrl}
+            serverId={props.serverId}
+            accountId={props.accountId}
+            testIDPrefix="newApp.deploy.live"
+            openEmphasis="secondary"
+          />
+        ),
+      };
+    }
+    if (serving && !activeReceipt?.content.platform) {
+      return {
+        text: `No address yet · it answers on ${servingMachineName}`,
+        muted: true,
+        attention: null,
+        actions: (
+          <RoundButton
+            testID="newApp.deploy.live.addAddress"
+            size="small"
+            display="secondary"
+            title="Add an address"
+            onPress={props.onAddAddress ?? props.onOpenEnvironment}
+          />
+        ),
+      };
+    }
+    return null;
+  })();
   const receiptCard = (
     <DeploymentServingReceipt
       receipt={activeReceipt}
       still={false}
-      address={
-        liveUrl
-          ? {
-              text: formatDeploymentLiveAddress(liveUrl),
-              attention: null,
-              actions: (
-                <DeploymentLiveAddressActions
-                  url={liveUrl}
-                  serverId={props.serverId}
-                  accountId={props.accountId}
-                  testIDPrefix="newApp.deploy.live"
-                  openEmphasis="secondary"
-                />
-              ),
-            }
-          : null
-      }
+      address={cardAddress}
+      pendingAddress={pendingAddress}
       byYou={
         activeReceipt
           ? deploymentActorIsViewer(activeReceipt.facts.actor, props.accountId)
@@ -294,6 +427,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       } : undefined}
     />
   );
+  if (phase === 'cancelled' && !serving) {
+    return <View testID="newApp.deploy.live.cancelled">{receiptCard}</View>;
+  }
   // The hand-off unboxes a canceled card (its stop line); the receipt that still serves keeps a sheet of its own.
   return cancelledLine ? <>{cancelledLine}<ItemGroup header="none">{receiptCard}</ItemGroup></> : receiptCard;
 }
