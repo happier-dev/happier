@@ -1225,11 +1225,11 @@ function countToneStyle(tone: 'danger' | 'warning') {
     return tone === 'danger' ? stylesheet.tabCountDanger : stylesheet.tabCountWarning;
 }
 
-/** A tab's count after its label: quiet, or the needs-you count after a dot in its tone (`countTone`). */
+/** A tab's count after its label: quiet, or the needs-you count alone in its tone (`countTone`; owner: "N", no dot). */
 function TabCount(props: Readonly<{ tab: Pick<SegmentedTab, 'count' | 'countTone'>; onInk?: boolean }>) {
     const styles = stylesheet;
     return props.tab.countTone
-        ? <Text style={[styles.tabCount, countToneStyle(props.tab.countTone)]}>{` • ${props.tab.count}`}</Text>
+        ? <Text style={[styles.tabCount, countToneStyle(props.tab.countTone)]}>{` ${props.tab.count}`}</Text>
         : <Text style={[styles.tabCount, props.onInk ? styles.pillCountActive : null]}>{` ${props.tab.count}`}</Text>;
 }
 

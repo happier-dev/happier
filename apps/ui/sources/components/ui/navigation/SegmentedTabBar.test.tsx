@@ -1615,6 +1615,19 @@ describe('SegmentedTabBar measured overflow', () => {
     if (databases) expect(text(databases)).not.toContain('2');
   });
 
+  it.each(['danger', 'warning'] as const)('draws a needs-you (%s) count as the number alone, its tone saying it needs you', async (countTone) => {
+    const { SegmentedTabBar } = await import('./SegmentedTabBar');
+    const screen = await renderScreen(
+      <SegmentedTabBar presentation="plain" tabs={[{ id: 'apps', label: 'Apps', count: '2', countTone }, { id: 'domains', label: 'Domains' }]}
+        activeTabId="domains" onSelectTab={() => {}} testIDPrefix="services" />,
+    );
+    const apps = screen.findHostByTestId('services:apps')!;
+    const counts = apps.findAll((child) => String(child.type) === 'Text')
+      .flatMap((child) => child.children.filter((entry): entry is string => typeof entry === 'string'))
+      .filter((entry) => entry.includes('2'));
+    expect(counts.map((entry) => entry.trim())).toEqual(['2']);
+  });
+
   it('paints no row before the first fit, and keeps the last fit while a count arriving is measured', async () => {
     const { SegmentedTabBar } = await import('./SegmentedTabBar');
     const withoutCount: typeof PAGE_TABS = PAGE_TABS.map((tab) =>
