@@ -784,22 +784,45 @@ export async function readActiveHostedDeploymentCredentialInTx(tx: Tx, execution
     return readHostedDeploymentReceipt(row?.acceptedHostedOperation)?.credential ?? null;
 }
 
+type HostedDeploymentSettlementState = 'succeeded' | 'failed' | 'cancelled' | 'running_unverified' | 'outcome_unknown';
+
 export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploymentExecution, outcome: HostedDeploymentOutcome,
-    state: 'succeeded' | 'failed' | 'cancelled' | 'running_unverified' | 'outcome_unknown',
+    state: HostedDeploymentSettlementState,
 ) {
     await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, execution);
     if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
         || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
-    const operands = execution.receipt.operation.operands;
+    await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt, outcome, state);
+}
+
+export async function recoverStaleHostedDeploymentInTx(tx: Tx,
+    input: Readonly<{ deploymentId: string; environmentId: string; startedAtOrBefore: Date }>,
+) {
+    await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const row = await readDeploymentTransitionRowInTx(tx, input);
+    if (!row || row.state !== 'running' || row.acceptedControllerMachineId !== null
+        || !row.startedAt || row.startedAt > input.startedAtOrBefore || !row.requestedByAccountId) return;
+    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    if (!receipt || receipt.outcome) return;
+    // A provider write may already have taken effect. Restore the Environment's
+    // ability to admit a new operation without resubmitting this one.
+    await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt,
+        { error: 'provider_outcome_unknown' }, 'outcome_unknown');
+}
+
+async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: string, row: DeploymentTransitionRow,
+    receipt: HostedDeploymentReceipt, outcome: HostedDeploymentOutcome, state: HostedDeploymentSettlementState,
+) {
+    const operands = receipt.operation.operands;
     // A provider can acknowledge without confirming traffic. Only durable provider
     // confirmation activates the native target link.
-    const committed = await transitionAdmittedDeploymentInTx(tx, execution.requesterAccountId, row, {
-        kind: 'settle', state, serverId: operands.serverId, environmentId: execution.environmentId,
-        deploymentId: execution.deploymentId, actionOperationId: execution.actionOperationId,
-        expectedRevision: execution.revision,
+    const committed = await transitionAdmittedDeploymentInTx(tx, requesterAccountId, row, {
+        kind: 'settle', state, serverId: operands.serverId, environmentId: row.environmentId,
+        deploymentId: row.id, actionOperationId: row.actionOperationId,
+        expectedRevision: row.revision,
         ...(state === 'succeeded' ? { expectedTargetLinkRevision: operands.expectedTargetLinkRevision } : {}),
-    }, { acceptedExecution: null, isController: true, hosted: { ...execution.receipt, outcome } });
+    }, { acceptedExecution: null, isController: true, hosted: { ...receipt, outcome } });
     if (!committed.ok) throw new Error('Hosted deployment receipt transition refused');
 }

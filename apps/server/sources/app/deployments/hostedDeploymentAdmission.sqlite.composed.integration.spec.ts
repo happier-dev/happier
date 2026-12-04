@@ -16,6 +16,7 @@ import { createUnavailableActionTransportDeps } from '../../../../cli/src/testki
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -55,6 +56,121 @@ async function storeCredential(accountId: string) {
     return { resourceId: id, resourceRevision: 1 };
 }
 
+async function createHostedDeploymentFixture() {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const credential = await storeCredential(account.id);
+    const foreignCredential = await storeCredential(stranger.id);
+    const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
+        serverId, requestKey: randomUUID(), name: 'Hosted Git deployment', audience: [],
+        repository: {
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'example/backend' }, protocol: 'https',
+        },
+    }));
+    if (!source.ok) throw new Error(source.error);
+    const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+    const other = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+    const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+    const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
+    expect(await db.machine.count()).toBe(0);
+    const provider = vi.fn<typeof fetch>(async (url, init) => {
+        const target = new URL(String(url));
+        expect(target.origin).toBe('https://api.vercel.com');
+        expect(target.searchParams.get('teamId')).toBe('team_exact');
+        expect(init?.redirect).toBe('error');
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
+        if (target.pathname === '/v13/deployments') {
+            expect(init?.method).toBe('POST');
+            expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
+            return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY' });
+        }
+        if (target.pathname === '/v1/projects/prj_exact/rollback/dpl_exact') {
+            expect(init?.method).toBe('POST');
+            return new Response(null, { status: 201 });
+        }
+        expect(target.pathname).toBe('/v9/projects/prj_exact');
+        expect(init?.method).toBe('GET');
+        return Response.json({ id: 'prj_exact', accountId: 'team_exact',
+            lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
+    });
+    return { account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider, credential };
+}
+
+function hostedDeploymentRoutes(app: Parameters<typeof registerDeploymentRoutes>[0]) {
+    registerDeploymentRoutes(app);
+    artifactsRoutes(app);
+}
+
+function bindHostedDeploymentFixture(app: Parameters<typeof registerDeploymentRoutes>[0], fixture: Awaited<ReturnType<typeof createHostedDeploymentFixture>>) {
+    const { account, source, person, agent, credential } = fixture;
+    const post = (url: string, payload: object, bearer = person, authorityCeiling?: 'account_automation') => app.inject({
+        method: 'POST', url, headers: { authorization: `Bearer ${bearer}`,
+            ...(authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: authorityCeiling } : {}) }, payload,
+    });
+    const environmentPayload = async (projectSourceId: string) => ({
+        serverId, requestKey: randomUUID(), projectSourceId, purpose: 'standard',
+        protection: 'nonProduction', deployerMode: 'managers',
+        ...await storeArtifact(account.id, 'deployment-environment.v1', createDeploymentEnvironmentDetailV1().content),
+    });
+    const postEnvironment = async (projectSourceId: string, agentInitiated = false) => await post('/v1/deployments/environments', {
+        ...await environmentPayload(projectSourceId), controllerMachineId: null,
+    }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+    async function createEnvironment() {
+        const response = await postEnvironment(source.source.id);
+        expect(response.statusCode, response.body).toBe(200);
+        const body = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
+        if (!body.ok) throw new Error(body.error);
+        return body;
+    }
+    const targetContent = {
+        credentialPrincipal: { kind: 'account', accountId: account.id,
+            purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+            target: { kind: 'account', account: connectedAccount } },
+        providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        repositoryAccess: { status: 'ready', repository: gitRepository },
+        preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
+    };
+    async function linkTarget(placement: { pluginId: string; sourceMethod: 'gitIntegration' | 'upload'; machineId?: string }, agentInitiated = false) {
+        const env = await createEnvironment();
+        const path = `/v1/deployments/environments/${env.environmentId}`;
+        const link = { ...targetContent, sourceMethod: placement.sourceMethod };
+        const linked = await post(`${path}/targets`, {
+            serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
+            role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
+            ...(placement.machineId ? { machineId: placement.machineId, installationId: 'installation' } : {}),
+            source: { kind: 'plugin', contribution: { pluginId: placement.pluginId, localId: 'runtime' } },
+            ...await storeArtifact(account.id, 'deployment-target-link.v1', link),
+        }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
+        return { env, path, linked };
+    }
+    function storeReceipt(targetLinkRevision: number) {
+        return storeArtifact(account.id, 'deployment-receipt.v1', {
+            sourceMethod: 'gitIntegration',
+            sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
+            machines: [], images: [], machineResults: [], steps: [],
+            platform: { ...targetContent, sourceMethod: 'gitIntegration', targetLinkRevision,
+                observation: { v: 1, state: 'queued', observedAtMs: Date.now() } },
+        });
+    }
+    async function prepare() {
+        const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+        expect(linked.statusCode, linked.body).toBe(200);
+        const body = linked.json<{ targetLinkId: string; targetLinkRevision: number; revision: number }>();
+        return { path, input: { serverId, environmentId: env.environmentId, expectedRevision: body.revision,
+            targetLinkId: body.targetLinkId, expectedTargetLinkRevision: body.targetLinkRevision,
+            requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(body.targetLinkRevision),
+            hostedCredential: credential } };
+    }
+    return { ...fixture, app, post, environmentPayload, postEnvironment, linkTarget, storeReceipt, prepare };
+}
+
+async function withHostedDeploymentFixture(verify: (fixture: ReturnType<typeof bindHostedDeploymentFixture>) => Promise<void>) {
+    const fixture = await createHostedDeploymentFixture();
+    await withAuthenticatedTestApp(hostedDeploymentRoutes, app => verify(bindHostedDeploymentFixture(app, fixture)), { authentication: 'real' });
+}
+
 describe('hosted deployment admission', () => {
     let harness: LightSqliteHarness;
 
@@ -67,115 +183,104 @@ describe('hosted deployment admission', () => {
 
     afterAll(async () => { if (harness) await harness.close(); });
 
-    afterEach(() => vi.unstubAllEnvs());
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+    });
+
+    it.each(['startup', 'deadline'] as const)('recovers a crashed worker receipt on %s and frees the same Environment', async (recovery) => {
+        await withHostedDeploymentFixture(async ({ prepare, post, storeReceipt, provider }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const deploymentId = submitted.json().deploymentId;
+            expect(await inTx(tx => claimHostedDeploymentInTx(tx, { environmentId: input.environmentId, deploymentId }))).toBeTruthy();
+            const staleRunningAfterMs = 10_000;
+            const startedAt = new Date(Date.now() - (recovery === 'startup' ? staleRunningAfterMs + 1_000 : 0));
+            await db.deployment.update({ where: { id: deploymentId }, data: { startedAt } });
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            const options = { fetchProvider: provider, staleRunningAfterMs };
+            const worker = startDeploymentWorker(options);
+            try {
+                await worker.settled();
+                if (recovery === 'deadline') {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                        .resolves.toMatchObject({ state: 'running' });
+                    await vi.advanceTimersByTimeAsync(staleRunningAfterMs);
+                    await worker.settled();
+                }
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: deploymentId } }))
+                    .resolves.toMatchObject({ state: 'outcome_unknown',
+                        acceptedHostedOperation: { outcome: { error: 'provider_outcome_unknown' } } });
+                expect(provider).not.toHaveBeenCalled();
+                vi.useRealTimers();
+                const current = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: input.environmentId } });
+                const next = await post(`${path}/deploy`, {
+                    ...input, expectedRevision: current.revision, requestKey: randomUUID(), actionOperationId: randomUUID(),
+                    ...await storeReceipt(input.expectedTargetLinkRevision),
+                });
+                expect(next.statusCode, next.body).toBe(200);
+                await worker.settled();
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: next.json().deploymentId } }))
+                    .resolves.toMatchObject({ state: 'succeeded' });
+                expect(provider).toHaveBeenCalledTimes(1);
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('retries a transient drain failure and cancels a pending retry on shutdown', async () => {
+        await withHostedDeploymentFixture(async ({ prepare, post, provider }) => {
+            const { path, input } = await prepare();
+            const submitted = await post(`${path}/deploy`, input);
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            const where = { id: submitted.json().deploymentId };
+            // Override the driver delegate at the database boundary and preserve its
+            // original method, which Prisma exposes through a model proxy.
+            const deployment = db.deployment;
+            const findFirst = deployment.findFirst;
+            const readQueue = vi.fn(findFirst.bind(deployment)).mockRejectedValueOnce(new Error('database connection dropped'));
+            Object.assign(deployment, { findFirst: readQueue });
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            try {
+                const worker = startDeploymentWorker({ fetchProvider: provider });
+                try {
+                    await worker.settled();
+                    await expect(db.deployment.findUniqueOrThrow({ where })).resolves.toMatchObject({ state: 'queued' });
+                    await vi.advanceTimersByTimeAsync(5_000);
+                    await worker.settled();
+                    await expect(db.deployment.findUniqueOrThrow({ where })).resolves.toMatchObject({ state: 'succeeded' });
+                    expect(provider).toHaveBeenCalledTimes(1);
+                } finally {
+                    await worker.stop();
+                }
+
+                readQueue.mockRejectedValueOnce(new Error('database connection dropped again'));
+                const restarted = startDeploymentWorker({ fetchProvider: provider });
+                try {
+                    await restarted.settled();
+                } finally {
+                    await restarted.stop();
+                }
+                readQueue.mockClear();
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(readQueue).not.toHaveBeenCalled();
+            } finally {
+                Object.assign(deployment, { findFirst });
+            }
+        });
+    });
 
     it.each([
         { home: 'self-hosted', meter: false },
         { home: 'metered', meter: true },
     ])('admits a reviewed Git deploy and settles its Account receipt on a $home Home with zero Machines', async ({ meter }) => {
         vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', meter ? '1' : undefined);
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const credential = await storeCredential(account.id);
-        const foreignCredential = await storeCredential(stranger.id);
-        const source = await inTx(tx => createProjectSourceInTx(tx, account.id, {
-            serverId, requestKey: randomUUID(), name: 'Hosted Git deployment', audience: [],
-            repository: {
-                provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-                repository: { nameWithOwner: 'example/backend' }, protocol: 'https',
-            },
-        }));
-        if (!source.ok) throw new Error(source.error);
-        const person = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
-        const other = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
-        const agent = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
-        const foreignAgent = await createAccountTokenForTests(stranger.id, { kind: 'terminal', authority: 'account_automation' });
-        expect(await db.machine.count()).toBe(0);
-        const provider = vi.fn<typeof fetch>(async (url, init) => {
-            const target = new URL(String(url));
-            expect(target.origin).toBe('https://api.vercel.com');
-            expect(target.searchParams.get('teamId')).toBe('team_exact');
-            expect(init?.redirect).toBe('error');
-            expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
-            if (target.pathname === '/v13/deployments') {
-                expect(init?.method).toBe('POST');
-                expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({ project: 'prj_exact', gitSource: { sha } });
-                return Response.json({ id: 'dpl_exact', projectId: 'prj_exact', name: 'fixture', target: 'production', readyState: 'READY' });
-            }
-            if (target.pathname === '/v1/projects/prj_exact/rollback/dpl_exact') {
-                expect(init?.method).toBe('POST');
-                return new Response(null, { status: 201 });
-            }
-            expect(target.pathname).toBe('/v9/projects/prj_exact');
-            expect(init?.method).toBe('GET');
-            return Response.json({ id: 'prj_exact', accountId: 'team_exact',
-                lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact', jobStatus: 'succeeded' } });
-        });
-
-        await withAuthenticatedTestApp(app => {
-            registerDeploymentRoutes(app);
-            artifactsRoutes(app);
-        }, async app => {
-            const post = (url: string, payload: object, bearer = person, authorityCeiling?: 'account_automation') => app.inject({
-                method: 'POST', url, headers: { authorization: `Bearer ${bearer}`,
-                    ...(authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: authorityCeiling } : {}) }, payload,
-            });
-            const environmentPayload = async (projectSourceId: string) => ({
-                serverId, requestKey: randomUUID(), projectSourceId, purpose: 'standard',
-                protection: 'nonProduction', deployerMode: 'managers',
-                ...await storeArtifact(account.id, 'deployment-environment.v1', createDeploymentEnvironmentDetailV1().content),
-            });
-            const postEnvironment = async (projectSourceId: string, agentInitiated = false) => await post('/v1/deployments/environments', {
-                ...await environmentPayload(projectSourceId), controllerMachineId: null,
-            }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
-            async function createEnvironment() {
-                const response = await postEnvironment(source.source.id);
-                expect(response.statusCode, response.body).toBe(200);
-                const body = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
-                if (!body.ok) throw new Error(body.error);
-                return body;
-            }
-            const targetContent = {
-                credentialPrincipal: { kind: 'account', accountId: account.id,
-                    purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
-                    target: { kind: 'account', account: connectedAccount } },
-                providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
-                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
-                repositoryAccess: { status: 'ready', repository: gitRepository },
-                preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
-            };
-            async function linkTarget(placement: { pluginId: string; sourceMethod: 'gitIntegration' | 'upload'; machineId?: string }, agentInitiated = false) {
-                const env = await createEnvironment();
-                const path = `/v1/deployments/environments/${env.environmentId}`;
-                const link = { ...targetContent, sourceMethod: placement.sourceMethod };
-                const linked = await post(`${path}/targets`, {
-                    serverId, environmentId: env.environmentId, expectedRevision: env.revision, requestKey: randomUUID(),
-                    role: 'runtime', targetId: 'runtime', targetKind: 'vercel', machines: [],
-                    ...(placement.machineId ? { machineId: placement.machineId, installationId: 'installation' } : {}),
-                    source: { kind: 'plugin', contribution: { pluginId: placement.pluginId, localId: 'runtime' } },
-                    ...await storeArtifact(account.id, 'deployment-target-link.v1', link),
-                }, agentInitiated ? agent : person, agentInitiated ? 'account_automation' : undefined);
-                return { env, path, linked };
-            }
-            function storeReceipt(targetLinkRevision: number) {
-                return storeArtifact(account.id, 'deployment-receipt.v1', {
-                    sourceMethod: 'gitIntegration',
-                    sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
-                    machines: [], images: [], machineResults: [], steps: [],
-                    platform: { ...targetContent, sourceMethod: 'gitIntegration', targetLinkRevision,
-                        observation: { v: 1, state: 'queued', observedAtMs: Date.now() } },
-                });
-            }
-            async function prepare() {
-                const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
-                expect(linked.statusCode, linked.body).toBe(200);
-                const body = linked.json<{ targetLinkId: string; targetLinkRevision: number; revision: number }>();
-                return { path, input: { serverId, environmentId: env.environmentId, expectedRevision: body.revision,
-                    targetLinkId: body.targetLinkId, expectedTargetLinkRevision: body.targetLinkRevision,
-                    requestKey: randomUUID(), actionOperationId: randomUUID(), ...await storeReceipt(body.targetLinkRevision),
-                    hostedCredential: credential } };
-            }
-
+        await withHostedDeploymentFixture(async ({
+            account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider,
+            app, post, environmentPayload, postEnvironment, linkTarget, storeReceipt, prepare, credential,
+        }) => {
             const localSource = await inTx(tx => createProjectSourceInTx(tx, account.id, {
                 serverId, requestKey: randomUUID(), name: 'Local project', audience: [],
             }));
@@ -337,6 +442,6 @@ describe('hosted deployment admission', () => {
             } finally {
                 await resumedWorker.stop();
             }
-        }, { authentication: 'real' });
+        });
     });
 });

@@ -20,7 +20,7 @@ const startServerDbMocks = createStartServerDbMocks({
     getDbProviderFromEnv: () => "pglite",
 });
 const findQueuedHostedDeployment = vi.fn(async () => null);
-Object.assign(startServerDbMocks.module.db, { deployment: { findFirst: findQueuedHostedDeployment } });
+Object.assign(startServerDbMocks.module.db, { deployment: { findFirst: findQueuedHostedDeployment, findMany: async () => [] } });
 startServerDbMocks.dbDisconnect.mockImplementation(dbDisconnect);
 startServerDbMocks.shutdownDbPglite.mockImplementation(shutdownDbPglite);
 
