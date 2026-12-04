@@ -56,10 +56,11 @@ afterEach(() => {
 });
 
 describe('/restore/show-qr', () => {
-    it('does not mount reverse QR without an explicit target profile', async () => {
+    it('renders a restore step even when the link omits its target profile', async () => {
         const screen = await renderScreen(<Screen />);
 
-        expect(screen.findByTestId('restore-show-qr-view')).toBeNull();
+        expect(screen.findByTestId('restore-show-qr')).toBeTruthy();
+        expect(screen.findByTestId('restore-show-qr-view')).toBeTruthy();
     });
 
     it('renders reverse QR for the exact requested profile in the titled step frame', async () => {
