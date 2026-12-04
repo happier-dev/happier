@@ -532,8 +532,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'space-between',
         gap: 0,
     },
+    // The headline's lead reads one step above the doors' subtitles and the trust line (`body`).
     intro: {
-        ...Typography.variant('body'),
+        ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
         textAlign: 'center',
         maxWidth: WELCOME_INTRO_WIDTH_PX,
@@ -541,7 +542,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...HAPPIER_BALANCED_TEXT_WRAP,
     },
     introCompact: {
-        ...Typography.variant('body'),
         marginTop: theme.space.s10,
     },
     headlineCompact: {

@@ -37,6 +37,7 @@ it('puts a focus-revealed skip link before chrome and moves focus through the ma
     expect(link.style.clip).not.toBe('');
     const mainAction = container.querySelector<HTMLButtonElement>('[data-testid="main-action"]')!;
     await act(async () => mainAction.focus());
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); });
     await act(async () => link.focus());
     expect(document.activeElement).toBe(link);
     expect(link.style.clip).toBe('');
@@ -52,8 +53,8 @@ it('keeps a native anchor to the focusable main landmark on pages without a pane
     document.body.append(container);
     const root = createRoot(container);
     roots.push(root);
-    await act(async () => root.render(<AppShellMaterialFrame showChrome={false} dragEnabled={false} leftOffsetPx={0}
-        sidebarWidth={0} titleStrip={null} rail={null} column={null} peek={null}><div>Simple page</div></AppShellMaterialFrame>));
+    await act(async () => root.render(<AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0}
+        sidebarWidth={0} titleStrip={<button>Title action</button>} rail={null} column={null} peek={null}><div>Simple page</div></AppShellMaterialFrame>));
     const link = container.querySelector<HTMLAnchorElement>('a')!;
     expect(link).not.toBeNull();
     const main = container.querySelector<HTMLElement>('[role="main"]')!;
@@ -62,4 +63,16 @@ it('keeps a native anchor to the focusable main landmark on pages without a pane
     const activation = new MouseEvent('click', { bubbles: true, cancelable: true });
     await act(async () => { link.dispatchEvent(activation); });
     expect(activation.defaultPrevented).toBe(false);
+});
+
+it('offers no skip link when no chrome stands before the page (signed-out Welcome)', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<AppShellMaterialFrame showChrome={false} dragEnabled={false} leftOffsetPx={0}
+        sidebarWidth={0} titleStrip={null} rail={null} column={null} peek={null}><button>Page action</button></AppShellMaterialFrame>));
+    expect(container.querySelector('[role="main"]')).not.toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('a, button')?.textContent).toBe('Page action');
 });

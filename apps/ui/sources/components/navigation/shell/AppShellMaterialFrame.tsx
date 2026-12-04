@@ -279,7 +279,8 @@ export function AppShellMaterialFrame(props: Readonly<{
     } as unknown as ViewStyle : null;
     return <DesktopMainContentDragSurface enabled={props.dragEnabled} leftOffsetPx={props.leftOffsetPx}
         style={styles.root}>
-        <AppShellSkipLink />
+        {/* A skip link only where chrome stands before the page; the signed-out Welcome has nothing to skip. */}
+        {props.titleStrip || props.rail || props.column ? <AppShellSkipLink /> : null}
         {/* The atmosphere's picture lies under every plane; route changes only change the content coat. */}
         <AtmosphereLayer sheetRadius={CONTENT_SHEET_RADIUS_PX} chrome={props.showChrome}
             resizing={props.columnResizeState?.dragging === true} />
