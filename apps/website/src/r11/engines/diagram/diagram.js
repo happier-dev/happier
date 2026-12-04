@@ -66,7 +66,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   for (const [id, a] of Object.entries(model.actors)) {
     const el = document.createElement('div'); el.className = `dg__actor dg__actor--${a.fig.split(':')[0]}`; el.dataset.id = id;
     el.style.setProperty('--x', (a.at[0] / W * 100) + '%'); el.style.setProperty('--y', `calc((100% - var(--pb)) * ${(a.at[1] / H).toFixed(4)})`);
-    const an = a.atN || a.at; el.style.setProperty('--xn', (an[0] / nw.w * 100) + '%'); el.style.setProperty('--yn', `calc((var(--bh, 100%) - var(--pbn)) * ${(an[1] / nw.h).toFixed(4)})`);
+    const an = a.atN || a.at; el.style.setProperty('--xn', (an[0] / nw.w * 100) + '%'); el.style.setProperty('--yn', `calc((var(--bh, 100%) - var(--pbn)) * ${(an[1] / nw.h).toFixed(4)} - var(--dgt, 0px))`);
     el.style.setProperty('--s', Math.round(a.size * scale) + 'px'); el.style.setProperty('--sn', (a.sizeN || Math.round(a.size * 0.78)) + 'px');
     if (a.small) el.classList.add('dg__actor--small');
     const both = (w, n) => (n ? `<span class="only-wide">${w}</span><span class="only-narrow">${n}</span>` : w);
@@ -79,26 +79,29 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   const labels = document.createElement('div'); labels.className = 'dg__labels'; map.appendChild(labels);
 
   // On phones the stage's board is laid out at its full narrow height (bh) but shown cropped to the box of every actor any
-  // step brings in (crop()), so the board ends at its painted set instead of a tall half-empty map. The box is the
-  // walkthrough's final state, reserved before it plays: steps only fade actors in inside it, and nothing below moves.
-  let narrow = narrowQ.matches, box = { w: 1, h: 1 }, bh = 1, dpr = 1, colours = {}, lit = null;
+  // step brings in (crop()), so the board starts at its highest figure and ends at its painted set instead of a tall
+  // half-empty map. The box is the walkthrough's final state, reserved before it plays: steps only fade actors in inside
+  // it, and nothing below moves. top is the band cut off above the highest figure (board px).
+  let narrow = narrowQ.matches, box = { w: 1, h: 1 }, bh = 1, top = 0, dpr = 1, colours = {}, lit = null;
   const cropping = () => narrow && isStage;
   const figSize = (a) => (narrow ? (a.sizeN || Math.round(a.size * 0.78)) : Math.round(a.size * scale));
-  const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1])] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
-  /** Phones: the map ends just under the lowest actor of the whole walkthrough (its figure, name and, if any step gives it
-   *  one, its chip). Measured once per width, never per step. */
+  const pos = (a) => { const p = narrow ? (a.atN || a.at) : a.at; return narrow ? [p[0] / nw.w * box.w, p[1] / nw.h * (bh - band[1]) - top] : [p[0] / W * box.w, p[1] / H * (box.h - band[0])]; };
+  /** Phones: the map starts just above the highest figure and ends just under the lowest actor of the whole walkthrough
+   *  (its figure, name and, if any step gives it one, its chip). Measured once per width, never per step. */
   const chipped = new Set((model.modes || [{ id: mode }]).flatMap((md) => stepsFor(model, md.id)).flatMap((st) => st.states || [])
     .filter((x) => 'chip' in x.set || 'chipN' in x.set).map((x) => x.actor));
   for (const [id, a] of Object.entries(model.actors)) if (a.state?.chip) chipped.add(id);
   function crop() {
-    if (!cropping()) { map.style.removeProperty('--dgh'); return; }
-    let low = 0;
+    top = 0;
+    if (!cropping()) { map.style.removeProperty('--dgh'); map.style.removeProperty('--dgt'); return; }
+    let low = 0, high = bh;
     for (const a of Object.values(actors)) {
       let chip = 0;
       if (a.chip.hidden && chipped.has(a.id)) { const cs = getComputedStyle(a.chip); chip = (parseFloat(cs.height) || 0) + (parseFloat(cs.marginTop) || 0); }
-      low = Math.max(low, pos(a)[1] - figSize(a) / 2 + a.el.offsetHeight + chip);
+      const y = pos(a)[1] - figSize(a) / 2; high = Math.min(high, y); low = Math.max(low, y + a.el.offsetHeight + chip);
     }
-    map.style.setProperty('--dgh', `${Math.ceil(Math.min(bh, low + 14))}px`);
+    top = Math.max(0, Math.floor(high - 14));
+    map.style.setProperty('--dgt', `${top}px`); map.style.setProperty('--dgh', `${Math.ceil(Math.min(bh, low + 14) - top)}px`);
   }
   function measure() {
     for (const a of Object.values(actors)) {
@@ -135,9 +138,9 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   }
   function size() {
     narrow = narrowQ.matches; const r = map.getBoundingClientRect(); box = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1);
-    bh = cropping() ? box.w * nw.h / nw.w : box.h;
-    if (cropping()) { map.style.setProperty('--bh', `${bh}px`); canvas.style.height = `${bh}px`; } else { map.style.removeProperty('--bh'); canvas.style.height = ''; }
-    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round(bh * dpr); measure(); geometry(); placeLabels(); crop(); fitShots(); draw();
+    bh = cropping() ? box.w * nw.h / nw.w : box.h; crop();
+    if (cropping()) { map.style.setProperty('--bh', `${bh}px`); canvas.style.height = `${bh - top}px`; } else { map.style.removeProperty('--bh'); canvas.style.height = ''; }
+    canvas.width = Math.round(box.w * dpr); canvas.height = Math.round((bh - top) * dpr); measure(); geometry(); placeLabels(); fitShots(); draw();
   }
 
   /* ── Figures (painted by the shared cast owner; a Bot repaints when its mood changes) ──────────────────────────── */
@@ -199,7 +202,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
   function dot(x, y, r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 6.2832); }
   function draw() {
     const i = cur.i, t = cur.t, step = steps[i]; const still = reduced() || isMini;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, box.w, bh);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, box.w, bh - top);
     const hot = new Set(isMini ? [] : step.hot || []);
     for (const p of packets) if (still || t >= p.at - 0.2) hot.add(p.link.id);
     const pitch = narrow ? 6.5 : 8.5, rIdle = narrow ? 1.3 : 1.7, rHot = narrow ? 1.7 : 2.3;
@@ -333,7 +336,7 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     size(); if (was !== narrow) { Object.values(actors).forEach((a) => { a.painted = ''; }); shown = {}; buildStep(cur.i); applyState(cur.i, cur.t); paintAll(); draw(); } }).observe(map);
   onTheme(() => { readColours(); Object.values(actors).forEach((a) => { a.painted = ''; }); paintAll(); draw(); });
 
-  document.fonts?.ready.then(() => { measure(); crop(); }); // names grow when the web font arrives
+  document.fonts?.ready.then(size); // names grow when the web font arrives
   readColours();
   if (isMini) { cur.i = steps.length - 1; cur.t = steps[cur.i].dur; }
   root.dataset.mode = mode;

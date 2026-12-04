@@ -64,7 +64,7 @@ const THREE_WAYS_MODEL = {
         { link: 'lys', dir: -1, kind: 'ok', at: 2.6, label: '24 passed', side: -1, shift: 0.26 },
       ],
       states: [{ at: 1.2, actor: 'shell', set: { chipN: '', chip: 'Running' } }],
-      shot: { ...TABS_SHOT, crop: '690,1220,1100,560', alt: 'Tabbed terminal strip under the session chat showing Claude, zsh, and vite tabs with live test output.' },
+      shot: { ...TABS_SHOT, crop: '690,1220,1100,560', mcrop: [690, 1220, 800, 640], alt: 'Tabbed terminal strip under the session chat showing Claude, zsh, and vite tabs with live test output.' },
       cap: 'Your tabs under the chat: Claude, zsh, and a dev server still running.',
     },
     {
@@ -83,7 +83,7 @@ const THREE_WAYS_MODEL = {
         { at: 0.9, actor: 'agent', set: { chip: 'Asking in its terminal', chipN: 'Asking' } },
         { at: 3.2, actor: 'agent', set: { chipN: '', chip: 'Working' } },
       ],
-      shot: { ...AGENT_SHOT, crop: '690,1220,1150,560', alt: "Claude Code's own live TUI running in tmux, asking to proceed with an end-to-end test command." },
+      shot: { ...AGENT_SHOT, crop: '690,1220,1150,560', mcrop: [690, 1160, 900, 720], alt: "Claude Code's own live TUI running in tmux, asking to proceed with an end-to-end test command." },
       cap: "Claude's own terminal asking a question, with your typing protected.",
     },
     {
@@ -99,7 +99,7 @@ const THREE_WAYS_MODEL = {
         { link: 'lyp', dir: 1, kind: 'probe', at: 2.6 },
       ],
       states: [{ at: 0.2, actor: 'phone', set: { chip: 'zsh · vite · Claude', chipN: '3 tabs' } }],
-      shot: { ...PHONE_SHOT, crop: '0,0,782,1090', alt: 'Mobile terminal view showing tabs, git status output, floating cross D-pad, and key rail with Esc, Tab, and sticky Ctrl.' },
+      shot: { ...PHONE_SHOT, crop: '0,0,782,1090', mcrop: [0, 95, 782, 626], alt: 'Mobile terminal view showing tabs, git status output, floating cross D-pad, and key rail with Esc, Tab, and sticky Ctrl.' },
       cap: 'Tabs, full-width key rail, and floating D-pad on a phone.',
     },
     {
@@ -118,7 +118,7 @@ const THREE_WAYS_MODEL = {
         { at: 0, actor: 'phone', set: { chipN: '', chip: '' } },
         { at: 2.4, actor: 'agent', set: { chipN: '', chip: 'Attached' } },
       ],
-      shot: { ...ATTACH_DESK_SHOT, alt: 'Desktop terminal running happier attach fix-login and reattaching live to Claude Code in zellij with Draft Guard active and zero restart.' },
+      shot: { ...ATTACH_DESK_SHOT, mcrop: [0, 90, 820, 656], alt: 'Desktop terminal running happier attach fix-login and reattaching live to Claude Code in zellij with Draft Guard active and zero restart.' },
       cap: 'One command at your desk; the same live TUI continues without restart.',
     },
   ],

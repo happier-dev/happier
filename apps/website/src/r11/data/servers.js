@@ -58,22 +58,22 @@ const fleet = {
   title: 'Your fleet, end to end',
   note: 'Six steps across four servers. Pick a step, or choose what an agent may change on its own.',
   disc: '0.3,0.97,1.3',
-  narrow: { w: 360, h: 640 },
+  narrow: { w: 360, h: 540 },
   modes: [{ id: 'auto', label: 'On its own' }, { id: 'ask', label: 'Ask me first' }],
   modeLabel: 'When an agent changes your fleet',
   actors: {
-    you: { fig: 'person:you@happier', size: 56, sizeN: 34, at: [90, 150], atN: [48, 410], label: 'Your devices', labelN: 'You', sub: 'phone · laptop · web', subN: 'any device' },
-    agent: { fig: 'mark:claude', size: 50, sizeN: 32, at: [90, 470], atN: [48, 230], label: 'Claude Code', labelN: 'Claude', sub: 'your agent', subN: 'agent' },
+    you: { fig: 'person:you@happier', size: 56, sizeN: 34, at: [90, 150], atN: [48, 330], label: 'Your devices', labelN: 'You', sub: 'phone · laptop · web', subN: 'any device' },
+    agent: { fig: 'mark:claude', size: 50, sizeN: 32, at: [90, 470], atN: [48, 165], label: 'Claude Code', labelN: 'Claude', sub: 'your agent', subN: 'agent' },
     cloud: { fig: 'icon:cloud', size: 46, sizeN: 30, at: [330, 40], atN: [48, 55], label: 'Hetzner · DigitalOcean', labelN: 'Cloud', sub: 'your own accounts', subN: 'yours' },
-    tun: { fig: 'icon:lock', size: 50, sizeN: 32, at: [330, 300], atN: [48, 590], label: 'Private path', labelN: 'Private', sub: 'E2EE · no inbound ports', subN: 'E2EE' },
+    tun: { fig: 'icon:lock', size: 50, sizeN: 32, at: [330, 300], atN: [48, 445], label: 'Private path', labelN: 'Private', sub: 'E2EE · no inbound ports', subN: 'E2EE' },
     shop: { fig: 'icon:server', size: 46, sizeN: 32, at: [600, 40], atN: [188, 55], label: 'shop-prod', sub: 'Hetzner · CX32', subN: 'Hetzner' },
-    db: { fig: 'icon:database', size: 46, sizeN: 30, at: [600, 210], atN: [188, 230], label: 'db-primary', sub: 'Postgres 17', subN: 'Postgres' },
-    dev: { fig: 'icon:server', size: 46, sizeN: 30, at: [600, 380], atN: [188, 410], label: 'dev-box', sub: 'DigitalOcean', subN: 'DO' },
-    home: { fig: 'icon:homes', size: 46, sizeN: 30, at: [600, 550], atN: [188, 590], label: 'home-vps', sub: 'your Linux VPS', subN: 'Linux VPS' },
+    db: { fig: 'icon:database', size: 46, sizeN: 30, at: [600, 210], atN: [188, 185], label: 'db-primary', sub: 'Postgres 17', subN: 'Postgres' },
+    dev: { fig: 'icon:server', size: 46, sizeN: 30, at: [600, 380], atN: [188, 315], label: 'dev-box', sub: 'DigitalOcean', subN: 'DO' },
+    home: { fig: 'icon:homes', size: 46, sizeN: 30, at: [600, 550], atN: [188, 445], label: 'home-vps', sub: 'your Linux VPS', subN: 'Linux VPS' },
     apps: { fig: 'icon:apps', size: 40, sizeN: 28, at: [870, 40], atN: [312, 55], label: 'web · worker', labelN: 'Apps', sub: 'Docker + Caddy', subN: 'Docker', from: 1 },
-    backup: { fig: 'icon:clock', size: 40, sizeN: 28, at: [870, 210], atN: [312, 230], label: 'Backups', sub: 'restic · restorable', subN: 'restic', from: 1 },
-    sess: { fig: 'mark:codex', size: 40, sizeN: 28, at: [870, 380], atN: [312, 410], label: 'Agent sessions', labelN: 'Sessions', sub: 'as happier-agent', subN: 'no sudo', from: 2 },
-    brokers: { fig: 'icon:key', size: 40, sizeN: 28, at: [870, 550], atN: [312, 590], label: 'Service brokers', labelN: 'Brokers', sub: 'for your team', subN: 'team', from: 3 },
+    backup: { fig: 'icon:clock', size: 40, sizeN: 28, at: [870, 210], atN: [312, 185], label: 'Backups', sub: 'restic · restorable', subN: 'restic', from: 1 },
+    sess: { fig: 'mark:codex', size: 40, sizeN: 28, at: [870, 380], atN: [312, 315], label: 'Agent sessions', labelN: 'Sessions', sub: 'as happier-agent', subN: 'no sudo', from: 2 },
+    brokers: { fig: 'icon:key', size: 40, sizeN: 28, at: [870, 550], atN: [312, 445], label: 'Service brokers', labelN: 'Brokers', sub: 'for your team', subN: 'team', from: 3 },
   },
   links: {
     lya: { a: 'you', b: 'agent', bend: 0.05, bendN: 0 },
@@ -96,30 +96,30 @@ const fleet = {
       say: 'Ask for “a Hetzner box for the shop”. You allowed agents to create servers, so Claude picks the size, creates shop-prod in your own Hetzner account and enrolls it over the private path.',
       focus: ['you', 'agent', 'cloud', 'shop', 'tun'],
       flows: [
-        { link: 'lya', dir: 1, kind: 'talk', at: 0.2, label: 'a server for the shop', shift: -0.2 },
+        { link: 'lya', dir: 1, kind: 'talk', at: 0.2, label: 'a server for the shop', shift: -0.2, shiftN: -0.35 },
         { link: 'lac', dir: 1, kind: 'job', at: 1.4 },
         { link: 'lcs', dir: 1, kind: 'job', at: 2.4, label: 'CX32' },
-        { link: 'lts', dir: -1, kind: 'ok', at: 3.4, label: 'enrolled' },
+        { link: 'lts', dir: -1, kind: 'ok', at: 3.4, label: 'enrolled', shiftN: 0.2 },
       ],
       states: [{ at: 1.2, actor: 'agent', set: { chip: 'Working' } }, { at: 3.8, actor: 'shop', set: { chip: 'Online', tone: 'ok' } }],
-      shot: { ...READY, crop: '960,140,1660,1140', alt: 'vps-1 is ready: added in 1 min 12 s, Happier runs as its own user, and next steps to secure it, watch a service or start a session.' },
+      shot: { ...READY, crop: '960,140,1660,1140', mcrop: [960, 145, 800, 400], alt: 'vps-1 is ready: added in 1 min 12 s, Happier runs as its own user, and next steps to secure it, watch a service or start a session.' },
       cap: 'A new server, enrolled, with what to do next.',
       ask: {
         title: 'It asks before it bills you',
         say: 'Paid servers always ask: the card shows the size, region, preset and the price your cloud quotes, checked when you review. Nothing exists until you press Create.',
         flows: [
           { link: 'lya', dir: 1, kind: 'talk', at: 0.2 },
-          { link: 'lya', dir: -1, kind: 'alert', at: 1.3, label: 'price ok?', side: -1, shift: 0.2 },
-          { link: 'lya', dir: 1, kind: 'ok', at: 2.7, label: 'Create', shift: -0.2 },
+          { link: 'lya', dir: -1, kind: 'alert', at: 1.3, label: 'price ok?', side: -1, shift: 0.2, shiftN: -0.35 },
+          { link: 'lya', dir: 1, kind: 'ok', at: 2.7, label: 'Create', shift: -0.2, shiftN: -0.35 },
           { link: 'lac', dir: 1, kind: 'job', at: 3.5 },
           { link: 'lcs', dir: 1, kind: 'job', at: 4.3 },
-          { link: 'lts', dir: -1, kind: 'ok', at: 5.1, label: 'enrolled' },
+          { link: 'lts', dir: -1, kind: 'ok', at: 5.1, label: 'enrolled', shiftN: 0.2 },
         ],
         states: [
           { at: 1.9, actor: 'you', set: { chip: 'Create?', tone: 'need' } }, { at: 3.1, actor: 'you', set: { chip: 'Created', tone: '' } },
           { at: 5.5, actor: 'shop', set: { chip: 'Online', tone: 'ok' } },
         ],
-        shot: { ...CREATE_IN_SESSION, alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, a monthly price, Falkenstein, the Secure web host setup, with Deny and Create.' },
+        shot: { ...CREATE_IN_SESSION, narrow: { ...CREATE, mcrop: [1065, 790, 920, 460], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein.' }, alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, a monthly price, Falkenstein, the Secure web host setup, with Deny and Create.' },
         cap: 'Size, place, setup and price, before anything is billed.',
       } },
     { id: 'apps', label: 'Apps & DBs', icon: 'database', title: 'Apps and databases on servers you own',
@@ -138,7 +138,7 @@ const fleet = {
         { at: 2.6, actor: 'db', set: { chip: 'Online', tone: 'ok' } },
         { at: 3.2, actor: 'backup', set: { chip: 'Verified' } },
       ],
-      shot: { ...STORAGE, crop: '740,270,1680,1050', alt: 'Storage on shop-prod: 19 GB free of 80; Docker images, volumes, deployments and Happier, with 11.3 GB that can go.' },
+      shot: { ...STORAGE, crop: '740,270,1680,1050', mcrop: [770, 280, 800, 400], alt: 'Storage on shop-prod: 19 GB free of 80; Docker images, volumes, deployments and Happier, with 11.3 GB that can go.' },
       cap: 'What each server runs, down to the database volume.',
       ask: {
         say: 'Deploying to Production asks first: you read the image, ports and volumes for each app, then press Deploy.',
@@ -172,7 +172,7 @@ const fleet = {
         { at: 2.4, actor: 'sess', set: { chip: 'Running', tone: 'ok' } },
         { at: 2.8, actor: 'dev', set: { chip: 'No sudo' } },
       ],
-      shot: { ...APPROVALS, crop: '926,333,1722,1271', alt: 'Who may run Apply Machine setup: Ask first for Agents, Voice and CLI and MCP, with shop-prod set to Ask first and the vps-1 development server set to Allowed.' },
+      shot: { ...APPROVALS, crop: '926,333,1722,1271', mcrop: [940, 340, 800, 400], alt: 'Who may run Apply Machine setup: Ask first for Agents, Voice and CLI and MCP, with shop-prod set to Ask first and the vps-1 development server set to Allowed.' },
       cap: 'Each Action has a rule, and each server can override it.',
       ask: {
         title: 'Administrator power, one operation at a time',
@@ -204,7 +204,7 @@ const fleet = {
         { at: 1.8, actor: 'brokers', set: { chip: '3 services' } },
         { at: 3.0, actor: 'sess', set: { chip: 'Signed in', tone: 'ok' } },
       ],
-      shot: { ...READY, crop: '926,100,1722,738', alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
+      shot: { ...READY, crop: '926,100,1722,738', mcrop: [1040, 360, 800, 400], alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
       cap: 'Reached through your Home; SSH is no longer used.' },
     { id: 'updates', label: 'Updates & Guard', icon: 'gauge', title: 'Updates and Guard, fleet-wide',
       say: 'A new Happier rolls out to every online server. Only Happier’s own daemon restarts, so the shop and its database keep serving. On dev-box, where you turned Guard on, it frees memory from idle work and says why.',
@@ -223,7 +223,7 @@ const fleet = {
         { at: 2.6, actor: 'dev', set: { chip: 'Guard freed RAM', chipN: 'Guard', tone: 'ok' } },
         { at: 2.8, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
       ],
-      shot: { ...UPDATES, crop: '918,84,1738,1520', alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
+      shot: { ...UPDATES, crop: '918,84,1738,1520', mcrop: [930, 105, 800, 400], alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
       cap: 'The shop and database keep running during the update.',
       ask: {
         say: 'Fleet updates ask first: you see which servers take the new version and what restarts, then roll it out. If you turned Guard on, it still frees memory under real pressure on its own.',
@@ -252,7 +252,7 @@ const fleet = {
         { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
         { link: 'lts', dir: -1, kind: 'alert', at: 0.9 },
         { link: 'lyt', dir: -1, kind: 'alert', at: 1.6, label: '1 Inbox item', shift: 0.3 },
-        { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2 },
+        { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2, shiftN: -0.35 },
         { link: 'lyt', dir: 1, kind: 'fix', at: 3.6, label: 'fix PR', shift: 0.3 },
         { link: 'lts', dir: 1, kind: 'fix', at: 4.3, label: 'redeploy' },
         { link: 'lsa', dir: 1, kind: 'ok', at: 5.0 },
@@ -267,7 +267,7 @@ const fleet = {
         { at: 5.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
         { at: 5.4, actor: 'agent', set: { chip: '' } },
       ],
-      shot: { ...SERVICES, crop: '1746,246,1116,1329', alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
+      shot: { ...SERVICES, crop: '1746,246,1116,1329', mcrop: [1760, 410, 800, 400], alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
       cap: 'From the failing check straight to redacted logs.',
       ask: {
         title: 'Rolling back Production waits for you',
@@ -276,8 +276,8 @@ const fleet = {
           { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
           { link: 'lts', dir: -1, kind: 'alert', at: 0.9 },
           { link: 'lyt', dir: -1, kind: 'alert', at: 1.6, label: '1 Inbox item', shift: 0.3 },
-          { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2 },
-          { link: 'lya', dir: -1, kind: 'alert', at: 3.6, label: 'roll back to #42?', side: -1 },
+          { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2, shiftN: -0.35 },
+          { link: 'lya', dir: -1, kind: 'alert', at: 3.6, label: 'roll back to #42?', side: -1, shiftN: -0.35 },
           { link: 'lyt', dir: 1, kind: 'ok', at: 4.8, label: 'Allow', shift: 0.2 },
           { link: 'lts', dir: 1, kind: 'fix', at: 5.4, label: 'roll back' },
           { link: 'lsa', dir: 1, kind: 'ok', at: 6.1 },
@@ -293,7 +293,7 @@ const fleet = {
           { at: 6.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
           { at: 6.4, actor: 'agent', set: { chip: '' } },
         ],
-        shot: { ...ROLLED, crop: '1030,778,1426,792', alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
+        shot: { ...ROLLED, crop: '1030,778,1426,792', mcrop: [1040, 1180, 800, 400], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
         cap: 'The cause, a fix PR, and a rollback you allowed.',
       } },
   ],
@@ -365,6 +365,12 @@ function simDecide(act, srv, admin) {
 
 const simEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const simIcon = (n, size) => `<canvas data-dot-icon="${n}" data-size="${size}" aria-hidden="true"></canvas>`;
+/** The summary line for server `srv` given the verdict counts `n`. */
+const simSum = (srv, n) => `When Claude or Codex asks on ${SIM_SERVERS[srv].name}: ${[[n.ok, 'runs automatically', 'run automatically'], [n.ask, 'needs your approval', 'need your approval'], [n.block, 'is blocked', 'are blocked']].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(' · ')}.`;
+/* The server HTML is the first state (prod at its own administrator access), so the panel has its height before the script
+   runs; render() draws the same rows from simDecide. */
+const SIM_FIRST = Object.fromEntries(SIM_ACTIONS.map((a) => [a.id, simDecide(a, 'prod', SIM_SERVERS.prod.admin)]));
+const SIM_FIRST_N = Object.values(SIM_FIRST).reduce((n, [tone]) => ({ ...n, [tone]: n[tone] + 1 }), { ok: 0, ask: 0, block: 0 });
 const simHTML = `<div class="as" data-as>
   <div class="as__ctl" data-quiet>
     <p class="as__k" id="as-srv-l">Server and its override</p>
@@ -373,12 +379,12 @@ const simHTML = `<div class="as" data-as>
     </div>
     <p class="as__k" id="as-adm-l">Administrator access on <b data-as-name>${SIM_SERVERS.prod.name}</b></p>
     <div class="seg as__seg" role="radiogroup" aria-labelledby="as-adm-l">${SIM_ADMIN.map(([id, label]) => `<button type="button" role="radio" data-adm="${id}" aria-checked="${id === SIM_SERVERS.prod.admin}" tabindex="${id === SIM_SERVERS.prod.admin ? 0 : -1}">${label}</button>`).join('')}</div>
-    <p class="as__hint" data-as-hint></p>
+    <p class="as__hint" data-as-hint>${simEsc(SIM_ADMIN.find(([id]) => id === SIM_SERVERS.prod.admin)[2])}</p>
   </div>
   <div class="as__out">
-    <div class="as__head"><span class="as__who"><canvas data-mark="claude" data-size="22" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="22" aria-hidden="true"></canvas></span><p data-as-sum aria-live="polite"></p></div>
+    <div class="as__head"><span class="as__who"><canvas data-mark="claude" data-size="22" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="22" aria-hidden="true"></canvas></span><p data-as-sum aria-live="polite">${simEsc(simSum('prod', SIM_FIRST_N))}</p></div>
     <ul class="as__list">${SIM_ACTIONS.map((a) => `
-      <li class="as__row" data-act="${a.id}">${simIcon(a.icon, 28)}<div class="as__txt"><b>${a.title}</b><p data-why></p></div><span class="as__badge" data-badge><i aria-hidden="true"></i><span></span></span></li>`).join('')}
+      <li class="as__row" data-act="${a.id}">${simIcon(a.icon, 28)}<div class="as__txt"><b>${a.title}</b><p data-why>${simEsc(SIM_FIRST[a.id][1])}</p></div><span class="as__badge" data-badge data-tone="${SIM_FIRST[a.id][0]}"><i aria-hidden="true"></i><span>${SIM_TONE[SIM_FIRST[a.id][0]]}</span></span></li>`).join('')}
     </ul>
   </div>
 </div>`;
@@ -405,7 +411,7 @@ function mountSim(root) {
       r.querySelector('[data-why]').innerHTML = simEsc(why);
       if (animate) { r.classList.remove('is-flip', 'is-new'); void r.offsetWidth; r.classList.add(changed ? 'is-flip' : 'is-new'); }
     });
-    el.querySelector('[data-as-sum]').textContent = `When Claude or Codex asks on ${SIM_SERVERS[srv].name}: ${[[n.ok, 'runs automatically', 'run automatically'], [n.ask, 'needs your approval', 'need your approval'], [n.block, 'is blocked', 'are blocked']].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(' · ')}.`;
+    el.querySelector('[data-as-sum]').textContent = simSum(srv, n);
   };
   const group = (btns, pick) => btns.forEach((b, i) => {
     b.addEventListener('click', () => pick(b));

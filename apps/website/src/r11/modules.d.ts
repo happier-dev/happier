@@ -38,6 +38,7 @@ declare module '*.js' {
     export function deviceAr(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function cropStyle(...args: any[]): any;
+    export const SCREEN_PX: [number, number];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function paintFig(...args: any[]): any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

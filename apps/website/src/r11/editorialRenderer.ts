@@ -6,7 +6,7 @@
  * FAQs, and custom interactive HTML at build time with zero DOM dependencies.
  */
 import { FEATURES, groupOf } from './engines/features-index.js';
-import { screenOf, deviceHTML, deviceAr, cropStyle } from './engines/phone.js';
+import { screenOf, deviceHTML, deviceAr, cropStyle, SCREEN_PX } from './engines/phone.js';
 import { featureHrefFor } from './navigation';
 import { stepRailHTML, stepTabIds } from './engines/step-rail.js';
 import { reserveHTML } from './engines/reserve.js';
@@ -427,14 +427,22 @@ function loopHTML(s: AnyRec, F: AnyRec) {
 
 function diagramHTML(s: AnyRec, F: AnyRec) {
     const M = s.model;
-    const dgPic = (p: AnyRec | null | undefined) => {
+    // A step's proof. On phones (diagram.css) it shows its `mcrop`: the part of the screen the step is about, at reading size.
+    // `narrow` is a different capture for phones, as fitted() takes it; a phone capture's `mcrop` shows that part of its
+    // screen flat, because the whole device is too small to read at that width. `only` places a picture on one width.
+    const dgPic = (p: AnyRec | null | undefined, only = ''): string => {
         if (!p) return '';
-        if (p.phone) return `<div class="dg-pic dg-pic--phone">${phone(p)}</div>`;
+        const on = only ? ` ${only}` : '';
+        if (p.narrow) return dgPic({ ...p, narrow: undefined }, 'only-wide') + dgPic(p.narrow, 'only-narrow');
+        if (p.phone && Array.isArray(p.mcrop)) {
+            const flat = dgPic({ real: screenOf(p.phone).file, size: SCREEN_PX, crop: [0, 0, ...SCREEN_PX], mcrop: p.mcrop, alt: p.alt }, 'only-narrow');
+            return only === 'only-narrow' ? flat : dgPic({ ...p, mcrop: undefined }, 'only-wide') + flat;
+        }
+        if (p.phone) return `<div class="dg-pic dg-pic--phone${on}">${phone(p)}</div>`;
         const crop = p.crop === 'win' ? 'win' : Array.isArray(p.crop) ? p.crop : p.crop?.split(',').map(Number);
-        // `mcrop` passes through so a step can show a tighter phone crop, as fitted() figures do.
         const mcrop = Array.isArray(p.mcrop) ? p.mcrop : undefined;
         const sh = shot(p.lab || p.r11 ? { lab: p.lab, r11: p.r11, size: p.size, crop, mcrop, alt: p.alt } : { real: p.real || p.cap, size: p.size, density: p.density, crop, mcrop, alt: p.alt });
-        return `<div class="dg-pic dg-pic--desk" style="--ar:${sh.ar.toFixed(4)}">${sh.html}</div>`;
+        return `<div class="dg-pic dg-pic--desk${on}" style="--ar:${sh.ar.toFixed(4)}">${sh.html}</div>`;
     };
     M.steps.forEach((st: AnyRec) => {
         st.capHTML = esc(st.cap || '');

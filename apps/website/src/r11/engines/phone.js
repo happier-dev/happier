@@ -6,7 +6,9 @@
 // at 3x, real safe areas, rounded alpha), where <frame> is the stem without its `-phone` suffix (r8/lanes/phone-captures.md).
 // The captures are the app only. The device chrome (Dynamic Island, status bar, home indicator) belongs to this frame, so
 // nothing is drawn twice: the captures keep a 59 pt top inset and a 34 pt bottom inset for it.
-const SCREEN_AR = 1179 / 2556;               // a screen file
+/** A screen file's size in px; SCREEN_AR is its width over height. */
+export const SCREEN_PX = [1179, 2556];
+const SCREEN_AR = SCREEN_PX[0] / SCREEN_PX[1]; // a screen file
 const BEZEL = 2.7;                           // titanium band plus black border, per side, in % of the device's width (phone.css)
 
 /** The screen for a phone stem: which file and the crop of it (the whole screen). */

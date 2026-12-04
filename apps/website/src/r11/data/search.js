@@ -189,7 +189,7 @@ const NATIVE_HISTORY_MODEL = {
       focus: ['you'],
       flows: [],
       states: [{ at: 0.2, actor: 'you', set: { chip: 'All machines' } }],
-      shot: { r11: 'search/history-results', size: [1440, 940], alt: 'History search results across machines in Happier.' },
+      shot: { r11: 'search/history-results', size: [1440, 940], mcrop: [235, 65, 460, 368], alt: 'History search results across machines in Happier.' },
       cap: 'Type a query in Universal Search or History for one machine or All machines.',
     },
     {
@@ -208,7 +208,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 0.2, actor: 'box', set: { chip: 'Online' } },
         { at: 0.5, actor: 'studio', set: { chip: 'Offline', tone: 'need' } },
       ],
-      shot: { r11: 'search/browse-conversations', size: [1440, 940], alt: 'Browse Conversations across online machines in your Home.' },
+      shot: { r11: 'search/browse-conversations', size: [1440, 940], mcrop: [445, 25, 480, 384], alt: 'Browse Conversations across online machines in your Home.' },
       cap: 'Each online machine searches its own history in parallel, so no server keeps an index.',
     },
     {
@@ -228,7 +228,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 1.2, actor: 'sqlite', set: { chip: 'Best matches' } },
         { at: 1.4, actor: 'corpora', set: { chip: `${NATIVE_HISTORY_AGENT_COUNT} readers` } },
       ],
-      shot: { r11: 'search/history-local', size: [2880, 1880], alt: 'Local index and coding agent history results.' },
+      shot: { r11: 'search/history-local', size: [2880, 1880], mcrop: [460, 650, 840, 672], alt: 'Local index and coding agent history results.' },
       cap: `A local index or a read-only scan across the history of ${NATIVE_HISTORY_AGENT_COUNT} supported coding agents.`,
     },
     {
@@ -246,7 +246,7 @@ const NATIVE_HISTORY_MODEL = {
         { at: 1.3, actor: 'you', set: { chip: 'Merged · 1 offline' } },
         { at: 0.2, actor: 'studio', set: { chip: 'Offline', tone: 'need' } },
       ],
-      shot: { r11: 'search/diff-find', size: [2880, 1880], alt: 'In-Surface Diff Find after opening a result.' },
+      shot: { r11: 'search/diff-find', size: [2880, 1880], mcrop: [1590, 340, 900, 720], alt: 'In-Surface Diff Find after opening a result.' },
       cap: 'Merged newest-first with explicit Offline, Needs an update, and Partial results notes.',
     },
   ],

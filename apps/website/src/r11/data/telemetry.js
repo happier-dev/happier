@@ -13,6 +13,7 @@ const OTLP_SETUP = { r11: 'monitoring/otlp-setup', size: [2880, 1880] };
 const REGRESSION = { r11: 'monitoring/regression-recipe', size: [2880, 1880] };
 const WIDGETS = { r11: 'monitoring/widgets-home', size: [2880, 1920] };
 const INV_START = { lab: 'monitoring/inv-start', size: [2880, 1880] };
+const TELEMETRY_PANEL = { r11: 'deployments/telemetry-panel', size: [2880, 2000] };
 
 const esc = (s) =>
   String(s)
@@ -262,7 +263,7 @@ const paths = {
     'Your apps send to a machine you own, from your laptop or from production',
   note: 'Five steps from a dev server on your laptop to an agent reading production traces.',
   disc: '0.32,0.92,1.28',
-  narrow: { w: 360, h: 660 },
+  narrow: { w: 360, h: 520 },
   actors: {
     dev: {
       fig: 'icon:terminal',
@@ -291,7 +292,7 @@ const paths = {
       size: 46,
       sizeN: 30,
       at: [90, 330],
-      atN: [56, 210],
+      atN: [56, 178],
       label: 'Production app',
       labelN: 'Your app',
       sub: 'your own server',
@@ -302,7 +303,7 @@ const paths = {
       size: 42,
       sizeN: 28,
       at: [90, 500],
-      atN: [56, 360],
+      atN: [56, 290],
       label: 'Vercel · Cloudflare',
       labelN: 'Hosted',
       sub: 'HTTPS domain + token',
@@ -313,7 +314,7 @@ const paths = {
       size: 52,
       sizeN: 34,
       at: [400, 410],
-      atN: [200, 280],
+      atN: [200, 230],
       label: 'Collector',
       labelN: 'Collector',
       sub: 'Telemetry role · vps-ams',
@@ -324,7 +325,7 @@ const paths = {
       size: 52,
       sizeN: 34,
       at: [720, 200],
-      atN: [300, 420],
+      atN: [300, 335],
       label: 'You',
       labelN: 'You',
       sub: 'desktop · web · phone',
@@ -335,7 +336,7 @@ const paths = {
       size: 46,
       sizeN: 30,
       at: [720, 440],
-      atN: [190, 490],
+      atN: [190, 388],
       label: 'Your agent',
       labelN: 'Agent',
       sub: 'Claude Code · Codex · any agent',
@@ -368,6 +369,7 @@ const paths = {
       shot: {
         ...CAPTURE_N1,
         crop: [1320, 280, 1560, 860],
+        mcrop: [1385, 610, 800, 500],
         alt: 'Insights from request capture on a dev server: statements tagged by route, one marked as a likely N+1.',
       },
       cap: 'Captured requests appear on the worktree’s Dev servers page.',
@@ -392,6 +394,12 @@ const paths = {
       states: [
         { at: 1.2, actor: 'collector', set: { chip: 'Receiving', tone: 'ok' } },
       ],
+      shot: {
+        ...TELEMETRY_PANEL,
+        crop: [1060, 830, 1400, 360],
+        mcrop: [1380, 820, 800, 500],
+        alt: 'Billing Preview’s Telemetry tab: Endpoints receiving since 3:51 PM, GET /checkout with 40 requests and 28 failed.',
+      },
       cap: 'A private network on the same server.',
     },
     {
@@ -416,6 +424,12 @@ const paths = {
         { at: 1.6, actor: 'edge', set: { chip: 'Token', tone: 'ok' } },
         { at: 2.1, actor: 'collector', set: { chip: 'Receiving', tone: 'ok' } },
       ],
+      shot: {
+        ...TELEMETRY_PANEL,
+        crop: [1060, 440, 1400, 520],
+        mcrop: [1640, 560, 800, 500],
+        alt: 'App LLM calls not receiving yet, while the Endpoints view is receiving.',
+      },
       cap: 'One public domain for apps that run elsewhere, once the first sample arrives.',
     },
     {
@@ -432,6 +446,12 @@ const paths = {
       states: [
         { at: 1.5, actor: 'you', set: { chip: 'Encrypted', tone: 'ok' } },
       ],
+      shot: {
+        ...TELEMETRY_PANEL,
+        crop: [960, 70, 1500, 1060],
+        mcrop: [1090, 110, 800, 500],
+        alt: 'Billing Preview with its Telemetry tab open: one open exception issue, and Endpoints, Traces, Logs, Queries, LLM calls and Metrics.',
+      },
       cap: 'The data stays on your collector; you read it where you are.',
     },
     {
@@ -462,6 +482,7 @@ const paths = {
       shot: {
         ...INV_START,
         crop: [900, 480, 1840, 1340],
+        mcrop: [930, 1100, 800, 500],
         alt: 'The GET /orders trace shows three queries behind a new Codex Session draft with the Suspected N+1 queries finding attached.',
       },
       cap: 'Send to agent opens a Session draft with the trace finding attached.',

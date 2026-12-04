@@ -34,7 +34,7 @@ const DIAGRAM_STEPS = {
     shot: {
       ...FILES_TREE,
       crop: '2100,90,690,900',
-      mcrop: [2100, 90, 690, 560],
+      mcrop: [2100, 90, 690, 552],
       alt: 'Live workspace tree showing changed files, Git badges, and SettingsModal.tsx beside the coding Session.',
     },
     cap: 'Tap any path:line:col link in chat or browse the live workspace tree.',
@@ -46,6 +46,7 @@ const DIAGRAM_STEPS = {
     shot: {
       ...EDITOR,
       crop: '1580,90,1200,1000',
+      mcrop: [1600, 90, 860, 688],
       alt: 'SettingsModal.tsx open in the Monaco editor beside the session with modified line stats.',
     },
     cap: 'A real code editor on desktop, and one made for thumbs on your phone.',
@@ -57,6 +58,7 @@ const DIAGRAM_STEPS = {
     shot: {
       ...CONFLICT,
       crop: '1580,90,1200,700',
+      mcrop: [1950, 150, 800, 640],
       alt: "Amber conflict bar offering Compare, Use mine, or Use Claude's while keeping your unsaved draft intact.",
     },
     cap: "Your draft stays intact: compare, keep yours, or take the agent's, with Undo.",
@@ -69,6 +71,7 @@ const DIAGRAM_STEPS = {
       cap: 'session-files-change',
       crop: [604, 112, 1290, 900],
       alt: 'The session’s Files tab: Keep the settings modal mounted across resizes, 9 files and 14 changes since 09:40, 2 of 5 reviewed, with the settings.tsx diff open and Start review.',
+      narrow: { phone: 'review.detail-phone', mcrop: [0, 1000, 1179, 943], alt: 'Review on a phone: SessionMobileHeader.tsx, +5 −1, with a line note drafted for the agent.' },
     },
     cap: 'Review by This turn or Uncommitted, Keep, Discard with Undo, or Ask on exact lines.',
   },
@@ -79,6 +82,7 @@ const DIAGRAM_STEPS = {
     shot: {
       cap: GIT,
       crop: [464, 336, 920, 642],
+      mcrop: [464, 300, 920, 736],
       alt: 'Git panel showing webhook changes from this session, three selected files, and Push 2.',
     },
     cap: 'Stage files or hunks, generate a commit message or Commit Proposal, and open a PR.',

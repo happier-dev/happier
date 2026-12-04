@@ -171,6 +171,7 @@ const computerUseModel = {
       shot: {
         ...CHOOSE_WINDOW,
         crop: '740,350,1400,1180',
+        mcrop: [1250, 870, 820, 656],
         alt: 'Choosing one app window or the main display, with See only or See and use.',
       },
       cap: 'You choose what the agent can see, and whether it may act.',
@@ -201,6 +202,7 @@ const computerUseModel = {
         lab: 'computer-use/watching',
         size: [2880, 1880],
         crop: '1070,80,1700,860',
+        mcrop: [1080, 470, 495, 396],
         alt: 'The agent looking at a Safari sign-in window before it acts.',
       },
       cap: 'Every move starts from a fresh look at the real screen.',
@@ -236,6 +238,7 @@ const computerUseModel = {
       shot: {
         ...FIRST_ASK,
         crop: '1080,470,1290,650',
+        mcrop: [1110, 500, 700, 560],
         alt: 'A ring around the Sign in button the agent is about to click.',
       },
       cap: 'Real clicks and keystrokes in a real app, one checked step at a time.',
@@ -298,6 +301,7 @@ const computerUseModel = {
         shot: {
           ...FIRST_ASK,
           crop: '1080,470,1290,650',
+          mcrop: [1110, 500, 700, 560],
           alt: 'Approval card with a ring around the exact Sign in button, plus Allow and Deny.',
         },
         cap: 'You see the exact target before any click or keystroke lands.',
@@ -337,6 +341,7 @@ const computerUseModel = {
       shot: {
         cap: 'computer.hero',
         crop: 'win',
+        mcrop: [330, 990, 820, 656],
         alt: 'The agent working in a desktop app, streamed live inside Happier with Take control ready.',
       },
       cap: 'Live and end-to-end encrypted, on your desk or in your pocket.',
@@ -394,6 +399,7 @@ const computerUseModel = {
         lab: 'computer-use/take-control',
         size: [2880, 1880],
         crop: '1580,1000,1200,850',
+        mcrop: [1790, 1250, 770, 616],
         alt: 'You have control: the agent is paused until you hand back.',
       },
       cap: 'Never two hands on the mouse: the agent stops the moment you take over.',
