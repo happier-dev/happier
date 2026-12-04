@@ -1,8 +1,8 @@
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { PluginError } from '../../plugins/errors.js';
-import { createFetchPluginHttpRuntime, type HttpService } from '../../plugins/http/index.js';
-import { createManagedNativeObservationWait } from './nativeObservationWait.js';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
+import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
     allowedMethods: readonly string[] }>;

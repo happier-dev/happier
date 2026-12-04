@@ -1066,6 +1066,9 @@ importers:
       '@happier-dev/peer-transport':
         specifier: 0.0.0
         version: link:../../packages/peer-transport
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../packages/plugin-sdk
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../packages/plugin-ui

@@ -1,5 +1,5 @@
 import tweetnacl from 'tweetnacl';
-import { runManagedMachineProviderSandboxProvision } from '@happier-dev/cli-common/machines/managed';
+import { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';

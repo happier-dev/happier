@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './providerEffectHost.js';
+import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 
 const signal = new AbortController().signal;
 const policy = { pluginId: 'test.machine', localId: 'sandbox', signal,

@@ -107,6 +107,7 @@
     "@happier-dev/peer-mediation": "0.0.0",
     "@happier-dev/transfers": "0.0.0",
     "@happier-dev/peer-transport": "0.0.0",
+    "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugins-channel-discord": "0.0.0",
     "@happier-dev/plugins-channel-slack": "0.0.0",
     "@happier-dev/plugins-channel-telegram": "0.0.0",
