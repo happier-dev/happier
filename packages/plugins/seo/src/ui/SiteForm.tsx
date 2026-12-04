@@ -1,11 +1,23 @@
 import { useState } from 'react';
-import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, TextField,
+import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, Text, TextField,
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 
 type MachineChoice = { machineId: string; serverId: string; label: string };
+
+/** The shape `sites/save` accepts for an IndexNow key; the Action refuses anything else. */
+const INDEXNOW_KEY = /^[a-zA-Z0-9-]{8,128}$/u;
+
+/** Where the key file must be served so IndexNow can confirm the site, or null until the URL and key read. */
+function indexNowKeyLocation(siteUrl: string, key: string): string | null {
+  try {
+    return `${new URL(siteUrl.trim()).origin}/${key}.txt`;
+  } catch {
+    return null;
+  }
+}
 
 export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   site?: Site;
@@ -20,12 +32,16 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? '');
   const [gscAccount, setGscAccount] = useState(site?.gscConnectedAccountId ?? null);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
+  const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
   const [machines, retryMachines] = useSeoRead(site ? null : signal =>
     host.executeAction('machines.list', { refresh: true }, { signal }) as Promise<{ items: MachineChoice[] }>, [host]);
   const choices = machines.kind === 'ready' ? machines.value.items : [];
   const machine = site ?? choices.find(item => item.machineId === machineId);
-  const canSave = Boolean(machine && name.trim() && url.trim());
+  const key = indexNowKey.trim();
+  const keyValid = !key || INDEXNOW_KEY.test(key);
+  const keyLocation = key && keyValid ? indexNowKeyLocation(url, key) : null;
+  const canSave = Boolean(machine && name.trim() && url.trim() && keyValid);
 
   async function submit() {
     if (!machine || !canSave) return;
@@ -33,6 +49,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,
+      indexNowKey: key || null,
       workspaceTarget: directory.trim()
         ? { machineId, directory: directory.trim(), ...(site?.workspaceTarget?.directory === directory.trim()
             && site.workspaceTarget.workspaceRefId ? { workspaceRefId: site.workspaceTarget.workspaceRefId } : {}) }
@@ -65,6 +82,15 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
       <TextField label="Project directory" value={directory} onChange={setDirectory} />
       <TextField label="Search Console property" value={gscProperty} onChange={setGscProperty} />
       <Button title={gscAccount ? 'Change Search Console account' : 'Choose Search Console account'} variant="secondary" onPress={chooseSearchAccount} />
+      <Stack gap="xsmall">
+        <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
+          autoCapitalize="none" autoCorrect={false} />
+        <Text variant="meta" tone={keyValid ? 'secondary' : 'danger'} value={!keyValid
+          ? 'Use 8 to 128 letters, digits or dashes.'
+          : keyLocation
+            ? `Serve the key at ${keyLocation} so IndexNow can confirm the site is yours.`
+            : 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.'} />
+      </Stack>
       {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
       {execution.status === 'error' || execution.status === 'outcomeUnknown'
         ? <ErrorState title={execution.message} details={execution.code} /> : null}

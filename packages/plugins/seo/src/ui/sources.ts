@@ -51,8 +51,8 @@ export const SOURCE_SETUP: Readonly<
     action: 'Add Analytics with agent',
   },
   crux: {
-    line: 'Not enough Chrome visits yet. Nothing to do; the lane fills in as visits arrive.',
-    action: 'Search sources',
+    line: 'No Chrome field data here yet. Refresh to check CrUX for the latest 28 days.',
+    action: 'Refresh Chrome data',
   },
   lab: {
     line: "Local Chrome couldn't start on this Machine.",

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveAlwaysOnOffer } from '@happier-dev/plugin-ui';
-import { SeoSpeedTab, type SeoSpeedTabProps } from './Speed.js';
-import { SeoUrlInspection } from './Crawl.js';
+import { SeoLabStartBody, SeoSpeedTab, type SeoSpeedTabProps } from './Speed.js';
+import { SeoSearchSources, SeoUrlInspection } from './Crawl.js';
+import { SeoSiteMove } from './SiteMove.js';
 import { SeoKeywordLibrary } from './Keywords.js';
 import { SeoReferrals, type SeoReferralColumn } from './Referrals.js';
 import { SeoLearning, teamSeatLine } from './Learning.js';
@@ -113,6 +115,78 @@ describe('Speed tab', () => {
     await mounted.pressByName('Add Analytics with agent');
     expect(onLane).toHaveBeenCalledWith('rum');
     expect(mounted.text()).toContain('240 ms');
+  });
+
+  it('offers Local Chrome as a three-run median beside one PageSpeed run', async () => {
+    const onChange = vi.fn();
+    mounted = await mountSeo(() => (
+      <SeoLabStartBody
+        start={{ page: '/pricing', pages: ['/pricing'], formFactor: 'PHONE', runner: 'psi' }}
+        onChange={onChange}
+        onRun={() => undefined}
+      />
+    ));
+    const body = mounted.byTestId('seo-lab-start')!.textContent ?? '';
+    expect(body).toContain('3-run median');
+    expect(body).toContain('1 PageSpeed run');
+    expect(body).not.toContain('Not available yet');
+    const local = (await mounted.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Local Chrome'));
+    expect(local).toBeDefined();
+    await act(async () => mounted!.kit.press(local!));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ runner: 'local' }));
+  });
+
+  it('puts the change since the last deploy on the run row, and drops the comparison for a run with no deploy', async () => {
+    const deployed = { ...LAB_RUN, commitSha: '4f2a91c0d1e' };
+    const undeployed = { ...LAB_RUN, id: 'run-loose', deployId: null, diff: null };
+    mounted = await mountSeo(() => (
+      <SeoSpeedTab {...speedProps({ runs: [deployed, undeployed], openRunId: undeployed.id })} />
+    ));
+    const row = mounted.byTestId('seo-lab-row-run-143')!.textContent ?? '';
+    expect(row).toContain('4f2a91c');
+    expect(row).toContain('+180 ms since last deploy');
+    expect(mounted.byTestId('seo-lab-row-run-loose')!.textContent).not.toContain('since last deploy');
+    expect(mounted.byTestId('seo-lab-detail')!.textContent).not.toContain('Since the last deploy');
+  });
+
+  it('refreshes Chrome field data from the lane on demand', async () => {
+    const onLane = vi.fn();
+    mounted = await mountSeo(() => (
+      <SeoSpeedTab {...speedProps({ onLaneAction: onLane })} />
+    ));
+    await mounted.pressByName('Refresh Chrome data');
+    expect(onLane).toHaveBeenCalledWith('crux');
+  });
+});
+
+describe('Search sources', () => {
+  it('shows IndexNow receipts per host, retries a deploy host and submits the latest deploy', async () => {
+    const onRetry = vi.fn();
+    const onSubmit = vi.fn();
+    mounted = await mountSeo(() => (
+      <SeoSearchSources
+        sources={{ gsc: null, bing: null, indexNow: true }}
+        receipts={[
+          { deploymentId: 'dpl-141', label: 'Deploy 9c1e07b', retryable: true,
+            hosts: [{ host: 'fathom.dev', status: 'rate_limited', submitted: 0, total: 12 }] },
+          { deploymentId: 'selection:abc', label: 'Selected pages', retryable: false,
+            hosts: [{ host: 'fathom.dev', status: 'refused', submitted: 0, total: 2, httpStatus: 403 }] },
+        ]}
+        retrying={null}
+        submit={{ title: 'Submit changed pages from 4f2a91c', busy: false, onPress: onSubmit }}
+        onConnect={() => undefined}
+        onEditIndexNow={() => undefined}
+        onRetry={onRetry}
+      />
+    ));
+    expect(mounted.byTestId('seo-receipt-dpl-141-fathom.dev')!.textContent).toContain('429');
+    expect(mounted.byTestId('seo-receipt-selection:abc-fathom.dev')!.textContent).toContain('Refused');
+    const retries = (await mounted.kit.getAllByRole('button')).filter(({ name }) => name === 'Retry');
+    expect(retries).toHaveLength(1);
+    await mounted.pressByName('Retry');
+    expect(onRetry).toHaveBeenCalledWith('dpl-141', 'fathom.dev');
+    await mounted.pressByName('Submit changed pages from 4f2a91c');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -421,5 +495,34 @@ describe('Learning and Always-On', () => {
     expect(mounted.byTestId('seo-learning-result')!.textContent).toContain(
       'Too few samples yet',
     );
+  });
+
+  it('moves a site between its Machine and Happier Cloud only through the chosen target', async () => {
+    const offer = resolveAlwaysOnOffer({ plan, homeName: 'Happier Cloud', locale: 'en-US' });
+    const onMove = vi.fn();
+    mounted = await mountSeo(() => (
+      <SeoSiteMove
+        siteName="fathom.dev"
+        machineName="dev-box-2"
+        current="machine"
+        offer={offer}
+        seatLine={teamSeatLine(plan.offers.teams, 'en-US')}
+        sent={null}
+        onMove={onMove}
+        onClose={() => undefined}
+      />
+    ));
+    const pane = mounted.byTestId('seo-site-move')!.textContent ?? '';
+    expect(pane).toContain('Now on dev-box-2');
+    expect(pane).toContain('$19');
+    expect(pane).toContain('$24 a seat');
+    expect(pane).not.toContain('$15');
+    // The current placement is no move: the primary waits for the other choice.
+    await mounted.getByRole('button', { name: 'Move site', state: { disabled: true } });
+    const cloud = (await mounted.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Always-On on Happier Cloud'));
+    expect(cloud).toBeDefined();
+    await act(async () => mounted!.kit.press(cloud!));
+    await mounted.pressByName('Move to Happier Cloud');
+    expect(onMove).toHaveBeenCalledWith('alwaysOn');
   });
 });

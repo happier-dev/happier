@@ -37,6 +37,7 @@ const siteSchema = defineProtocolObject({
     ...settings, id: text, environmentId: nullableText, gscProperty: nullableText,
     gscConnectedAccountId: nullableText, noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }),
     keywordAttachments: defineProtocolArray(keywordAttachment).optional(),
+    latestLearningArtifactId: text.optional(),
     createdAt: integer, updatedAt: integer, workflowTriggers: triggerRefs.optional(),
 }, { policy: 'closed' });
 export const sites = defineAccountCollection({
@@ -191,6 +192,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         ...(workspaceTarget === undefined ? {} : { workspaceTarget }),
         ...(indexNowKey === undefined ? {} : { indexNowKey }),
         ...(old?.keywordAttachments ? { keywordAttachments: old.keywordAttachments } : {}),
+        ...(old?.latestLearningArtifactId ? { latestLearningArtifactId: old.latestLearningArtifactId } : {}),
         ...(bingProperty === undefined ? {} : { bingProperty }),
         ...(bingConnectedAccountId === undefined ? {} : { bingConnectedAccountId }),
         createdAt: old?.createdAt ?? now, updatedAt: old?.updatedAt ?? now,
@@ -232,6 +234,14 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     if (old && isDeepStrictEqual(desired, old)) return { site: old };
     const row = await save(site);
     return { site: row.value };
+}
+
+export async function saveSiteLearningArtifact(siteId: string, artifactId: string, context: PluginInvocationContext) {
+    await mutateHistory(siteId, context, async () => {
+        const row = await readSite(siteId, context, true);
+        await collection(context).put({ ...row.value, latestLearningArtifactId: artifactId },
+            { expectedRevision: row.revision, signal: context.signal });
+    });
 }
 
 export function saveSiteKeywordAttachment(siteId: string, listId: string,

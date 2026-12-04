@@ -3,7 +3,7 @@ import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreated
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readDeployChanges } from './history.js';
 import { reportSearchPerformance } from './searchPerformance.js';
-import { readSite } from './sites.js';
+import { readSite, saveSiteLearningArtifact } from './sites.js';
 
 const day = 86_400_000;
 const date = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
@@ -83,6 +83,8 @@ export async function learnDeployImpact({ siteId }: { siteId: string }, context:
     const lines = ['# Deploy impact', '', 'Insufficient sample for overall impact. Analytics conversion evidence is unavailable in this run.',
         'The comparisons below are observed differences.'];
     let changedPages = 0;
+    let searchComparisons = 0;
+    let labComparisons = 0;
     for (const deploy of deploys) {
         const changed = await readDeployChanges(siteId, deploy.id, db, signal);
         const [previous] = changed.previousId ? await db.query<{ deployment_id: string | null }>(
@@ -103,19 +105,24 @@ export async function learnDeployImpact({ siteId }: { siteId: string }, context:
             const cwv = previous?.deployment_id && compareLab(labByUrl.get(url) ?? [], previous.deployment_id, deploy.deploymentId);
             lines.push('', '- ' + markdown(url));
             if (pair) {
+                searchComparisons++;
                 const { pre, post } = pair;
                 const position = pre.position !== null && post.position !== null ? ', average position ' + pre.position + ' → ' + post.position : '';
                 lines.push('  - Search Console ' + pre.windowStart + ' to ' + pre.windowEnd + ' vs ' + post.windowStart
                     + ' to ' + post.windowEnd + '. Clicks ' + pre.clicks + ' → ' + post.clicks + position + '.');
             } else lines.push('  - Search Console has insufficient comparable observations.');
+            if (cwv) labComparisons++;
             lines.push(cwv ? '  - Lab vitals ' + cwv + '.' : '  - Lab vitals have no comparable deploy pair.');
         }
     }
 
-    lines.push('', '## Takeaways', '');
+    lines.push('', '## Takeaways', '',
+        changedPages ? `Across ${changedPages} changed page observations, ${searchComparisons} had comparable search windows and ${labComparisons} had comparable lab runs. There was insufficient evidence to assess overall impact.`
+            : 'No changed canonical pages had retained comparison evidence.');
     const result = await context.services.actions.execute('artifact.create', {
         header: { kind: 'markdown', title: 'Deploy impact · ' + site.displayName }, body: lines.join('\n'),
     }, { signal });
     if (isPluginActionApprovalRequestCreated(result)) return result;
+    await saveSiteLearningArtifact(siteId, result.artifactId, context);
     return { status: 'written' as const, artifactId: result.artifactId, insufficientSample: true, changedPages };
 }

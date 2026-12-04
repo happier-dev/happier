@@ -271,8 +271,11 @@ export type SeoSearchSource = Readonly<{
 export function SeoSearchSources(
   props: Readonly<{
     sources: SeoSearchSource;
+    /** Null while the receipts are being read. */
     receipts: readonly SeoIndexNowReceipt[] | null;
     retrying: string | null;
+    /** Send the latest deploy's changed pages; null when it already has a receipt or there is no deploy. */
+    submit?: Readonly<{ title: string; busy: boolean; onPress: () => void }> | null;
     onConnect: (source: 'gsc' | 'bing') => void;
     onEditIndexNow: () => void;
     onRetry: (deploymentId: string, host: string) => void;
@@ -343,8 +346,23 @@ export function SeoSearchSources(
           title="Receipts"
           description="Changed pages only, never the whole site. Accepted means accepted for processing, not indexed."
           testID="seo-indexnow-receipts"
+          {...(props.submit
+            ? {
+                action: (
+                  <Button
+                    title={props.submit.title}
+                    variant="secondary"
+                    size="small"
+                    busy={props.submit.busy}
+                    onPress={props.submit.onPress}
+                  />
+                ),
+              }
+            : {})}
         >
           {props.receipts === null ? (
+            <Text variant="meta" tone="secondary" value="Reading receipts" />
+          ) : props.receipts.length === 0 ? (
             <Text
               variant="meta"
               tone="secondary"
@@ -378,7 +396,7 @@ export function SeoSearchSources(
                           tone={line.tone}
                           value={line.text}
                         />
-                        {line.retry ? (
+                        {line.retry && receipt.retryable ? (
                           <Button
                             title="Retry"
                             variant="plain"

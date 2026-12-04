@@ -208,10 +208,65 @@ export type SeoIndexNowHost = Readonly<{
   httpStatus?: number;
 }>;
 export type SeoIndexNowReceipt = Readonly<{
+  /** The receipt key: a deployment id, or `selection:…` for a hand-picked set of URLs. */
   deploymentId: string;
   label: string;
+  /** A deploy's receipt is retried by its deploy; a selection would need its URLs again, so it is not retried here. */
+  retryable: boolean;
   hosts: readonly SeoIndexNowHost[];
 }>;
+
+/** One `indexnow/receipts` row as the Action returns it. */
+export type SeoIndexNowReceiptRow = SeoIndexNowHost &
+  Readonly<{ key: string; deploymentId: string | null }>;
+type SeoDeployRef = Readonly<{
+  deploymentId: string;
+  commitSha: string | null;
+  startedAt: number;
+  deploymentObservedAt: number | null;
+}>;
+
+const SELECTION_PREFIX = 'selection:';
+
+/** The receipt rows grouped per receipt, newest deploy first, each named by its deploy's commit. */
+export function indexNowReceipts(
+  rows: readonly SeoIndexNowReceiptRow[],
+  deploys: readonly SeoDeployRef[],
+): readonly SeoIndexNowReceipt[] {
+  const deployAt = (id: string | null) => {
+    const deploy = id ? deploys.find((entry) => entry.deploymentId === id) : undefined;
+    return deploy ? (deploy.deploymentObservedAt ?? deploy.startedAt) : -1;
+  };
+  const deployName = (id: string | null) => {
+    const sha = deploys.find((entry) => entry.deploymentId === id)?.commitSha;
+    return sha ? `Deploy ${sha.slice(0, 7)}` : 'An earlier deploy';
+  };
+  const byKey = new Map<string, { receipt: SeoIndexNowReceipt; at: number }>();
+  for (const row of rows) {
+    const selection = row.key.startsWith(SELECTION_PREFIX);
+    const host: SeoIndexNowHost = {
+      host: row.host, status: row.status, submitted: row.submitted, total: row.total,
+      ...(row.httpStatus === undefined ? {} : { httpStatus: row.httpStatus }),
+    };
+    const entry = byKey.get(row.key);
+    if (entry) {
+      byKey.set(row.key, { ...entry, receipt: { ...entry.receipt, hosts: [...entry.receipt.hosts, host] } });
+      continue;
+    }
+    byKey.set(row.key, {
+      at: deployAt(selection ? row.deploymentId : row.key),
+      receipt: {
+        deploymentId: row.key,
+        label: selection
+          ? row.deploymentId ? `Selected pages · ${deployName(row.deploymentId)}` : 'Selected pages'
+          : deployName(row.key),
+        retryable: !selection,
+        hosts: [host],
+      },
+    });
+  }
+  return [...byKey.values()].sort((a, b) => b.at - a.at).map((entry) => entry.receipt);
+}
 
 /** One host's receipt in words, and whether the person can retry it. 202 means accepted for processing, not indexed. */
 export function receiptLine(

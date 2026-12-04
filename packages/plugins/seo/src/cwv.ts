@@ -4,6 +4,8 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from
 import { publicCrawlConnection } from './crawlTransport.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { evidence } from './html.js';
+import { readLabDeploy } from './history.js';
+import { collectLocalLighthouse, type LabStrategy } from './localLighthouse.js';
 import { httpUrl, readSite, text, writeSiteHistory } from './sites.js';
 
 export const CRUX_ORIGIN = 'https://chromeuxreport.googleapis.com';
@@ -15,7 +17,7 @@ const closed = { policy: 'closed' } as const;
 export const cwvInput = defineProtocolObject({ ...fields,
     scope: defineProtocolUnion([defineProtocolLiteral('origin'), defineProtocolLiteral('url')]).optional(),
 }, closed);
-export const labInput = defineProtocolObject({ ...fields, deployId: text.optional(),
+export const labInput = defineProtocolObject({ ...fields, deployId: text.optional(), commitSha: text.optional(),
     runner: defineProtocolUnion([defineProtocolLiteral('local'), defineProtocolLiteral('psi')]).optional(),
 }, closed);
 
@@ -24,7 +26,7 @@ const fieldMetrics = {
 } as const;
 const labMetrics = {
     lcp: 'largest-contentful-paint', tbt: 'total-blocking-time', cls: 'cumulative-layout-shift',
-    fcp: 'first-contentful-paint', ttfb: 'server-response-time',
+    fcp: 'first-contentful-paint', si: 'speed-index', ttfb: 'server-response-time',
 } as const;
 type LabMetrics = Record<keyof typeof labMetrics | 'score', number | null>;
 const object = (value: unknown): Record<string, unknown> =>
@@ -105,13 +107,13 @@ export async function syncCrux(input: ReturnType<typeof cwvInput.parse>, context
     return { status: 'synced' as const, periods: periods.length };
 }
 
-function labReport(body: Uint8Array) {
-    const report = object(object(JSON.parse(new TextDecoder().decode(body))).lighthouseResult);
+function labReport(value: unknown) {
+    const report = object(value);
     const audits = object(report.audits);
     const audit = (id: string) => object(audits[id]);
-    const value = (id: string) => numeric(audit(id).numericValue);
-    const metrics: LabMetrics = { lcp: value(labMetrics.lcp), tbt: value(labMetrics.tbt), cls: value(labMetrics.cls),
-        fcp: value(labMetrics.fcp), ttfb: value(labMetrics.ttfb),
+    const metric = (id: string) => numeric(audit(id).numericValue);
+    const metrics: LabMetrics = { lcp: metric(labMetrics.lcp), tbt: metric(labMetrics.tbt), cls: metric(labMetrics.cls),
+        fcp: metric(labMetrics.fcp), si: metric(labMetrics.si), ttfb: metric(labMetrics.ttfb),
         score: numeric(object(object(report.categories).performance).score) };
     if (Object.values(metrics).every(metric => metric === null)) throw new PluginError({ code: 'invalid_provider_response' });
     const lcpDetails = object(audit('largest-contentful-paint-element').details);
@@ -133,8 +135,21 @@ function labReport(body: Uint8Array) {
         payloadSummary: { auditCount: Object.keys(audits).length,
             version: typeof report.lighthouseVersion === 'string' ? evidence(report.lighthouseVersion) : null } };
 }
+function medianLabReport(values: unknown[]) {
+    const reports = values.map(labReport);
+    // Keep diagnostics together from the middle-scoring pass. Each metric has its own median.
+    const ordered = [...reports].sort((a, b) => (a.metrics.score ?? -1) - (b.metrics.score ?? -1));
+    const representative = ordered[Math.floor(ordered.length / 2)]!;
+    const metrics = { ...representative.metrics };
+    for (const key of Object.keys(metrics) as (keyof LabMetrics)[]) {
+        const samples = reports.map(report => report.metrics[key]).filter((sample): sample is number => sample !== null)
+            .sort((a, b) => a - b);
+        metrics[key] = samples.length === reports.length ? samples[Math.floor(samples.length / 2)]! : null;
+    }
+    return { ...representative, metrics };
+}
 type LabRun = ReturnType<typeof labReport> & {
-    id: string; url: string; strategy: string; deployId: string | null; observedAt: number; source: 'psi';
+    id: string; url: string; strategy: LabStrategy; deployId: string | null; commitSha?: string | null; observedAt: number; source: 'psi' | 'local';
 };
 
 type LabDiff = { previousDeployId: string | null; previousRunId: string; metrics: Record<string, number | null> };
@@ -144,21 +159,30 @@ type LabResult = { status: 'unavailable'; cause: 'managed_lab_runner_unavailable
 
 export async function runLab(input: ReturnType<typeof labInput.parse>, context: PluginInvocationContext, publish: (id: string) => void): Promise<LabResult> {
     const { url, site, factor } = await target(input, context);
-    if (input.runner === 'local') return { status: 'unavailable' as const, cause: 'managed_lab_runner_unavailable' };
     if (factor === 'TABLET') return { status: 'unavailable' as const, cause: 'unsupported_lab_form_factor' };
     const { signal, services } = context;
     await requirePublic(url, signal);
     const strategy = factor === 'DESKTOP' ? 'desktop' : 'mobile';
-    const endpoint = new URL('/pagespeedonline/v5/runPagespeed', PSI_ORIGIN);
-    endpoint.search = new URLSearchParams({ url: url.href, strategy, category: 'performance' }).toString();
-    const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();
-    const response = await services.http.request({ url: endpoint.href, method: 'GET', redirect: 'error',
-        ...(key ? { headers: { 'x-goog-api-key': key } } : {}) }, { signal });
-    if (response.status === 429) return { status: 'rate_limited' as const };
-    if (response.status !== 200) throw new PluginError({ code: 'psi_unavailable' });
-    const run: LabRun = { ...labReport(response.body), id: randomUUID(), url: url.href,
-        source: 'psi', strategy, deployId: input.deployId ?? null, observedAt: Date.now() };
     const db = await openSeoDatabase(context);
+    const deploy = await readLabDeploy(site, input.deployId, db, signal);
+    const source = input.runner ?? 'psi';
+    let report: ReturnType<typeof labReport>;
+    if (source === 'local') {
+        const reports = await collectLocalLighthouse(url, strategy, signal);
+        if (!reports) return { status: 'unavailable', cause: 'managed_lab_runner_unavailable' };
+        report = medianLabReport(reports);
+    } else {
+        const endpoint = new URL('/pagespeedonline/v5/runPagespeed', PSI_ORIGIN);
+        endpoint.search = new URLSearchParams({ url: url.href, strategy, category: 'performance' }).toString();
+        const key = process.env.HAPPIER_SEO_PSI_API_KEY?.trim();
+        const response = await services.http.request({ url: endpoint.href, method: 'GET', redirect: 'error',
+            ...(key ? { headers: { 'x-goog-api-key': key } } : {}) }, { signal });
+        if (response.status === 429) return { status: 'rate_limited' };
+        if (response.status !== 200) throw new PluginError({ code: 'psi_unavailable' });
+        report = labReport(object(JSON.parse(new TextDecoder().decode(response.body))).lighthouseResult);
+    }
+    const run: LabRun = { ...report, id: randomUUID(), url: url.href, source, strategy,
+        ...deploy, commitSha: input.commitSha ?? deploy.commitSha, observedAt: Date.now() };
     const diff = await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         const [prior] = run.deployId ? await tx.query<{ value: string }>(
             'SELECT value FROM cwv_lab_runs WHERE site_id=? AND url=? AND source=? AND strategy=? AND deploy_id<>? ORDER BY observed_at DESC,id DESC LIMIT 1',
@@ -169,7 +193,7 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
             metrics: Object.fromEntries((Object.keys(run.metrics) as (keyof LabMetrics)[]).map(metric => {
                 const before = baseline.metrics[metric];
                 const after = run.metrics[metric];
-                return [metric, before !== null && after !== null ? after - before : null];
+                return [metric, typeof before === 'number' && after !== null ? after - before : null];
             })) } : null;
         await tx.execute('INSERT INTO cwv_lab_runs VALUES (?,?,?,?,?,?,?,?)',
             [run.id, site.id, run.url, run.source, strategy, run.deployId, run.observedAt, JSON.stringify({ ...run, diff })], { signal });

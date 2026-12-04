@@ -61,7 +61,8 @@ import { SeoSiteForm } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
-import { findingSummary, inspectionView } from './crawlModel.js';
+import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowReceiptRow } from './crawlModel.js';
+import { SeoSiteMoveSurface } from './SiteMove.js';
 import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurface.js';
 import { SeoSiteReferrals } from './ReferralsSurface.js';
 import { SeoSiteSpeed } from './SpeedSurface.js';
@@ -71,6 +72,14 @@ import { SOURCE_SETUP } from './sources.js';
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
 const OFFLINE_CODE = 'seo_history_machine_unavailable';
+
+/** What `indexnow/submit` answered when it sent nothing, in words. */
+const INDEXNOW_NOTES: Readonly<Record<string, string>> = {
+  disabled: 'IndexNow is off for this site. Add its key in Edit site.',
+  crawl_unavailable: 'That deploy has no finished crawl yet. Crawl the site, then submit again.',
+  no_baseline: 'There is no earlier crawl to compare with, so no changed pages to send yet.',
+  no_changes: 'No public pages changed in that deploy, so nothing was sent.',
+};
 
 function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): SeoCrawlList | null {
   if (!content) return null;
@@ -121,6 +130,9 @@ export function SeoSiteSurface(
   const [growthSearch, setGrowthSearch] = React.useState('');
   const [inspectUrl, setInspectUrl] = React.useState<string | null>(null);
   const [showSources, setShowSources] = React.useState(false);
+  const [showMove, setShowMove] = React.useState(false);
+  const [indexNowTarget, setIndexNowTarget] = React.useState<string | null>(null);
+  const [indexNowNote, setIndexNowNote] = React.useState<string | null>(null);
   const [filters, setFilters] = React.useState<SeoGrowthFilters>({
     minImpressions: null,
     maxDifficulty: null,
@@ -210,7 +222,27 @@ export function SeoSiteSurface(
     [exec, site?.id, inspectUrl, connectedAccount?.accountId], true,
   );
 
+  // IndexNow receipts are read only while Search sources is open, every page of them.
+  const [receiptsRead, retryReceipts] = useSeoRead(
+    site && showSources && site.indexNowKey
+      ? async (signal) => {
+          const rows: SeoIndexNowReceiptRow[] = [];
+          let after: { key: string; host: string } | null = null;
+          do {
+            const page: { items: SeoIndexNowReceiptRow[]; nextCursor: { key: string; host: string } | null } =
+              await exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal);
+            rows.push(...page.items);
+            after = page.nextCursor;
+          } while (after);
+          return rows;
+        }
+      : null,
+    [exec, site?.id, showSources, site?.indexNowKey],
+    true,
+  );
+
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
+  const indexNow = useExecutePluginAction(action(SEO_ACTION_IDS.indexNowSubmit));
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
@@ -321,6 +353,7 @@ export function SeoSiteSurface(
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);
     if (id === 'sources') setShowSources(true);
+    if (id === 'move') setShowMove(true);
     if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
     if (id === 'sync' && connectedAccount && (await sync.execute({ siteId, connectedAccount })).status === 'success'
       && historyResource.subscription !== 'live') await refreshHistory();
@@ -342,9 +375,29 @@ export function SeoSiteSurface(
       : `Use the seo-growth skill to connect Bing Webmaster Tools to ${header.name} and set its property.`,
   });
   if (showSources) {
+    const deploys = report?.deploys ?? [];
+    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value, deploys) : null;
+    const latestDeploy = [...deploys].sort((a, b) =>
+      (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0];
+    const sendIndexNow = async (input: Record<string, unknown>, target: string) => {
+      setIndexNowNote(null);
+      setIndexNowTarget(target);
+      const outcome = await indexNow.execute({ siteId, ...input });
+      setIndexNowTarget(null);
+      if (outcome.status !== 'success') return;
+      const { status } = outcome.result as { status: string };
+      if (status === 'settled') retryReceipts();
+      else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
+    };
+    const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
+      ? indexNow.execution : null;
     return (
       <Stack gap="medium">
         <Button title="Back to the site" variant="plain" size="small" onPress={() => setShowSources(false)} />
+        {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title="IndexNow receipts could not be read"
+          description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
+        {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
+        {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
           sources={{
             gsc: site.gscProperty
@@ -353,11 +406,21 @@ export function SeoSiteSurface(
             bing: site.bingProperty ? { property: site.bingProperty } : null,
             indexNow: Boolean(site.indexNowKey),
           }}
-          receipts={null}
-          retrying={null}
+          receipts={receipts}
+          retrying={indexNowTarget}
+          submit={receipts && latestDeploy && !receipts.some((receipt) => receipt.deploymentId === latestDeploy.deploymentId)
+            ? {
+                title: latestDeploy.commitSha
+                  ? `Submit changed pages from ${latestDeploy.commitSha.slice(0, 7)}`
+                  : 'Submit changed pages from the latest deploy',
+                busy: indexNowTarget === 'submit',
+                onPress: () => void sendIndexNow({ deploymentId: latestDeploy.deploymentId }, 'submit'),
+              }
+            : null}
           onConnect={connectSearch}
           onEditIndexNow={() => setSiteForm('edit')}
-          onRetry={() => undefined}
+          onRetry={(deploymentId, host) =>
+            void sendIndexNow({ deploymentId, retry: true }, `${deploymentId}:${host}`)}
         />
       </Stack>
     );
@@ -398,6 +461,7 @@ export function SeoSiteSurface(
         { id: 'edit', label: 'Edit site' },
         { id: 'add', label: 'Add a site' },
         { id: 'sources', label: 'Search sources' },
+        { id: 'move', label: 'Move site' },
         ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: 'Sync Search Console now', disabled: offline || sync.execution.status === 'pending' }] : []),
         { id: 'remove', label: 'Remove site', destructive: true, disabled: offline || remove.execution.status === 'pending' },
       ]}
@@ -608,6 +672,9 @@ export function SeoSiteSurface(
       }
     />
     {inspection}
+    {showMove ? (
+      <SeoSiteMoveSurface site={site} machineName={machineName} onAgent={openAgent} onClose={() => setShowMove(false)} />
+    ) : null}
     </Stack>
   );
 }

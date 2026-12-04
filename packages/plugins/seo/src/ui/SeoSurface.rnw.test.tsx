@@ -522,6 +522,163 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.text()).toContain('1 PageSpeed run');
   });
 
+  it('runs Local Chrome and falls back to PageSpeed Insights when the Machine cannot start Chrome', async () => {
+    const boundary = handlers(false, []);
+    const labCalls: unknown[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
+      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (localId === SEO_ACTION_IDS.cwvLabRun) {
+        labCalls.push(call.input);
+        return (call.input as { runner?: string }).runner === 'local'
+          ? json({ status: 'unavailable', cause: 'managed_lab_runner_unavailable' })
+          : json({ status: 'measured', run: { ...LAB_RUN, id: 'psi-run' }, diff: null });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await mounted.pressByName('Run lab audit');
+    await act(async () => {
+      const local = (await mounted!.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Local Chrome'));
+      expect(local).toBeDefined();
+      await mounted!.kit.press(local!);
+    });
+    await act(async () => mounted!.byTestId('seo-lab-run')!.click());
+    await settle(mounted, "Local Chrome couldn't start");
+    expect(labCalls[0]).toMatchObject({ siteId: SITES[0]!.id, runner: 'local' });
+    await mounted.pressByName('Run with PageSpeed Insights');
+    await vi.waitFor(() => expect(labCalls).toHaveLength(2));
+    expect(labCalls[1]).toMatchObject({ runner: 'psi' });
+  });
+
+  it('pulls fresh Chrome field data through cwv/sync and says when CrUX needs a key', async () => {
+    const boundary = handlers(false, []);
+    const syncs: unknown[] = [];
+    let reads = 0;
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
+      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      if (localId === SEO_ACTION_IDS.cwvRead) { reads += 1; return json(CWV); }
+      if (localId === SEO_ACTION_IDS.cwvSync) {
+        syncs.push(call.input);
+        return json(syncs.length === 1 ? { status: 'unavailable', cause: 'crux_key_required' } : { status: 'synced', periods: 25 });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await settle(mounted, 'Chrome users');
+    await vi.waitFor(() => expect(reads).toBe(1));
+    await mounted.pressByName('Refresh Chrome data');
+    await settle(mounted, 'CrUX API key');
+    expect(syncs[0]).toEqual({ siteId: SITES[0]!.id, url: SITES[0]!.baseUrl, formFactor: 'PHONE' });
+    expect(mounted.text()).toContain('CrUX API key');
+    expect(reads).toBe(1);
+    await mounted.pressByName('Refresh Chrome data');
+    await vi.waitFor(() => expect(reads).toBe(2));
+    expect(mounted.text()).not.toContain('CrUX API key');
+  });
+
+  it('reads IndexNow receipts per host and retries or submits through the IndexNow Action', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, indexNowKey: 'fathom-indexnow-key' };
+    const submits: unknown[] = [];
+    let receiptReads = 0;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
+      if (localId === SEO_ACTION_IDS.indexNowReceipts) {
+        receiptReads += 1;
+        return json({ nextCursor: null, items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev',
+          status: receiptReads > 1 ? 'accepted' : 'rate_limited', submitted: receiptReads > 1 ? 12 : 0, total: 12 }] });
+      }
+      if (localId === SEO_ACTION_IDS.indexNowSubmit) {
+        submits.push(call.input);
+        return json({ status: 'settled', hosts: [{ host: 'fathom.dev', status: 'accepted', submitted: 12, total: 12 }] });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Search sources');
+    await settle(mounted, '429');
+    expect(mounted.text()).toContain('Deploy 9c1e07b');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.indexNowReceipts }), input: { siteId: site.id } }));
+    await mounted.pressByName('Retry');
+    await vi.waitFor(() => expect(receiptReads).toBe(2));
+    expect(submits[0]).toEqual({ siteId: site.id, deploymentId: 'dpl-141', retry: true });
+    await settle(mounted, '12 pages');
+    await mounted.pressByName('Submit changed pages from 4f2a91c');
+    await vi.waitFor(() => expect(submits).toHaveLength(2));
+    expect(submits[1]).toEqual({ siteId: site.id, deploymentId: 'dpl-142' });
+  });
+
+  it('sets the IndexNow key from the site form', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...SITES[0]!, ...(call.input as object) } });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Edit site');
+    const type = async (value: string) => act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="IndexNow key"]');
+      expect(field).not.toBeNull();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await type('bad');
+    await mounted.getByRole('button', { name: 'Save site', state: { disabled: true } });
+    await type('fathom-indexnow-key');
+    expect(mounted.text()).toContain('https://fathom.dev/fathom-indexnow-key.txt');
+    await mounted.pressByName('Save site');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
+      input: expect.objectContaining({ id: SITES[0]!.id, indexNowKey: 'fathom-indexnow-key' }) }));
+  });
+
+  it('starts a guided move to Happier Cloud without claiming the site moved', async () => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
+    const limits = { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
+      artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      if (call.action === 'account.plan.get') return json({
+        plan: null, limits, usage: { pinnedSessions: 0, artifactStorageBytes: null },
+        supporter: { active: false, since: null, number: null, recurringSince: null }, supporterRing: false,
+        offers: { baseLimits: limits, graceDays: 0, supporter: null, portalUrl: null,
+          plans: [{ id: 'pro', name: 'Pro', limits: { ...limits, includedManagedServers: 1, includedServerMonitors: 25 },
+            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+          teams: { freeSeats: 0, seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] } },
+      });
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Move site');
+    await settle(mounted, '$24 a seat');
+    const pane = mounted.byTestId('seo-site-move')!.textContent ?? '';
+    expect(pane).toContain('Now on dev-box-2');
+    expect(pane).toContain('$19/mo');
+    expect(pane).not.toContain('$15');
+    await act(async () => {
+      const cloud = (await mounted!.kit.getAllByRole('radio')).find(({ name }) => name?.includes('Always-On on Happier Cloud'));
+      expect(cloud).toBeDefined();
+      await mounted!.kit.press(cloud!);
+    });
+    await mounted.pressByName('Move to Happier Cloud');
+    await vi.waitFor(() => expect(sessions).toHaveLength(1));
+    expect(JSON.stringify(sessions[0])).toContain('Always-On');
+    expect(JSON.stringify(sessions[0])).toContain('fathom.dev');
+    expect(mounted.byTestId('seo-site-move')!.textContent).toContain('History stays on dev-box-2 until the session finishes');
+    expect(mounted.byTestId('seo-site-move')!.textContent).toContain('Now on dev-box-2');
+  });
+
   it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {

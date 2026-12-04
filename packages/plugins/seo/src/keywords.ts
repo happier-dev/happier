@@ -5,7 +5,7 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defin
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { Finding } from './checks.js';
 import type { Page } from './crawler.js';
-import { httpUrl, integer, readSite, saveSiteKeywordAttachment, text } from './sites.js';
+import { httpUrl, integer, readSite, saveSiteKeywordAttachment, text, type Site } from './sites.js';
 
 const closed = { policy: 'closed' } as const;
 const source = defineProtocolUnion([defineProtocolLiteral('manual'), defineProtocolLiteral('gsc'), defineProtocolLiteral('bing'),
@@ -29,20 +29,26 @@ function collection(context: PluginInvocationContext) {
 }
 
 export async function listKeywords(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginInvocationContext) {
-    const store = collection(context);
-    const { signal } = context;
     if (!input.siteId) {
+        const store = collection(context);
+        const { signal } = context;
         const { rows, nextCursor } = await store.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor }, { signal });
         return { items: rows.map(row => row.value), nextCursor: nextCursor ?? null };
     }
     const { value: site } = await readSite(input.siteId, context);
+    return { items: await readAttachedKeywordLists(site, context), nextCursor: null };
+}
+
+export async function readAttachedKeywordLists(site: Site, context: PluginInvocationContext) {
+    const store = collection(context);
+    const { signal } = context;
     const items = await Promise.all((site.keywordAttachments ?? []).map(async attachment => {
         const row = await store.get(attachment.listId, { signal });
         if (!row) return null;
         const targets = new Map(attachment.targets.map(target => [target.termId, target.targetUrl]));
         return { ...row.value, terms: row.value.terms.map(item => ({ ...item, targetUrl: targets.get(item.id) ?? null })) };
     }));
-    return { items: items.filter(item => item !== null), nextCursor: null };
+    return items.filter(item => item !== null);
 }
 
 export async function saveKeywords(input: ReturnType<typeof saveKeywordsInput.parse>, context: PluginInvocationContext) {
@@ -78,7 +84,8 @@ export async function removeKeywords({ listId }: ReturnType<typeof removeKeyword
     return { removed: Boolean(row) };
 }
 
-const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ').toLowerCase();
+const normalizePhrase = (phrase: string) => phrase.trim().replace(/\s+/gu, ' ')
+    .replace(/[\u2018\u2019]/gu, "'").replace(/[\u201C\u201D]/gu, '"').toLowerCase();
 export async function auditKeywordTargets(siteId: string, pages: readonly Page[], context: PluginInvocationContext) {
     const result = await listKeywords({ siteId }, context);
     const byUrl = new Map(pages.map(page => [page.url, page]));

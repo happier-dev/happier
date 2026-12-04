@@ -25,6 +25,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   LAB_INP_NOTE,
+  labDeployDelta,
   labRunLabel,
   labDiffRows,
   labFacts,
@@ -78,6 +79,8 @@ export type SeoSpeedTabProps = Readonly<{
   onCancelRun?: () => unknown;
   openRunId: string | null;
   onOpenRun: (id: string | null) => void;
+  /** The lane whose action is running now (a CrUX refresh), so its button shows it is busy. */
+  busyLane?: SeoSpeedLane['id'] | null;
   onLaneAction: (lane: SeoSpeedLane['id']) => void;
   onFixWithAgent: (run: SeoLabRun) => void;
 }>;
@@ -120,7 +123,7 @@ function ValuePill(props: Readonly<{ lane: SeoSpeedLane }>) {
 }
 
 function LaneLabel(
-  props: Readonly<{ lane: SeoSpeedLane; onAction: () => void }>,
+  props: Readonly<{ lane: SeoSpeedLane; busy: boolean; onAction: () => void }>,
 ) {
   const { lane } = props;
   return (
@@ -144,17 +147,27 @@ function LaneLabel(
             title={lane.unavailable.action}
             variant="plain"
             size="small"
+            busy={props.busy}
             onPress={props.onAction}
           />
         </Stack>
       ) : (
-        <Row gap="medium" wrap>
+        <Row gap="medium" wrap align="center">
           {lane.facts.map((fact) => (
             <Row key={fact.text} gap="xsmall" align="center">
               <Icon name={fact.icon} size="small" tone="secondary" />
               <Text variant="meta" tone="secondary" value={fact.text} />
             </Row>
           ))}
+          {lane.refresh ? (
+            <Button
+              title={lane.refresh}
+              variant="plain"
+              size="small"
+              busy={props.busy}
+              onPress={props.onAction}
+            />
+          ) : null}
         </Row>
       )}
     </Stack>
@@ -301,22 +314,23 @@ export function SeoLabStartBody(
           {
             id: 'local',
             title: 'Local Chrome',
-            description: 'On this Machine, private pages included.',
-            trailing: 'Not available yet',
+            description: "Loads the page three times on the site's Machine and keeps the median.",
+            trailing: labRunLabel('local'),
             trailingTone: 'quiet',
-            disabled: true,
           },
           {
             id: 'psi',
             title: 'PageSpeed Insights',
-            description: 'Public pages only; Google receives the page address.',
+            description: 'Google loads the page once and receives its address.',
+            trailing: labRunLabel('psi'),
+            trailingTone: 'quiet',
           },
         ]}
       />
       <Text
         variant="meta"
         tone="secondary"
-        value="PageSpeed Insights runs once on a simulated device. Compare runs of the same page and device."
+        value="Both measure public pages on a simulated device. Compare runs of the same page, device and runner."
       />
       <Row gap="small" justify="flex-end">
         <Button
@@ -332,6 +346,7 @@ export function SeoLabStartBody(
 function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
   const { run } = props;
   const tbt = labFacts(run).find((fact) => fact.metric === 'tbt');
+  const delta = labDeployDelta(run);
   const when = new Date(run.observedAt)
     .toISOString()
     .slice(0, 16)
@@ -347,20 +362,30 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
             run.source === 'psi' ? 'PageSpeed Insights' : 'Local Chrome',
             run.strategy,
             when,
+            ...(run.commitSha ? [`deploy ${run.commitSha.slice(0, 7)}`] : []),
           ].join(' · ')}
         />
       </Stack>
-      <Text
-        variant="label"
-        tone={
-          tbt?.band === 'poor'
-            ? 'danger'
-            : tbt?.band === 'needsImprovement'
-              ? 'warning'
-              : 'neutral'
-        }
-        value={tbt ? `TBT ${tbt.value}` : '—'}
-      />
+      <Stack gap="none" align="flex-end">
+        <Text
+          variant="label"
+          tone={
+            tbt?.band === 'poor'
+              ? 'danger'
+              : tbt?.band === 'needsImprovement'
+                ? 'warning'
+                : 'neutral'
+          }
+          value={tbt ? `TBT ${tbt.value}` : '—'}
+        />
+        {delta ? (
+          <Text
+            variant="meta"
+            tone={delta.worse ? 'warning' : 'secondary'}
+            value={delta.text}
+          />
+        ) : null}
+      </Stack>
       <Button
         title="Details"
         variant="plain"
@@ -419,29 +444,31 @@ export function SeoLabRunDetail(
             testID="seo-lab-inp-note"
           />
         </ItemGroup>
-        <ItemGroup
-          title="Since the last deploy"
-          surface="none"
-          description={
-            run.diff
-              ? `Compared with the run for ${run.diff.previousDeployId ?? 'the previous deploy'}.`
-              : 'No comparable run for the previous deploy yet.'
-          }
-        >
-          {diff.map((row) => (
-            <Row key={row.metric} gap="medium">
-              <Stack grow>
-                <Text variant="label" value={row.label} />
-              </Stack>
-              <Text variant="label" tone="secondary" value={row.before} />
-              <Text
-                variant="label"
-                tone={row.worse ? 'warning' : 'neutral'}
-                value={row.after}
-              />
-            </Row>
-          ))}
-        </ItemGroup>
+        {run.deployId ? (
+          <ItemGroup
+            title="Since the last deploy"
+            surface="none"
+            description={
+              run.diff
+                ? 'Compared with the last run before this deploy, same page, device and runner.'
+                : 'The first run since this deploy. The next deploy compares with it.'
+            }
+          >
+            {diff.map((row) => (
+              <Row key={row.metric} gap="medium">
+                <Stack grow>
+                  <Text variant="label" value={row.label} />
+                </Stack>
+                <Text variant="label" tone="secondary" value={row.before} />
+                <Text
+                  variant="label"
+                  tone={row.worse ? 'warning' : 'neutral'}
+                  value={row.after}
+                />
+              </Row>
+            ))}
+          </ItemGroup>
+        ) : null}
         {run.lcpElement ? (
           <ItemGroup
             title="Largest contentful paint"
@@ -541,6 +568,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
           >
             <LaneLabel
               lane={lane}
+              busy={props.busyLane === lane.id}
               onAction={() => props.onLaneAction(lane.id)}
             />
             <LanePlot lane={lane} axis={props.axis} markers={props.markers} />

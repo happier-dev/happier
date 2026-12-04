@@ -97,6 +97,8 @@ export type SeoLabRun = Readonly<{
   source: 'psi' | 'local';
   strategy: string;
   deployId: string | null;
+  /** The deploy's commit when the run was linked to one. */
+  commitSha?: string | null;
   observedAt: number;
   metrics: Readonly<
     Partial<Record<SeoLabMetric, number | null>> & { score?: number | null }
@@ -140,6 +142,8 @@ export type SeoSpeedLane = Readonly<{
   points: readonly SeoSpeedPoint[];
   /** A source that cannot answer keeps its lane and says why in place; the other lanes are untouched. */
   unavailable: Readonly<{ line: string; action: string }> | null;
+  /** The lane's on-demand pull while it has data (Chrome users: a fresh CrUX read); null when it has none. */
+  refresh: string | null;
   running: Readonly<{ run: number; of: number }> | null;
 }>;
 
@@ -220,6 +224,7 @@ export function speedLanes(
     points: rumRows.map((row) => ({ at: row.at, value: row.p75 })),
     unavailable:
       input.rum.kind === 'unavailable' ? SOURCE_SETUP.analytics : null,
+    refresh: null,
     running: null,
   };
 
@@ -258,6 +263,7 @@ export function speedLanes(
       input.cwv.kind === 'ready' && field.length === 0
         ? SOURCE_SETUP.crux
         : null,
+    refresh: field.length ? SOURCE_SETUP.crux.action : null,
     running: null,
   };
 
@@ -292,6 +298,7 @@ export function speedLanes(
       value: run.metrics[labMetric] ?? null,
     })),
     unavailable: null,
+    refresh: null,
     running: input.running,
   };
   return [rum, crux, lab];
@@ -336,8 +343,22 @@ export function labFacts(run: SeoLabRun): readonly SeoLabFact[] {
   });
 }
 
+/** How many passes a run is: Local Chrome keeps the median of three, PageSpeed Insights runs once. */
 export const labRunLabel = (source: SeoLabRun['source']) =>
-  source === 'psi' ? '1 PageSpeed run' : '1 lab run';
+  source === 'psi' ? '1 PageSpeed run' : '3-run median';
+
+/** The run row's one comparison: how blocking time moved since the run before this deploy; null without one. */
+export function labDeployDelta(
+  run: SeoLabRun,
+): Readonly<{ text: string; worse: boolean }> | null {
+  const delta = run.diff?.metrics.tbt;
+  if (typeof delta !== 'number') return null;
+  const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
+  return {
+    text: `${sign}${formatSpeed('tbt', Math.abs(delta))} since last deploy`,
+    worse: delta > 0,
+  };
+}
 
 export const LAB_INP_NOTE =
   "A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in. INP comes from real users.";

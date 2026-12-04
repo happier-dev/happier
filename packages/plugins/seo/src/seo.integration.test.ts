@@ -3,6 +3,8 @@ import dns from 'node:dns/promises';
 import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import https from 'node:https';
 import { Socket } from 'node:net';
+import childProcess from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
@@ -24,6 +26,7 @@ import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/c
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './sites.js';
+import { keywordCannibalization } from './keywords.js';
 
 const placement = { chosenMachine: { machineId: 'history', installationId: 'fixture' }, requesterAccount: { accountId: 'requester' } };
 const resolver: { lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]> } = dns;
@@ -209,6 +212,19 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     return { automationId, deleted: true };
                 }
                 if (ref === 'artifact.create') { artifacts.push(input); return { artifactId: 'learning-artifact' }; }
+                if (ref === 'artifact.get') {
+                    expect(input).toEqual({ artifactId: 'learning-artifact' });
+                    return { artifact: { body: '# Deploy impact\n\n## Takeaways\n\nKeep the shorter headline.' } };
+                }
+                if (ref === 'projects.list') return { items: [{
+                    projectKey: { id: 'project', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
+                    serverId: 'server', rootPath: '/work/site', machineId: 'history',
+                    workspaceAddress: { workspaceId: 'project', serverId: 'server', machineId: 'history', rootPath: '/work/site' }, worktrees: [],
+                }, {
+                    projectKey: { id: 'sibling-checkout', serverId: 'server' }, project: { projectKey: 'project', serverId: 'server' },
+                    serverId: 'server', rootPath: '/work/sibling', machineId: 'history',
+                    workspaceAddress: { workspaceId: 'sibling-checkout', serverId: 'server', machineId: 'history', rootPath: '/work/sibling' }, worktrees: [],
+                }] };
                 if (ref === 'deployments.receipts.get') {
                     receiptReads.push(input);
                     return { ok: true, investigation: { source: { kind: 'repository', sha: 'commit-sha' } } };
@@ -256,7 +272,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
         gscConnectedAccountId: 'search', ...options.siteOptions, ...(options.sitemapPageLimit === undefined ? {} : { sitemapPageLimit: options.sitemapPageLimit }) }) as
         { site: { id: string; noSitemapPageLimit: number } };
-    return { ...saved, action, ...state };
+    return { ...saved, action, host, services, ...state };
 }
 
 function webResponse(url: string, body: string, status = 200, headers: Record<string, string> = {}) {
@@ -285,7 +301,7 @@ it('stores weekly field periods and lab runs independently with a typed quota re
     try {
         const { site, action } = await hostFixture(fixtureOrigin, { vendorRequest });
         const input = { siteId: site.id, formFactor: 'PHONE' };
-        await expect(action('cwv/crux-sync', input)).resolves.toMatchObject({ status: 'synced', periods: 1 });
+        await expect(action('cwv/sync', input)).resolves.toMatchObject({ status: 'synced', periods: 1 });
         await action('cwv/lab-run', { ...input, runner: 'psi', deployId: 'one' });
         lab = 200;
         await expect(action('cwv/lab-run', { ...input, runner: 'psi', deployId: 'two' })).resolves.toMatchObject({
@@ -306,6 +322,49 @@ it('stores weekly field periods and lab runs independently with a typed quota re
         });
         expect(vendorRequest).toHaveBeenCalledTimes(6);
     } finally { vi.unstubAllEnvs(); }
+});
+
+it('retains the independent medians of three local Lighthouse passes with the latest known deploy', async () => {
+    const web = await siteFixture();
+    const { site, action } = await hostFixture(web.baseUrl);
+    await action('crawls/run', { siteId: site.id, deploymentId: 'old', deploymentObservedAt: 10 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'latest', deploymentObservedAt: 20 });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'redelivered-old', deploymentObservedAt: 5 });
+    const audits = ['largest-contentful-paint', 'total-blocking-time', 'cumulative-layout-shift',
+        'first-contentful-paint', 'speed-index', 'server-response-time', 'interaction-to-next-paint'];
+    const values = [[3600, 100, 0.3, 500, 3000, 350, 50], [1200, 80, 0.1, 200, 2000, 200, 60],
+        [2100, 400, 0.2, 300, 4500, 950, 70]];
+    const run = vi.spyOn(childProcess, 'spawn').mockImplementation((...args: Parameters<typeof childProcess.spawn>) => {
+        const [binary, flags] = args;
+        if (binary !== 'lighthouse' || !Array.isArray(flags)) throw new Error('Unexpected measurement process');
+        const index = run.mock.calls.length - 1;
+        const outputPath = flags.find(flag => flag.startsWith('--output-path='))!.slice('--output-path='.length);
+        writeFileSync(outputPath, JSON.stringify({
+            audits: Object.fromEntries(audits.map((id, i) => [id, { numericValue: values[index]![i] }])),
+        }));
+        const child = new Writable() as unknown as ReturnType<typeof childProcess.spawn>;
+        queueMicrotask(() => child.emit('close', 0, null));
+        return child;
+    });
+    const input = { siteId: site.id, runner: 'local', formFactor: 'DESKTOP' };
+    const measured = await action('cwv/lab-run', input) as { run: { metrics: Record<string, unknown> } };
+    expect(measured).toMatchObject({ status: 'measured', run: {
+        source: 'local', deployId: 'latest', commitSha: 'commit-sha',
+        metrics: { lcp: 2100, tbt: 100, cls: 0.2, fcp: 300, si: 3000, ttfb: 350 },
+    } });
+    expect(measured.run.metrics).not.toHaveProperty('inp');
+    expect(run).toHaveBeenCalledTimes(3);
+    await expect(action('cwv/read', { siteId: site.id, formFactor: 'DESKTOP' })).resolves.toMatchObject({ lab: [measured.run] });
+});
+
+it('groups straight and curly apostrophes and quotes under the same tracked keyword', () => {
+    const rows = [
+        { keyword: '"Don\u2019t stop"', url: fixtureOrigin + '/one', impressions: 95 },
+        { keyword: '\u201cDon\u2018t stop\u201d', url: fixtureOrigin + '/two', impressions: 1 },
+    ];
+    expect(keywordCannibalization(rows, new Set(['"don\'t stop"']))).toMatchObject([
+        { code: 'gsc_keyword_cannibalization', urls: rows.map(row => row.url) },
+    ]);
 });
 
 it('reuses Account keywords with a site-specific optional target and consumes observed HTML on audit', async () => {
@@ -382,6 +441,35 @@ it('writes editable deploy takeaways and preserves missing evidence as insuffici
     expect(artifacts[0]).toMatchObject({ body: expect.stringContaining('eligible') });
 });
 
+it('adds attached keywords and the current takeaways to the matching Project Session only', async () => {
+    const web = await siteFixture();
+    const { site, action, host, services } = await hostFixture(web.baseUrl, {
+        siteOptions: { workspaceTarget: { machineId: 'history', directory: '/work/site' } },
+    });
+    await action('keywords/save', { name: 'Site terms', siteId: site.id,
+        terms: [{ id: 'home', keyword: 'searchable headline', priority: 1, source: 'manual' }],
+        targets: [{ termId: 'home', targetUrl: '/' }],
+    });
+    await action('crawls/run', { siteId: site.id, deploymentId: 'deploy', deploymentObservedAt: Date.now() - 21 * 86_400_000 });
+    await expect(action('deploy-impact/learn', { siteId: site.id })).resolves.toMatchObject({ status: 'written' });
+    const hook = host.registration('hooks', 'seo-project-context');
+    expect(hook).toBeDefined();
+    const resolveFor = (projectId: string) => hook!({
+        payload: { sessionId: 'session', agentId: 'agent', runtimeFamily: 'hostSession',
+            declaredToolIds: [], declaredPromptAssetIds: [] },
+    }, {
+        session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
+        services: { ...services, sessions: { get: async () => ({
+            summary: async () => ({ id: 'session', projectId, machineId: 'history', serverId: 'server' }),
+        }) } },
+    } as unknown as PluginInvocationContext);
+    const result = await resolveFor('project');
+    expect(result).toMatchObject({ additionalInstructions: expect.stringContaining('searchable headline') });
+    expect(result).toMatchObject({ additionalInstructions: expect.stringContaining('Keep the shorter headline.') });
+    await expect(resolveFor('sibling-checkout')).resolves.toEqual(result);
+    await expect(resolveFor('other-project')).resolves.toEqual({});
+});
+
 it('registers a typed no-send baseline and consumes an accepted IndexNow result on replay', async () => {
     const web = await siteFixture();
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 202));
@@ -395,7 +483,27 @@ it('registers a typed no-send baseline and consumes an accepted IndexNow result 
     const receipt = await action('indexnow/submit', second);
     expect(receipt).toMatchObject({ status: 'settled', hosts: [{ status: 'accepted', submitted: 3 }] });
     await expect(action('indexnow/submit', second)).resolves.toEqual(receipt);
+    await expect(action('indexnow/receipts', { siteId: site.id, deploymentId: 'second' })).resolves.toMatchObject({
+        items: [{ deploymentId: 'second', host: new URL(web.baseUrl).host, status: 'accepted', submitted: 3 }],
+    });
     expect(vendorRequest).toHaveBeenCalledOnce();
+});
+
+it('submits a selected public URL set once per host and reads its receipt through the safe Action', async () => {
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    const vendorRequest = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 200));
+    const { site, action } = await hostFixture(fixtureOrigin, { vendorRequest, siteOptions: { indexNowKey: 'fixture-key-123' } });
+    const input = { siteId: site.id, urls: ['/article', '/new'] };
+    const declaration = plugin.manifest.contributes.actions.find(action => action.id === 'indexnow/submit')!;
+    expect(pluginActionRequiresPresentUserIntent(declaration, 'agent', input)).toBe(true);
+    await expect(action('indexnow/submit', { ...input, urls: ['https://other.example/'] })).rejects.toMatchObject({ code: 'seo_invalid_target_url' });
+    const result = await action('indexnow/submit', input);
+    expect(result).toMatchObject({ status: 'settled', hosts: [{ status: 'accepted', submitted: 2 }] });
+    await expect(action('indexnow/submit', { ...input, urls: ['/new', '/article#section', '/new'] })).resolves.toEqual(result);
+    expect(vendorRequest).toHaveBeenCalledOnce();
+    await expect(action('indexnow/receipts', { siteId: site.id })).resolves.toMatchObject({
+        items: [{ deploymentId: null, host: new URL(fixtureOrigin).host, status: 'accepted', submitted: 2 }],
+    });
 });
 
 it.each([false, true])('uses the crawled canonical host only for the configured site (site moved: %s)', async siteMoved => {

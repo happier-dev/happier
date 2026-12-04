@@ -270,6 +270,15 @@ async function notifyCriticalRegression(
     }
 }
 
+export async function readLabDeploy(site: Site, deployId: string | undefined, db: DaemonDatabase, signal: AbortSignal) {
+    const [row] = await db.query<{ deployId: string; commitSha: string | null }>(`
+        SELECT deployment_id AS deployId,commit_sha AS commitSha FROM crawls
+        WHERE site_id=? AND environment_id IS ? AND deployment_id IS NOT NULL AND (? IS NULL OR deployment_id=?)
+        ORDER BY COALESCE(deployment_observed_at, started_at) DESC,started_at DESC,id DESC LIMIT 1
+    `, [site.id, site.environmentId, deployId ?? null, deployId ?? null], { signal });
+    return { deployId: deployId ?? row?.deployId ?? null, commitSha: row?.commitSha ?? null };
+}
+
 export async function getDeployCrawl(siteId: string, deployId: string, revision: number | undefined, db: DaemonDatabase, signal: AbortSignal) {
     // Both ends of every hop must have been visited in this crawl. The crawler
     // owns which homepage redirects are followed, including on retained crawls.

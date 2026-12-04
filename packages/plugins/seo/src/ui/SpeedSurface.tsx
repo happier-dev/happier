@@ -1,7 +1,8 @@
 /**
  * The Speed tab as mounted: Chrome users and lab runs through `seo/cwv/read`, real users through Happier Analytics
- * `events/web-vitals` when the site names a deployment environment, and a lab run through `seo/cwv/lab-run` only
- * when the person presses Run. A missing Analytics plugin or environment keeps the other lanes and says so in place.
+ * `events/web-vitals` when the site names a deployment environment, a lab run through `seo/cwv/lab-run` and a fresh
+ * CrUX pull through `seo/cwv/sync` only when the person presses them. A missing Analytics plugin or environment keeps
+ * the other lanes and says so in place.
  */
 import * as React from 'react';
 import {
@@ -13,7 +14,7 @@ import {
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { SeoAgentIntent } from './model.js';
-import { optionalFailure, type SeoOptional } from './sources.js';
+import { optionalFailure, SOURCE_SETUP, type SeoOptional } from './sources.js';
 import {
   speedLanes,
   type SeoCwvMetric,
@@ -24,6 +25,7 @@ import {
 import {
   SeoSpeedTab,
   type SeoFormFactor,
+  type SeoLabRunner,
   type SeoLabStart,
   type SeoSpeedMarker,
 } from './Speed.js';
@@ -52,11 +54,35 @@ function pathOf(url: string): string {
   }
 }
 
+type SeoSpeedNote = Readonly<{
+  line: string;
+  action?: Readonly<{ title: string; onPress: () => unknown }>;
+}>;
+
 const LAB_REFUSALS: Readonly<Record<string, string>> = {
-  managed_lab_runner_unavailable:
-    'Local Chrome runs are not available yet. Choose PageSpeed Insights.',
   unsupported_lab_form_factor: 'Lab runs measure phone or desktop only.',
 };
+
+/** What `cwv/sync` answered when it brought no new periods, in words. */
+const FIELD_NOTES: Readonly<Record<string, string>> = {
+  crux_key_required: 'Chrome field data needs a CrUX API key on this Machine.',
+  rate_limited: 'CrUX is busy right now. Try again in a minute.',
+  no_field_data: 'Chrome has no 28-day data for this page yet. It appears once enough Chrome users visit.',
+};
+
+function SpeedNote(props: Readonly<{ note: SeoSpeedNote }>) {
+  const { note } = props;
+  return (
+    <ErrorState
+      kind="unavailable"
+      layout="line"
+      title={note.line}
+      {...(note.action
+        ? { retryLabel: note.action.title, onRetry: note.action.onPress }
+        : {})}
+    />
+  );
+}
 
 export function SeoSiteSpeed(
   props: Readonly<{
@@ -78,7 +104,8 @@ export function SeoSiteSpeed(
     runner: 'psi',
   }));
   const [openRunId, setOpenRunId] = React.useState<string | null>(null);
-  const [labNote, setLabNote] = React.useState<string | null>(null);
+  const [labNote, setLabNote] = React.useState<SeoSpeedNote | null>(null);
+  const [fieldNote, setFieldNote] = React.useState<SeoSpeedNote | null>(null);
   const today = Math.floor(now / DAY) * DAY;
 
   const [cwvRead, retryCwv] = useSeoRead(
@@ -130,17 +157,18 @@ export function SeoSiteSpeed(
       };
 
   const lab = useExecutePluginAction(action(SEO_ACTION_IDS.cwvLabRun));
+  const fieldSync = useExecutePluginAction(action(SEO_ACTION_IDS.cwvSync));
   const running = lab.execution.status === 'pending' ? { run: 1, of: 1 } : null;
   const cwv = optional(cwvRead);
   const runs: readonly SeoLabRun[] = cwv.kind === 'ready' ? cwv.value.lab : [];
 
-  async function runLab() {
+  async function runLab(runner: SeoLabRunner = start.runner) {
     setLabNote(null);
     const outcome = await lab.execute({
       siteId: site.id,
       url: start.page,
       formFactor: start.formFactor,
-      runner: start.runner,
+      runner,
     });
     if (outcome.status !== 'success') return;
     const result = outcome.result as
@@ -153,19 +181,58 @@ export function SeoSiteSpeed(
       setOpenRunId(result.run.id);
       retryCwv();
     } else if (result.status === 'rate_limited') {
-      setLabNote(
-        'PageSpeed Insights is busy right now. Try again in a minute.',
-      );
+      setLabNote({ line: 'PageSpeed Insights is busy right now. Try again in a minute.' });
+    } else if (result.cause === 'managed_lab_runner_unavailable') {
+      // The Machine could not start Chrome: the same page and device can still run on PageSpeed Insights.
+      setLabNote({
+        line: SOURCE_SETUP.lab.line,
+        action: {
+          title: SOURCE_SETUP.lab.action,
+          onPress: () => {
+            setStart((current) => ({ ...current, runner: 'psi' }));
+            return runLab('psi');
+          },
+        },
+      });
     } else {
-      setLabNote(LAB_REFUSALS[result.cause] ?? result.cause);
+      setLabNote({ line: LAB_REFUSALS[result.cause] ?? 'The lab run did not start.' });
     }
   }
 
-  const labError =
-    lab.execution.status === 'error' ||
-    lab.execution.status === 'outcomeUnknown'
-      ? lab.execution
-      : null;
+  async function syncField() {
+    setFieldNote(null);
+    const outcome = await fieldSync.execute({ siteId: site.id, url: start.page, formFactor });
+    if (outcome.status !== 'success') return;
+    const result = outcome.result as
+      | { status: 'synced'; periods: number }
+      | { status: 'rate_limited' | 'no_field_data' }
+      | { status: 'unavailable'; cause: string };
+    if (result.status === 'synced') {
+      retryCwv();
+      return;
+    }
+    const cause = result.status === 'unavailable' ? result.cause : result.status;
+    setFieldNote({
+      line: FIELD_NOTES[cause] ?? 'Chrome field data could not be refreshed.',
+      ...(cause === 'crux_key_required'
+        ? {
+            action: {
+              title: 'Set up with agent',
+              onPress: () =>
+                props.onAgent({
+                  skill: 'seo-growth',
+                  title: 'Add a CrUX API key',
+                  prompt: `Use the seo-growth skill to add a CrUX API key (HAPPIER_SEO_CRUX_API_KEY) to the Happier daemon on the Machine that keeps ${site.displayName}'s history, then refresh its Chrome field data.`,
+                }),
+            },
+          }
+        : {}),
+    });
+  }
+
+  const actionError = [lab.execution, fieldSync.execution].find(
+    (execution) => execution.status === 'error' || execution.status === 'outcomeUnknown',
+  );
   return (
     <Stack gap="medium">
       {cwvRead.kind === 'failed' ? (
@@ -176,11 +243,11 @@ export function SeoSiteSpeed(
           onRetry={retryCwv}
         />
       ) : null}
-      {labError ? (
-        <ErrorState title={labError.message} details={labError.code} />
-      ) : labNote ? (
-        <ErrorState title="The lab run did not start" description={labNote} />
+      {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown' ? (
+        <ErrorState title={actionError.message} details={actionError.code} />
       ) : null}
+      {labNote ? <SpeedNote note={labNote} /> : null}
+      {fieldNote ? <SpeedNote note={fieldNote} /> : null}
       <SeoSpeedTab
         metric={metric}
         onMetricChange={setMetric}
@@ -199,9 +266,10 @@ export function SeoSiteSpeed(
         running={running}
         start={start}
         onStartChange={setStart}
-        onRunLab={runLab}
+        onRunLab={() => runLab()}
         openRunId={openRunId}
         onOpenRun={setOpenRunId}
+        busyLane={fieldSync.execution.status === 'pending' ? 'crux' : null}
         onLaneAction={(lane) => {
           if (lane === 'rum')
             props.onAgent({
@@ -209,7 +277,7 @@ export function SeoSiteSpeed(
               title: 'Add Happier Analytics',
               prompt: `Use the seo-growth skill to add Happier Analytics Web Vitals to ${site.displayName} and link the site to its deployment environment.`,
             });
-          else retryCwv();
+          else if (lane === 'crux') void syncField();
         }}
         onFixWithAgent={(run) =>
           props.onAgent({
