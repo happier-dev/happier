@@ -923,7 +923,8 @@ export function createOpenCodeServerRuntime(params: {
         || selectedModelId || defaultModelId || 'default';
       if (providers !== null) {
         currentContextModelId = currentModelId;
-        contextWindowTokensByModelId.clear();
+        // Last-known capacities also serve in-flight models validated against a newer inventory.
+        // An older discovery snapshot must not erase those observations; reset owns their lifetime.
         for (const model of availableModels) {
           if (model.contextWindowTokens !== undefined) {
             contextWindowTokensByModelId.set(model.id, model.contextWindowTokens);

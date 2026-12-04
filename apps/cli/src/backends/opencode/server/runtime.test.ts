@@ -3437,6 +3437,16 @@ describe('createOpenCodeServerRuntime', () => {
     client.appCommands = vi.fn(() => new Promise<never[]>((resolve) => {
       finishCatalogRefresh = () => resolve([]);
     }));
+    const currentModels = { ...models };
+    let captureOlderInventory = true;
+    client.providersList = vi.fn(async () => [{
+      id: 'openai', env: ['OPENAI_API_KEY'],
+      models: captureOlderInventory ? { 'gpt-5.2': models['gpt-5.2'] } : currentModels,
+    }]);
+    await runtime.setSessionMode('build');
+    await expect.poll(() => typeof finishCatalogRefresh).toBe('function');
+    const finishOlderCatalogRefresh = finishCatalogRefresh;
+    captureOlderInventory = false;
     runtime.beginTurn();
 
     const firstPrompt = (runtime as unknown as OpenCodeRuntimePromptHarness).sendPromptWithMeta({
@@ -3452,6 +3462,10 @@ describe('createOpenCodeServerRuntime', () => {
       parts: [{ type: 'text', text: 'hello' }],
     });
 
+    const modelsBeforeOlderRefresh = session.__getMetadata().sessionModelsV1;
+    finishOlderCatalogRefresh();
+    await expect.poll(() => session.__getMetadata().sessionModelsV1).not.toBe(modelsBeforeOlderRefresh);
+    await expect.poll(() => session.__getMetadata().sessionModelsV1?.availableModels?.map((model: { id: string }) => model.id)).toEqual(['openai/gpt-5.2']);
     await client.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
       id: 'usage-new-model', role: 'assistant', sessionID: 'ses_1',
       providerID: 'openai', modelID: 'gpt-5.4-mini', tokens: { input: 160 },
