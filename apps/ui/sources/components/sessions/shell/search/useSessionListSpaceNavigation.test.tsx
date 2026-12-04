@@ -60,8 +60,12 @@ describe('Session space navigation', () => {
             const work = await renderScreen(<MachineWorkHereSection serverId={account.scope.serverId}
                 machineId="target-machine" accountScope={account.scope} online={false} isServerSwitching={false} />);
             vi.mocked(router.navigate).mockClear();
+            vi.mocked(router.dismissTo).mockClear();
             await work.pressByTestIdAsync('machine-work-here-sessions');
-            await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/'));
+            // It opens the Sessions section (the app shell's section owner), so the filtered list is the one shown,
+            // not Home under whatever column was open (live: Home beside the Machines column, 12-04 journey).
+            await vi.waitFor(() => expect(router.dismissTo).toHaveBeenCalledWith('/'));
+            expect(router.navigate).not.toHaveBeenCalled();
             if (!list) list = await mountList();
             await vi.waitFor(() => expect(list!.getCurrent().controller.filters.machines).toEqual({
                 include: [{ serverId: account.scope.serverId, machineId: 'target-machine' }], exclude: [],

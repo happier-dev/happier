@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useOpenAppSection } from '@/components/appShell/workspace/DestinationInstanceHost';
 import {
   MachineWorkingCountsProvider,
   useMachineWorkingCount,
@@ -63,6 +64,7 @@ function MachineWorkHereRows(
   props: Props,
 ) {
   const router = useRouter();
+  const openSection = useOpenAppSection();
   const door = useMachinesDoor();
   const working = useMachineWorkingCount({
     serverId: props.serverId,
@@ -101,7 +103,8 @@ function MachineWorkHereRows(
                 scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
               if (selected === 'blocked') return;
               showMachineSessionsInSessionList(props.accountScope, props.machineId);
-              router.navigate('/');
+              // The Sessions section, as its rail entry opens it, so the filtered list is the one shown.
+              openSection('/');
               return;
             }
             router.push(
