@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
     emitSpeechRecEvent,
@@ -192,7 +193,12 @@ describe('local voice engine device STT (experimental)', () => {
         }
     });
 
-    it.each(['send', 'composer'] as const)('hands-free mode delivers via %s and restarts device listening', async (delivery) => {
+    it.each([
+        { delivery: 'send', hangUp: false },
+        { delivery: 'composer', hangUp: false },
+        { delivery: 'send', hangUp: true },
+        { delivery: 'composer', hangUp: true },
+    ] as const)('hands-free device listening with $delivery delivery and hang-up=$hangUp', async ({ delivery, hangUp }) => {
         const storage = await getStorage();
         storage.__setState({
             settings: {
@@ -225,17 +231,28 @@ describe('local voice engine device STT (experimental)', () => {
             },
         });
 
-        const { toggleLocalVoiceTurn, getLocalVoiceState } = await import('./localVoiceEngine');
+        const { toggleLocalVoiceTurn, getLocalVoiceState, stopLocalVoiceSession } = await import('./localVoiceEngine');
         await toggleLocalVoiceTurn('s1');
         expect(getLocalVoiceState().status).toBe('recording');
         expect(speechRecStart).toHaveBeenCalledTimes(1);
+        const permission = createDeferred<{ granted: boolean }>();
+        if (hangUp) speechRecRequestPermissionsAsync.mockImplementationOnce(() => permission.promise);
 
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'hands free message', confidence: 0.9, segments: [] }] });
         await waitForCallCount(speechRecStop, 1);
         expect(speechRecStop).toHaveBeenCalledTimes(1);
         emitSpeechRecEvent('end', {});
 
-        await waitForCallCount(speechRecStart, 2);
+        if (hangUp) {
+            await vi.waitFor(() => expect(speechRecRequestPermissionsAsync).toHaveBeenCalledTimes(2));
+            const stopping = stopLocalVoiceSession();
+            permission.resolve({ granted: true });
+            await stopping;
+            expect(speechRecStart).toHaveBeenCalledTimes(1);
+            expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
+        } else {
+            await waitForCallCount(speechRecStart, 2);
+        }
         if (delivery === 'composer') {
             const { subscribeToVoiceComposerDraft } = await import('./voiceComposerDraft');
             let draft = 'existing';
@@ -249,6 +266,7 @@ describe('local voice engine device STT (experimental)', () => {
                 forceImmediate: true,
             });
         }
+        if (hangUp) return;
         expect(speechRecStart).toHaveBeenCalledTimes(2);
         expect(getLocalVoiceState().status).toBe('recording');
         const { createLocalConversationVoiceAdapter } = await import('../adapters/localConversation/localConversationAdapter');

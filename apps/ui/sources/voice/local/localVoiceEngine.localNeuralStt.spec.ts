@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 
 import {
   audioStreamStart,
+  audioStreamStop,
   emitAudioStreamEvent,
   ensureModelPackInstalled,
   getStorage,
@@ -193,6 +195,33 @@ describe('local voice engine local neural STT (streaming)', () => {
     } finally {
       await stopLocalVoiceSession();
     }
+  });
+
+  it('hangs up only after releasing a native stream that opened during re-arm', async () => {
+    await useLocalNeuralSettings({ enabled: true }, 'composer');
+    sherpaStreamingPushFrame.mockResolvedValue({ text: 'hands free hello', isEndpoint: true });
+    const { toggleLocalVoiceTurn, getLocalVoiceState, stopLocalVoiceSession } = await import('./localVoiceEngine');
+    await toggleLocalVoiceTurn('s1');
+
+    const opening = createDeferred<{ streamId: string }>();
+    audioStreamStart.mockImplementationOnce(() => opening.promise);
+    emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: PCM_100MS, sampleRate: 16000, channels: 1 });
+    await vi.waitFor(() => expect(audioStreamStart).toHaveBeenCalledTimes(2));
+
+    const releasing = createDeferred<void>();
+    audioStreamStop.mockImplementationOnce(() => releasing.promise);
+    const stopped = vi.fn();
+    const stopping = stopLocalVoiceSession().then(stopped);
+    opening.resolve({ streamId: 'audio-stream-2' });
+    try {
+      await vi.waitFor(() => expect(audioStreamStop).toHaveBeenCalledWith({ streamId: 'audio-stream-2' }));
+      expect(stopped).not.toHaveBeenCalled();
+      expect(sherpaStreamingCreate).toHaveBeenCalledTimes(1);
+    } finally {
+      releasing.resolve();
+      await stopping;
+    }
+    expect(getLocalVoiceState()).toMatchObject({ status: 'idle', sessionId: null });
   });
 
   it('runs device speech recognition on web when the synced provider is native-only local_neural', async () => {

@@ -243,9 +243,13 @@ async function finishRecordedTurn(sessionId: string, signal: AbortSignal): Promi
   );
 }
 
-async function startLocalVoiceInput(sessionId: string, provider: ReturnType<typeof resolveLocalSttProvider>): Promise<void> {
+async function startLocalVoiceInput(
+  sessionId: string,
+  provider: ReturnType<typeof resolveLocalSttProvider>,
+  signal?: AbortSignal,
+): Promise<void> {
   stopReadAloud();
-  const starting = provider === 'device' ? deviceSttController.start(sessionId)
+  const starting = provider === 'device' ? deviceSttController.start(sessionId, signal)
     : provider === 'local_neural' ? sherpaSttController.start(sessionId) : startRecording(sessionId);
   inputStartup = starting;
   try {
@@ -266,6 +270,7 @@ async function stopLocalVoiceInput(sessionId: string): Promise<void> {
     if (recorder === activeRecorder) recorder = null;
   };
   await trackInputShutdown(Promise.all([
+    inputStartup,
     stopRecorder(),
     deviceSttController.stop(sessionId),
     sherpaSttController.stop(sessionId),
@@ -299,10 +304,11 @@ async function finishStreamingSttTurn(
   patchLocalVoiceState({ status: 'transcribing', error: null });
 
   const text = await trackInputShutdown(controller.stop(sessionId));
+  if (signal.aborted) return;
   const settings = storage.getState().settings as any;
   const tryRearm = () => {
-    if (controller.isHandsFreeSession(sessionId) && isHandsFreeSttEnabled(storage.getState().settings)) {
-      return startLocalVoiceInput(sessionId, provider);
+    if (!signal.aborted && controller.isHandsFreeSession(sessionId) && isHandsFreeSttEnabled(storage.getState().settings)) {
+      return startLocalVoiceInput(sessionId, provider, signal);
     }
   };
 
@@ -317,7 +323,7 @@ async function finishStreamingSttTurn(
   const rearming = tryRearm();
   if (rearming) {
     await rearming;
-  } else if (!text) {
+  } else if (!signal.aborted && !text) {
     patchLocalVoiceState({ status: 'idle', sessionId, error: null });
   }
 }
