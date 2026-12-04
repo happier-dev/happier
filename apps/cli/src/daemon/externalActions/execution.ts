@@ -1307,7 +1307,8 @@ resolveServerFeaturesSnapshot?: () =>
                   verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
           } },
         } : {}),
-        ...(requesterAccountContext ? { savedSecretOperationContext: requesterAccountContext.savedSecretOperationContext } : {}),
+        ...(requesterAccountContext ? { savedSecretOperationContext: requesterAccountContext.savedSecretOperationContext }
+          : requesterRuntime ? { savedSecretOperationContext: requesterRuntime.bootstrap.savedSecretOperationContext } : {}),
         ...(params.projectProviderModelsForAccount && providerProjectionAccount && (foreignProjectionAccount || observesInventoryModels) ? {
             projectModelsForAccount: async (request, actionContext) => {
               const account = await createProviderReadContext(actionContext);

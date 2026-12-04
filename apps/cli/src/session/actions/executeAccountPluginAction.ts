@@ -157,9 +157,27 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       || readAccountIdFromToken(requesterOperation.credentials.token) !== admittedBinding.accountId
       || (hostAccountId !== admittedBinding.accountId && hostAccountId !== admittedBinding.custodianAccountId)) return authorityChanged;
   }
+  const hostAccountId = readAccountIdFromToken(hostCredentials.token);
+  const hostServerIdentityId = typeof params.host.serverIdentityId === 'string' && params.host.serverIdentityId.length > 0
+    ? params.host.serverIdentityId : null;
+  const bindingAccountId = typeof admittedBinding?.accountId === 'string' && admittedBinding.accountId.length > 0
+    ? admittedBinding.accountId : null;
+  const bindingServerIdentityId = typeof admittedBinding?.serverIdentityId === 'string' && admittedBinding.serverIdentityId.length > 0
+    ? admittedBinding.serverIdentityId : null;
+  const httpProjection = authorization?.requesterHttpProjection;
+  if (!requesterOperation && admittedBinding) {
+    if (!hostAccountId || !bindingAccountId || hostAccountId !== bindingAccountId
+      || !hostServerIdentityId || !bindingServerIdentityId || hostServerIdentityId !== bindingServerIdentityId
+      || (httpProjection && (httpProjection.accountId !== bindingAccountId || httpProjection.serverIdentityId !== bindingServerIdentityId
+        || !await httpProjection.isCurrent()))) {
+      return authorityChanged;
+    }
+  }
   const credentials = requesterOperation?.credentials ?? hostCredentials;
   const serverHttpBaseUrl = requesterOperation?.serverHttpBaseUrl ?? hostServerUrl;
-  const capturedOperation = requesterOperation ?? params.host.savedSecretOperationContext;
+  const sharedIngressWithoutRequester = !requesterOperation
+    && Boolean(params.context?.externalActionCredential || params.context?.rpcSessionAuthorization);
+  const capturedOperation = requesterOperation ?? (sharedIngressWithoutRequester ? undefined : params.host.savedSecretOperationContext);
   return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
     // local ingress establishes its own explicit credential's policy first.
@@ -216,7 +234,21 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     // Retain the admitted Account lifetime. Home remains responsible for
     // accepting the captured credential on each request after local rotation.
     // Shared ingress can only use its own captured operation.
-    const operationContext = capturedOperation ?? (!params.context?.externalActionExecutionAuthorization
+    const sameAccountSignedAuthorization = Boolean(
+      admittedBinding
+      && !('grant' in admittedBinding)
+      && hostAccountId !== null
+      && bindingAccountId !== null
+      && hostAccountId === bindingAccountId
+      && hostServerIdentityId !== null
+      && bindingServerIdentityId !== null
+      && hostServerIdentityId === bindingServerIdentityId
+      && (!httpProjection || (httpProjection.accountId === bindingAccountId && httpProjection.serverIdentityId === bindingServerIdentityId))
+      && !params.context?.externalActionCredential
+      && !params.context?.rpcSessionAuthorization,
+    );
+    const operationContext = capturedOperation ?? (
+      (!params.context?.externalActionExecutionAuthorization || sameAccountSignedAuthorization)
       && !params.context?.externalActionCredential && !params.context?.rpcSessionAuthorization
       && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
       ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
@@ -231,7 +263,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       ?? (params.context?.externalActionTarget?.kind === 'machine' ? params.context.externalActionTarget.machineId : undefined)
       ?? params.context?.executionRunTargetMachineId;
     const machineId = explicitMachineId ?? params.context?.defaultSessionMachineId;
-    const serverIdentityId = (requesterOperation ? admittedBinding?.serverIdentityId : params.context?.serverIdentityId) ?? params.host.serverIdentityId;
+    const serverIdentityId = (requesterOperation ? admittedBinding?.serverIdentityId : bindingServerIdentityId ?? params.context?.serverIdentityId) ?? params.host.serverIdentityId;
     const acquireRuntime = () => resolveAccountExecutionRuntime({
       executeTeamCredentialBrokerAction: params.host.executeTeamCredentialBrokerAction,
       externalActionHomeBinding: {

@@ -8,7 +8,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -59,7 +59,34 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     const authorization = context.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionTransportContext(authorization);
     const captured = config.accountExecution;
-    if (authorization ? !requester || !authorization.requesterHttpProjection || !authorization.requesterAccountProjection
+    const capturedAccountId = captured ? readAccountIdFromToken(captured.credentials.token) : null;
+    const bindingAccountId = typeof authorization?.binding.accountId === 'string' && authorization.binding.accountId.length > 0
+        ? authorization.binding.accountId : null;
+    const bindingServerIdentityId = typeof authorization?.binding.serverIdentityId === 'string' && authorization.binding.serverIdentityId.length > 0
+        ? authorization.binding.serverIdentityId : null;
+    const sameAccountCaptured = Boolean(
+        authorization
+        && !context.externalActionCredential
+        && !context.rpcSessionAuthorization
+        && !('grant' in authorization.binding)
+        && authorization.requesterHttpProjection
+        && captured
+        && bindingAccountId !== null
+        && bindingServerIdentityId !== null
+        && capturedAccountId === bindingAccountId
+        && typeof captured.serverIdentityId === 'string'
+        && captured.serverIdentityId === bindingServerIdentityId
+        && authorization.requesterHttpProjection.accountId === bindingAccountId
+        && authorization.requesterHttpProjection.serverIdentityId === bindingServerIdentityId
+        && typeof authorization.requesterHttpProjection.serverHttpBaseUrl === 'string'
+        && authorization.requesterHttpProjection.serverHttpBaseUrl.length > 0
+        && typeof captured.serverUrl === 'string'
+        && captured.serverUrl.length > 0
+        && normalizeServerHttpBaseUrl(authorization.requesterHttpProjection.serverHttpBaseUrl)
+            === normalizeServerHttpBaseUrl(captured.serverUrl),
+    );
+    if (authorization
+        ? (!sameAccountCaptured && (!requester || !authorization.requesterAccountProjection)) || !authorization.requesterHttpProjection
         : context.externalActionCredential || context.rpcSessionAuthorization || !captured) return null;
     const credentials = requester?.credentials ?? captured?.credentials;
     const projection = authorization?.requesterHttpProjection;
@@ -70,13 +97,16 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     if (!credentials || !serverId || !serverHttpBaseUrl || !machineId || !credentialOwnerAccountId
         || projection && projection.accountId !== credentialOwnerAccountId) return null;
     const requesterOperation = readRequesterAccountActionContext(authorization);
-    const saved = authorization ? requesterOperation?.savedSecretOperationContext : captured?.savedSecretOperationContext;
+    const saved = authorization
+        ? requesterOperation?.savedSecretOperationContext ?? (sameAccountCaptured ? captured?.savedSecretOperationContext : undefined)
+        : captured?.savedSecretOperationContext;
     const assertCurrent = async (current: ActionExecutorContext) => {
         current.signal?.throwIfAborted();
         if (saved && (saved.credentials.token !== credentials.token || !await saved.isCurrent(current.signal))) return refuse('authorityChanged');
+        if (projection && !await projection.isCurrent()) return refuse('authorityChanged');
+        if (authorization?.requesterAccountProjection && !await authorization.requesterAccountProjection.isCurrent()) return refuse('authorityChanged');
         if (requester) {
-            if (!await requester.isCurrent() || !await authorization!.requesterAccountProjection!.isCurrent()
-                || !await projection!.isCurrent()) return refuse('authorityChanged');
+            if (!await requester.isCurrent()) return refuse('authorityChanged');
         } else if (!captured || !await captured.isCurrent()) return refuse('authorityChanged');
         current.signal?.throwIfAborted();
     };
@@ -147,7 +177,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 reloadController: config.connectedAccountRuntimeRegistry,
                 getAccountEncryptionMode: options => runWithServerHttpBaseUrl(serverHttpBaseUrl,
                     () => credentialApi.getAccountEncryptionMode(options)),
-                isCurrent: signal => admitted.isCurrent(signal),
+                isCurrent: async signal => await admitted.isCurrent(signal) && (!projection || await projection.isCurrent()),
                 allowNativeAccountCredentials: admitted.machineAdmission?.actorAccountId === credentialOwnerAccountId
                     && isCustodianMachineAdmission(admitted.machineAdmission),
                 ...(context.signal ? { signal: context.signal } : {}),

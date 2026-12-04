@@ -7,7 +7,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { createCommittedContributedActionSchemaReader, createRegistryInputTypeDeps, listRuntimeContributedActionDefinitions }
     from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -117,7 +117,7 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
                 machineId: 'machine-options', isCurrent: async () => true }, resolveCurrentMachineId: () => 'machine-options' },
         plugins: (selectedAccountManifest.id === selectedPlugin.manifest.id ? [selectedPlugin.manifest]
             : [selectedPlugin.manifest, selectedAccountManifest]).map(manifest => ({ manifest,
-            files: { [manifest.entrypoints.daemon]: 'export function activate() {}' },
+            files: { [requireDaemonEntrypoint(manifest)]: 'export function activate() {}' },
             ...(manifest.id === selectedPlugin.manifest.id ? { instantiateCommittedModule: () => ({ activate: selectedPlugin.activate }) } : {}) })),
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
@@ -257,7 +257,7 @@ it.each([false, true])('resolves the captured partial draft through Account plac
         runtimeOptions: { scopedActionRuntime: { credentials, savedSecretOperationContext: operationContext,
             actionsSettingsProvider: createActionSettingsProvider({ accountSettings: snapshot.settings, allowEnvironmentOverride: false }) },
             externalActionHomeBinding: { serverId, serverIdentityId: serverId }, resolveCurrentMachineId: () => machineId },
-        plugins: [{ manifest: vercel.manifest, files: { ...assetFiles, [vercel.manifest.entrypoints.daemon]: 'export function activate() {}' },
+        plugins: [{ manifest: vercel.manifest, files: { ...assetFiles, [requireDaemonEntrypoint(vercel.manifest)]: 'export function activate() {}' },
             instantiateCommittedModule: () => ({ activate: vercel.activate }) }],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
             loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
@@ -298,4 +298,217 @@ it.each([false, true])('resolves the captured partial draft through Account plac
             expect(providerReads).toEqual([]);
         }
     } finally { await mounted.dispose(); restoreHttp(); await app.close(); }
+});
+
+it('dispatches signed same-account brokered Railway action.options.resolve through executeTeamCredentialBrokerAction without custodian fallback, and refuses foreign unsigned requesters (QA-CUT74-1202 Cut 81)', async () => {
+    const accountId = 'member-0f06654e', serverId = 'srv_cut81_railway_options', machineId = 'machine-1c1f9c85';
+    const origin = 'https://cut81-railway-options.test';
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId, serverId });
+    await registerAuthoredAccountActionRelease(app, accountId, {
+        primary: {
+            manifest: railway.manifest,
+            projectRoot: resolve(import.meta.dirname, '../../../../packages/plugins/deploy-railway'),
+            entryPath: resolve(import.meta.dirname, '../../../../packages/plugins/deploy-railway/src/accountRuntime.ts'),
+            manifestExport: null,
+        },
+    });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const snapshot = {
+        source: 'network' as const,
+        settings: accountSettingsParse({}),
+        settingsVersion: 1,
+        loadedAtMs: 1,
+        settingsSecretsReadKeys: [],
+        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+    };
+    setActiveAccountSettingsSnapshot(snapshot);
+    const qualifiedFeatures = FeaturesResponseSchema.parse({
+        ...features,
+        capabilities: { ...features.capabilities, connectedServices: { quotas: true, qualifiedV4: true } },
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const parsed = new URL(String(url));
+        if (parsed.origin === origin) return Response.json(qualifiedFeatures);
+        throw new Error(`Unexpected external fetch ${parsed.toString()}`);
+    });
+    await app.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    const brokerCalls: Array<{ actionId: string; resourceId: string; headers: Record<string, string> | null }> = [];
+    const executeTeamCredentialBrokerAction = vi.fn(async (input: {
+        subject: { actionId: string };
+        teamResourceSelections: ReadonlyArray<{ selection: { resourceId: string } }>;
+        resolveRequestHeaders?: (req: { method: string; path: string; body?: unknown; signal?: AbortSignal }) => Promise<Record<string, string> | null>;
+    }) => {
+        const headers = await input.resolveRequestHeaders?.({ method: 'POST', path: '/v1/provider-broker/open', body: {} }) ?? null;
+        brokerCalls.push({
+            actionId: input.subject.actionId,
+            resourceId: input.teamResourceSelections[0]!.selection.resourceId,
+            headers,
+        });
+        return {
+            ok: true as const,
+            result: { options: [{ value: 'proj-cut81', label: 'Cut 81 Brokered Railway Project', icon: 'folder' }] },
+        };
+    });
+    try {
+        // Mirror externalActions/execution.ts on a same-account active Machine:
+        // savedSecretOperationContext is omitted while externalActionExecutionAuthorization is present.
+        const daemon = createCliActionExecutorFromCredentials({
+            credentials,
+            serverId,
+            serverIdentityId: serverId,
+            serverApiUrl: origin,
+            pluginActionExecutionOwner: 'current_process',
+            machineId,
+            executeTeamCredentialBrokerAction: executeTeamCredentialBrokerAction as never,
+        });
+        const brokeredSelection = {
+            source: 'team_resource' as const,
+            resourceId: 'res-qa-cut74-railway-1202',
+            deliveryMode: 'brokered' as const,
+        };
+        const brokeredRef = {
+            teamId: 'team-cut81-railway',
+            selection: brokeredSelection,
+        };
+        const input = {
+            actionId: 'happier.deploy.railway/actions/targets-inspect-v1',
+            fieldPath: 'providerAccountId',
+            draftInput: {
+                v: 1,
+                serverId,
+                environmentId: 'cmw0iact500c1mcns7bm1uoo5',
+                expectedRevision: 1,
+                credentialRef: brokeredRef,
+                credentialPrincipal: {
+                    kind: 'team',
+                    teamId: brokeredRef.teamId,
+                    purpose: { consumer: { pluginId: railway.manifest.id, localId: 'targets-inspect-v1' }, purpose: 'cloud-api' },
+                    selection: brokeredSelection,
+                },
+                machineId,
+            },
+        };
+        const makeSignedAuth = (bindingAccountId: string, projectionCurrent = true) => {
+            const auth: Record<string, unknown> = {
+                v: 1,
+                token: 'signed-cut81-options-token',
+                binding: {
+                    v: 1,
+                    requestId: 'req-cut81-railway-options',
+                    actionId: 'action.options.resolve',
+                    accountId: bindingAccountId,
+                    custodianAccountId: accountId,
+                    serverIdentityId: serverId,
+                    machineId,
+                    installationId: 'inst-1c1f9c85',
+                    target: { kind: 'machine', machineId },
+                    authority: 'present_user',
+                    accountEncryptionMode: 'plain',
+                    issuedAt: Date.now(),
+                    expiresAt: Date.now() + 60_000,
+                },
+            };
+            Object.defineProperty(auth, 'requesterHttpProjection', {
+                enumerable: false,
+                value: {
+                    accountId: bindingAccountId,
+                    serverId,
+                    serverIdentityId: serverId,
+                    serverHttpBaseUrl: origin,
+                    isCurrent: async () => projectionCurrent,
+                    createRequestHeaders: async () => ({ Authorization: `Bearer signed-${bindingAccountId}` }),
+                },
+            });
+            return auth;
+        };
+        const sameAccountResult = await daemon.execute('action.options.resolve', input, {
+            surface: 'cli',
+            authority: 'present_user',
+            serverId,
+            serverIdentityId: serverId,
+            runtimeAccountId: accountId,
+            externalActionTarget: { kind: 'machine', machineId },
+            externalActionExecutionAuthorization: makeSignedAuth(accountId) as never,
+        });
+        expect(sameAccountResult, JSON.stringify(sameAccountResult)).toMatchObject({
+            ok: true,
+            result: { options: [{ value: 'proj-cut81', label: 'Cut 81 Brokered Railway Project' }] },
+        });
+        expect(brokerCalls).toEqual([{
+            actionId: 'happier.deploy.railway/actions/target-options-read',
+            resourceId: 'res-qa-cut74-railway-1202',
+            headers: { Authorization: `Bearer signed-${accountId}` },
+        }]);
+
+        // Negative security control 1: a foreign requester without requesterOperation must be refused with zero broker calls.
+        const foreignResult = await daemon.execute('action.options.resolve', input, {
+            surface: 'cli',
+            authority: 'present_user',
+            serverId,
+            serverIdentityId: serverId,
+            runtimeAccountId: 'foreign-account',
+            externalActionTarget: { kind: 'machine', machineId },
+            externalActionExecutionAuthorization: makeSignedAuth('foreign-account') as never,
+        });
+        expect(foreignResult, JSON.stringify(foreignResult)).toMatchObject({
+            ok: false,
+            errorCode: 'authorityChanged',
+        });
+
+        // Negative security control 2: cross-Home serverIdentityId mismatch must be refused with zero broker calls.
+        const crossHomeAuth = makeSignedAuth(accountId);
+        (crossHomeAuth.binding as Record<string, unknown>).serverIdentityId = 'srv_other_home';
+        const crossHomeResult = await daemon.execute('action.options.resolve', input, {
+            surface: 'cli',
+            authority: 'present_user',
+            serverId,
+            serverIdentityId: serverId,
+            runtimeAccountId: accountId,
+            externalActionTarget: { kind: 'machine', machineId },
+            externalActionExecutionAuthorization: crossHomeAuth as never,
+        });
+        expect(crossHomeResult, JSON.stringify(crossHomeResult)).toMatchObject({
+            ok: false,
+            errorCode: 'authorityChanged',
+        });
+
+        // Negative security control 3: same-account API token (externalActionCredential) or rpcSessionAuthorization
+        // must never borrow the installed Account's captured credential/operation context.
+        for (const extra of [
+            { externalActionCredential: { token: 'scoped-api-token', grant: { id: 'g1' } } },
+            { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'sess-1' } },
+        ]) {
+            const scopedResult = await daemon.execute('action.options.resolve', input, {
+                surface: 'cli',
+                authority: 'present_user',
+                serverId,
+                serverIdentityId: serverId,
+                runtimeAccountId: accountId,
+                externalActionTarget: { kind: 'machine', machineId },
+                externalActionExecutionAuthorization: makeSignedAuth(accountId) as never,
+                ...(extra as Record<string, unknown>),
+            });
+            expect(scopedResult.ok, JSON.stringify(scopedResult)).toBe(false);
+        }
+
+        // Negative security control 4: revoked requesterHttpProjection (isCurrent => false) must fail closed.
+        const revokedResult = await daemon.execute('action.options.resolve', input, {
+            surface: 'cli',
+            authority: 'present_user',
+            serverId,
+            serverIdentityId: serverId,
+            runtimeAccountId: accountId,
+            externalActionTarget: { kind: 'machine', machineId },
+            externalActionExecutionAuthorization: makeSignedAuth(accountId, false) as never,
+        });
+        expect(revokedResult.ok, JSON.stringify(revokedResult)).toBe(false);
+
+        expect(brokerCalls).toHaveLength(1);
+    } finally {
+        restoreHttp();
+        await app.close();
+    }
 });
