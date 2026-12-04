@@ -10,19 +10,11 @@ import type { CommandHandler } from '../commandRegistry';
 export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   if (context.args.length !== 1) throw new Error('session-host takes no arguments');
   const [
-    { startSessionHost, SESSION_HOST_READY_LINE },
-    { runWithRunnerHomeTransport },
-    { readPublishedDaemonProcessBirth },
+    { startSessionHost, SESSION_HOST_READY_LINE, runWithRunnerHomeTransport, readPublishedDaemonProcessBirth, createSessionHostCredentialHold, logger },
     { selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup },
-    { createSessionHostCredentialHold },
-    { logger },
   ] = await Promise.all([
-    import('@/agent/runtime/lifecycle/sessionHost'),
-    import('@/api/connection/runWithRunnerHomeTransport'),
-    import('@/persistence'),
+    import('./sessionHostReadiness'),
     import('@/daemon/platform/linux/daemonSpawnedSessionCgroupSelfMigration'),
-    import('@/agent/runtime/lifecycle/sessionHostCredentialHold'),
-    import('@/ui/logger'),
   ]);
   // Account credentials read once per (Home, Account) for this host, checked against each add.
   const credentialHold = createSessionHostCredentialHold();
