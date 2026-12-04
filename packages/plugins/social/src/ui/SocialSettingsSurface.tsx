@@ -1,6 +1,7 @@
 import { defineUiSurface, ErrorState, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SOCIAL_POSTS_PAGE } from '../actionIds.js';
 import { countSocialNeedsYou, type SocialAccountFacts } from './model.js';
+import { renderNetworkMark } from './posts/postWords.js';
 import { SocialSettingsPage } from './settings/SocialSettingsPage.js';
 import { socialRef, useSocialData } from './surfaceData.js';
 
@@ -20,7 +21,7 @@ export const renderSurface = defineUiSurface(function SocialSettingsSurface({ ho
     <SocialSettingsPage
       accounts={accounts}
       needsYou={countSocialNeedsYou(queue)}
-      networkMark={() => null}
+      networkMark={renderNetworkMark}
       intents={{
         connect: network => hostApi.openConnectedAccounts({ service: socialRef(network) }).then(reloadAccounts),
         reconnect: openAccount,

@@ -479,6 +479,51 @@ describe('SEO backend with SQLite and HTTP', () => {
 });
 
 describe('SEO daemon Actions', () => {
+    it('keeps digit-bearing robots groups separate from the wildcard group', () => {
+        const rules = parseRobots('User-agent: *\nDisallow: /private\nUser-agent: AI2Bot\nDisallow: /');
+        const url = new URL(fixtureOrigin);
+        expect(rules.allows('HappierBot', url)).toBe(true);
+        expect(rules.allows('AI2Bot', url)).toBe(false);
+    });
+
+    it('removes only the selected site history and retains measured page timing', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, sqlite } = await hostFixture(baseUrl);
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const pages = await action('pages/list', { siteId: site.id, crawlId: crawl.crawlId });
+        expect.soft(pages).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ ttfbMs: expect.any(Number) })]) });
+        await action('gsc/sync', { siteId: site.id, connectedAccount });
+        const read = (table: string) => sqlite.db.query(`SELECT count(*) AS total FROM ${table}`);
+        const tables = ['crawls', 'crawl_pages', 'gsc_daily', 'gsc_dimensions'];
+        for (const table of tables) expect((await read(table))[0]?.total).toBeGreaterThan(0);
+        await sqlite.db.execute("INSERT INTO gsc_daily VALUES ('other-site','2026-01-01',0,0,0,0,0)");
+        await action('sites/remove', { siteId: site.id });
+        for (const table of tables) expect.soft(await read(table)).toEqual([{ total: table === 'gsc_daily' ? 1 : 0 }]);
+    });
+
+    it('does not recreate history when a Search Console fetch finishes after removal', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, sqlite, searchBoundary } = await hostFixture(baseUrl);
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        searchBoundary.afterRequest = async () => {
+            started.resolve();
+            await finish.promise;
+        };
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const syncing = action('gsc/sync', { siteId: site.id, connectedAccount }).catch(error => error);
+        await started.promise;
+        try {
+            await action('sites/remove', { siteId: site.id });
+        } finally {
+            finish.resolve();
+        }
+        const result = await syncing;
+        expect.soft(await sqlite.db.query('SELECT site_id FROM gsc_daily')).toEqual([]);
+        expect(result).toMatchObject({ code: 'seo_site_not_found' });
+    });
+
     it('reconciles site workflow triggers on save and remove without writes on refresh', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, siteWrites, triggers, fail } = await hostFixture(baseUrl);
@@ -526,19 +571,24 @@ describe('SEO daemon Actions', () => {
 
     it('returns local and working contributor findings when optional sources fail', async () => {
         const { baseUrl } = await siteFixture();
-        const { site, action, fail, auditContributors } = await hostFixture(baseUrl);
+        const { site, action, fail, auditContributors, auditCalls } = await hostFixture(baseUrl);
         auditContributors.push('happier.test-seo-broken', 'happier.test-seo-working');
         await action('crawls/run', { siteId: site.id });
         fail.search = true;
         const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
-        expect(await action('audit/run', { siteId: site.id, connectedAccount })).toMatchObject({
-            findings: expect.arrayContaining([expect.objectContaining({ code: 'ai_search_bot_blocked' }),
-                expect.objectContaining({ code: 'healthy_extension' })]),
+        const local = await action('audit/run', { siteId: site.id });
+        expect.soft(local).toMatchObject({ extensions: [] });
+        expect.soft(auditCalls).toEqual([]);
+        const enriched = await action('audit/run', { siteId: site.id, connectedAccount, includeExtensions: true });
+        expect(enriched).toMatchObject({
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'ai_search_bot_blocked' })]),
+            extensions: [expect.objectContaining({ code: 'healthy_extension' })],
             sourceErrors: expect.arrayContaining([
                 expect.objectContaining({ source: 'gsc', code: 'gsc_unavailable' }),
                 expect.objectContaining({ source: 'happier.test-seo-broken', code: 'check_unavailable' }),
             ]),
         });
+        expect(enriched).not.toMatchObject({ findings: expect.arrayContaining([expect.objectContaining({ code: 'healthy_extension' })]) });
     });
 
     it('starts contributed SEO checks while Search Console is still responding', async () => {
@@ -554,7 +604,7 @@ describe('SEO daemon Actions', () => {
             await release;
         };
         const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
-        const audit = action('audit/run', { siteId: site.id, connectedAccount });
+        const audit = action('audit/run', { siteId: site.id, connectedAccount, includeExtensions: true });
         try {
             await requested;
             await vi.waitFor(() => expect(auditCalls).toEqual([contributor]));
@@ -746,7 +796,8 @@ describe('SEO daemon Actions', () => {
             expect(vi.getTimerCount()).toBe(0);
             expect(plugin.manifest.contributes.backgroundServices ?? []).toHaveLength(0);
             expect(plugin.manifest.contributes.actions.map(action => action.id).sort()).toEqual([
-                'audit/run', 'crawls/diff', 'crawls/list', 'crawls/run', 'gsc/report', 'gsc/sync', 'pages/list', 'sites/list', 'sites/remove', 'sites/save',
+                'audit/run', 'crawls/diff', 'crawls/list', 'crawls/run', 'gsc/report', 'gsc/sync', 'keywords/metric', 'pages/list',
+                'sites/list', 'sites/product-context', 'sites/remove', 'sites/save',
             ]);
             for (const id of ['crawls/run', 'gsc/sync']) {
                 const declaration = plugin.manifest.contributes.actions.find(action => action.id === id)!;

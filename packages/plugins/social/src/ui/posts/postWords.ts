@@ -1,4 +1,5 @@
-import { usePluginTranslation } from '@happier-dev/plugin-ui';
+import { createElement } from 'react';
+import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import {
   describeSocialWhen,
   type SocialAccountFacts,
@@ -22,6 +23,10 @@ const NETWORK_NAMES: Readonly<Record<SocialNetwork, string>> = {
 
 export function networkName(network: SocialNetwork): string {
   return NETWORK_NAMES[network];
+}
+
+export function renderNetworkMark(network: SocialNetwork) {
+  return createElement(Text, { value: networkName(network), variant: 'meta', tone: 'secondary', testID: `social.network.${network}` });
 }
 
 /** The account as a person names it: LinkedIn by the person, X and Bluesky by handle. */
@@ -115,8 +120,8 @@ export function attentionWords(
     case 'notConfirmed':
       return {
         tone: 'warning',
-        word: t('plugins.social.state.notConfirmed', 'Not confirmed'),
-        reason: attention.code ? t(
+        word: attention.reconciledFailure ? t('plugins.social.state.failed.recorded', 'Failed') : t('plugins.social.state.notConfirmed', 'Not confirmed'),
+        reason: attention.reconciledFailure ? t('plugins.social.state.failed.reconciled', 'Marked as failed. Check the original post on the network.') : attention.code ? t(
           'plugins.social.state.notConfirmed.claim',
           'A send was started. Check the network for this post.',
         ) : t(

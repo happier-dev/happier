@@ -27,30 +27,32 @@ function isPublic({ address, family }: LookupAddress): boolean {
 }
 
 export type CrawlLookup = (hostname: string) => Promise<readonly LookupAddress[]>;
-type CrawlConnection = Readonly<{ hostname: string; addresses: readonly LookupAddress[] }>;
+type CrawlConnection = Readonly<{ hostname: string; addresses: readonly LookupAddress[]; startedAt: number }>;
 
 export async function publicCrawlConnection(
     url: URL, lookup: CrawlLookup = (hostname) => dns.lookup(hostname, { all: true }),
 ): Promise<CrawlConnection> {
+    const startedAt = performance.now();
     const hostname = url.hostname.replace(/^\[|\]$|\.$/g, '');
     const deny = () => new PluginError({ code: 'site_address_disallowed', message: 'SEO can only crawl public site addresses.' });
     if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) throw deny();
     const family = isIP(hostname);
     const addresses = family ? [{ address: hostname, family }] : await lookup(hostname);
     if (addresses.length === 0 || !addresses.every(isPublic)) throw deny();
-    return { hostname, addresses };
+    return { hostname, addresses, startedAt };
 }
 
 export const isCrawlRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status);
 // Preserve the finite HTTP body's 32 MiB buffering limit for untrusted sites.
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 type PageRequest = Pick<Parameters<HttpService['request']>[0], 'headers' | 'responseBody'>;
+type TimedPageResponse = Awaited<ReturnType<HttpService['request']>> & { ttfbMs: number };
 
 export async function requestPinnedPage(
-    target: URL, { hostname, addresses }: CrawlConnection, input: PageRequest, signal: AbortSignal,
-): ReturnType<HttpService['request']> {
+    target: URL, { hostname, addresses, startedAt }: CrawlConnection, input: PageRequest, signal: AbortSignal,
+): Promise<TimedPageResponse> {
     const httpsTarget = target.protocol === 'https:';
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    const { response, ttfbMs } = await new Promise<{ response: IncomingMessage; ttfbMs: number }>((resolve, reject) => {
         const request = (httpsTarget ? https : http).request({
             protocol: target.protocol, hostname, port: target.port || undefined, path: target.pathname + target.search,
             method: 'GET', headers: { ...input.headers, 'Accept-Encoding': 'identity' }, agent: false, signal,
@@ -59,7 +61,7 @@ export async function requestPinnedPage(
                 if (options.all) callback(null, [...addresses]);
                 else callback(null, addresses[0]!.address, addresses[0]!.family);
             },
-        }, resolve);
+        }, response => resolve({ response, ttfbMs: Math.round(performance.now() - startedAt) }));
         request.once('error', reject);
         request.end();
     });
@@ -70,7 +72,7 @@ export async function requestPinnedPage(
     const status = response.statusCode ?? 0;
     if (input.responseBody === 'discard' || status === 429 || isCrawlRedirect(status)) {
         response.destroy();
-        return { status, finalUrl: target.href, headers, body: new Uint8Array() };
+        return { status, finalUrl: target.href, headers, body: new Uint8Array(), ttfbMs };
     }
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -79,5 +81,5 @@ export async function requestPinnedPage(
         if (bytes > MAX_PAGE_BYTES) throw new Error('SEO crawl response exceeds the HTTP body limit.');
         chunks.push(chunk);
     }
-    return { status, finalUrl: target.href, headers, body: Buffer.concat(chunks, bytes) };
+    return { status, finalUrl: target.href, headers, body: Buffer.concat(chunks, bytes), ttfbMs };
 }

@@ -2,7 +2,7 @@ import { createPrivateKey, sign } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
-export const GSC_SERVICE = 'gsc';
+export { GSC_SERVICE } from './seoActionIds.js';
 export const GSC_PURPOSE = 'gsc.read';
 export const GSC_API_ORIGIN = 'https://www.googleapis.com';
 export const GSC_TOKEN_ORIGIN = 'https://oauth2.googleapis.com';

@@ -29,8 +29,7 @@ export async function provider(context: PluginInvocationContext, account: Awaite
     const io = { http, signal };
     switch (account.service.localId) {
         case 'x': if ('token' in grant) return xAdapter(io, grant); break;
-        case 'linkedin': if ('token' in grant) return linkedinAdapter(io, grant,
-            grant.scopes.some(scope => scope === 'r_member_social' || scope === 'r_organization_social')); break;
+        case 'linkedin': if ('token' in grant) return linkedinAdapter(io, grant); break;
         case 'bluesky': if ('session' in grant) return blueskyAdapter(io, grant.serviceUrl, grant.session); break;
     }
     throw refusal('reconnect_required');
@@ -53,7 +52,16 @@ async function artifactBytes(attachment: StoredAttachment, context: PluginInvoca
     return bytes;
 }
 
-export async function localParts(drafts: readonly StoredPart[], context: PluginInvocationContext, scheduled = false) {
+type MediaProject = { machineId: string; directory: string };
+
+async function publishArtifact(path: string, type: Media['type'], project: MediaProject, context: PluginInvocationContext) {
+    return context.services.actions.execute('artifact.publish_from_file', {
+        path: path.replaceAll('\\', '/'), mime: type,
+        workspace: { machineId: project.machineId, rootPath: project.directory },
+    }, { signal: context.signal });
+}
+
+export async function localParts(drafts: readonly StoredPart[], context: PluginInvocationContext, scheduled = false, project?: MediaProject) {
     const { fs } = context.services;
     const { signal } = context;
     return Promise.all(drafts.map(async part => ({
@@ -65,9 +73,17 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
             if (!type) throw refusal('media_invalid');
             const file = { root: 'workspace' as const, relativePath };
             const missing = () => refusal(scheduled ? 'media_file_missing' : 'media_invalid', { path });
-            const fallback = (error: unknown) => {
+            let snapshot: Pick<StoredAttachment, 'artifactId' | 'artifactRevision'> | undefined;
+            const fallback = async (error: unknown) => {
                 if (isPluginError(error) && (error.code === 'plugin_fs_not_found' || error.code === 'plugin_fs_root_unavailable')) {
                     if (attachment.artifactId) return artifactBytes(attachment, context);
+                    // App Pages can publish a file through the saved Automation's admitted workspace.
+                    if (project && error.code === 'plugin_fs_root_unavailable') {
+                        const saved = await publishArtifact(path, type, project, context);
+                        if (isPluginActionApprovalRequestCreated(saved)) throw refusal('approval_required');
+                        snapshot = { artifactId: saved.artifactId, artifactRevision: saved.revision };
+                        return artifactBytes({ ...attachment, ...snapshot }, context);
+                    }
                     throw missing();
                 }
                 throw error;
@@ -77,7 +93,7 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
             const size = stat instanceof Uint8Array ? stat.byteLength : stat.size;
             let bytes = stat instanceof Uint8Array ? Promise.resolve(stat) : undefined;
             return {
-                name: posix.basename(relativePath), type, size, altText: attachment.altText,
+                name: posix.basename(relativePath), type, size, altText: attachment.altText, snapshot,
                 async read(start: number, end: number) {
                     bytes ??= fs.readFile(file, { signal, maxBytes: size }).catch(error => {
                         if (expectedHash && isPluginError(error) && error.code === 'plugin_fs_too_large') {
@@ -89,7 +105,7 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
                     if (data.byteLength !== size) throw expectedHash ? refusal('media_changed', { path }) : missing();
                     return data.subarray(start, end);
                 },
-            } satisfies Media;
+            } satisfies Media & { snapshot?: typeof snapshot };
         })),
     })));
 }
@@ -117,7 +133,7 @@ function artifactUnavailable(error: unknown) {
 
 export async function snapshotParts(
     draft: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>,
-    project: { machineId: string; directory: string }, context: PluginInvocationContext,
+    project: MediaProject, context: PluginInvocationContext,
 ) {
     const { actions } = context.services;
     const { signal } = context;
@@ -126,11 +142,10 @@ export async function snapshotParts(
         ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
             const { path } = attachment;
             const media = prepared[index]!.media[mediaIndex]!;
+            if (media.snapshot) return { ...attachment, ...media.snapshot };
+            if (attachment.artifactId) return attachment;
             try {
-                const saved = await actions.execute('artifact.publish_from_file', {
-                    path: path.replaceAll('\\', '/'), mime: media.type,
-                    workspace: { machineId: project.machineId, rootPath: project.directory },
-                }, { signal });
+                const saved = await publishArtifact(path, media.type, project, context);
                 if (isPluginActionApprovalRequestCreated(saved)) return attachment;
                 const opened = await actions.execute('artifact.get', { artifactId: saved.artifactId, revision: saved.revision }, { signal });
                 if (isPluginActionApprovalRequestCreated(opened) || !opened.artifact) return attachment;
@@ -156,12 +171,14 @@ export async function publish({ parts, contentHash }: { parts: readonly DraftPar
     const store = collection(context);
     const { invokedAtMs, signal } = context;
     const draft = await localParts(parts, context);
-    if (contentHash !== undefined && hashContent(await hashParts(parts, draft)) !== contentHash) {
+    const storedParts = contentHash === undefined ? parts : await hashParts(parts, draft);
+    if (contentHash !== undefined && hashContent(storedParts) !== contentHash) {
         throw refusal('content_hash_mismatch');
     }
     const outcome = await publishThread(() => provider(context, account), draft);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
-        id: randomUUID(), account, parts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt, ...(contentHash === undefined ? {} : { contentHash }),
+        id: randomUUID(), account, parts: storedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        ...(contentHash === undefined ? {} : { contentHash }),
     }, { expectedRevision: 'absent', signal }));
 }
 
@@ -170,9 +187,13 @@ export async function replies({ postId, cursor }: { postId: string; cursor?: str
     return adapter.listReplies(postId, cursor);
 }
 
-export async function reply({ postId, part }: { postId: string; part: DraftPart }, context: PluginInvocationContext) {
+export async function reply({ postId, parentCommentId, part, contentHash }: {
+    postId: string; parentCommentId?: string; part: DraftPart; contentHash?: string;
+}, context: PluginInvocationContext) {
     const adapter = await provider(context, await selectedAccount(context));
-    const [prepared] = await localParts([part], context);
+    const draft = await localParts([part], context);
+    if (contentHash !== undefined && contentHash !== hashContent(await hashParts([part], draft))) throw refusal('content_hash_mismatch');
+    const [prepared] = draft;
     validateParts(adapter, [prepared!]);
-    return adapter.reply(postId, prepared!);
+    return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId);
 }

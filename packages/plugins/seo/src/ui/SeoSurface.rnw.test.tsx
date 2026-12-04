@@ -8,8 +8,8 @@ import {
   SEO_HISTORY_RESOURCE,
   SeoSiteSurface,
 } from './SeoSurface.js';
-import { SEO_ACTION_IDS } from '../seoActionIds.js';
-import { AUDIT, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
+import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS } from '../seoActionIds.js';
+import { AUDIT, CARD_PAGES, CRAWLS, NOW, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeo, mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
 
 let mounted: MountedSeo | undefined;
@@ -24,7 +24,7 @@ const history = {
   bytes: new TextEncoder().encode(
     JSON.stringify({ items: CRAWLS, searchSyncedAt: NOW }),
   ),
-  digest: 'history-1',
+  digest: `sha256:${'a'.repeat(64)}`,
 };
 
 /**
@@ -69,7 +69,136 @@ async function settle(page: MountedSeo, text: string) {
     await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
+async function selectSiteAction(page: MountedSeo, name: string) {
+  await page.pressByName('More site actions');
+  await act(async () => page.kit.press(await page.getByRole('menuitem', { name })));
+}
+
 describe('the site surface', () => {
+  it('shows retained query, search-page and crawled-page rows on the mounted Growth tabs', async () => {
+    const boundary = handlers(false, []);
+    const workspaceTarget = { machineId: SITES[0]!.homeMachineId, directory: '/workspace' };
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [{ ...SITES[0], workspaceTarget }] });
+      if (localId === SEO_ACTION_IDS.siteContext) return json({ context: { path: PRODUCT_CONTEXT_PATH, where: '/workspace' } });
+      if (localId === SEO_ACTION_IDS.keywordMetric) return json({ metric: { volume: 1200, difficulty: 26 } });
+      if (localId === SEO_ACTION_IDS.pagesList) {
+        return json({ items: [{ url: 'https://fathom.dev/crawled-only', title: 'Crawled only', statusCode: 200 }], nextCursor: null });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    const tab = async (name: string) => {
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name })));
+    };
+    await tab('Growth');
+    await settle(mounted, 'code search api');
+    expect.soft(mounted.text()).toContain('code search api');
+    await settle(mounted, '/workspace');
+    expect(mounted.text()).toContain('/workspace');
+    const keywordCalls = () => executeAction.mock.calls.filter(([call]) =>
+      (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordMetric);
+    expect(keywordCalls()).toHaveLength(0);
+    await mounted.pressByName('Look up keyword metrics for code search api');
+    expect(keywordCalls()).toHaveLength(1);
+    expect(keywordCalls()[0]?.[0].input).toEqual({ keyword: 'code search api' });
+    mounted.measure('seo-close-to-page-one:stage', 1200);
+    expect(mounted.text()).toContain('1.2k/mo');
+    await tab('Queries');
+    expect.soft(mounted.text()).toContain('code search api');
+    await tab('Search pages');
+    expect.soft(mounted.text()).toContain('/docs/self-hosting');
+    await tab('Crawled pages');
+    await settle(mounted, 'Crawled only');
+    expect(mounted.text()).toContain('Crawled only');
+  });
+
+  it('uses the bound Search Console account and walks every diff page', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.gscSync) return json({ latestFinalDate: REPORT.latestFinalDate });
+      if (localId !== SEO_ACTION_IDS.crawlDiff) return boundary.executeAction(call);
+      const { crawlId, after } = call.input as { crawlId: string; after?: string };
+      return json({ crawlId, previousCrawlId: 'earlier', banners: [], nextCursor: after ? null : 'next',
+        counts: { critical: after ? 1 : 0, warning: 0, info: 0 },
+        changes: after ? [{ code: 'became_noindex', severity: 'Critical', url: 'https://fathom.dev/later-regression',
+          previous: null, current: null }] : [] });
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
+    await vi.waitFor(() => expect(executeAction.mock.calls.some(([{ input }]) =>
+      (input as { device?: string; connectedAccount?: { accountId?: string } })?.device === 'mobile'
+      && (input as { connectedAccount?: { accountId?: string } }).connectedAccount?.accountId === 'gsc-fathom',
+    )).toBe(true));
+    expect(mounted.byTestId('seo-overview-chart')).not.toBeNull();
+    await selectSiteAction(mounted, 'Sync Search Console now');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ localId: SEO_ACTION_IDS.gscSync }),
+      input: expect.objectContaining({ siteId: 'site-fathom', connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }) }),
+    }));
+    const deploy = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('After 4f2a91c deploy'));
+    expect(deploy).toBeDefined();
+    await act(async () => mounted!.kit.press(deploy!));
+    await settle(mounted, '/later-regression');
+    expect(mounted.text()).toContain('/later-regression');
+  });
+
+  it('saves edits and removes the current site from the mounted page', async () => {
+    const boundary = handlers(false, []);
+    let items = SITES.slice(0, 1);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items });
+      if (localId === SEO_ACTION_IDS.siteSave) {
+        const site = { ...SITES[0]!, ...(call.input as Partial<(typeof SITES)[number]>) };
+        items = [site];
+        return json({ site });
+      }
+      if (localId === SEO_ACTION_IDS.siteRemove) {
+        items = [];
+        return json({ removed: true });
+      }
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Edit site');
+    await act(async () => {
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Site name"]');
+      expect(field).not.toBeNull();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited site');
+      field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    await mounted.pressByName('Save site');
+    await settle(mounted, 'Edited site');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
+      input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site' }) }));
+    await selectSiteAction(mounted, 'Remove site');
+    await settle(mounted, 'See how search finds your site');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteRemove }),
+      input: { siteId: 'site-fathom' } }));
+    expect(mounted.text()).toContain('See how search finds your site');
+  });
+
+  it('shows the harvested image in the mounted audit preview', async () => {
+    const boundary = handlers(false, []);
+    const ogImage = 'https://fathom.dev/share.png';
+    const executeAction = async (call: { action: unknown }) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.pagesList
+      ? json({ items: [{ ...CARD_PAGES[0], ogImage }], nextCursor: null }) : boundary.executeAction(call);
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    mounted.measure('seo-audit:stage', 1200);
+    const issue = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('No social card'));
+    expect(issue).toBeDefined();
+    await act(async () => mounted!.kit.press(issue!));
+    await vi.waitFor(() => expect(document.querySelector(`img[src="${ogImage}"]`)).not.toBeNull());
+  });
+
   it('browses registry playbooks, installs one and opens a session to add a URL', async () => {
     const sessions: unknown[] = [];
     const boundary = handlers(false, sessions);
@@ -202,7 +331,10 @@ describe('the site surface', () => {
   it('uses the rail site result without listing sites again', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(boundary.executeAction);
-    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, {});
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, readResource: ({ input }) => {
+      expect(input).toEqual({ siteId: 'site-fathom' });
+      return history;
+    } }, {});
     await settle(mounted, '11.7k');
     expect(mounted.text()).toContain('11.7k');
     expect(executeAction.mock.calls.filter(([call]) =>
@@ -244,17 +376,14 @@ describe('the site surface', () => {
     ).toBeUndefined();
   });
 
-  it('shows the first-run scene when Growth opens from the rail with no sites yet', async () => {
-    const sessions: unknown[] = [];
+  it('opens direct site setup when Growth opens from the rail with no sites yet', async () => {
     mounted = await mountSeoSurface(
       renderSeoSurface,
       {
         executeAction: ({ action }) => {
           if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [] };
+          if (action === 'machines.list') return { items: [{ machineId: 'machine-dev-box-2', serverId: 'server-main', label: 'dev-box-2' }] };
           throw new Error(`unexpected ${JSON.stringify(action)}`);
-        },
-        openNewSession: (input) => {
-          sessions.push(input);
         },
       },
       {},
@@ -262,7 +391,8 @@ describe('the site surface', () => {
     await settle(mounted, 'See how search finds your site');
     expect(mounted.text()).toContain('Add a site');
     await mounted.pressByName('Add a site');
-    expect(sessions).toHaveLength(1);
-    expect(JSON.stringify(sessions[0])).toContain('seo-growth');
+    await mounted.getByRole('textbox', { name: 'Site name' });
+    await mounted.getByRole('textbox', { name: 'Site URL' });
+    await mounted.getByRole('button', { name: 'Save site', state: { disabled: true } });
   });
 });

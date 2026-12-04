@@ -68,3 +68,44 @@ it('cancels the backoff without retrying', async () => {
     await expect(crawl).rejects.toMatchObject({ name: 'AbortError' });
     expect(request).toHaveBeenCalledTimes(1);
 });
+
+it('counts documents and page reads against the explicit crawl request limit', async () => {
+    const sitemap = new TextEncoder().encode('<urlset><url><loc>/one</loc></url><url><loc>/two</loc></url></urlset>');
+    const request = vi.fn<HttpService['request']>(async ({ url }) => url.endsWith('/sitemap.xml')
+        ? { ...reply(url), body: sitemap } : reply(url, url.endsWith('.txt') ? 404 : 200));
+    const result = await crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0, maxPages: 4 });
+    expect(result.pages.map(page => page.url)).toEqual([site.baseUrl + '/']);
+    expect(result.truncated).toBe(true);
+    expect(request).toHaveBeenCalledTimes(4);
+});
+
+it('settles an unanswered homepage request when its deadline expires', async () => {
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const request = vi.fn<HttpService['request']>(async ({ url }, options) => {
+        if (url.endsWith('robots.txt')) return reply(url, 404);
+        const abort = new DOMException('Timed out', 'TimeoutError');
+        deadline.abort(abort);
+        options?.signal?.throwIfAborted();
+        return reply(url);
+    });
+    const result = await crawlSite(site, { request }, new AbortController().signal, undefined, { minHostDelayMs: 0 });
+    expect(result).toMatchObject({ state: 'failed', failureCode: 'request_timeout' });
+});
+
+it.each(['example.com', 'www.example.com'])('continues discovery at a www/apex homepage redirect from %s', async (hostname) => {
+    const baseUrl = `https://${hostname}/`;
+    const destination = hostname.startsWith('www.') ? 'https://example.com/' : 'https://www.example.com/';
+    const request = vi.fn<HttpService['request']>(async ({ url }) => {
+        if (url === baseUrl) return reply(url, 301, { location: destination });
+        if (url === destination) return { ...reply(url), body: Buffer.from('<html><a href="/news">News</a></html>') };
+        return reply(url, url.endsWith('/news') ? 200 : 404);
+    });
+    const result = await crawlSite({ ...site, baseUrl }, { request }, new AbortController().signal, undefined, {
+        lookup: async () => [{ address: '93.184.216.34', family: 4 }], minHostDelayMs: 0,
+    });
+    expect(result).toMatchObject({ state: 'succeeded', pages: [
+        { url: baseUrl, statusCode: 301 }, { url: destination, statusCode: 200 }, { url: destination + 'news', statusCode: 200 },
+    ] });
+    expect(request.mock.calls.map(([input]) => input.url)).toContain(destination + 'robots.txt');
+});

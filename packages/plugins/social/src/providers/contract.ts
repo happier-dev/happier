@@ -21,6 +21,7 @@ export type Constraints = {
     lengthUnit: 'chars' | 'graphemes' | 'weighted';
     threadSupported: boolean;
     replyReadSupported: boolean;
+    replyWriteSupported?: boolean;
     maxImages: number;
     maxImageSizeBytes: number | null;
     maxVideoSizeBytes: number;
@@ -29,7 +30,7 @@ export type Adapter = {
     info: Identity & { provider: Provider; constraints: Constraints };
     countLength(text: string): number;
     publish(part: Part, reply?: ReplyTarget): Promise<Post>;
-    reply(postId: string, part: Part): Promise<Post>;
+    reply(targetId: string, part: Part, rootPostId?: string): Promise<Post>;
     listReplies(postId: string, cursor?: string): Promise<Replies>;
 };
 
@@ -67,7 +68,9 @@ export async function request(
         }, { signal: transport.signal });
     } catch (error) {
         if (isPluginError(error)) {
-            if (options.publication && error.code === 'plugin_fetch_response_too_large') throw refusal('outcome_unknown');
+            if (options.publication && error.code === 'plugin_fetch_response_too_large') {
+                throw refusal('outcome_unknown');
+            }
             if (options.publication || error.code !== 'outcome_unknown') throw error;
         }
         if (options.publication) throw refusal('outcome_unknown');

@@ -18,13 +18,13 @@ export type SocialAccountFacts = Readonly<{
   network: SocialNetwork;
   handle: string;
   displayName: string;
-  profileUrl: string;
+  profileUrl?: string;
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
   /** What the Connected Account owner says about the connection ("your X app “Fathom for Happier”"). */
   connectionNote?: string;
   /** The network's own limit and unit, as `account.info` reads it (the publisher's `too_long` owner). */
-  constraints?: Readonly<{ maxLength: number; lengthUnit: 'chars' | 'graphemes' | 'weighted' }>;
+  constraints?: Readonly<{ maxLength: number; lengthUnit: 'chars' | 'graphemes' | 'weighted'; replyReadSupported?: boolean; replyWriteSupported?: boolean }>;
 }>;
 
 export type SocialMediaFacts = Readonly<{
@@ -37,11 +37,12 @@ export type SocialPartFacts = Readonly<{
   text: string;
   media?: readonly SocialMediaFacts[];
 }>;
-export type SocialPublishedPostRef = Readonly<{ id: string; url: string }>;
+export type SocialPublishedPostRef = Readonly<{ id: string; url: string; cid?: string }>;
 
 /** The stored publication claim or result. */
 export type SocialOutcome =
   | typeof scheduledPublicationClaim
+  | Readonly<{ status: 'cancelled' }>
   | Readonly<{ status: 'published'; posts: readonly SocialPublishedPostRef[]; publishedAt?: number }>
   | Readonly<{
       status: 'partial';
@@ -81,7 +82,7 @@ export type SocialScheduledPostFacts = Readonly<{
 export type SocialPostAttention =
   | Readonly<{ kind: 'missed'; machineName: string }>
   | Readonly<{ kind: 'mediaMissing'; fileName: string; directory: string }>
-  | Readonly<{ kind: 'notConfirmed'; profileUrl: string; code?: typeof scheduledPublicationClaim.code }>
+  | Readonly<{ kind: 'notConfirmed'; profileUrl?: string; code?: typeof scheduledPublicationClaim.code; published?: readonly SocialPublishedPostRef[]; reconciledFailure?: boolean }>
   | Readonly<{
       kind: 'partial';
       published: readonly SocialPublishedPostRef[];
@@ -194,13 +195,17 @@ function attentionOf(
   account: SocialAccountFacts,
 ): SocialPostAttention | null {
   const { outcome, occurrence } = post;
-  if (outcome?.status === 'outcome_unknown')
+  if (outcome?.status === 'outcome_unknown' ||
+      (outcome?.status === 'failed' && outcome.code === 'verified_unsent') ||
+      (outcome?.status === 'partial' && outcome.cause.code === 'verified_unsent'))
     return {
       kind: 'notConfirmed',
       profileUrl: ('profileUrl' in outcome && outcome.profileUrl) || account.profileUrl,
-      ...('code' in outcome ? { code: outcome.code } : {}),
+      ...('code' in outcome && outcome.code === 'publish_in_progress' ? { code: outcome.code } : {}),
+      ...('posts' in outcome && outcome.posts?.length ? { published: outcome.posts } : {}),
+      ...(outcome.status !== 'outcome_unknown' ? { reconciledFailure: true } : {}),
     };
-  if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts && outcome.failedIndex !== undefined))
+  if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts?.length && outcome.failedIndex !== undefined))
     return {
       kind: 'partial',
       published: outcome.posts ?? [],
@@ -212,7 +217,7 @@ function attentionOf(
   const failure =
     outcome?.status === 'failed' ? outcome : occurrence?.state === 'failed' ? occurrence : undefined;
   if (failure) {
-    if (failure.code === 'media_file_missing') {
+    if (failure.code === 'media_file_missing' || failure.code === 'media_changed') {
       const path =
         failure.mediaPath ??
         post.parts
@@ -267,7 +272,7 @@ export function projectSocialQueue(
   for (const post of input.posts) {
     const account = accounts.get(post.accountId);
     if (account === undefined) continue;
-    if (post.outcome?.status === 'published') continue;
+    if (post.outcome?.status === 'published' || post.outcome?.status === 'cancelled') continue;
     if (post.outcome === null && !post.automationEnabled) continue;
     const attention = attentionOf(post, account);
     queued.push({

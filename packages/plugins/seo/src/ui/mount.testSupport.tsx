@@ -47,7 +47,7 @@ export async function mountSeoSurface(
       surface,
       launchInput,
       surfaceContext: createSurfaceContextFixture({ colorScheme: 'light' }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers,
     });
   });

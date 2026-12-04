@@ -7,7 +7,7 @@ import type { Finding } from './checks.js';
 import { evidence } from './html.js';
 import { noindex } from './crawler.js';
 import { SEO_PLUGIN_ID } from './seoActionIds.js';
-import { readSite, text, type Site } from './sites.js';
+import { readSite, text, writeSiteHistory, type Site } from './sites.js';
 
 const day = 86_400_000;
 const date = (timestamp: number) => new Date(timestamp).toISOString().slice(0, 10);
@@ -31,7 +31,9 @@ const gscAccountRef = defineProtocolObject({
     accountId: text,
 }, { policy: 'closed' });
 export const gscSyncInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef }, { policy: 'closed' });
-export const gscAuditInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional() }, { policy: 'closed' });
+export const gscAuditInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
+    includeExtensions: defineProtocolLiteral(true).optional(),
+}, { policy: 'closed' });
 export const gscReportInput = defineProtocolObject({ siteId: text, connectedAccount: gscAccountRef.optional(),
     compareDeployCrawlId: text.optional(), startDate: text.optional(), endDate: text.optional(),
     device: text.optional(), country: text.optional(),
@@ -51,7 +53,9 @@ function parseRows(body: Uint8Array, keyCount: number): SearchRow[] {
         if (data.rows === undefined) return [];
         if (Array.isArray(data.rows) && data.rows.every((row): row is SearchRow => row && Array.isArray(row.keys)
             && row.keys.length === keyCount && row.keys.every((key: unknown) => typeof key === 'string')
-            && ['clicks', 'impressions', 'ctr', 'position'].every(field => Number.isFinite(row[field])))) return data.rows;
+            && ['clicks', 'impressions', 'ctr', 'position'].every(field => Number.isFinite(row[field])))) {
+            return data.rows.map(({ keys, clicks, impressions, ctr, position }) => ({ keys, clicks, impressions, ctr, position }));
+        }
     } catch { /* The provider response is untrusted. */ }
     throw new PluginError({ code: 'gsc_invalid_response' });
 }
@@ -65,11 +69,17 @@ async function searchClient(site: Site, selection: ReturnType<typeof gscAccountR
     const material = await connectedAccounts.materialize(GSC_PURPOSE,
         { kind: 'httpHeaders', origin: GSC_API_ORIGIN, headerNames: ['authorization'] }, { signal, expectedAccount: selection });
     if (material.kind !== 'httpHeaders') throw new PluginError({ code: 'gsc_connection_required' });
-    const url = GSC_API_ORIGIN + '/webmasters/v3/sites/' + encodeURIComponent(site.gscProperty) + '/searchAnalytics/query';
+    return createSearchClient(site.gscProperty, material.headers, http, signal);
+}
+
+function createSearchClient(property: string, headers: Readonly<Record<string, string>>,
+    http: Pick<PluginInvocationContext['services']['http'], 'request'>, signal: AbortSignal,
+) {
+    const url = GSC_API_ORIGIN + '/webmasters/v3/sites/' + encodeURIComponent(property) + '/searchAnalytics/query';
     return async (dimensions: Dimension[], window: Window, filters: SearchFilter[] = []) => {
         const response = await http.request({
             url, method: 'POST', redirect: 'error',
-            headers: { ...material.headers, 'content-type': 'application/json' },
+            headers: { ...headers, 'content-type': 'application/json' },
             body: new TextEncoder().encode(JSON.stringify({
                 ...window, dataState: 'final', dimensions, rowLimit: SEARCH_ANALYTICS_ROW_LIMIT,
                 ...(filters.length ? { dimensionFilterGroups: [{ groupType: 'and', filters }] } : {}),
@@ -84,14 +94,8 @@ async function searchClient(site: Site, selection: ReturnType<typeof gscAccountR
 const metricValues = (row: Metrics) => [row.clicks, row.impressions, row.ctr, row.position];
 const dimensions = ['query', 'page'] as const;
 
-export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void) {
-    const { value: site } = await readSite(input.siteId, context, true);
-    const db = await openSeoDatabase(context);
-    const { signal } = context;
-    const latest = await getLatestFinalDate(db, site.id, signal);
-    const now = Date.now();
+async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number) {
     const endDate = californiaDate(now);
-    const search = await searchClient(site, input.connectedAccount, context);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];
     const latestFinalDate = daily.reduce((last, row) => row.keys[0] > last ? row.keys[0] : last, latest ?? '');
@@ -99,7 +103,32 @@ export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, c
     const windowStart = offset(windowEnd, -27);
     const window = { startDate: windowStart, endDate: windowEnd };
     const [queries, pages] = await Promise.all([search(['query'], window), search(['page'], window)]);
-    await db.transaction(async tx => {
+    return { daily, queries, pages, latestFinalDate: latestFinalDate || null, windowStart, windowEnd };
+}
+
+export function fetchHostedGscSync(input: {
+    gscProperty: string; latestFinalDate?: string; accessToken: string;
+    http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
+}) {
+    const { latestFinalDate, gscProperty, accessToken, http, signal } = input;
+    if (!gscProperty.trim() || (latestFinalDate !== undefined
+        && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))
+            || date(Date.parse(latestFinalDate)) !== latestFinalDate))) {
+        throw new PluginError({ code: 'invalid_input' });
+    }
+    return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
+        latestFinalDate ?? null, Date.now());
+}
+
+export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void) {
+    const { value: site } = await readSite(input.siteId, context, true);
+    const db = await openSeoDatabase(context);
+    const { signal } = context;
+    const latest = await getLatestFinalDate(db, site.id, signal);
+    const now = Date.now();
+    const search = await searchClient(site, input.connectedAccount, context);
+    const { daily, queries, pages, latestFinalDate, windowStart, windowEnd } = await fetchSearchRows(search, latest, now);
+    await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         function* dailyRows() {
             for (const row of daily) yield [site.id, row.keys[0], ...metricValues(row), now];
         }
@@ -124,14 +153,36 @@ export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, c
             }
             await insertSeoRows(tx, 'gsc_dimensions', dimensionRows(), signal);
         }
-    }, { signal });
+    }, { signal }));
     publish(site.id);
-    return { latestFinalDate: latestFinalDate || null, dailyRows: daily.length, queries: queries.length, pages: pages.length };
+    return { latestFinalDate, dailyRows: daily.length, queries: queries.length, pages: pages.length };
 }
 
 type DimensionRow = Metrics & { key: string; windowStart: string; windowEnd: string; incomplete: boolean };
 type DailyRow = Metrics & { date: string };
 type DeployRow = { crawlId: string; deploymentId: string; startedAt: number; deploymentObservedAt: number | null; commitSha: string | null; finishedAt: number | null };
+function deployWindows(deploy: DeployRow) {
+    const day = californiaDate(deploy.deploymentObservedAt ?? deploy.startedAt);
+    return {
+        before: { startDate: offset(day, -7), endDate: offset(day, -1) },
+        after: { startDate: day, endDate: offset(day, 6) },
+    };
+}
+
+function deployImpressions(deploy: DeployRow, daily: ReadonlyMap<string, number>, latest: string | null) {
+    const { before, after } = deployWindows(deploy);
+    if (!latest || after.endDate > latest) return null;
+    let beforeTotal = 0;
+    let afterTotal = 0;
+    for (let day = 0; day < 7; day++) {
+        const previous = daily.get(offset(before.startDate, day));
+        const current = daily.get(offset(after.startDate, day));
+        if (previous === undefined || current === undefined) return null;
+        beforeTotal += previous;
+        afterTotal += current;
+    }
+    return beforeTotal ? Math.round((afterTotal - beforeTotal) * 100 / beforeTotal) : null;
+}
 type DeployChange = { url: string; impressionsDelta: number }
     | { url: string; status: 'not_in_top_rows'; beforeImpressions: number; impressionsDelta: null };
 type DeployComparison = { status: 'awaiting_final_data'; changes: [] }
@@ -234,13 +285,10 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     if (input.compareDeployCrawlId) {
         const deploy = deploys.find(row => row.crawlId === input.compareDeployCrawlId);
         if (!deploy) throw new PluginError({ code: 'gsc_deploy_not_found' });
-        const deployed = californiaDate(deploy.deploymentObservedAt ?? deploy.startedAt);
-        const afterEnd = offset(deployed, 6);
-        if (!latestFinalDate || afterEnd > latestFinalDate) {
+        const { before: beforeWindow, after: afterWindow } = deployWindows(deploy);
+        if (!latestFinalDate || afterWindow.endDate > latestFinalDate) {
             deployComparison = { status: 'awaiting_final_data', changes: [] };
         } else {
-            const beforeWindow = { startDate: offset(deployed, -7), endDate: offset(deployed, -1) };
-            const afterWindow = { startDate: deployed, endDate: afterEnd };
             const [before, after] = await Promise.all([search(['page'], beforeWindow), search(['page'], afterWindow)]);
             const afterByUrl = new Map(after.map(row => [row.keys[0], row.impressions]));
             const incomplete = before.length === SEARCH_ANALYTICS_ROW_LIMIT || after.length === SEARCH_ANALYTICS_ROW_LIMIT;
@@ -255,5 +303,8 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
             deployComparison = { status: 'comparable', before: beforeWindow, after: afterWindow, incomplete, changes };
         }
     }
-    return { daily, latestFinalDate, queries, pages, deploys, opportunities, deployComparison };
+    const impressionsByDate = new Map(daily.map(row => [row.date, row.impressions]));
+    return { daily, latestFinalDate, queries, pages,
+        deploys: deploys.map(deploy => ({ ...deploy, impressionsChange: deployImpressions(deploy, impressionsByDate, latestFinalDate) })),
+        opportunities, deployComparison };
 }

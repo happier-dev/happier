@@ -65,6 +65,7 @@ export type SeoOverviewProps = Readonly<{
   onPeriodChange: (period: SeoPeriod) => void;
   device: SeoDevice;
   onDeviceChange: (device: SeoDevice) => void;
+  searchFiltersEnabled?: boolean;
   country: string | null;
   onCountryChange: (country: string | null) => void;
   countries: readonly Readonly<{ value: string; label: string }>[];
@@ -121,7 +122,7 @@ function FilterBar(props: SeoOverviewProps) {
         presentation="segmented"
         options={DEVICES}
         value={props.device}
-        disabled={offline}
+        disabled={offline || props.searchFiltersEnabled === false}
         onChange={(value) => props.onDeviceChange(value as SeoDevice)}
       />
       <Select

@@ -23,6 +23,22 @@ function body(request: HttpRequest) {
 }
 
 describe('social provider publication', () => {
+    it('sends clickable Bluesky links using byte offsets in the original text', async () => {
+        const { calls, http } = fixture(() => ({ body: { uri: 'at://did:plc:alice/app.bsky.feed.post/1', cid: 'cid' } }));
+        const adapter = social.blueskyAdapter({ http, signal }, 'https://bsky.social', {
+            did: 'did:plc:alice', handle: 'alice.bsky.social', accessJwt: 'access', refreshJwt: 'refresh',
+        });
+        const text = '🌱 Read (https://example.com/a), then https://example.org/b.';
+        await adapter.publish({ text });
+        const { record } = body(calls[0]!);
+        expect(record.facets).toHaveLength(2);
+        expect(record.facets.map(({ index, features }: { index: { byteStart: number; byteEnd: number }; features: unknown }) => ({
+            text: Buffer.from(text).subarray(index.byteStart, index.byteEnd).toString(), features,
+        }))).toEqual(['https://example.com/a', 'https://example.org/b'].map(uri => ({
+            text: uri, features: [{ $type: 'app.bsky.richtext.facet#link', uri }],
+        })));
+    });
+
     it('uses one credential acquisition for a thread and sends one publish per part', async () => {
         expect(social).toHaveProperty('publishThread');
         let acquisitions = 0;
@@ -91,6 +107,7 @@ describe('social provider publication', () => {
         await expect(social.publishThread(async () => linkedin, textParts)).rejects.toMatchObject({ code: 'unsupported_by_provider' });
         expect(calls).toHaveLength(0);
         await expect(linkedin.listReplies('urn:li:share:1')).rejects.toMatchObject({ code: 'unsupported_by_provider' });
+        expect(calls).toHaveLength(0);
     });
 
     it.each([

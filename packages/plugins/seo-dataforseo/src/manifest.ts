@@ -37,7 +37,10 @@ export const plugin = definePlugin({
     actions: dataForSeoActions,
     contributesTo: {
         'happier.seo': { checks: { 'keyword-enrichment': seoChecksProtocol.contribute({
-            operations: { audit: seoChecksProtocol.operations.audit.bind(DATAFORSEO_ACTION_IDS.audit) },
+            operations: {
+                audit: seoChecksProtocol.operations.audit.bind(DATAFORSEO_ACTION_IDS.audit),
+                keywordMetric: seoChecksProtocol.operations.keywordMetric.bind(DATAFORSEO_ACTION_IDS.keywordMetricForSeo),
+            },
         }) } },
     },
     connectedAccountDescriptors: {

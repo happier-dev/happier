@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import {
   Avatar,
@@ -8,13 +8,18 @@ import {
   Heading,
   Item,
   ItemGroup,
+  LocalDateTimeField,
   Row,
   Stack,
+  Text,
+  TextField,
   usePluginTheme,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   HappierSocialThreadPreview,
+  resolveHappierFutureLocalDateTime,
+  toHappierLocalDateTimeDraft,
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import type {
@@ -22,6 +27,7 @@ import type {
   SocialNetwork,
   SocialPartFacts,
   SocialPublishedPost,
+  SocialPublishedPostRef,
   SocialQueuedPost,
   SocialReply,
 } from '../model.js';
@@ -45,10 +51,91 @@ export type SocialPostIntents = Readonly<{
   postTheRest: (post: SocialQueuedPost) => void;
   openLink: (url: string) => void;
   replyWithAgent: (reply: SocialReply, post: SocialPublishedPost) => void;
+  renderPublishedReplies?: (post: SocialPublishedPost) => ReactNode;
+  saveScheduled?: (post: SocialQueuedPost, patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+  reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
 }>;
 
 export type SocialNetworkMark = (network: SocialNetwork) => ReactNode;
+
+function OutcomeForm({ post, reconcile }: {
+  post: SocialQueuedPost; reconcile: NonNullable<SocialPostIntents['reconcile']>;
+}) {
+  const t = usePluginTranslation();
+  const attention = post.attention;
+  const known = attention?.kind === 'notConfirmed' ? attention.published ?? [] : [];
+  const [posts, setPosts] = useState<readonly SocialPublishedPostRef[]>(
+    () => post.parts.map((_, index) => known[index] ?? { id: '', url: '' }),
+  );
+  const [busy, setBusy] = useState(false);
+  const settle = async (resolution: Parameters<typeof reconcile>[1]) => {
+    setBusy(true);
+    try { await reconcile(post, resolution); }
+    finally { setBusy(false); }
+  };
+  return <ItemGroup title={t('plugins.social.recovery.title', 'Publication outcome')}
+    description={t('plugins.social.recovery.description', 'Check the network and confirm the original send has stopped. Record the post links if it went out.')}>
+    {posts.map((entry, index) => {
+      if (known[index]) return <Text key={index} value={entry.url} />;
+      const change = (field: 'id' | 'url', value: string) => setPosts(previous =>
+        previous.map((entry, current) => current === index ? { ...entry, [field]: value } : entry));
+      return <Stack key={index} gap="small">
+        <TextField label={t('plugins.social.recovery.id', 'Network post ID for part {part}', { part: index + 1 })}
+          value={entry.id} onChange={value => change('id', value)} autoCapitalize="none" autoCorrect={false} />
+        <TextField label={t('plugins.social.recovery.url', 'Post URL for part {part}', { part: index + 1 })}
+          value={entry.url} onChange={value => change('url', value)} keyboardType="url" />
+      </Stack>;
+    })}
+    <Row gap="small">
+      <Button title={t('plugins.social.recovery.published', 'Mark as published')}
+        disabled={busy || posts.some(({ id, url }) => !id.trim() || !/^https:\/\//u.test(url))}
+        onPress={() => settle({ status: 'published', posts })} />
+      {attention?.kind === 'notConfirmed' && !attention.reconciledFailure && <Button
+        title={t('plugins.social.recovery.failed', 'Mark as failed')} variant="secondary" disabled={busy}
+        onPress={() => settle({ status: 'failed' })} />}
+    </Row>
+  </ItemGroup>;
+}
+
+function ScheduledEditForm({ post, mode, onSave }: {
+  post: SocialQueuedPost; mode: 'parts' | 'time';
+  onSave: (patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
+}) {
+  const t = usePluginTranslation();
+  const [parts, setParts] = useState(post.parts);
+  const [when, setWhen] = useState(() => toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
+  const [saving, setSaving] = useState(false);
+  const date = mode === 'time' ? resolveHappierFutureLocalDateTime(when, Date.now()) : null;
+  return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
+    {mode === 'time' ? <LocalDateTimeField value={when} onChange={setWhen} nowMs={Date.now()} testIDPrefix="social.edit.scheduledAt"
+      labels={{ date: t('plugins.social.edit.date', 'Date'), time: t('plugins.social.edit.clockTime', 'Time'),
+        pastInstant: t('plugins.social.edit.future', 'Choose a future time.') }} /> :
+      parts.map((part, index) => {
+        const change = (next: SocialPartFacts) => setParts(parts => parts.map((part, at) => at === index ? next : part));
+        return <Stack key={index} gap="small">
+          <TextField label={t('plugins.social.edit.text', 'Text for part {part}', { part: index + 1 })} multiline
+            value={part.text} onChange={text => change({ ...part, text })} />
+          {part.media?.map((media, at) => <Row key={at} gap="small" align="center">
+            <Stack grow><TextField label={t('plugins.social.edit.path', 'Attachment {file} workspace path', { file: at + 1 })}
+              value={media.path} autoCapitalize="none" autoCorrect={false}
+              onChange={path => change({ ...part, media: part.media?.map((media, slot) => slot === at ? { ...media, path } : media) })} /></Stack>
+            <Button title={t('plugins.social.edit.remove', 'Remove')} variant="plain"
+              onPress={() => change({ ...part, media: part.media?.filter((_, slot) => slot !== at) })} />
+          </Row>)}
+          <Button title={t('plugins.social.edit.add', 'Add attachment')} variant="secondary"
+            onPress={() => change({ ...part, media: [...(part.media ?? []), { path: '' }] })} />
+        </Stack>;
+      })}
+    <Button title={t('plugins.social.edit.save', 'Save changes')}
+      disabled={saving || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
+      onPress={async () => {
+        setSaving(true);
+        try { await onSave(date === null ? { parts } : { scheduledAt: date }); }
+        finally { setSaving(false); }
+      }} />
+  </ItemGroup>;
+}
 
 function fileName(path: string): string {
   return path.slice(
@@ -129,7 +216,9 @@ export function QueuedPostDetail(
 ): ReactElement {
   const t = usePluginTranslation();
   const { post, clock, intents } = props;
+  const [editor, setEditor] = useState<'parts' | 'time' | 'outcome' | null>(null);
   const unconfirmed = post.attention?.kind === 'notConfirmed' ? post.attention : null;
+  const editable = post.attention === null || post.attention.kind === 'missed' || post.attention.kind === 'mediaMissing';
   const when = whenWords(t, post.scheduledAt, clock);
   const attention =
     post.attention === null
@@ -158,12 +247,12 @@ export function QueuedPostDetail(
           }
           subtitleNumberOfLines={3}
           {...(attention === null ? {} : { tone: attention.tone })}
-          accessory={unconfirmed ? undefined : (
+          accessory={unconfirmed || (intents.saveScheduled && (!editable || post.attention?.kind === 'mediaMissing')) ? undefined : (
             <Button
               title={t('plugins.social.action.reschedule', 'Reschedule…')}
               variant="secondary"
               size="small"
-              onPress={() => intents.reschedule(post)}
+              onPress={() => intents.saveScheduled ? setEditor('time') : intents.reschedule(post)}
               testID="social.detail.reschedule"
             />
           )}
@@ -214,23 +303,35 @@ export function QueuedPostDetail(
           narrow={props.narrow}
         />
       </Stack>
-      {unconfirmed?.profileUrl ? (
+      {editor === 'outcome' && unconfirmed && intents.reconcile ? <OutcomeForm post={post}
+        reconcile={async (post, resolution) => {
+          const saved = await intents.reconcile!(post, resolution);
+          if (saved) setEditor(null);
+          return saved;
+        }} /> : null}
+      {(editor === 'parts' || editor === 'time') && editable && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
+        onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
+      {unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
-          <Button
+          {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
             variant="secondary"
             onPress={() => intents.verifyOnProfile(post)}
-          />
+          /> : null}
+          {intents.reconcile ? <Button title={t('plugins.social.recovery.record', 'Record outcome')}
+            onPress={() => setEditor(editor === 'outcome' ? null : 'outcome')} /> : null}
         </DetailsPaneFooter>
       ) : null}
       {!unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
         <Row gap="small" align="center">
-          <Button
-            title={t('plugins.social.action.editWithAgent', 'Edit with agent')}
+          {!intents.saveScheduled || editable ? <Button
+            title={intents.saveScheduled
+              ? post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')
+              : t('plugins.social.action.editWithAgent', 'Edit with agent')}
             variant="secondary"
-            onPress={() => intents.editWithAgent(post)}
+            onPress={() => intents.saveScheduled ? setEditor('parts') : intents.editWithAgent(post)}
             testID="social.detail.edit"
-          />
+          /> : null}
           {post.attention?.kind !== 'partial' && (
             <Button
               title={t('plugins.social.action.postNow', 'Post now')}
@@ -350,7 +451,7 @@ export function PublishedPostDetail(
           meta={timeWords(post.publishedAt, clock)}
         />
       </Stack>
-      <ItemGroup
+      {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post) : <ItemGroup
         surface="none"
         title={t('plugins.social.detail.replies', 'Replies')}
         description={
@@ -363,7 +464,7 @@ export function PublishedPostDetail(
                 )
               : t(
                   'plugins.social.detail.replies.waiting',
-                  '{count} you haven’t answered. An agent drafts in your voice; you approve before it posts.',
+                  '{count} you haven’t answered.',
                   { count: waiting },
                 )
         }
@@ -377,7 +478,7 @@ export function PublishedPostDetail(
             intents={props.intents}
           />
         ))}
-      </ItemGroup>
+      </ItemGroup>}
     </Stack>
   );
 }

@@ -6,7 +6,7 @@ import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { crawlSite, noindex, type Page } from './crawler.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, insertCrawl, insertSeoRows, jsonRow, openSeoDatabase, pageJson, readJsonPage } from './database.js';
 import { evidence } from './html.js';
-import { httpUrl, integer, readSite, text, type Site } from './sites.js';
+import { httpUrl, integer, readSite, text, writeSiteHistory, type Site } from './sites.js';
 
 export const crawlInput = defineProtocolObject({ siteId: text, deploymentId: text.optional(),
     receiptRevision: integer.optional(), deploymentObservedAt: integer.optional(), trigger: text.optional() }, { policy: 'closed' });
@@ -103,7 +103,7 @@ export async function runCrawl(
         if (page.statusCode && page.statusCode >= 200 && page.statusCode < 600) bands[Math.floor(page.statusCode / 100)]++;
         if (noindex(page.robotsMeta)) noindexCount++;
     }
-    await db.transaction(async tx => {
+    await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
         await insertCrawl(tx, {
             id: crawlId, site_id: site.id, trigger: input.deploymentId ? 'deploy' : input.trigger === 'schedule' ? 'schedule' : 'manual',
             environment_id: site.environmentId, deployment_id: input.deploymentId ?? null, receipt_revision: input.receiptRevision ?? null,
@@ -121,7 +121,7 @@ export async function runCrawl(
             }
             await insertSeoRows(tx, `crawl_pages (${columns})`, rows(), signal);
         }
-    }, { signal });
+    }, { signal }));
     publish(site.id);
     const notification = input.deploymentId && result.state === 'succeeded'
         ? await notifyCriticalRegression(site.id, crawlId, input.deploymentId, db, context) : null;

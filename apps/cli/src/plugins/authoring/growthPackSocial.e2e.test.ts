@@ -49,7 +49,7 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     const send = vi.fn<Parameters<typeof createStablePluginHttpHost>[0]['adapter']['request']>(async request => {
         expect(request).toMatchObject({ method: 'POST', url: 'https://api.x.com/2/tweets' });
         expect(new Headers(request.headers).get('authorization')).toBe('Bearer ' + token);
-        expect(JSON.parse(Buffer.from(request.body!).toString())).toEqual({ text: 'Ready to ship' });
+        expect(JSON.parse(Buffer.from(request.body!).toString())).toEqual({ text: 'Updated and ready to ship' });
         return { status: 201, finalUrl: request.url, headers: {}, body: Buffer.from('{"data":{"id":"tweet-123"}}') };
     });
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected transport'); };
@@ -177,6 +177,13 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     expect(scheduled).toMatchObject({ ok: true, result: { automationId: expect.any(String), scheduledPostId: expect.any(String) } });
     const { scheduledPostId, automationId } = scheduled.result as { scheduledPostId: string; automationId: string };
     expect((await collection.get(scheduledPostId))?.value.contentHash).toBe(contentHash);
+    const updatedParts = [{ text: 'Updated and ready to ship' }];
+    const edit = { action: address(ids.scheduledUpdate), input: { account, scheduledPostId, parts: updatedParts } };
+    const editApproval = createHostReviewedChildPortV1({ actionId: 'action.invoke', input: edit, context: human, reviewAdmitted: true });
+    await expect(invoke({ ...edit, context: { ...human, hostReviewedChild: editApproval } })).resolves.toMatchObject({ ok: true });
+    expect(await collection.get(scheduledPostId)).toMatchObject({ value: {
+        automationId, scheduledAt: due, parts: updatedParts, contentHash: expect.not.stringMatching(contentHash),
+    } });
     const stored = automations.get(automationId);
     const trigger = stored?.triggers[0];
     if (stored?.executionRecipe?.v !== 2 || trigger?.kind !== 'schedule' || trigger.schedule.kind !== 'once') {

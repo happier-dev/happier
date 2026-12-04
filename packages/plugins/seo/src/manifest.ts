@@ -1,9 +1,10 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { seoDatabase, openSeoDatabase } from './database.js';
-import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
-import { listSites, listSitesInput, readSite, removeSite, saveSite, saveSiteInput, siteInput, sites } from './sites.js';
+import { PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { listSites, listSitesInput, readSite, removeSite, saveSite, saveSiteInput, siteInput, sites, text } from './sites.js';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
-import { seoChecksProtocol, type Finding } from './checks.js';
+import { seoChecksProtocol, type Finding, type KeywordMetric } from './checks.js';
 import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, runCrawl, CRITICAL_NOTIFICATION } from './history.js';
 import { auditSearch, gscAuditInput, gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
 import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccount } from './gscAccount.js';
@@ -30,8 +31,9 @@ function unavailableResource(): never {
     throw new PluginError({ code: 'plugin_resource_producer_placement_unavailable' });
 }
 type AuditExtension = Finding & { source: string };
-type AuditResult = ((ReturnType<typeof auditCrawl> & { extensions: AuditExtension[] })
+export type AuditResult = ((ReturnType<typeof auditCrawl> & { extensions: AuditExtension[] })
     | { crawl: null; findings: []; extensions: [] }) & { sourceErrors: AuditSourceError[] };
+const keywordMetricInput = defineProtocolObject({ keyword: text }, { policy: 'closed' });
 
 const actions = {
     [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput, run: listSites },
@@ -39,8 +41,21 @@ const actions = {
         confirmation: { title: 'Save SEO site', body: 'Save this site configuration to your Happier Account.' },
         inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
     [ids.siteRemove]: { ...global, title: 'Remove an SEO site', dangerLevel: 'destructive' as const, irreversible: true as const,
-        confirmation: { title: 'Remove SEO site', body: 'Remove this site configuration from your Happier Account.' },
+        confirmation: { title: 'Remove SEO site', body: 'Remove this site and delete its crawl and Search Console history.' },
         inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeSite(siteId, context) },
+    [ids.siteContext]: { ...safe, title: 'Find site product context', inputSchema: siteInput,
+        async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
+            const { value: site } = await readSite(siteId, context, true);
+            if (!site.workspaceTarget) return { context: null };
+            const files = await context.services.actions.execute('daemon.filesystem.listFiles', {
+                rootPath: site.workspaceTarget.directory, query: PRODUCT_CONTEXT_PATH, includeHidden: true,
+            }, { signal: context.signal });
+            if (!('ok' in files) || !files.ok) throw new PluginError({ code: 'code' in files ? String(files.code) :
+                'errorCode' in files ? files.errorCode : 'seo_context_unavailable' });
+            return { context: files.paths.some(path => path.replaceAll('\\', '/') === PRODUCT_CONTEXT_PATH)
+                ? { path: PRODUCT_CONTEXT_PATH, where: site.workspaceTarget.directory }
+                : null };
+        } },
     [ids.crawlRun]: { ...writesLocal, title: 'Crawl a site', inputSchema: crawlInput,
         confirmation: { title: 'Crawl site', body: 'Read the site and record a new crawl on the home machine.' },
         operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
@@ -93,8 +108,8 @@ const actions = {
                 }
                 return extensions;
             };
-            const [searchFindings, extensions] = await Promise.all([search, readExtensions()]);
-            return { ...audit, findings: [...audit.findings, ...(searchFindings ?? []), ...extensions], extensions,
+            const [searchFindings, extensions] = await Promise.all([search, value.includeExtensions ? readExtensions() : []]);
+            return { ...audit, findings: [...audit.findings, ...(searchFindings ?? [])], extensions,
                 sourceErrors: [...searchErrors, ...sourceErrors] };
         } },
     [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
@@ -111,6 +126,22 @@ const actions = {
         async run(value: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext) {
             const { db, site } = await history(value.siteId, context);
             return reportSearch(value, context, db, site);
+        } },
+    [ids.keywordMetric]: { ...safe, title: 'Look up keyword volume and difficulty', inputSchema: keywordMetricInput,
+        async run(value: ReturnType<typeof keywordMetricInput.parse>, { services, signal }: PluginInvocationContext): Promise<{ metric: KeywordMetric | null }> {
+            if (services.availability('targetedContributions').status !== 'available') return { metric: null };
+            const catalog = await services.targetedContributions.observeForSelf(plugin.contributionPoints.checks, { onInvalidated() {} });
+            try {
+                const { contributions } = await catalog.readCurrent({ signal });
+                for (const { operations } of contributions) {
+                    if (!operations.keywordMetric) continue;
+                    const result = await services.actions.executeAdmittedTargetedOperation(operations.keywordMetric, value, { signal });
+                    if (result.metric) return result;
+                }
+                return { metric: null };
+            } finally {
+                catalog.dispose();
+            }
         } },
 };
 

@@ -49,7 +49,7 @@ export function parseRobots(body: string) {
         const field = match[1].toLowerCase();
         const value = match[2].trim();
         if (field === 'sitemap') sitemaps.push(value);
-        if (field === 'user-agent' && /^(?:[a-z_-]+|\*)$/i.test(value)) {
+        if (field === 'user-agent' && /^(?:[a-z0-9_-]+|\*)$/i.test(value)) {
             if (!group || hasRules) {
                 group = { agents: [], rules: [] };
                 groups.push(group);

@@ -30,7 +30,7 @@ describe('Social contribution', () => {
         const actions = new Map(contributes.actions.map(action => [action.id, action]));
         expect([...actions.keys()].sort()).toEqual([
             'account-info', 'post-content-hash', 'post-publish', 'post-replies-list', 'post-reply', 'post-schedule',
-            'post-scheduled-publish', 'scheduled-cancel', 'scheduled-list', 'scheduled-reconcile',
+            'post-scheduled-publish', 'scheduled-cancel', 'scheduled-list', 'scheduled-reconcile', 'scheduled-update',
         ].sort());
         expect(actions.get('post-publish')).toMatchObject({
             connectedAccountPurposeBindings: [{ path: 'account', purpose: 'social' }],

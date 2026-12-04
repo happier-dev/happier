@@ -12,6 +12,7 @@ export const SOCIAL_ACTIONS = {
     reply: 'post-reply',
     scheduledList: 'scheduled-list',
     scheduledCancel: 'scheduled-cancel',
+    scheduledUpdate: 'scheduled-update',
     scheduledReconcile: 'scheduled-reconcile',
 } as const;
 

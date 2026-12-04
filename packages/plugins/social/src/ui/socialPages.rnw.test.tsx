@@ -135,6 +135,15 @@ async function mountNative(surface: ReturnType<typeof defineUiSurface>, handlers
 const nativeAccount = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
 const nativeAccounts = { accounts: [{ account: { ref: nativeAccount, displayName: 'Alice', status: 'connected' } }] };
 
+async function enterText(label: string, value: string) {
+  const field = [...document.querySelectorAll('textarea,input')].find(field => field.getAttribute('aria-label') === label);
+  if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) throw new Error(`Missing input ${label}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 describe('Social native surfaces', () => {
   it('retries the failed Social read without restarting the successful one', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
@@ -146,6 +155,7 @@ describe('Social native surfaces', () => {
           if (++accountReads === 1) throw new Error('Account read failed');
           return nativeAccounts;
         }
+        if (typeof action !== 'string' && action.localId === 'account-info') return null;
         historyReads++;
         return { items: [], nextCursor: null };
       },
@@ -158,11 +168,18 @@ describe('Social native surfaces', () => {
 
   it('shows an unconfirmed claim without offering a second send', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
+    const calls: Called = [];
     const page = await mountNative(surface, {
-      executeAction: ({ action }) => action === 'connectedServices.accounts.list' ? nativeAccounts : {
+      executeAction: ({ action, input }) => {
+        if (typeof action !== 'string' && action.localId === 'scheduled-reconcile') {
+          calls.push([action.localId, input]);
+          return { status: 'failed', code: 'verified_unsent' };
+        }
+        return action === 'connectedServices.accounts.list' ? nativeAccounts : {
         items: [{ id: 'claimed', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Claimed release' }],
           automation: null, outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } }],
         nextCursor: null,
+        };
       },
     });
     const claimed = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Claimed release'));
@@ -171,6 +188,71 @@ describe('Social native surfaces', () => {
     expect(byTestId('social.post.detail.claimed')?.textContent).toContain('Not confirmed');
     expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
     expect(await page.queryByRole('button', { name: 'Reschedule…' })).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: 'Record outcome' }));
+    await page.press(await page.getByRole('button', { name: 'Mark as failed' }));
+    expect(calls).toEqual([['scheduled-reconcile', { scheduledPostId: 'claimed', account: nativeAccount, resolution: { status: 'failed' } }]]);
+  });
+
+  it('uses the account profile and lets a person load and answer a published comment', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const calls: Called = [];
+    const profileUrl = 'https://x.com/alice';
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') {
+          expect(input).toEqual({ account: nativeAccount });
+          return { provider: 'x', handle: 'alice', displayName: 'Alice', profileUrl };
+        }
+        if (id === 'post-replies-list') return { items: [{ id: 'comment', author: 'Morgan', text: 'Looks good' }], nextCursor: null };
+        if (id === 'post-reply') { calls.push([id, input]); return { id: 'reply' }; }
+        return { items: [
+          { id: 'claim', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Unconfirmed' }], automation: null,
+            outcome: { status: 'outcome_unknown', code: 'publish_in_progress' } },
+          { id: 'sent', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Release notes' }], automation: null,
+            outcome: { status: 'published', posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] } },
+        ], nextCursor: null };
+      },
+      openExternalLink: ({ url }) => { calls.push(['openExternalLink', url]); },
+    });
+    await page.press(await page.getByRole('button', { name: 'Verify on profile' }));
+    expect(calls).toEqual([['openExternalLink', profileUrl]]);
+    expect(byTestId('social.network.x')).toBeTruthy();
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    const published = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Release notes'));
+    if (!published) throw new Error('Published post is missing');
+    await page.press(published);
+    expect(document.body.textContent).toContain('Looks good');
+    await page.press(await page.getByRole('button', { name: 'Reply' }));
+    await enterText('Your reply', 'Thanks!');
+    await page.press(await page.getByRole('button', { name: 'Send reply' }));
+    expect(calls.at(-1)).toEqual(['post-reply', { account: nativeAccount, postId: 'tweet', parentCommentId: 'comment', part: { text: 'Thanks!' } }]);
+  });
+
+  it('updates the selected post and relinks its attachment through the same Action', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const calls: Called = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        if (id === 'scheduled-update') { calls.push([id, input]); return { scheduledPostId: 'draft' }; }
+        return { items: [{ id: 'draft', account: nativeAccount, scheduledAt: NOW,
+          parts: [{ text: 'Original draft', media: [{ path: 'old.mp4' }] }], automation: { enabled: true },
+          outcome: { status: 'failed', code: 'media_file_missing', mediaPath: 'old.mp4' } }], nextCursor: null };
+      },
+    });
+    const draft = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original draft'));
+    if (!draft) throw new Error('Scheduled draft is missing');
+    await page.press(draft);
+    await page.press(await page.getByRole('button', { name: 'Relink file…' }));
+    await enterText('Text for part 1', 'Updated draft');
+    await enterText('Attachment 1 workspace path', 'new.mp4');
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
+      parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4' }] }] }]]);
   });
 
   it('refreshes accounts after managing a connection without reading post history again', async () => {
@@ -224,6 +306,7 @@ describe('Social native surfaces', () => {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
         calls.push([id, input]);
         if (id === 'post-publish') return receipt;
         if (id === 'scheduled-cancel') return { scheduledPostId: upcoming.id, cancelled: true };

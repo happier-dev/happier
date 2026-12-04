@@ -44,12 +44,6 @@ export function hashContent(draft: readonly StoredPart[]) {
     ])));
 }
 
-export function draftInput(draft: readonly StoredPart[]) {
-    return draft.map(({ text, media }) => ({
-        text, ...(media ? { media: media.map(({ path, altText }) => ({ path, ...(altText === undefined ? {} : { altText }) })) } : {}),
-    }));
-}
-
 export function recordedPosts(outcome: Record<string, unknown>): readonly Post[] {
     return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);
 }

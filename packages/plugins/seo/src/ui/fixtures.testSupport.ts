@@ -180,6 +180,7 @@ export const REPORT: SeoReport = {
       deploymentId: 'dpl-140',
       startedAt: at('2026-11-05', '18:12'),
       commitSha: '2d8b41e3f40',
+      impressionsChange: null,
       finishedAt: null,
       deploymentObservedAt: null,
     },
@@ -188,6 +189,7 @@ export const REPORT: SeoReport = {
       deploymentId: 'dpl-141',
       startedAt: at('2026-11-12', '22:05'),
       commitSha: '9c1e07b5aa2',
+      impressionsChange: 9,
       finishedAt: null,
       deploymentObservedAt: null,
     },
@@ -196,6 +198,7 @@ export const REPORT: SeoReport = {
       deploymentId: 'dpl-142',
       startedAt: at('2026-11-26', '19:40'),
       commitSha: '4f2a91c0d1e',
+      impressionsChange: null,
       finishedAt: null,
       deploymentObservedAt: null,
     },
@@ -242,6 +245,7 @@ export const BOTS: readonly SeoBot[] = [
     ];
 export const AUDIT: SeoAuditRead = {
   crawl: CRAWLS[0]!,
+  sourceErrors: [],
   robots: {
     status: 'present',
     bots: [...BOTS],

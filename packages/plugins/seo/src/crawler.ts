@@ -1,4 +1,5 @@
 import timers from 'node:timers/promises';
+import { aborted } from 'node:util';
 import { load } from 'cheerio';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -24,8 +25,11 @@ export const noindex = (value: string | null) => !!value?.toLowerCase().split(/[
 const MAX_SITEMAP_DEPTH = 3;
 const MAX_SITEMAP_FILES = 50;
 const MAX_SITEMAP_PAGES = 5_000;
+const ROBOTS_REDIRECTS = 5;
+// Bound each attempt, including DNS and a stalled response body.
+const REQUEST_TIMEOUT_MS = 30_000;
 
-type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number }>;
+type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number }>;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const MAX_RETRY_AFTER_MS = 5_000;
 
@@ -36,45 +40,62 @@ function retryDelay(headers: Headers, attempt: number): number {
 }
 
 export async function crawlSite(
-    site: Site, http: Pick<HttpService, 'request'> | undefined, signal: AbortSignal,
+    site: Pick<Site, 'baseUrl' | 'sitemapPageLimit' | 'noSitemapPageLimit'>,
+    http: Pick<HttpService, 'request'> | undefined, signal: AbortSignal,
     onPage?: (current: number) => void, options: CrawlOptions = {},
 ) {
-    const base = new URL(site.baseUrl);
+    let base = new URL(site.baseUrl);
     const statuses = new Map<string, number | null>();
     const nextRequestAt = new Map<string, number>();
     const minHostDelayMs = options.minHostDelayMs ?? 150;
+    // Keep the default sitemap capacity available after discovery documents.
+    const requestLimit = options.maxPages ?? Math.max(MAX_SITEMAP_PAGES, site.noSitemapPageLimit) + MAX_SITEMAP_FILES + ROBOTS_REDIRECTS + 2;
+    let requests = 0;
+    let truncated = false;
+    function hasRequest() {
+        if (requests < requestLimit) return true;
+        truncated = true;
+        return false;
+    }
     async function request(url: string, responseBody: 'buffer' | 'discard' = 'buffer') {
         const target = new URL(url);
+        let deadline: AbortSignal | undefined;
         try {
             const input = {
                 url, method: 'GET', redirect: 'manual', headers: { 'User-Agent': CRAWLER_AGENT }, responseBody,
             } as const;
             for (let attempt = 0;; attempt++) {
                 signal.throwIfAborted();
-                const connection = await publicCrawlConnection(target, options.lookup);
-                const delay = (nextRequestAt.get(connection.hostname) ?? 0) - performance.now();
+                if (!hasRequest()) return { error: 'request_limit_reached' } as const;
+                const delay = (nextRequestAt.get(target.hostname) ?? 0) - performance.now();
                 if (delay > 0) await timers.setTimeout(Math.ceil(delay), undefined, { signal });
                 signal.throwIfAborted();
-                nextRequestAt.set(connection.hostname, performance.now() + minHostDelayMs);
-                const response = http ? await http.request(input, { signal })
-                    : await requestPinnedPage(target, connection, input, signal);
+                requests++;
+                deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+                const requestSignal = AbortSignal.any([signal, deadline]);
+                const lookup = publicCrawlConnection(target, options.lookup);
+                const connection = await Promise.race([lookup, aborted(requestSignal, lookup).then(() => { throw requestSignal.reason; })]);
+                requestSignal.throwIfAborted();
+                nextRequestAt.set(target.hostname, performance.now() + minHostDelayMs);
+                const response = http ? { ...await http.request(input, { signal: requestSignal }), ttfbMs: null }
+                    : await requestPinnedPage(target, connection, input, requestSignal);
                 const headers = new Headers(response.headers);
                 if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
                     await timers.setTimeout(retryDelay(headers, attempt), undefined, { signal });
                     continue;
                 }
                 statuses.set(url, response.status);
-                return { status: response.status, headers, body: decoder.decode(response.body) };
+                return { status: response.status, headers, body: decoder.decode(response.body), ttfbMs: response.ttfbMs };
             }
         } catch (error) {
             signal.throwIfAborted();
             if (error instanceof PluginError && error.code !== 'outcome_unknown') throw error;
             statuses.set(url, null);
-            return null;
+            return { error: deadline?.aborted ? 'request_timeout' : 'site_unreachable' } as const;
         }
     }
     async function status(url: string) {
-        return statuses.has(url) ? statuses.get(url) ?? null : (await request(url, 'discard'))?.status ?? null;
+        return statuses.has(url) ? statuses.get(url) ?? null : (await request(url, 'discard')).status ?? null;
     }
     async function readDocument(url: URL, format: 'text' | 'xml', mayFetch: (url: URL) => boolean,
         options: { redirects?: number; takeRequest?: () => boolean } = {}) {
@@ -83,7 +104,7 @@ export async function crawlSite(
             if (options.takeRequest?.() === false) break;
             seen.add(url.href);
             const response = await request(url.href);
-            if (!response || response.status === 429 || response.status >= 500) break;
+            if ('error' in response || response.status === 429 || response.status >= 500) break;
             if (isCrawlRedirect(response.status)) {
                 const target = httpUrl(response.headers.get('location') ?? '', url.href);
                 if (!target || (options.redirects !== undefined && seen.size > options.redirects)) break;
@@ -102,10 +123,11 @@ export async function crawlSite(
     }
 
     // RFC 9309 §2.3.1.2 requires following at least five robots redirects.
-    const robotDocument = await readDocument(new URL('/robots.txt', base), 'text', () => true, { redirects: 5 });
-    const robots = parseRobots(robotDocument.body);
+    const readRobots = () => readDocument(new URL('/robots.txt', base), 'text', () => true, { redirects: ROBOTS_REDIRECTS });
+    let robotDocument = await readRobots();
+    let robots = parseRobots(robotDocument.body);
     const mayFetch = (url: URL) => url.origin === base.origin && robots.allows(CRAWLER_AGENT, url);
-    const robotsResult = { status: robotDocument.status as DocumentStatus, bots: robotDocument.status === 'inconclusive' ? [] : robots.matrix(base) };
+    const robotsResult = () => ({ status: robotDocument.status, bots: robotDocument.status === 'inconclusive' ? [] : robots.matrix(base) });
     const llms = { status: 'absent' as DocumentStatus, brokenLinks: [] as string[] };
     const pages = new Map<string, Page>();
     const links = new Map<string, string[]>();
@@ -114,38 +136,49 @@ export async function crawlSite(
         const existing = pages.get(url);
         if (existing) { existing.inSitemap ||= inSitemap; return existing; }
         const response = await request(url);
-        const statusCode = response?.status ?? null;
-        const contentType = response?.headers.get('content-type');
-        const parsed = response && validPage(statusCode) && (!contentType || /html/i.test(contentType))
+        const statusCode = response.status ?? null;
+        const contentType = response.headers?.get('content-type');
+        const parsed = !('error' in response) && validPage(statusCode) && (!contentType || /html/i.test(contentType))
             ? parsePage(response.body, url) : { ...emptyPage, links: [] };
         const { links: outgoing, ...metadata } = parsed;
-        const redirect = response && isCrawlRedirect(response.status) ? response.headers.get('location') : null;
-        const header = response?.headers.get('x-robots-tag');
+        const redirect = !('error' in response) && isCrawlRedirect(response.status) ? response.headers.get('location') : null;
+        const header = response.headers?.get('x-robots-tag');
         // Keep generic headers and directives for this crawler. Other crawlers' scoped directives do not apply.
         const headerRobots = header?.split(',').map(part => part.trim()).filter(part => !part.includes(':')
             || part.slice(0, part.indexOf(':')).toLowerCase() === CRAWLER_AGENT.toLowerCase())
             .map(part => part.replace(/^[^:]+:\s*/, '')).join(', ');
         const robotsMeta = [metadata.robotsMeta, headerRobots].filter(Boolean).join(', ') || null;
-        const page = { ...metadata, url, statusCode, robotsMeta,
-            fetchError: !response ? 'site_unreachable' : [429, 503].includes(response.status) ? 'inconclusive' : null,
+        const page: Page = { ...metadata, url, statusCode, robotsMeta,
+            fetchError: response.error ?? ([429, 503].includes(statusCode ?? 0) ? 'inconclusive' : null),
             redirectUrl: redirect ? httpUrl(redirect, url)?.href ?? null : null, inSitemap,
-            canonicalStatus: null, ttfbMs: null, fetchedAt: Date.now() };
+            canonicalStatus: null, ttfbMs: response.ttfbMs ?? null, fetchedAt: Date.now() };
         pages.set(url, page);
         links.set(url, page.redirectUrl ? [...outgoing, page.redirectUrl] : outgoing);
         onPage?.(pages.size);
         return page;
     }
-    if (robotDocument.status === 'inconclusive' || !mayFetch(base)) {
-        return { state: 'failed' as const, failureCode: robotDocument.status === 'inconclusive' ? 'inconclusive' : 'robots_disallowed',
-            pages: [], discovery: null, sitemapStatus: 'inconclusive' as const, truncated: false, robots: robotsResult, llms };
-    }
-    const home = await visit(base.href, false);
-    if (home.fetchError || (home.statusCode ?? 0) >= 500) {
-        return { state: 'failed' as const, failureCode: home.fetchError ?? 'site_unreachable',
-            pages: [home], discovery: null, sitemapStatus: 'inconclusive' as const, truncated: false, robots: robotsResult, llms };
+    const failed = (failureCode: string) => ({ state: 'failed' as const, failureCode,
+        pages: [...pages.values()], discovery: null, sitemapStatus: 'inconclusive' as const, truncated, robots: robotsResult(), llms });
+    for (;;) {
+        if (robotDocument.status === 'inconclusive') return failed('inconclusive');
+        if (!mayFetch(base)) return failed('robots_disallowed');
+        if (!hasRequest()) return failed('request_limit_reached');
+        const home = await visit(base.href, false);
+        if (home.fetchError || (home.statusCode ?? 0) >= 500) return failed(home.fetchError ?? 'site_unreachable');
+        if (home.statusCode === null || !isCrawlRedirect(home.statusCode)) break;
+        if (!home.redirectUrl) return failed('homepage_redirect_unresolved');
+        const next = new URL(home.redirectUrl);
+        const sameSite = next.hostname.replace(/^www\./, '') === base.hostname.replace(/^www\./, '')
+            && next.port === base.port && (next.protocol === base.protocol || next.protocol === 'https:');
+        if (!sameSite || pages.has(next.href)) return failed('homepage_redirect_unresolved');
+        const changedOrigin = next.origin !== base.origin;
+        base = next;
+        if (changedOrigin) {
+            robotDocument = await readRobots();
+            robots = parseRobots(robotDocument.body);
+        }
     }
 
-    let truncated = false;
     let sitemapStatus: DocumentStatus = 'absent';
     const sitemapUrls = new Map<string, number>();
     const sitemapPages = new Set<string>();
@@ -211,13 +244,15 @@ export async function crawlSite(
         }
     }
     const useSitemap = sitemapStatus === 'present' || sitemapPages.size > 0;
-    if (useSitemap) {
-        for (const url of sitemapPages) await visit(url, true);
-    } else {
-        const queue = new Set([base.href]);
-        for (const url of queue) {
-            if (pages.size >= site.noSitemapPageLimit && !pages.has(url)) { truncated = true; break; }
-            await visit(url, false);
+    const queue = useSitemap ? sitemapPages : new Set([base.href]);
+    const pageLimit = Math.min(options.maxPages ?? Infinity, useSitemap ? Infinity : site.noSitemapPageLimit);
+    for (const url of queue) {
+        if (!pages.has(url)) {
+            if (!hasRequest()) break;
+            if (pages.size >= pageLimit) { truncated = true; break; }
+        }
+        await visit(url, useSitemap);
+        if (!useSitemap) {
             for (const outgoing of links.get(url) ?? []) if (mayFetch(new URL(outgoing))) queue.add(outgoing);
         }
     }
@@ -233,5 +268,5 @@ export async function crawlSite(
     }
     return { state: 'succeeded' as const, failureCode: null, pages: [...pages.values()],
         discovery: useSitemap ? 'sitemap' as const : 'links' as const,
-        sitemapStatus, truncated, robots: robotsResult, llms };
+        sitemapStatus, truncated, robots: robotsResult(), llms };
 }

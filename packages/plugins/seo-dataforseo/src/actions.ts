@@ -53,6 +53,12 @@ function readFor<Input, Result>(
 }
 
 const audit = seoChecksProtocol.operations.audit.declaration;
+const seoMetric = seoChecksProtocol.operations.keywordMetric.declaration;
+
+async function boundSeoClient(context: AuditContext) {
+    const binding = await context.services.connectedAccounts.getBinding(DATAFORSEO_AUDIT_PURPOSE, { signal: context.signal });
+    return binding && createDataForSeoClient(context, { purpose: DATAFORSEO_AUDIT_PURPOSE, expectedAccount: binding.account });
+}
 
 export const dataForSeoActions = {
     [ids.keywordMetrics]: {
@@ -93,11 +99,21 @@ export const dataForSeoActions = {
         inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
         hostAccess: [DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK],
         async run({ baseUrl }: ReturnType<typeof audit.input.schema.parse>, context: AuditContext) {
-            const binding = await context.services.connectedAccounts.getBinding(DATAFORSEO_AUDIT_PURPOSE, { signal: context.signal });
-            if (!binding) return { findings: [] };
-            return readRankingFindings(baseUrl, createDataForSeoClient(context, {
-                purpose: DATAFORSEO_AUDIT_PURPOSE, expectedAccount: binding.account,
-            }));
+            const client = await boundSeoClient(context);
+            return client ? readRankingFindings(baseUrl, client) : { findings: [] };
+        },
+    },
+    [ids.keywordMetricForSeo]: {
+        ...safe, title: 'Read keyword volume and difficulty',
+        surfaces: seoMetric.surfaces, dangerLevel: seoMetric.dangerLevel,
+        inputSchema: seoMetric.input.schema, resultSchema: seoMetric.resultSchema,
+        hostAccess: [DATAFORSEO_AUDIT_PURPOSE, DATAFORSEO_NETWORK],
+        async run({ keyword }: ReturnType<typeof seoMetric.input.schema.parse>, context: AuditContext) {
+            const client = await boundSeoClient(context);
+            if (!client) return { metric: null };
+            const { keywords } = await readKeywordMetrics({ keywords: [keyword], locationCode: 2840, languageCode: 'en' }, client);
+            const result = keywords[0];
+            return { metric: result ? { volume: result.searchVolume, difficulty: result.difficulty } : null };
         },
     },
 };

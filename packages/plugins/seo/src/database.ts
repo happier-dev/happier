@@ -57,6 +57,29 @@ export function openSeoDatabase(context: PluginInvocationContext) {
     return context.services.storage.daemon.database('seo', { ...seoDatabase, signal: context.signal });
 }
 
+export async function deleteSiteHistory(siteId: string, context: PluginInvocationContext) {
+    const db = await openSeoDatabase(context);
+    const { signal } = context;
+    const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows;
+    await db.transaction(async tx => {
+        for (const [table, key, predicate] of [
+            ['crawl_pages', '(crawl_id,url)', 'crawl_id IN (SELECT id FROM crawls WHERE site_id=?)'],
+            ['crawls', 'id', 'site_id=?'],
+            ['gsc_daily', '(site_id,date)', 'site_id=?'],
+            ['gsc_dimensions', '(site_id,dimension,key)', 'site_id=?'],
+        ] as const) {
+            const select = key.replace(/[()]/g, '');
+            let changes: number;
+            do {
+                ({ changes } = await tx.execute(
+                    `DELETE FROM ${table} WHERE ${key} IN (SELECT ${select} FROM ${table} WHERE ${predicate} LIMIT ?)`,
+                    [siteId, limit], { signal },
+                ));
+            } while (changes === limit);
+        }
+    }, { signal });
+}
+
 export function insertCrawl(tx: DaemonDatabaseTransaction, values: Record<string, DaemonDatabaseValue>) {
     const columns = Object.keys(values);
     return tx.execute(`INSERT INTO crawls (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, Object.values(values));

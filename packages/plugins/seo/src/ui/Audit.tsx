@@ -4,6 +4,7 @@
  * Deploy diff is the same discipline over one deploy's changes.
  */
 import * as React from 'react';
+import { Image } from 'react-native';
 import {
   Badge,
   Banner,
@@ -50,7 +51,7 @@ export type SeoIssueDetail = Readonly<{
     /** The social account that would share it, when the Social plugin names one. */
     author?: Readonly<{ name: string; handle: string }>;
     text: string;
-    card: Readonly<{ domain: string; title?: string; description?: string }>;
+    card: Readonly<{ domain: string; title?: string; description?: string; imageUrl?: string }>;
   }> | null;
   tags: readonly SeoTagRow[] | null;
   pages: readonly Readonly<{
@@ -177,7 +178,11 @@ function SharePreview(
           card: (
             <HappierSocialCardPreview
               theme={theme}
-              card={share.card}
+              card={{
+                ...share.card,
+                ...(share.card.imageUrl ? { image: <Image source={{ uri: share.card.imageUrl }}
+                  style={{ width: '100%', height: '100%' }} accessibilityLabel="Page share image" /> } : {}),
+              }}
               form={form}
               network={network}
             />

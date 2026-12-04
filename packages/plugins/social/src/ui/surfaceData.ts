@@ -3,6 +3,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { projectSocialQueue, type SocialAccountFacts, type SocialOutcome, type SocialPartFacts } from './model.js';
 
@@ -16,6 +17,7 @@ type HistoryRow = Readonly<{
   parts: readonly SocialPartFacts[];
   outcome: SocialOutcome | null;
   automation: Automation | null;
+  contentHash?: string;
 }>;
 
 async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
@@ -42,11 +44,29 @@ async function readAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise
     const network = service.localId;
     if (service.pluginId !== SOCIAL_PLUGIN_ID || (network !== 'x' && network !== 'linkedin' && network !== 'bluesky')) return [];
     const name = account.displayName ?? accountId;
-    return [{ id: accountId, network, handle: name, displayName: name, profileUrl: '', reconnectRequired: account.status === 'needs_reauth' }];
+    return [{ id: accountId, network, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth' }];
   });
 }
 
-function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) {
+async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
+  const accounts = await readAccounts(host, signal);
+  return Promise.all(accounts.map(async account => {
+    if (account.reconnectRequired) return account;
+    try {
+      const info = await host.executeAction(socialRef(SOCIAL_ACTIONS.accountInfo), {
+        account: { service: socialRef(account.network), accountId: account.id },
+      }, { signal, machineAvailability: 'current' });
+      if (!info || typeof info !== 'object' || !('profileUrl' in info) || typeof info.profileUrl !== 'string') return account;
+      const facts = info as { profileUrl: string; handle: string; displayName: string; constraints?: Constraints };
+      return { ...account, ...facts };
+    } catch (error) {
+      signal.throwIfAborted();
+      return account;
+    }
+  }));
+}
+
+export function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) {
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<PromiseSettledResult<T>>();
   const reload = useCallback(() => setRevision(value => value + 1), []);
@@ -62,9 +82,9 @@ function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHostApi, s
   return [result, reload] as const;
 }
 
-export function useSocialData(host: PluginUiHostApi) {
+export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
   const [historyRead, reloadHistory] = useSocialRead(host, readHistory);
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
+  const [accountsRead, reloadAccounts] = useSocialRead(host, withPostingFacts ? readPostingAccounts : readAccounts);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();

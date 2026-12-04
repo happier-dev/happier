@@ -144,10 +144,14 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const account = { service: { pluginId: dataForSeo.manifest.id, localId: 'dataforseo' }, accountId: 'research' };
     const request = vi.fn<NonNullable<PluginTestServicesFixture['http']>['request']>(
         async input => {
-            expect(input.url).toBe('https://api.dataforseo.com/v3/dataforseo_labs/google/ranked_keywords/live');
             expect(new Headers(input.headers).get('authorization')).toBe(basic);
-            expect(JSON.parse(Buffer.from(input.body!).toString())).toEqual([{ target: 'fathom.example', item_types: ['organic'] }]);
-            const items = ['/', '/guide-00'].map(path => ({
+            const overview = input.url.endsWith('/keyword_overview/live');
+            expect(input.url).toBe(`https://api.dataforseo.com/v3/dataforseo_labs/google/${overview ? 'keyword_overview' : 'ranked_keywords'}/live`);
+            expect(JSON.parse(Buffer.from(input.body!).toString())).toEqual(overview
+                ? [{ keywords: ['growth'], location_code: 2840, language_code: 'en' }]
+                : [{ target: 'fathom.example', item_types: ['organic'] }]);
+            const items = overview ? [{ keyword: 'growth', keyword_info: { search_volume: 40 }, keyword_properties: { keyword_difficulty: 9 } }]
+                : ['/', '/guide-00'].map(path => ({
                 keyword_data: { keyword: 'growth', location_code: 2840, language_code: 'en', keyword_info: { search_volume: 40 } },
                 ranked_serp_element: { serp_item: { type: 'organic', url: origin + path } },
             }));
@@ -180,11 +184,12 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     }, createPluginInvocationServiceBinding(occurrenceId, 'seo-fixture-binding'));
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
         publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    let providerBound = true;
     const contributor = await createPluginTestkit({ manifest: dataForSeo.manifest, module: dataForSeo, services: {
         connectedAccounts: { ...unavailable.connectedAccounts,
             async getBinding(purpose) {
                 expect(purpose).toBe('dataforseo-audit');
-                return { purpose, service: account.service, account, target: { kind: 'account', displayName: 'Research' } };
+                return providerBound ? { purpose, service: account.service, account, target: { kind: 'account', displayName: 'Research' } } : null;
             },
             async materialize() { return { kind: 'httpHeaders', headers: { authorization: basic } }; },
         },
@@ -215,7 +220,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     await expect(action(ids.crawlDiff, { siteId, crawlId: first.crawlId })).resolves.toMatchObject({ banners: ['first_crawl'] });
     const firstPage = await action(ids.pagesList, { siteId, crawlId: first.crawlId, limit: 1 });
     expect(firstPage).toMatchObject({ nextCursor: origin + '/', items: [{ url: origin + '/', h1: 'Growth & search',
-        schemaTypes: ['FAQPage', 'WebPage'], ogImage: null }] });
+        schemaTypes: ['FAQPage', 'WebPage'], ogImage: null, ttfbMs: expect.any(Number) }] });
 
     regressed = true;
     const second = await action(ids.crawlRun, { siteId }) as { crawlId: string };
@@ -225,7 +230,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         Promise<{ previousCrawlId: string; nextCursor: string | null; changes: Array<{ code: string }>; banners: string[] }>;
     const firstDiff = await diff();
     expect(firstDiff.previousCrawlId).toBe(first.crawlId);
-    expect(firstDiff.changes.map(change => change.code)).toEqual(['became_noindex']);
+    expect(firstDiff.changes.filter(change => change.code !== 'ttfb_changed').map(change => change.code)).toEqual(['became_noindex']);
     expect(firstDiff.nextCursor).toBeTruthy();
     expect(sqlite.queryRows.length - start).toBe(2);
     const cursors = new Set<string>();
@@ -233,7 +238,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         expect(cursors.has(cursor)).toBe(false);
         cursors.add(cursor);
         const next = await diff(cursor);
-        expect(next.changes).toEqual([]);
+        expect(next.changes.filter(change => change.code !== 'ttfb_changed')).toEqual([]);
         cursor = next.nextCursor;
     }
 
@@ -252,11 +257,14 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         },
     };
     const auditStart = sqlite.queryRows.length;
-    const audit = await host.invokeAction(ids.audit, { siteId }, { ...placement, services: { targetedContributions: catalog } }) as {
-        findings: Array<{ code: string; severity: string; urls: string[]; source?: string }>;
+    const auditPlacement = { ...placement, services: { targetedContributions: catalog } };
+    expect(await host.invokeAction(ids.audit, { siteId }, auditPlacement)).toMatchObject({ extensions: [] });
+    expect(request).not.toHaveBeenCalled();
+    const audit = await host.invokeAction(ids.audit, { siteId, includeExtensions: true }, auditPlacement) as {
+        findings: Array<{ code: string; severity: string; urls: string[] }>;
     };
     expect(audit).toMatchObject({ sourceErrors: [], crawl: { crawlId: second.crawlId }, detailPruned: false });
-    expect(audit.findings.map(({ code, severity, urls, source }) => ({ code, severity, urls, ...(source ? { source } : {}) }))).toEqual([
+    expect(audit.findings.map(({ code, severity, urls }) => ({ code, severity, urls }))).toEqual([
         { code: 'sitemap_mismatch', severity: 'Warning', urls: [origin + '/'] },
         { code: 'noindex', severity: 'Critical', urls: [origin + '/'] },
         { code: 'missing_og_card', severity: 'Info', urls: [origin + '/'] },
@@ -264,8 +272,10 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         { code: 'page_inconclusive', severity: 'Info', urls: [origin + '/blocked'] },
         { code: 'ai_search_bot_blocked', severity: 'Warning', urls: [origin + '/'] },
         { code: 'broken_llms_link', severity: 'Warning', urls: [origin + '/missing'] },
-        { code: 'dataforseo_keyword_cannibalization', severity: 'Warning', urls: [origin + '/', origin + '/guide-00'], source: dataForSeo.manifest.id },
     ]);
+    expect(audit).toMatchObject({ extensions: [
+        { code: 'dataforseo_keyword_cannibalization', severity: 'Warning', urls: [origin + '/', origin + '/guide-00'], source: dataForSeo.manifest.id },
+    ] });
     expect(audit).toMatchObject({ robots: { bots: expect.arrayContaining([
         { agent: 'GPTBot', purpose: 'training', allowed: false },
         { agent: 'OAI-SearchBot', purpose: 'search', allowed: false },
@@ -273,6 +283,12 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     ]) } });
     expect(sqlite.queryRows.length - auditStart).toBeGreaterThan(2);
     expect(request).toHaveBeenCalledTimes(1);
+    providerBound = false;
+    await expect(host.invokeAction(ids.keywordMetric, { keyword: 'growth' }, auditPlacement)).resolves.toEqual({ metric: null });
+    expect(request).toHaveBeenCalledTimes(1);
+    providerBound = true;
+    await expect(host.invokeAction(ids.keywordMetric, { keyword: 'growth' }, auditPlacement)).resolves.toEqual({ metric: { volume: 40, difficulty: 9 } });
+    expect(request).toHaveBeenCalledTimes(2);
     expect(connect).toHaveBeenCalled();
 
     await action(ids.gscSync, { siteId, connectedAccount: { service: { pluginId: seo.manifest.id, localId: GSC_SERVICE }, accountId: 'search' } });

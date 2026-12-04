@@ -150,7 +150,7 @@ function GuidedSetup(
                   )
                 : t(
                     'plugins.social.settings.byo.callback.linkedin',
-                    'Under Auth, add this as an authorized redirect URL, then request Share on LinkedIn:',
+                    'Request Share on LinkedIn and add this redirect URL under Auth. Reading comments requires separate LinkedIn approval:',
                   ),
           ...(callbackUrl === undefined
             ? {}
@@ -224,7 +224,7 @@ export function SocialSettingsPage(
         title={t('plugins.social.title', 'Social')}
         description={t(
           'plugins.social.settings.description',
-          'Accounts your agents can post from, and how they ask first.',
+          'Connected accounts and approval preferences for posting.',
         )}
       />
       <ItemGroup
@@ -233,11 +233,11 @@ export function SocialSettingsPage(
           props.accounts.length === 0
             ? t(
                 'plugins.social.settings.accounts.none',
-                'Connect X, LinkedIn or Bluesky. Agents post only to accounts you connect, and ask you first.',
+                'Connect X, LinkedIn or Bluesky to publish and schedule posts.',
               )
             : t(
                 'plugins.social.settings.accounts.description',
-                'Agents post only to these, and ask you first.',
+                'Agents publish from the accounts you connect here.',
               )
         }
         {...(setup === null
@@ -350,7 +350,7 @@ export function SocialSettingsPage(
           )}
           subtitle={t(
             'plugins.social.settings.approval.row.detail',
-            'Ask every time. A post you schedule is approved once, when you schedule it.',
+            'Posting and replying ask for approval by default. Change how Actions ask in Action settings.',
           )}
           subtitleNumberOfLines={2}
           detail={t('plugins.social.settings.approval.open', 'Action settings')}

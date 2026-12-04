@@ -4,10 +4,10 @@
  * The read shapes stay owned by the daemon modules; this file only imports their types.
  */
 import type { Site } from '../sites.js';
-import type { Finding } from '../checks.js';
+import type { Finding, KeywordMetric } from '../checks.js';
 import type { Page } from '../crawler.js';
 import type { diffCrawl, projectCrawl } from '../history.js';
-import type { auditCrawl } from '../audit.js';
+import type { AuditResult } from '../manifest.js';
 import type { reportSearch } from '../gsc.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
@@ -18,12 +18,7 @@ export type SeoCrawlList = Readonly<{
 export type SeoReport = Awaited<ReturnType<typeof reportSearch>>;
 export type SeoDiff = Awaited<ReturnType<typeof diffCrawl>>;
 export type SeoSeverity = Finding['severity'];
-// Mirrors `AuditResult` in manifest.ts, which is not exported yet (owed to the SEO core lane).
-export type SeoAuditRead =
-  | (ReturnType<typeof auditCrawl> & {
-      extensions: readonly (Finding & { source: string })[];
-    })
-  | { crawl: null; findings: readonly []; extensions: readonly [] };
+export type SeoAuditRead = AuditResult;
 export type SeoBot = Readonly<{
   agent: string;
   purpose: 'search' | 'training';
@@ -337,23 +332,6 @@ export function deployMarkers(
   }>,
 ): SeoDeployMarker[] {
   const index = new Map(days.map((day, at) => [day.id, at]));
-  const byDate = new Map(
-    report.daily.map((row) => [row.date, row.impressions]),
-  );
-  const windowSum = (start: string, offset: number) => {
-    let total = 0;
-    for (let step = 0; step < 7; step++) {
-      const date = new Date(
-        Date.parse(`${start}T00:00:00Z`) + (offset + step) * DAY_MS,
-      )
-        .toISOString()
-        .slice(0, 10);
-      const value = byDate.get(date);
-      if (value === undefined) return null;
-      total += value;
-    }
-    return total;
-  };
   return report.deploys.flatMap((deploy) => {
     // The day the deploy went out, as gsc.report compares it: the receipt's settle time, else the crawl's start.
     const deployedAt = deploy.deploymentObservedAt ?? deploy.startedAt;
@@ -361,9 +339,7 @@ export function deployMarkers(
     const day = index.get(date);
     if (day === undefined) return [];
     const label = options.labels?.[deploy.deploymentId];
-    const before = windowSum(date, -7);
-    const after = windowSum(date, 0);
-    const change = before && after !== null ? relative(after, before) : null;
+    const change = deploy.impressionsChange ?? null;
     return [
       {
         id: deploy.crawlId,
@@ -803,7 +779,7 @@ export function missingTags(page: SeoCardPage): string | null {
 
 // ─── Growth ─────────────────────────────────────────────────────────────────────────────────────────
 
-export type SeoKeywordMetric = Readonly<{ volume: number; difficulty: number }>;
+export type SeoKeywordMetric = Readonly<KeywordMetric>;
 export type SeoQueryRow = Readonly<{
   id: string;
   query: string;
@@ -833,6 +809,30 @@ export type SeoGrowth = Readonly<{
   keywordMetrics: boolean;
 }>;
 
+export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordMetric): SeoQueryRow {
+  return {
+    id: row.key,
+    query: row.key,
+    position: row.position.toFixed(1),
+    impressions: formatCompact(row.impressions),
+    clicks: row.clicks.toLocaleString('en-US'),
+    volume: metric?.volume != null ? `${formatCompact(metric.volume)}/mo` : null,
+    difficulty: metric?.difficulty ?? null,
+  };
+}
+
+export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string): SeoPageRow {
+  return { id: row.key, path: pagePath(row.key, baseUrl),
+    detail: `${formatCompact(row.impressions)} impressions`, fact: `${(row.ctr * 100).toFixed(1)}% CTR` };
+}
+
+export type SeoCrawledPage = SeoCardPage & Pick<Page, 'statusCode' | 'fetchError'>;
+export function crawledPageRow(page: SeoCrawledPage, baseUrl?: string): SeoPageRow {
+  return { id: page.url, path: pagePath(page.url, baseUrl),
+    detail: page.statusCode === null ? page.fetchError ?? '—' : String(page.statusCode),
+    fact: page.title ?? '—' };
+}
+
 export function growthView(
   report: SeoReport,
   options: Readonly<{
@@ -861,24 +861,9 @@ export function growthView(
     { clicks: 0, impressions: 0 },
   );
   return {
-    closeToPageOne: striking.map((row) => ({
-      id: row.key,
-      query: row.key,
-      position: row.position.toFixed(1),
-      impressions: formatCompact(row.impressions),
-      clicks: row.clicks.toLocaleString('en-US'),
-      volume: metrics?.[row.key]
-        ? `${formatCompact(metrics[row.key]!.volume)}/mo`
-        : null,
-      difficulty: metrics?.[row.key]?.difficulty ?? null,
-    })),
+    closeToPageOne: striking.map((row) => queryRow(row, metrics?.[row.key])),
     closeToPageOneTotal: striking.length,
-    lowCtr: report.opportunities.lowCtr.slice(0, 3).map((row) => ({
-      id: row.key,
-      path: pagePath(row.key, options.baseUrl),
-      detail: `${formatCompact(row.impressions)} impressions`,
-      fact: `${(row.ctr * 100).toFixed(1)}% CTR`,
-    })),
+    lowCtr: report.opportunities.lowCtr.slice(0, 3).map((row) => searchPageRow(row, options.baseUrl)),
     notFound: report.opportunities.zeroImpressions.slice(0, 3).map((url) => ({
       id: url,
       path: pagePath(url, options.baseUrl),

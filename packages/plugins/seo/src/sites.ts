@@ -9,6 +9,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { GSC_SERVICE } from './gscAccount.js';
 import { SEO_PLUGIN_ID } from './seoActionIds.js';
 import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
+import { deleteSiteHistory } from './database.js';
 
 export const SITE_PAGE_LIMIT = 500;
 export const text = defineProtocolString({ minLength: 1 });
@@ -59,6 +60,28 @@ export async function readSite(siteId: string, context: PluginInvocationContext,
         throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: row.value.homeMachineId } });
     }
     return row;
+}
+
+const historyMutations = new Map<string, Promise<void>>();
+
+async function mutateHistory<T>(siteId: string, context: PluginInvocationContext, write: () => Promise<T>) {
+    const previous = historyMutations.get(siteId) ?? Promise.resolve();
+    const result = previous.then(() => {
+        context.signal.throwIfAborted();
+        return write();
+    });
+    const settled = result.then(() => {}, () => {});
+    historyMutations.set(siteId, settled);
+    try { return await result; }
+    finally { if (historyMutations.get(siteId) === settled) historyMutations.delete(siteId); }
+}
+
+/** A fetch can finish after site removal. Serialize only its final write with deletion. */
+export function writeSiteHistory<T>(siteId: string, context: PluginInvocationContext, write: () => Promise<T>) {
+    return mutateHistory(siteId, context, async () => {
+        await readSite(siteId, context, true);
+        return write();
+    });
 }
 
 export function httpUrl(raw: string, base?: string): URL | null {
@@ -131,7 +154,12 @@ async function removeTrigger(ref: TriggerRef, context: PluginInvocationContext) 
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
 }
 
-export async function saveSite(input: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) {
+export function saveSite(input: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) {
+    return input.id === undefined ? saveSiteRecord(input, context)
+        : mutateHistory(input.id, context, () => saveSiteRecord(input, context));
+}
+
+async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) {
     const url = httpUrl(input.baseUrl);
     if (!url) throw new PluginError({ code: 'seo_invalid_site_url' });
     const previous = input.id === undefined ? null : await readSite(input.id, context);
@@ -193,23 +221,26 @@ export async function saveSite(input: ReturnType<typeof saveSiteInput.parse>, co
 }
 
 export async function removeSite(siteId: string, context: PluginInvocationContext) {
-    const { value, revision } = await readSite(siteId, context);
-    const store = collection(context);
-    const refs = { ...value.workflowTriggers };
-    try {
-        for (const kind of triggerKinds) {
-            const ref = refs[kind];
-            if (!ref) continue;
-            await removeTrigger(ref, context);
-            delete refs[kind];
+    return mutateHistory(siteId, context, async () => {
+        const { value, revision } = await readSite(siteId, context, true);
+        const store = collection(context);
+        const refs = { ...value.workflowTriggers };
+        try {
+            for (const kind of triggerKinds) {
+                const ref = refs[kind];
+                if (!ref) continue;
+                await removeTrigger(ref, context);
+                delete refs[kind];
+            }
+            await deleteSiteHistory(siteId, context);
+            await store.delete(siteId, { expectedRevision: revision, signal: context.signal });
+        } catch (error) {
+            if (!isDeepStrictEqual(refs, value.workflowTriggers ?? {})) {
+                try { await store.put({ ...value, workflowTriggers: refs }, { expectedRevision: revision, signal: context.signal }); }
+                catch { /* The original child failure is the Action outcome. */ }
+            }
+            throw error;
         }
-    } catch (error) {
-        if (!isDeepStrictEqual(refs, value.workflowTriggers ?? {})) {
-            try { await store.put({ ...value, workflowTriggers: refs }, { expectedRevision: revision, signal: context.signal }); }
-            catch { /* The original child failure is the Action outcome. */ }
-        }
-        throw error;
-    }
-    await store.delete(siteId, { expectedRevision: revision, signal: context.signal });
-    return { removed: true };
+        return { removed: true };
+    });
 }

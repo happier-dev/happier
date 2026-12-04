@@ -7,8 +7,9 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connec
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, socialActionId } from './actionIds.js';
+import { draftInput } from './postDraft.js';
 import {
-    closed, collection, draftInput, hashContent, historyError, jsonValue, parts, postRefs, recordedPosts,
+    closed, collection, hashContent, historyError, jsonValue, parts, postRefs, recordedPosts,
     recordPublication, scheduledPublicationClaim, selection, sha256, text, timestamp,
 } from './postRecords.js';
 import { hashParts, localParts, provider, publish as publishImmediate, selectedAccount, snapshotParts } from './posting.js';
@@ -20,6 +21,9 @@ export const scheduleInput = defineProtocolObject({
     project: defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed),
 }, closed);
 export const fireInput = defineProtocolObject({ scheduledPostId: text, account: selection }, closed);
+export const updateInput = defineProtocolObject({
+    scheduledPostId: text, account: selection, parts: parts.optional(), scheduledAt: timestamp.optional(), contentHash: sha256.optional(),
+}, closed);
 export const publishInput = defineProtocolObject({
     account: selection, parts, contentHash: sha256.optional(), scheduledPostId: text.optional(), startIndex: timestamp.optional(),
 }, closed);
@@ -125,9 +129,13 @@ async function selectedRowAccount(row: Awaited<ReturnType<typeof savedPost>>['va
     return account;
 }
 
+// Account storage arbitrates dispatch across Machines. This only prevents a local recovery from replacing an active receipt.
+const activeSends = new Set<string>();
+
 async function sendSaved(
     saved: Awaited<ReturnType<typeof savedPost>>, context: PluginInvocationContext,
     account: Awaited<ReturnType<typeof selectedAccount>>, previous: readonly Post[] = [], expectedHash?: string,
+    manual = false,
 ) {
     const row = saved.value;
     const { signal, invokedAtMs } = context;
@@ -139,16 +147,20 @@ async function sendSaved(
         if (isPluginError(error) && error.code === 'plugin_collection_conflict') throw refusal('already_settled');
         throw error;
     });
+    activeSends.add(row.id);
     try {
         const remaining = row.parts.slice(previous.length);
         const draft = await localParts(remaining, context, true);
         if (row.contentHash !== undefined || expectedHash !== undefined || remaining.some(part => part.media?.some(media => media.sha256))) {
             const hashed = await hashParts(remaining, draft);
             if ((row.contentHash !== undefined && row.contentHash !== hashContent([...row.parts.slice(0, previous.length), ...hashed])) ||
-                (expectedHash !== undefined && expectedHash !== hashContent(hashed))) throw refusal('content_hash_mismatch');
+                (expectedHash !== undefined && expectedHash !== row.contentHash && expectedHash !== hashContent(hashed))) {
+                throw refusal('content_hash_mismatch');
+            }
         }
+        if (manual && row.automationId !== null && await disableAutomation(row.automationId, context)) throw refusal('approval_required');
         const outcome = await publishThread(() => provider(context, account), draft, previous);
-        return recordPublication(outcome, invokedAtMs, receipt =>
+        return await recordPublication(outcome, invokedAtMs, receipt =>
             store.put({ ...row, outcome: receipt }, { expectedRevision: claimed.revision, signal }));
     } catch (error) {
         if (!isPluginError(error) || signal.aborted) throw error;
@@ -160,6 +172,8 @@ async function sendSaved(
             throw withSecondaryFailure(error, 'social_history_write_failed', historyError(writeError));
         }
         throw error;
+    } finally {
+        activeSends.delete(row.id);
     }
 }
 
@@ -173,6 +187,7 @@ export async function fire({ scheduledPostId }: ReturnType<typeof fireInput.pars
     if (caller.automationId !== row.automationId) throw refusal('scheduled_automation_required');
     if (invokedAtMs < row.scheduledAt) throw refusal('not_due');
     if (row.outcome !== null) throw refusal('already_settled');
+    if (caller.cause.evidence.scheduledFor !== row.scheduledAt) throw refusal('scheduled_occurrence_mismatch');
     return sendSaved(saved, context, await selectedRowAccount(row, context));
 }
 
@@ -185,21 +200,29 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     const outcome = asObject(row.outcome);
-    if (row.outcome !== null && outcome.status !== 'partial' && outcome.status !== 'failed') throw refusal('already_settled');
+    if (row.outcome !== null && (outcome.status !== 'partial' && outcome.status !== 'failed' || isReconciledFailure(outcome))) {
+        throw refusal('already_settled');
+    }
     const previous = recordedPosts(outcome);
     if (startIndex !== previous.length || !pluginJsonValuesEqual(request.parts, draftInput(row.parts.slice(startIndex)))) {
         throw refusal('scheduled_parts_mismatch');
     }
+    if (contentHash !== undefined && row.contentHash !== undefined && contentHash !== row.contentHash &&
+        (startIndex === 0 || contentHash !== hashContent(row.parts.slice(startIndex)))) throw refusal('content_hash_mismatch');
     const account = await selectedRowAccount(row, context);
-    if (row.automationId !== null && await disableAutomation(row.automationId, context)) throw refusal('approval_required');
-    return sendSaved(saved, context, account, previous, contentHash);
+    return sendSaved(saved, context, account, previous, contentHash, true);
+}
+
+function isReconciledFailure(outcome: Record<string, unknown>) {
+    return outcome.code === 'verified_unsent' || asObject(outcome.cause).code === 'verified_unsent';
 }
 
 export async function reconcile({ scheduledPostId, resolution }: ReturnType<typeof reconcileInput.parse>, context: PluginInvocationContext) {
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     const current = asObject(row.outcome);
-    if (current.status !== 'outcome_unknown' && !(row.outcome === null && row.automationId === null)) {
+    if (activeSends.has(row.id)) throw refusal('publish_in_progress');
+    if (current.status !== 'outcome_unknown' && !isReconciledFailure(current) && !(row.outcome === null && row.automationId === null)) {
         throw refusal('already_settled');
     }
     const account = await selectedRowAccount(row, context);
@@ -211,9 +234,8 @@ export async function reconcile({ scheduledPostId, resolution }: ReturnType<type
         }
         outcome = { ...resolution, publishedAt: context.invokedAtMs };
     } else if (resolution.status === 'failed') {
-        outcome = previous.length
-            ? { status: 'partial' as const, posts: previous, failedIndex: previous.length, cause: { code: 'verified_unsent' } }
-            : { status: 'failed' as const, code: 'verified_unsent' };
+        // A provider can confirm late. Keep the known prefix and close the retry path for this row.
+        outcome = { status: 'failed', code: 'verified_unsent', posts: previous, failedIndex: previous.length };
     } else {
         const profileUrl = typeof current.profileUrl === 'string' ? current.profileUrl : (await provider(context, account)).info.profileUrl;
         outcome = { status: 'outcome_unknown' as const, posts: previous, failedIndex: previous.length, profileUrl };
@@ -248,15 +270,80 @@ async function disableAutomation(automationId: string, context: PluginInvocation
     if (isPluginActionApprovalRequestCreated(updated)) return updated;
 }
 
+export async function updateScheduled(request: ReturnType<typeof updateInput.parse>, context: PluginInvocationContext) {
+    const { scheduledPostId, scheduledAt, parts: edited, contentHash } = request;
+    const { invokedAtMs, signal, services } = context;
+    if ((!edited && scheduledAt === undefined) || (scheduledAt !== undefined && scheduledAt <= invokedAtMs)) throw refusal('invalid_input');
+    const saved = await savedPost(scheduledPostId, context);
+    const row = saved.value;
+    const failure = asObject(row.outcome);
+    if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
+    if (row.outcome !== null && !(edited && failure.status === 'failed' && recordedPosts(failure).length === 0 &&
+        (failure.code === 'media_file_missing' || failure.code === 'media_changed'))) throw refusal('already_settled');
+    const account = await selectedRowAccount(row, context);
+    if (!row.automationId) throw refusal('scheduled_automation_required');
+    const listed = await services.actions.execute('workflow.trigger.list', { automationId: row.automationId }, { signal });
+    if (isPluginActionApprovalRequestCreated(listed)) return listed;
+    const automation = listed.sets.find(set => set.automationId === row.automationId);
+    const trigger = automation?.triggers.find(trigger => trigger.kind === 'schedule' && trigger.schedule.kind === 'once');
+    if (!automation?.enabled || !automation.project || !trigger) throw refusal('scheduled_automation_required');
+
+    let updatedParts = row.parts;
+    let updatedHash = row.contentHash;
+    if (edited) {
+        const adapter = await provider(context, account);
+        const attachments = row.parts.flatMap(part => part.media ?? []);
+        const draft = edited.map(part => ({ ...part, ...(part.media ? { media: part.media.map(media => {
+            const retained = attachments.find(saved => saved.path === media.path);
+            return retained ? { ...retained, ...media, altText: media.altText } : media;
+        }) } : {}) }));
+        const prepared = await localParts(draft, context, true, automation.project);
+        validateParts(adapter, prepared);
+        const hashed = await hashParts(draft, prepared);
+        updatedHash = hashContent(hashed);
+        if (contentHash !== undefined && contentHash !== updatedHash) throw refusal('content_hash_mismatch');
+        updatedParts = await snapshotParts(hashed, prepared, automation.project, context);
+    } else if (contentHash !== undefined && contentHash !== updatedHash) throw refusal('content_hash_mismatch');
+    const store = collection(context);
+    const updated = await store.put({ ...row, parts: updatedParts, contentHash: updatedHash,
+        scheduledAt: scheduledAt ?? row.scheduledAt, outcome: null }, { expectedRevision: saved.revision, signal });
+    if (scheduledAt !== undefined) {
+        try {
+            const result = await services.actions.execute('workflow.trigger.update', {
+                automationId: automation.automationId, triggerId: trigger.id, expectedRevision: automation.revision,
+                patch: { enabled: true, trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt } } },
+            }, { signal });
+            if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
+        } catch (error) {
+            if (signal.aborted || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+            try {
+                await store.put(row, { expectedRevision: updated.revision, signal });
+            } catch (rollbackError) {
+                throw withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(rollbackError));
+            }
+            throw error;
+        }
+    }
+    return { scheduledPostId, scheduledAt: updated.value.scheduledAt, contentHash: updatedHash ?? null };
+}
+
 export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: string }, context: PluginInvocationContext) {
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
-    if (row.outcome !== null) throw refusal('already_settled');
+    const outcome = asObject(row.outcome);
+    if (outcome.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
+    if (row.outcome !== null && outcome.status !== 'cancelled') throw refusal('already_settled');
     if (row.automationId === null) {
         await collection(context).delete(saved.rowId, { expectedRevision: saved.revision, signal: context.signal });
     } else {
-        const deferred = await disableAutomation(row.automationId, context);
-        if (deferred) return deferred;
+        if (row.outcome === null) await collection(context).put({ ...row, outcome: { status: 'cancelled' } }, {
+            expectedRevision: saved.revision, signal: context.signal,
+        });
+        try {
+            if (await disableAutomation(row.automationId, context)) throw refusal('approval_required');
+        } catch (error) {
+            return jsonValue.parse({ scheduledPostId, cancelled: true, automationError: historyError(error) });
+        }
     }
     return { scheduledPostId, cancelled: true };
 }

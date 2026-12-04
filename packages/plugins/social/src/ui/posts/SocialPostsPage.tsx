@@ -214,17 +214,17 @@ function Recovery(
             onPress={() => intents.postNow(post)}
             testID={`social.post.${post.id}.postNow`}
           />
-          <Button
+          {intents.saveScheduled ? null : <Button
             title={t('plugins.social.action.reschedule', 'Reschedule…')}
             variant="plain"
             size="small"
             onPress={() => intents.reschedule(post)}
             testID={`social.post.${post.id}.reschedule`}
-          />
+          />}
         </Row>
       );
     case 'mediaMissing':
-      return (
+      return intents.saveScheduled ? null : (
         <Button
           title={t('plugins.social.action.relink', 'Relink file…')}
           variant="secondary"
@@ -503,7 +503,7 @@ function QueueTab(props: TabProps): ReactElement {
             props.queue.length === 0
               ? t(
                   'plugins.social.queue.empty.description',
-                  'Ask an agent to draft a post. It waits here until it goes out, and you approve it first.',
+                  'Ask an agent to draft a post. Scheduled posts appear here until they go out.',
                 )
               : t(
                   'plugins.social.queue.noMatch.description',
@@ -915,7 +915,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           title={t('plugins.social.noAccount', 'Connect an account to post')}
           description={t(
             'plugins.social.noAccount.description',
-            'Agents post only from accounts you connect, and ask you first.',
+            'Choose an account for publishing. You can set approval preferences in Action settings.',
           )}
           action={{
             label: t(
@@ -972,11 +972,11 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           value="published"
           title={t('plugins.social.tab.published', 'Published')}
         />
-        <Tabs.Item
+        {props.intents.renderPublishedReplies ? null : <Tabs.Item
           value="replies"
           title={t('plugins.social.tab.replies', 'Replies')}
           {...(unanswered === 0 ? {} : { badge: String(unanswered) })}
-        />
+        />}
       </Tabs>
     </Screen>
   );

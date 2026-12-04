@@ -15,7 +15,9 @@ export async function linkedInIdentity(transport: Transport, token: string) {
     };
 }
 
-export function linkedinAdapter(transport: Transport, { token, identity }: Grant, canReadReplies = false): Adapter {
+export function linkedinAdapter(transport: Transport, { token, identity, scopes = [] }: Grant & { scopes?: readonly string[] }): Adapter {
+    const canReadReplies = scopes.includes('r_member_social_feed');
+    const canReply = scopes.includes('w_member_social') || scopes.includes('w_member_social_feed');
     const actor = 'urn:li:person:' + identity.id;
     const postUrl = (id: string) => 'https://www.linkedin.com/feed/update/' + encodeURIComponent(id) + '/';
     const commentsUrl = (id: string) => LINKEDIN_API + '/rest/socialActions/' + encodeURIComponent(id) + '/comments';
@@ -60,7 +62,8 @@ export function linkedinAdapter(transport: Transport, { token, identity }: Grant
     }
     return {
         info: { ...identity, provider: 'linkedin', constraints: { maxLength: 3000, lengthUnit: 'chars', threadSupported: false,
-            replyReadSupported: canReadReplies, maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } },
+            replyReadSupported: canReadReplies, replyWriteSupported: canReply,
+            maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } },
         countLength: text => measureApprovalPostLength(text, 'chars'),
         async publish(part) {
             const uploaded = [];
@@ -77,17 +80,20 @@ export function linkedinAdapter(transport: Transport, { token, identity }: Grant
             const id = field(header(response, 'x-restli-id'), 'outcome_unknown');
             return { id, url: postUrl(id) };
         },
-        async reply(postId: string, part: Part) {
+        async reply(targetId: string, part: Part, rootPostId?: string) {
+            if (!canReply) throw refusal('unsupported_by_provider');
             if ((part.media?.length ?? 0) > 1 || part.media?.[0]?.type === 'video/mp4') throw refusal('unsupported_by_provider');
             const image = part.media?.[0] ? await uploadImage(part.media[0]) : undefined;
-            const response = await create(commentsUrl(postId), {
-                actor, object: postId, message: { text: part.text },
+            const postId = rootPostId ?? targetId;
+            const response = await create(commentsUrl(targetId), {
+                actor, object: postId, message: { text: part.text }, ...(rootPostId === undefined ? {} : { parentComment: targetId }),
                 ...(image ? { content: [{ entity: { image: image.id }, altText: image.altText }] } : {}),
             }, true);
             const id = field(header(response, 'x-restli-id') ?? jsonBody(response).id, 'outcome_unknown');
             return { id, url: postUrl(postId) + '?commentUrn=' + encodeURIComponent(id) };
         },
         async listReplies(postId, cursor) {
+            if (!canReadReplies) throw refusal('unsupported_by_provider');
             const url = new URL(commentsUrl(postId));
             if (cursor) {
                 if (!/^\d+$/u.test(cursor)) throw refusal('invalid_input');

@@ -2,12 +2,12 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
-import { part, parts, scheduledPosts, selection, text } from './postRecords.js';
+import { part, parts, scheduledPosts, selection, sha256, text } from './postRecords.js';
 import { accountInfo, prepareContentHash, replies, reply } from './posting.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
 import { X_API } from './providers/x.js';
-import { cancelScheduled, fire, fireInput, listScheduled, PUBLISH_SCHEDULED, publish, publishInput, publishScheduled, reconcile, reconcileInput, schedule, scheduleInput } from './scheduled.js';
+import { cancelScheduled, fire, fireInput, listScheduled, PUBLISH_SCHEDULED, publish, publishInput, publishScheduled, reconcile, reconcileInput, schedule, scheduleInput, updateInput, updateScheduled } from './scheduled.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
@@ -58,7 +58,7 @@ export const actions = {
     },
     [ids.reply]: {
         ...posting, title: 'Reply to a social post',
-        inputSchema: defineProtocolObject({ account: selection, postId: text, part }, closed),
+        inputSchema: defineProtocolObject({ account: selection, postId: text, parentCommentId: text.optional(), part, contentHash: sha256.optional() }, closed),
         confirmation: { title: 'Publish this reply?', inputFields: [accountField, { path: 'postId', title: 'Post' }, { path: 'part', title: 'Reply' }] },
         run: reply,
     },
@@ -73,6 +73,12 @@ export const actions = {
             body: 'Confirm the original send has stopped before recording a verified result.',
             inputFields: [accountField, { path: 'scheduledPostId', title: 'Scheduled post' }, { path: 'resolution', title: 'Result' }] },
     },
+    [ids.scheduledUpdate]: {
+        ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Update a scheduled social post',
+        inputSchema: updateInput, run: updateScheduled,
+        confirmation: { title: 'Update this scheduled post?', inputFields: [accountField, postsField,
+            { path: 'scheduledAt', title: 'Scheduled time' }] },
+    },
     [ids.scheduledCancel]: {
         ...global, dangerLevel: 'writesRemote' as const, confirmationWhen: needsScheduledPost,
         confirmation: { title: 'Cancel the scheduled post?' }, hostAccess: [storage],
@@ -82,7 +88,7 @@ export const actions = {
 
 export const plugin = definePlugin({
     id: SOCIAL_PLUGIN_ID, version: '0.0.0', displayName: 'Social',
-    description: 'Publish and schedule social posts and manage replies.',
+    description: 'Publish and schedule social posts. Read and answer replies where the connected account supports it.',
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: { required: [
         { id: storage, capability: 'storage.account', reason: 'Store scheduled posts and publication outcomes with their Account.', scope: { enabled: true } },

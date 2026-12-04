@@ -72,9 +72,13 @@ export type SeoGrowthProps = Readonly<{
   view: SeoGrowth;
   /** The plugin that supplies search volume and difficulty, when one is enabled ("DataForSEO"). */
   keywordSource: string | null;
+  onReadKeyword?: (query: string) => void;
+  keywordBusy?: boolean;
+  keywordFeedback?: React.ReactNode;
   queries: readonly SeoQueryRow[];
   searchPages: readonly SeoPageRow[];
   crawledPages: readonly SeoPageRow[];
+  crawlPagesFeedback?: React.ReactNode;
   onOptimize: (row: SeoQueryRow) => void;
   onOpenPage: (id: string) => void;
   playbooks: SeoPlaybooksProps;
@@ -233,17 +237,24 @@ function CloseToPageOne(props: SeoGrowthProps) {
   const useRowActions = React.useCallback(
     (row: SeoQueryRow) => ({
       accessory: (
-        <Button
-          title="Optimize with agent"
-          variant="secondary"
-          size="small"
-          icon={<Icon name="generate" size="small" />}
-          accessibilityLabel={`Optimize ${row.query} with agent`}
-          onPress={() => onOptimize(row)}
-        />
+        <Row gap="small" wrap>
+          {props.onReadKeyword && row.volume === null && row.difficulty === null ? (
+            <Button title="Look up metrics" variant="plain" size="small"
+              accessibilityLabel={`Look up keyword metrics for ${row.query}`}
+              disabled={props.keywordBusy} onPress={() => props.onReadKeyword?.(row.query)} />
+          ) : null}
+          <Button
+            title="Optimize with agent"
+            variant="secondary"
+            size="small"
+            icon={<Icon name="generate" size="small" />}
+            accessibilityLabel={`Optimize ${row.query} with agent`}
+            onPress={() => onOptimize(row)}
+          />
+        </Row>
       ),
     }),
-    [onOptimize],
+    [onOptimize, props.onReadKeyword, props.keywordBusy],
   );
   return (
     <Collection
@@ -341,6 +352,7 @@ function Opportunities(props: SeoGrowthProps) {
             : {})}
         />
         <CloseToPageOne {...props} />
+        {props.keywordFeedback}
       </Stack>
       <Row gap="large" align="flex-start" wrap>
         <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
@@ -597,12 +609,14 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
             { label: 'Position' },
             { label: 'Impressions' },
             { label: 'Clicks', priority: 'secondary' },
+            ...(props.keywordSource ? [{ label: 'Volume', priority: 'secondary' as const }, { label: 'Difficulty', priority: 'secondary' as const }] : []),
           ]}
           rows={props.queries.map((row) => [
             row.query,
             row.position,
             row.impressions,
             row.clicks,
+            ...(props.keywordSource ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
           ])}
         />
       </Tabs.Item>
@@ -614,11 +628,11 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
         />
       </Tabs.Item>
       <Tabs.Item value="crawled" title="Crawled pages">
-        <PagesTable
+        {props.crawlPagesFeedback ?? <PagesTable
           label="Crawled pages"
           rows={props.crawledPages}
           columns={['Status', 'Title']}
-        />
+        />}
       </Tabs.Item>
     </Tabs>
   );

@@ -69,6 +69,21 @@ function postUrl(uri: string) {
     return 'https://bsky.app/profile/' + encodeURIComponent(match[1]!) + '/post/' + encodeURIComponent(match[2]!);
 }
 
+function linkFacets(text: string) {
+    const facets = [];
+    for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"“”]+/giu)) {
+        let link = match[0].replace(/[,.!?;:]+$/u, '');
+        if (link.endsWith(')') && !link.includes('(')) link = link.slice(0, -1);
+        if (link.endsWith(']') && !link.includes('[')) link = link.slice(0, -1);
+        const url = URL.parse(link);
+        if (!url || url.username || url.password) continue;
+        const byteStart = Buffer.byteLength(text.slice(0, match.index));
+        facets.push({ index: { byteStart, byteEnd: byteStart + Buffer.byteLength(link) },
+            features: [{ $type: 'app.bsky.richtext.facet#link', uri: url.href }] });
+    }
+    return facets;
+}
+
 async function videoBlob(transport: Transport, origin: string, session: BlueskySession, media: Media) {
     const service = xrpc(origin, 'com.atproto.server.getServiceAuth', {
         aud: 'did:web:' + (session.pdsHost ?? new URL(origin).host), lxm: 'com.atproto.repo.uploadBlob',
@@ -111,11 +126,13 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
     }
     async function publish(part: Part, reply?: ReplyTarget) {
         const attachments = await embed(part.media ?? []);
+        const facets = linkFacets(part.text);
         const ref = (post: Post) => ({ uri: post.id, cid: post.cid });
         const data = jsonBody(await request(transport, {
             url: xrpc(origin, 'com.atproto.repo.createRecord'), method: 'POST', ...json({
                 repo: did, collection: 'app.bsky.feed.post', record: {
                     $type: 'app.bsky.feed.post', text: part.text, createdAt: new Date().toISOString(),
+                    ...(facets.length ? { facets } : {}),
                     ...(attachments ? { embed: attachments } : {}),
                     ...(reply ? { reply: { root: ref(reply.root), parent: ref(reply.parent) } } : {}),
                 },
