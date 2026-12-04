@@ -309,6 +309,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       return next;
     });
   }, []);
+  const dependencyReasons = React.useMemo(() => [...dependencies.keys()].sort().map(usagePageDependencyReason), [dependencies]);
   const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
     readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
   [needsFilterFallback, leaderBySource, appsShown]);
@@ -551,7 +552,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     <UsageAgentColorProvider value={agentColor}>
       {publication}
       <UsagePageHeader facts={facts} retry={pageReadRetry ? retryRead : null} history={history}
-        appsShown={appsShown} pageUnread={pageUnread}
+        appsShown={appsShown} pageUnread={pageUnread} dependencies={cardsWithdrawn ? NO_PAGE_DEPENDENCIES : dependencyReasons}
         homeUnavailable={homeUnavailable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
           ? { sessionId: props.sessionId, serverId: props.authority?.scope.serverId } : {})} />
@@ -582,11 +583,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
           />
         </View>
       ) : null}
-      {!cardsWithdrawn && dependencies.has('busy') ? <View style={styles.textLine}>
-        <SurfaceFreshnessLine testID="usage-page.dependency.busy" tone="neutral" glyph="info"
-          reason={[t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }),
-            t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ')} />
-      </View> : null}
       {appsNothing ? <UsageAppsNothingRecorded /> : null}
       {pageUnread && !homeUnavailable ? <SurfaceStateCard testID="usage-page.unread" kind="error" title={t('usage.board.page.readFailedTitle')}
         reason={[t('usage.board.page.readFailedReason'), layoutsFact ? t('usage.board.page.viewsReadFailed') : null]
@@ -623,6 +619,15 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       </View>
     </UsageAgentColorProvider>
   );
+}
+
+const NO_PAGE_DEPENDENCIES: readonly string[] = [];
+
+/** What each registered dependency needs, said once under the header's Details. */
+function usagePageDependencyReason(dependency: UsagePageDependency): string {
+  return dependency === 'busy'
+    ? [t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }), t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ')
+    : t('usage.board.plans.resetStartNoReading');
 }
 
 /** Select only facts rendered by page chrome; widget evidence stays with its body. */
@@ -778,6 +783,8 @@ function UsagePageHeader(
     /** Your apps is shown: an empty period is the apps' own fact, and starting a session is not its next step. */
     appsShown?: boolean;
     pageUnread?: boolean;
+    /** What the view's quiet or absent bodies need, said once under Details (82D B8). */
+    dependencies?: readonly string[];
   }>,
 ) {
   const { retry, history, layouts, phone, onChangeScope } = props;
@@ -790,6 +797,7 @@ function UsagePageHeader(
     ? t('usage.board.page.sessionRecipientSubtitle')
     : t(props.sessionId ? 'usage.board.page.sessionSubtitle' : 'usage.board.page.subtitle');
   const { observedAtMs, olderReadAtMs, olderSource, workCauses, machines, agents } = props.facts;
+  const dependencies = props.dependencies ?? NO_PAGE_DEPENDENCIES;
   const openNewSession = useOpenNewSession();
   const startSession = React.useCallback(() => { openNewSession(); }, [openNewSession]);
   const counts = React.useMemo((): PageHeaderMetaFact[] => [
@@ -810,7 +818,7 @@ function UsagePageHeader(
     const resolved = resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
       retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true);
     const showFreshness = !props.pageUnread && (
-      !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0
+      !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0 || dependencies.length > 0
     );
     if (!scopeRefusal && !showFreshness) return null;
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
@@ -818,7 +826,7 @@ function UsagePageHeader(
     const shortened = phone && resolved?.short && resolved.short !== resolved.reason ? resolved.short : null;
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
-    const detail = !props.pageUnread && (shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
+    const detail = !props.pageUnread && (shortened || resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 || dependencies.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
     // At rest the line is "As of … · Partial · Details"; opened, each reason is its own short line beneath it (82B N-F).
@@ -831,6 +839,7 @@ function UsagePageHeader(
       olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
       ...workCauses.map(usageWorkCauseLabel),
+      ...dependencies,
     ].filter((line): line is string => !!line) : [];
     const reason = [lead, ...details].join('\n');
     // A plain line under the purpose, on the title's edge: the page header is not a surface to band. It is drawn as
@@ -855,7 +864,7 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, counts, scopeRefusal, onChangeScope]);
+  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, counts, scopeRefusal, onChangeScope, dependencies]);
   const facts = React.useMemo((): PageHeaderMetaFact[] => [
     ...(observedAtMs !== null
       ? [{ key: 'asOf', icon: 'clock' as const, text: t('usage.board.page.asOf', { time: formatUsageObservedAt(observedAtMs) }) }]

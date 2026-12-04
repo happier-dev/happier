@@ -10,7 +10,7 @@ import { Typography } from '@/constants/Typography';
 import { useSessionPendingMessages } from '@/sync/store/hooks';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
-import { leadingUsageRows, UsageShowAllRows } from '../usageBodyKit';
+import { leadingUsageRows, UsagePageDependencyNoticeContext, UsageShowAllRows } from '../usageBodyKit';
 import type { PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { t } from '@/text';
 import {
@@ -143,7 +143,12 @@ export function UsageAccountResetStartSection(props: ResetStartSectionProps) {
   const addresses = React.useMemo(() => sessionKey ? sessionKey.split('\n').map((sessionId) => ({ sessionId, serverId: props.serverId })) : [],
     [sessionKey, props.serverId]);
   const titles = useSessionDisplayTitles(addresses);
-  if (entries.size === 0) return null;
+  // Waiting messages with no reset to hold them for: on the Usage page the header says so once under Details and the
+  // section leaves (82D B8); elsewhere it keeps its one sentence.
+  const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const absent = entries.size > 0 && resolved.options.length === 0 && registerDependency !== null;
+  React.useLayoutEffect(() => absent ? registerDependency?.('resetStartNoReading') : undefined, [absent, registerDependency]);
+  if (entries.size === 0 || absent) return null;
   const led = leadingUsageRows(startable.map((entry, index) => ({ entry, title: titles[index] ?? null })), expanded);
   let unnamedCount = 0;
   return (

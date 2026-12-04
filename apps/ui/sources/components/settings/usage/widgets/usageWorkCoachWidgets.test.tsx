@@ -1117,25 +1117,27 @@ describe('Work and Coach widget bodies', () => {
         detail: { status: admitted < 5 ? 'partial' : 'available', facts: [] } }], nowMs: 1000 }, bundledUsageModelPriceCatalog).results[0]!;
     const partial = project(3);
     const screen = await renderScreen(<UsageCoachWidget {...props} slice={partial} id="usage_coach" testID="coverage-coach" />);
-    const metric = (key: string) => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === `coverage-coach.summary.${key}`)?.props.value;
-    expect(metric('sessions')).toBe(3);
-    expect(metric('insufficient')).toBeGreaterThan(0);
+    // Sessions read is the method behind the checks: one line at the head of Show all checks, never a band figure
+    // that appears once the reads land (82D Coach).
+    const checksFacts = () => String(screen.findAll(node => node.props?.testID === 'coverage-coach.checks' && 'facts' in node.props)[0]?.props.facts ?? '');
+    const sessions = (count: number) => `${t('usage.board.coach.summarySessions')} ${count}`;
+    expect(screen.findAllByType(HappierDataMetric).some(node => node.props.testID === 'coverage-coach.summary.sessions')).toBe(false);
+    expect(checksFacts()).toContain(sessions(3));
+    expect(checksFacts()).toContain(t('usage.board.coach.summaryNeedEvidence'));
     await screen.update(<UsageCoachWidget {...props} slice={project(5, 5)} id="usage_coach" testID="coverage-coach" />);
-    expect(metric('sessions')).toBe(0);
+    expect(checksFacts()).toContain(sessions(0));
     await screen.update(<UsageCoachWidget {...props} slice={project(5, 2)} id="usage_coach" testID="coverage-coach" />);
-    expect(metric('sessions')).toBe(3);
+    expect(checksFacts()).toContain(sessions(3));
     const recovered = project(5);
     await screen.update(<UsageCoachWidget {...props} slice={recovered} id="usage_coach" testID="coverage-coach" />);
-    expect(metric('sessions')).toBe(5);
-    expect(screen.findHostByTestId('coverage-coach.summary.sessions')?.props.accessibilityLabel)
-      .toContain(`${t('usage.board.coach.summarySessions')}: 5`);
+    expect(checksFacts()).toContain(sessions(5));
     const periodOnly = { ...slice, accounting: UsageAnalyticsQueryResponseSchema.parse({ ...slice.accounting,
       breakdowns: { ...slice.accounting!.breakdowns, session: ['s1', 's2'].map(key => ({ ...slice.accounting!.breakdowns!.project![0]!, key })) } }) };
     await screen.update(<UsageCoachWidget {...props} slice={periodOnly} id="usage_coach" testID="coverage-coach" />);
-    expect(metric('sessions')).toBeUndefined();
+    expect(checksFacts()).not.toContain(t('usage.board.coach.summarySessions'));
     // An unknown session count leaves the band rather than standing in it as a dash.
     await screen.update(<UsageCoachWidget {...props} slice={{ ...slice, accounting: undefined }} id="usage_coach" testID="coverage-coach" />);
-    expect(metric('sessions')).toBeUndefined();
+    expect(checksFacts()).not.toContain(t('usage.board.coach.summarySessions'));
     expect(screen.findHostByTestId('coverage-coach.summary.sessions')).toBeNull();
   });
   it('does not reserve a second cold-read room inside the Coach widget', async () => {
@@ -1484,7 +1486,9 @@ describe('Work and Coach widget bodies', () => {
     // The spark's caption names its largest sample and when it was taken, never a trailing zero as "Latest"
     // (acceptance 11-21 #12).
     expect(screen.getTextContent()).toContain(t('usage.board.coach.peakSample', { value: '' }).trim());
-    expect(screen.getTextContent()).toContain(formatUsageObservedAt(30));
+    // When it was seen is the chart's press detail, not a second caption line (82D Coach); the peak is a dot on the line.
+    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'coach.finding.context_bloat.trend.peak')?.props.datum.value).toBe(formatUsageObservedAt(30));
+    expect(screen.getTextContent()).not.toContain(formatUsageObservedAt(30));
     expect(screen.getTextContent()).not.toContain(t('usage.board.coach.peakSample', { value: `0 ${t('usage.board.coach.metric_context_window_tokens')}` }));
     // A finding without an estimate leaves its impact column empty, never an unlabeled dash beside the menu.
     const unpriced = await renderScreen(wide(evaluation));

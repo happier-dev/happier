@@ -3,7 +3,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import type {
   UsageCoachConceptEvaluation,
   UsageCoachDetectorId,
@@ -130,7 +130,12 @@ function formatMeasurement(
       : formatExactCoachValue(measurement.value, measurement.unit, measurement.currency);
     return `${value} ${coachMetricLabel(measurement)}`;
   }
-  const value =
+  return `${formatMeasurementValue(measurement)} ${coachMetricLabel(measurement)}`;
+}
+
+/** The figure alone, as a chart mark says it: the finding's line beside it already names the measure. */
+function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][number]): string {
+  return (
     measurement.unit === 'currency'
       ? formatUsageCost(measurement.value, measurement.currency ?? 'USD')
       : measurement.unit === 'bytes'
@@ -142,8 +147,7 @@ function formatMeasurement(
             : measurement.metric === 'cache_hit_ratio'
               // A ratio reads as the share it is ("0% of input from cache"), never a bare "0".
               ? `${Math.round(measurement.value * 100)}%`
-              : new Intl.NumberFormat().format(measurement.value);
-  return `${value} ${coachMetricLabel(measurement)}`;
+              : new Intl.NumberFormat().format(measurement.value));
 }
 
 function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
@@ -156,30 +160,40 @@ function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'
 const TREND_POINTS = 36;
 
 /**
- * The finding's own measured samples (lab d2coach-A mini chart): its first series as a quiet line with its
- * largest sample under it (acceptance 11-21 #12). A single sample is one observation, not a trend, so it draws nothing.
+ * The finding's own measured samples (lab d2coach-A mini chart): its first series as a quiet line with its peak as a
+ * dot on the line and one caption line naming that figure. When it was seen is the chart's press and hover detail,
+ * never a second caption line (82D Coach: one label layer per card). A single sample is one observation, not a trend,
+ * so it draws nothing.
  */
-function UsageCoachFindingTrend(props: Readonly<{ finding: UsageCoachFinding; testID: string }>) {
+function UsageCoachFindingTrend(props: Readonly<{ finding: UsageCoachFinding; testID: string; layout: 'side' | 'below' }>) {
   const chartTheme = useUsagePluginTheme();
   const { theme } = useUnistyles();
   const metrics = usePageRowMetrics('standard');
   const sample = props.finding.evidenceSeries?.find(entry => entry.points.length > 1);
   const trend = React.useMemo(() => sample ? projectUsageCoachTrend(sample, TREND_POINTS) : null, [sample]);
   if (!sample || !trend) return null;
-  // The headline measurement is the finding's own figure; this line names the series' peak and when it was seen.
-  // The value and its moment take a line each, and the value wraps rather than truncate in this narrow column.
-  const peak = t('usage.board.coach.peakSample', { value: formatMeasurement({ ...sample, value: trend.peak.value }) });
+  const peakValue = formatMeasurementValue({ ...sample, value: trend.peak.value });
+  const caption = t('usage.board.coach.peakSample', { value: peakValue });
   const observedAt = formatUsageObservedAt(trend.peak.observedAtMs);
-  const caption = `${peak} · ${observedAt}`;
-  const line = { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight };
+  const label = `${t('usage.board.coach.peakSample', { value: formatMeasurement({ ...sample, value: trend.peak.value }) })} · ${observedAt}`;
+  // The domain ends at the peak, so its dot sits on the plot's top edge at the peak's own bucket.
+  const peakIndex = trend.points.reduce((best, point, index) => point.y > trend.points[best]!.y ? index : best, 0);
+  const dot = HAPPIER_DATA_METRICS.lineStrokePx * 2 + 1;
   return (
-    <View style={styles.trend} testID={props.testID}>
-      <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={caption}
-        series={[{ id: sample.metric, label: caption, color: theme.colors.text.secondary, points: trend.points }]} />
-      <View accessible accessibilityLabel={caption}>
-        <Text style={[styles.quiet, line]} numberOfLines={2}>{peak}</Text>
-        <Text style={[styles.quiet, line]} numberOfLines={1}>{observedAt}</Text>
+    <View style={props.layout === 'side' ? styles.trend : styles.trendBelow} testID={props.testID}>
+      <View accessible accessibilityLabel={label}>
+        <StackedSeriesChart theme={chartTheme} variant="line" size="inline" viewportHeight={24} label={label}
+          domain={{ min: 0, max: trend.peak.value }}
+          series={[{ id: sample.metric, label, color: theme.colors.text.secondary, points: trend.points }]}
+          renderPlotOverlay={plot => plot.centers[peakIndex] === undefined ? null : <View pointerEvents="none" testID={`${props.testID}.peakDot`}
+            style={{ position: 'absolute', width: dot, height: dot, borderRadius: dot / 2, backgroundColor: theme.colors.text.primary,
+              left: Math.min(Math.max(0, plot.centers[peakIndex]! - dot / 2), plot.width - dot), top: 0 }} />} />
       </View>
+      {/* The caption is the press target for when the peak was seen; the chart itself stays a picture, never a button
+          inside a button. */}
+      <ChartDatum testID={`${props.testID}.peak`} datum={{ label: formatMeasurement({ ...sample, value: trend.peak.value }), value: observedAt }}>
+        <Text style={[styles.quiet, { fontSize: metrics.subtitle.fontSize, lineHeight: metrics.subtitle.lineHeight }]} numberOfLines={1}>{caption}</Text>
+      </ChartDatum>
     </View>
   );
 }
@@ -361,10 +375,9 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     ...(!reading || visible.length > 0 ? [{ key: 'findings', label: t('usage.board.coach.summaryFindings'),
       // The card's caption says "14 checks" once; no figure repeats it (80B P6).
       value: firstUse ? '—' : visible.length }] : []),
-    ...(sessionsChecked !== undefined ? [{ key: 'sessions', label: t('usage.board.coach.summarySessions'), value: sessionsChecked,
-      ...(period ? { caption: period } : {}) }] : []),
-    ...(!reading ? [{ key: 'insufficient', label: t('usage.board.coach.summaryNeedEvidence'), value: insufficient.length,
-      ...(clear.length ? { caption: t('usage.board.coach.summaryClearCaption', { count: clear.length }) } : {}) }] : []),
+    // How many sessions were read and how many checks wait for evidence are method, said once inside Show all checks:
+    // at rest they grew the band from one fact to three as the reads landed, and the phone showed what the desktop did
+    // not (82D Coach).
     ...(disabled.length ? [{ key: 'disabled', label: t('usage.board.coach.summaryOff'), value: disabled.length }] : []),
   ];
   // On Overview the Coach is a strip of up to three findings (lab wgusage-CD); its own view lists all.
@@ -449,6 +462,10 @@ export function UsageCoachWidget(props: UsageBodyProps) {
           <UsageCoachChecks
             insufficient={insufficient}
             clear={clear}
+            facts={[
+              ...(sessionsChecked !== undefined ? [`${t('usage.board.coach.summarySessions')} ${new Intl.NumberFormat(getPreferredLanguage()).format(sessionsChecked)}${period ? ` · ${period}` : ''}`] : []),
+              ...(!reading && insufficient.length ? [`${t('usage.board.coach.summaryNeedEvidence')} ${insufficient.length}`] : []),
+            ].join(' · ')}
             testID={`${props.testID}.checks`}
           />
         ) : null}
@@ -618,6 +635,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     snapshot.error?.evidenceKey === finding.evidenceKey ? snapshot.error : null;
   const approval = snapshot.approval?.evidenceKey === finding.evidenceKey;
   const title = t(`usage.board.coach.summary_${finding.summaryCode}`);
+  const category = t(`usage.board.coach.detector_${finding.detectorId}`);
   const [optionsOpen, setOptionsOpen] = React.useState(false);
   const toggleOptions = useUsageDisclosureCommand(t('usage.board.coach.findingOptions', { title }), optionsOpen,
     () => setOptionsOpen(value => !value), controller !== null);
@@ -740,9 +758,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         />
       </View>
       <View style={styles.main}>
-        <Text style={[styles.category, text('subtitle')]}>
-          {t(`usage.board.coach.detector_${finding.detectorId}`)}
-        </Text>
+        {/* The kind names the check; when the title already says it ("Outside Happier" / "Usage ran outside Happier"),
+            the card keeps one label layer (82D Coach). */}
+        {title.toLocaleLowerCase().includes(category.toLocaleLowerCase()) ? null : (
+          <Text style={[styles.category, text('subtitle')]}>{category}</Text>
+        )}
         <Text style={[styles.title, text('title')]} accessibilityRole="header">
           {title}
         </Text>
@@ -751,6 +771,8 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
           ? <ChartDatum testID={`${props.testID}.meta.detail`} datum={{ label: title,
             value: lineMeasurements.map(measurement => formatMeasurement(measurement, 'exact')).join(' · '),
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
+        {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
+        {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
         {/* Approval friction has no Apply by design: its next step is the page where the person decides it. */}
         {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
         <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
@@ -816,7 +838,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         {wide ? null : <View style={styles.actionsBelow}>{action}</View>}
       </View>
       {/* Wide rows read across: what was found · what was measured · what it costs · what to do (lab d2coach-A). */}
-      {wide ? <UsageCoachFindingTrend finding={finding} testID={`${props.testID}.trend`} /> : null}
+      {wide ? <UsageCoachFindingTrend finding={finding} layout="side" testID={`${props.testID}.trend`} /> : null}
       {/* Without an estimate the column stays empty (it keeps the row's columns aligned): no unlabeled dash. */}
       {wide ? <View style={styles.impact} testID={`${props.testID}.impact`}>
         {estimate && estimateValue ? <>
@@ -874,6 +896,8 @@ function UsageCoachChecks(
       { status: 'insufficient_evidence' }
     >[];
     clear: readonly UsageCoachConceptEvaluation[];
+    /** Sessions read and checks waiting for evidence: the method behind the list, one line at its head. */
+    facts?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -885,6 +909,7 @@ function UsageCoachChecks(
   return (
     <UsagePlanDisclosure title={t('usage.board.coach.showChecks')} testID={props.testID}>
         <View style={styles.checksList} testID={`${props.testID}.list`}>
+          {props.facts ? <Text style={[styles.quiet, size]} testID={`${props.testID}.facts`}>{props.facts}</Text> : null}
           {props.insufficient.map((row) => (
             <View key={row.detectorId} style={styles.checkRow}>
               <Icon
@@ -962,6 +987,7 @@ const styles = StyleSheet.create((theme) => ({
   stripRule: { width: StyleSheet.hairlineWidth, marginHorizontal: 18, backgroundColor: theme.colors.border.default },
   impact: { width: 120, alignItems: 'flex-end', gap: 1 },
   trend: { width: 180, gap: theme.space.s4, justifyContent: 'center' },
+  trendBelow: { width: '100%', maxWidth: 240, marginTop: theme.space.s4 },
 
   impactValue: { ...Typography.default('semiBold'), color: theme.colors.state.success.textForeground, fontVariant: ['tabular-nums'] },
   glyph: { paddingTop: theme.space.s2 },

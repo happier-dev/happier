@@ -2539,6 +2539,29 @@ it('binds Account-wide queued identities once across accounts without reading pr
   }
 });
 
+it('lets Pending messages leave the Usage page when no reset can hold them, and says why once in the header (82D B8)', async () => {
+  const now = Date.now();
+  const { UsagePageDependencyNoticeContext } = await import('../usageBodyKit');
+  const unboundEntries = [{ sessionId: 's1', localId: 'local-1', authorityCurrent: true }];
+  // An allowance that was never witnessed has no reset a message could be held for.
+  const unread = ConnectedServiceQuotaGetResultV1Schema.parse({
+    ...quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 80, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY }]),
+    waitingWork: { status: 'available', entries: [], unboundEntries },
+  });
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const body = <UsageResetPlannerWidget {...bodyProps([unread])} id="usage_resets" testID="reset" />;
+  const offPage = await renderScreen(wrap(body));
+  expect(offPage.findByTestId('reset.resetStart.unavailable')).toBeTruthy();
+  await offPage.unmount();
+  const registered: string[] = [];
+  const onPage = await renderScreen(wrap(<UsagePageDependencyNoticeContext.Provider value={(dependency) => { registered.push(dependency); return () => {}; }}>
+    {body}</UsagePageDependencyNoticeContext.Provider>));
+  expect(onPage.findHostByTestId('reset.resetStart')).toBeNull();
+  expect(onPage.findByTestId('reset.resetStart.unavailable')).toBeNull();
+  expect(onPage.getTextContent()).not.toContain(t('usage.board.plans.resetStartNoReading'));
+  expect(registered).toContain('resetStartNoReading');
+});
+
 it('says several accounts\' banked resets in one line, each account one press away (82C B5)', async () => {
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 80, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };

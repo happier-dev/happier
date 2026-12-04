@@ -1180,10 +1180,11 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
 
 /**
  * The view says once what an unrecorded measure needs (81 R4): a body whose measure has no admitted population ("busy
- * time" without read Happier sessions) registers that dependency here and keeps only its quiet axes. Off the page a body
- * says its own sentence.
+ * time" without read Happier sessions) registers that dependency here and keeps only its quiet axes; a section with
+ * nothing it can do yet (Pending messages before any allowance is read) registers and leaves. The page header says each
+ * sentence once under Details (82D B8: one header status line). Off the page a body says its own sentence.
  */
-export type UsagePageDependency = 'busy';
+export type UsagePageDependency = 'busy' | 'resetStartNoReading';
 export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency) => () => void) | null>(null);
 
 /** The page assigns each qualified ownership cause to one eligible Limits placement. */

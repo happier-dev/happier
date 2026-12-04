@@ -772,8 +772,11 @@ it('says Limits beside other widgets too narrow for a label per segment as the t
   const text = screen.getTextContent();
   expect(screen.findHostByTestId('capacity.tightest')).not.toBeNull();
   expect(screen.findHostByTestId('capacity.nextMeter')).not.toBeNull();
-  expect(screen.findHostByTestId('capacity.others')?.props.children)
-    .toBe(`${t('usage.board.plans.limitsOthers', { count: 7, usedUp: 0 })} · ${t('usage.board.plans.limitsNotRead', { count: 2 })}`);
+  // One line under the figure (82D Limits): the reset, then the others, never a reset line and an others line.
+  const line = String(screen.findHostByTestId('capacity.others')?.props.children);
+  expect(line.startsWith(t('usage.board.plans.capacityResets', { time: '' }).trim().split(' ')[0]!)).toBe(true);
+  expect(line.endsWith(`${t('usage.board.plans.limitsOthers', { count: 7, usedUp: 0 })} · ${t('usage.board.plans.limitsNotRead', { count: 2 })}`)).toBe(true);
+  expect(text.split(t('usage.board.plans.capacityResets', { time: '' }).trim()).length - 1).toBe(1);
   expect(screen.findHostByTestId('capacity.pooled')).toBeNull();
   expect(screen.findHostByTestId('capacity.accounts')).toBeNull();
   expect(used.map((_, index) => `acct${index}`).filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual([]);

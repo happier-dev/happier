@@ -390,6 +390,14 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const retryTime = spentRetry ? formatMoment(spentRetry.retryAtMs, nowMs) : null;
   const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
   const shownReset = tightest?.window.resetAtMs ?? null;
+  // Beside other widgets one line under the meter says the rest: the reset (or, when every reading is old, only how old
+  // it is: a reset read days ago is the hover's detail), then the other accounts (82D Limits: one line, not three).
+  const heroLine = compact && tightest !== null && spentRetry === null && !provisionalReading;
+  const compactLine = !compact ? null : [
+    heroLine && shownReset !== null && oldestReadMs === null ? t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) }) : null,
+    heroLine && oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+    othersLine,
+  ].filter(Boolean).join(' · ') || null;
   // Equal cells while each outlined run's own cells fit the width (runs wrap to lines); a frame too narrow for some run's cells
   // (a phone) lists every account a row each rather than shrinking them. The account total never decides it: eleven
   // accounts at 994 px keep their pools' tiles (r226 #63).
@@ -462,9 +470,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           </View>
           <View style={loneIdentity ? styles.heroMeta : null}>
           {loneIdentity ? <UsagePlanIdentity name={tightestName} compact /> : null}
-          <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
+          {/* Beside other widgets the reset and the read time join the others' line under the meter: one line under
+              the figure, never three (82D Limits). */}
+          {compact && !provisionalReading ? null : <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
             {[
-              shownReset !== null
+              shownReset !== null && !compact
                 ? t('usage.board.plans.capacityResets', {
                     time: formatMoment(shownReset, nowMs),
                   })
@@ -472,11 +482,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               provisionalReading
                 ? t('usage.board.plans.capacityReading', { count: pendingAccounts })
                 : tightest.provisional || lone || compact ? null : t('usage.board.plans.capacityAccounts', { count: projection.readAccountCount }),
-              oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+              oldestReadMs !== null && !compact ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
             ]
               .filter(Boolean)
               .join(' · ')}
-          </Text>
+          </Text>}
           </View>
           {loneUsedUp ? (
             <View style={styles.nextStep}>
@@ -537,8 +547,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         ))}
       </View>
       ) : null}
-      {othersLine !== null ? (
-        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.others`}>{othersLine}</Text>
+      {compactLine ? (
+        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.others`}>{compactLine}</Text>
       ) : null}
       {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
           (acceptance 11-22 #45). */}
