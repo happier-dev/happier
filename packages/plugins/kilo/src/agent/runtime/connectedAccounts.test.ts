@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, type RequestAuthHeadersV1 } from '@happier-dev/protocol';
+import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH, type RequestAuthHeadersV1 } from '@happier-dev/protocol';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -131,7 +131,7 @@ describe('registered Kilo subscription startup', () => {
     const authFailures: unknown[] = [];
     const server = createServer(async (req, res) => {
       let body = ''; for await (const chunk of req) body += String(chunk);
-      if (req.url === CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH) {
+      if (req.url === CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH || req.url === CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH) {
         authFailures.push(JSON.parse(body));
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true, value: { status: 'current_changed' } }));
@@ -175,20 +175,27 @@ describe('registered Kilo subscription startup', () => {
         expect(new Headers(init!.headers).get('chatgpt-account-id')).toBe('fixture-account');
         expect(new Headers(init!.headers).get('plan')).toBeNull();
       }
+      // The same leaf policy as OpenCode: an exact 401 or 429 from the selected account is reported to the host,
+      // and a reconstructible request is replayed once with the credential the host now names.
       upstreamStatus = 401;
       expect((await loader.fetch('https://api.openai.com/v1/responses', { body: '{}' })).status).toBe(401);
-      expect(authFailures).toMatchObject([{
-        credentialContext: { account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'fixture' }, credentialRevision: 'csr_abcdefghijklmnopqrstuv' },
-        normalizedFailure: { class: 'authentication', evidence: { httpStatus: 401 } },
-      }]);
-      expect(upstream).toHaveBeenCalledTimes(3);
+      upstreamStatus = 429;
+      expect((await loader.fetch('https://api.openai.com/v1/responses', { body: '{}' })).status).toBe(429);
+      const credentialContext = { account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'fixture' }, credentialRevision: 'csr_abcdefghijklmnopqrstuv' };
+      expect(authFailures).toMatchObject([
+        { credentialContext, normalizedFailure: { class: 'authentication', evidence: { httpStatus: 401 } } },
+        { credentialContext, normalizedFailure: { class: 'authentication', evidence: { httpStatus: 401 } } },
+        { credentialContext, normalizedFailure: { class: 'quota', evidence: { httpStatus: 429, limitCategory: 'rate_limit', quotaScope: 'unknown' } } },
+        { credentialContext, normalizedFailure: { class: 'quota', evidence: { httpStatus: 429 } } },
+      ]);
+      expect(upstream).toHaveBeenCalledTimes(6);
       upstreamStatus = 200;
       await loader.fetch('https://api.openai.com/v1/responses', { body: '{}' });
-      expect(new Headers(upstream.mock.calls[3]![1]!.headers).get('authorization')).toBe('Bearer access-4');
+      expect(new Headers(upstream.mock.calls[6]![1]!.headers).get('authorization')).toBe('Bearer access-7');
       denied = true;
       await expect(loader.fetch('https://api.openai.com/v1/responses', { body: '{}' })).rejects.toMatchObject({ code: 'request_auth_unavailable' });
-      expect(upstream).toHaveBeenCalledTimes(4);
-      expect(lookups).toBe(5);
+      expect(upstream).toHaveBeenCalledTimes(7);
+      expect(lookups).toBe(8);
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await activation.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 });

@@ -36,15 +36,18 @@ declare global {
 }
 
 const CLIENT_SOURCE = `
-async function lookupConnectedAccountRequestAuth(input) {
+  ${buildConnectedAccountRequestAuthClientSource({
+    capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+  })}
+lookupConnectedAccountRequestAuth = async function (input) {
   return globalThis.__happierOpenCodeRequestAuthTest.lookup(input);
-}
-async function reportConnectedAccountAuthFailure(input) {
+};
+reportConnectedAccountAuthFailure = async function (input) {
   return globalThis.__happierOpenCodeRequestAuthTest.reportAuth(input);
-}
-async function reportConnectedAccountQuotaFailure(input) {
+};
+reportConnectedAccountQuotaFailure = async function (input) {
   return globalThis.__happierOpenCodeRequestAuthTest.reportQuota(input);
-}
+};
 `;
 
 async function loadWithOpenCodeV1_14_41PluginSemantics(path: string): Promise<Readonly<{

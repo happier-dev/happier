@@ -32,6 +32,72 @@ function validateEnvName(value: string, field: string): string {
  * The assembled module supplies `readFileSync` from `node:fs`. The fragment owns no selection,
  * refresh, quota, retry, or caching decision. It rereads the scoped capability file for every call.
  */
+/**
+ * The leaf attempt policy every generated request-auth leaf shares, as source over the client functions
+ * `lookupConnectedAccountRequestAuth`, `reportConnectedAccountAuthFailure` and `reportConnectedAccountQuotaFailure`.
+ * The client source embeds it; a leaf test can pair it with its own transport boundary.
+ */
+export const CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE = `
+function requestAuthIsRedirect(response) {
+  return response.status === 301 || response.status === 302 || response.status === 303
+    || response.status === 307 || response.status === 308;
+}
+
+/** A string or URL input with no body or a string body can be sent again byte for byte. */
+function isConnectedAccountRequestReplayable(requestInput, init) {
+  const inputReplayable = typeof requestInput === "string"
+    || (typeof URL !== "undefined" && requestInput instanceof URL);
+  const body = init && init.body;
+  return inputReplayable && (body === undefined || body === null || typeof body === "string");
+}
+
+/** The host's report outcome that admits one replay: the failing credential is no longer the current one. */
+function requestAuthHostNamedNewCredential(outcome) {
+  return Boolean(outcome && (outcome.status === "stale_context" || outcome.status === "current_changed"));
+}
+
+async function requestAuthReportExactFailure(response, lease, signal) {
+  const evidence = { httpStatus: response.status, quotaScope: "unknown", evidenceSource: { kind: "structured" } };
+  if (response.status === 401) {
+    return await reportConnectedAccountAuthFailure({ credentialContext: lease.credentialContext,
+      normalizedFailure: { class: "authentication", evidence: { ...evidence, limitCategory: "auth_invalid" } }, signal });
+  }
+  return await reportConnectedAccountQuotaFailure({ credentialContext: lease.credentialContext,
+    normalizedFailure: { class: "quota", evidence: { ...evidence, limitCategory: "rate_limit" } }, signal });
+}
+
+/**
+ * The one request-auth attempt policy for every generated leaf. Each attempt performs exactly one lookup and one
+ * credential-bearing fetch with manual redirects (a redirect throws \`redirectError\`). An exact 401 or 429 from the
+ * selected account is reported to the host; when the host answers that the credential changed and the request can be
+ * reconstructed, the leaf replays it once, otherwise the provider's response is returned unchanged.
+ */
+async function fetchWithConnectedAccountRequestAuth(input) {
+  const signal = input.init && input.init.signal;
+  let retryUsed = false;
+  while (true) {
+    const lease = await lookupConnectedAccountRequestAuth({ purpose: input.purpose, signal });
+    const response = await fetch(input.destination, { ...input.init, redirect: "manual", headers: input.headers(lease) });
+    if (requestAuthIsRedirect(response)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(input.redirectError);
+    }
+    if (response.status !== 401 && response.status !== 429) return response;
+    let outcome = null;
+    try {
+      outcome = await requestAuthReportExactFailure(response, lease, signal);
+    } catch {
+      // Preserve the exact upstream rejection if daemon recovery is unavailable.
+    }
+    if (retryUsed || !input.replayable || !requestAuthHostNamedNewCredential(outcome) || (signal && signal.aborted)) return response;
+    // Once the leaf admits a replay, the rejected response is no longer observable: release its stream first.
+    await response.body?.cancel().catch(() => undefined);
+    retryUsed = true;
+  }
+}
+
+`;
+
 export function buildConnectedAccountRequestAuthClientSource(
   input: ConnectedAccountRequestAuthClientSourceParams,
 ): string {
@@ -460,7 +526,7 @@ async function reportConnectedAccountQuotaFailure(input) {
   ));
 }
 
-`;
+${CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE}`;
 }
 
 export type ConnectedAccountRequestAuthClient = Readonly<{

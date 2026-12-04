@@ -12,7 +12,8 @@ const MARKER = 'happier-kilo-request-auth';
 
 // Kilo 7.8.27 runs configured auth loaders after its built-in Codex loader. The
 // OAuth marker retains native model eligibility; this loader replaces native
-// refresh/fetch with the host-owned access-only request-auth transport.
+// refresh/fetch with the host-owned access-only request-auth transport and its
+// shared attempt policy (lookup, failure report, one replay).
 function requestAuthPluginSource(): string {
   return `import { readFileSync } from 'node:fs';
 ${buildConnectedAccountRequestAuthClientSource({ capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV })}
@@ -27,29 +28,20 @@ export default async () => ({ auth: { provider: 'openai', methods: [], loader: a
         && !(url.origin === 'https://chatgpt.com' && url.pathname === '/backend-api/codex/responses')) {
         throw new Error('plugin_kilo_request_auth_destination_unsupported');
       }
-      const lease = await lookupConnectedAccountRequestAuth({ purpose, signal: init?.signal });
-      const headers = new Headers(init?.headers);
-      headers.delete('authorization');
-      headers.delete('chatgpt-account-id');
-      headers.delete('x-api-key');
-      for (const [name, value] of Object.entries(lease.headers)) headers.set(name, value);
-      const response = await fetch('https://chatgpt.com/backend-api/codex/responses', { ...init, headers, redirect: 'manual' });
-      if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel();
-        throw new Error('plugin_kilo_request_auth_redirect_unsupported');
-      }
-      if (response.status === 401) {
-        try {
-          await reportConnectedAccountAuthFailure({ credentialContext: lease.credentialContext,
-            normalizedFailure: { class: 'authentication', evidence: { httpStatus: 401,
-              limitCategory: 'auth_invalid', quotaScope: 'unknown', evidenceSource: { kind: 'structured' } } },
-            signal: init?.signal });
-        } catch {
-          // Preserve the provider refusal if the host is unavailable. The next
-          // explicit request acquires current material; this hook never replays.
-        }
-      }
-      return response;
+      // The same SDK-owned leaf policy as OpenCode: report an exact 401/429 to the host and replay once
+      // when the host names a changed credential.
+      return await fetchWithConnectedAccountRequestAuth({ purpose, init,
+        destination: 'https://chatgpt.com/backend-api/codex/responses',
+        headers: (lease) => {
+          const headers = new Headers(init?.headers);
+          headers.delete('authorization');
+          headers.delete('chatgpt-account-id');
+          headers.delete('x-api-key');
+          for (const [name, value] of Object.entries(lease.headers)) headers.set(name, value);
+          return headers;
+        },
+        replayable: isConnectedAccountRequestReplayable(input, init),
+        redirectError: 'plugin_kilo_request_auth_redirect_unsupported' });
     }
   };
 } } });
