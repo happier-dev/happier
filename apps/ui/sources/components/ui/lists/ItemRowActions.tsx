@@ -25,6 +25,12 @@ export interface ItemRowActionsProps {
     currentUiContext?: boolean;
     actions: ItemAction[];
     /**
+     * The overflow's entries, built only while it is open; they replace `actions` there. `actions` still decides the
+     * inline entries and whether a trigger shows. A widget card's group destinations walk its whole layout, so the
+     * card offers them here instead of building them on every render with the menu closed.
+     */
+    openActions?: (() => ItemAction[]) | undefined;
+    /**
      * Optional override for the layout width used to decide whether the row is in "compact" mode.
      * When omitted, the current window width from `useWindowDimensions()` is used.
      *
@@ -172,10 +178,11 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps) {
         if (!compact) return inlineActions;
         return inlineActions.filter((a) => !pinnedIds.has(a.id));
     }, [compact, inlineActions, pinnedIds]);
+    const openActions = props.openActions;
     const overflowActions = React.useMemo(() => {
         if (!compact) return [];
-        return props.actions.filter((a) => !compactIds.has(a.id));
-    }, [compact, compactIds, props.actions]);
+        return (showOverflow && openActions ? openActions() : props.actions).filter((a) => !compactIds.has(a.id));
+    }, [compact, compactIds, openActions, props.actions, showOverflow]);
 
     const closeThen = React.useCallback((fn: () => void) => {
         if (props.renderOverflowSurface) setShowOverflow(false);
@@ -185,7 +192,9 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps) {
         runAfterInteractionsWithFallback(fn, { fallbackDelayMs: 0 });
     }, [props.renderOverflowSurface, setShowOverflow]);
 
+    // The rows exist only while the overflow is open; closed, the trigger needs only whether it has entries.
     const overflowActionItems = React.useMemo((): ActionListItem[] => {
+        if (!showOverflow) return [];
         return overflowActions.map((action) => {
             const color = action.color ?? (action.destructive ? theme.colors.state.danger.foreground : theme.colors.button.secondary.tint);
             const iconNode =
@@ -209,7 +218,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps) {
                 destructive: action.destructive,
             };
         });
-    }, [closeThen, overflowActions, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
+    }, [closeThen, overflowActions, showOverflow, theme.colors.button.secondary.tint, theme.colors.state.danger.foreground]);
 
     const overflowActionSections = React.useMemo(() => {
         const sections: Array<Readonly<{
@@ -218,6 +227,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps) {
             actions: ActionListItem[];
         }>> = [];
         const sectionById = new Map<string, (typeof sections)[number]>();
+        if (!showOverflow) return sections;
 
         overflowActions.forEach((action, index) => {
             // Ungrouped menus preserve their incumbent single heading and row order.
@@ -232,7 +242,7 @@ function ItemRowActionsContent(props: ItemRowActionsContentProps) {
         });
 
         return sections;
-    }, [overflowActionItems, overflowActions, props.title]);
+    }, [overflowActionItems, overflowActions, props.title, showOverflow]);
 
     const iconSize = props.iconSize ?? 20;
     const actionControlSize = Math.max(props.actionControlSizePx ?? DEFAULT_ACTION_CONTROL_SIZE, iconSize);

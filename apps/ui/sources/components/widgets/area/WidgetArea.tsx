@@ -911,19 +911,9 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         >
             {/* The frame shows the ⋯ and grip: a card always, a plain widget on hover or focus (WidgetFrame). */}
             <SessionSurfaceEntityDragHandle drag={drag} title={title} testID={`${testID}.move`}
-                renderTrigger={({ toggle, grip }) => <View style={styles.header}>
-                    {props.canEdit && props.organizing ? grip : null}
-                    <ItemRowActions
-                currentUiContext
-                title={title}
-                compactThreshold={ALWAYS_OVERFLOW}
-                compactActionIds={[]}
-                overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
-                overflowTriggerTestID={`${testID}.menuTrigger`}
-                renderOverflowSurface={menuSurface}
-                onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
-                renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}
-                actions={orderWidgetMenu({
+                renderTrigger={({ toggle, grip }) => {
+                // Group destinations walk the whole layout and fit each group: they are built only when the menu opens.
+                const menuParts = (groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] => ({
                     instance: buildWidgetInstanceActions({ ...(props.canEdit ? { editInputs: edit.editInputs, onRename: renaming.begin } : {}),
                         ...(network.onNetwork ? { onNetwork: network.onNetwork } : {}),
                         onMention: () => { void mention({ kind: 'widget-area-instance', scope: { serverId: surface.serverId, accountId: surface.accountId }, ref: { surface, instanceId: instance.id } }, title); } }),
@@ -948,8 +938,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                                     ...(props.area ? { area: props.area } : {}) }); },
                             }),
                         })),
-                        ...(supportsGroups ? buildWidgetGroupMembershipActions({ instanceId: instance.id, size, items: props.layoutItems, area: props.area,
-                            childTitle: props.childTitle, operations: props.groupOperations }) : []),
+                        ...groupActions,
                     ] : [],
                     ...(props.canEdit && collapsible ? { collapse: [collapsed
                         ? { id: 'expand', title: t('projects.widgets.expand'), icon: 'arrows-out' as const, onPress: () => changeCollapsed(false) }
@@ -958,9 +947,25 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                     surface: [...values.actions, ...(props.canEdit ? bodyActions ?? [] : [])],
                     remove: props.canEdit ? [{ id: 'remove', title: t('common.remove'), icon: 'trash', destructive: true,
                         onPress: () => { void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
-                })}
+                });
+                return <View style={styles.header}>
+                    {props.canEdit && props.organizing ? grip : null}
+                    <ItemRowActions
+                currentUiContext
+                title={title}
+                compactThreshold={ALWAYS_OVERFLOW}
+                compactActionIds={[]}
+                overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
+                overflowTriggerTestID={`${testID}.menuTrigger`}
+                renderOverflowSurface={menuSurface}
+                onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
+                renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `${testID}.size`)}
+                actions={orderWidgetMenu(menuParts([]))}
+                openActions={props.canEdit && supportsGroups ? () => orderWidgetMenu(menuParts(buildWidgetGroupMembershipActions({ instanceId: instance.id,
+                    size, items: props.layoutItems, area: props.area, childTitle: props.childTitle, operations: props.groupOperations }))) : undefined}
                     />
-                </View>} />
+                </View>;
+                }} />
         </View>
     ) : null;
 

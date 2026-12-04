@@ -118,6 +118,39 @@ it('preserves the built-in Home section menu name in its frame', async () => {
     }
 });
 
+it('builds no group destinations for closed Home card menus, and builds them when one opens (ui-refinements r16 P2 #1)', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const write = vi.fn(async () => {});
+    const sections = (['automations', 'machines', 'sessions'] as const).map(id => ({ kind: 'builtin', id, hidden: false, hideable: true } as const));
+    const layout: HomeHubLayout = {
+        order: sections.map(section => section.id), sections, items: [], available: [], isDefault: true,
+        hiddenSetupStepCount: 0, status: 'ready', hasSnapshot: true, canCancelFailedIntent: false,
+        cancelFailedIntent: vi.fn(), projectMove: () => sections.map(section => section.id), retry: write, move: write, moveTo: write,
+        reorder: write, setHidden: write, setFrameStyle: write, showHiddenSetupSteps: write, reset: write,
+        addInstance: write, remove: write, rename: write, setInputs: write, setSize: write, setNetwork: write,
+        createGroup: write, ungroup: write, setGroup: write, setGroupInputs: write, moveItem: write,
+    };
+    // The group builder walks the layout and fits each group; a closed menu must not run it.
+    const groupWalks = vi.fn(() => [{ id: 'widget-group-move', title: 'Move to group', onPress: () => {} }]);
+    try {
+        await act(async () => root.render(<>{sections.map((section, index) => (
+            <WidgetFrame key={section.id} testID={`${section.id}-section`} placement="home" frameStyle="card"
+                title={section.id} body={{ kind: 'content', children: section.id }}
+                menu={<HubSectionMenu section={section} index={index} layout={layout} onCustomize={() => {}} groupActions={groupWalks} />} />
+        ))}</>));
+        expect(groupWalks).not.toHaveBeenCalled();
+        const trigger = container.querySelector<HTMLElement>('[data-testid="home-hub.machines.menuTrigger"]')!;
+        await act(async () => { trigger.click(); });
+        expect(groupWalks).toHaveBeenCalled();
+        expect(document.querySelector('[data-testid="widget-group-move"]')).not.toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('names two untitled cards for their distinct widget kinds', async () => {
     const container = document.createElement('div');
     document.body.append(container);

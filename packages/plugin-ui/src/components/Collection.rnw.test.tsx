@@ -810,6 +810,35 @@ describe('Collection table', () => {
     }
   });
 
+  it.each(['scroll', 'fit'] as const)('moves the selected cell of a %s table without refitting its declared columns (ui-refinements r16 P2 #2)', async (overflow) => {
+    // A Database Workbench relation: arrowing across cells changes only the selection. The table-or-list fit reads the
+    // width, the declared columns and the text scale, none of which a cell move changes.
+    let structuralReads = 0;
+    const counted = (key: string, title: string) => ({
+      key, title, priority: 1, render: (item: Entry) => item.title,
+      get minWidth() {
+        if ((new Error().stack ?? '').includes('tableShowsBesideTitle')) structuralReads += 1;
+        return 100;
+      },
+    });
+    const grid = { ...anatomy, ...(overflow === 'scroll' ? { columnsOverflow: 'scroll' as const } : {}),
+      fields: [counted('subject', 'Subject'), counted('owner', 'Owner')] };
+    const onEdit = vi.fn(() => true);
+    const onSelect = vi.fn();
+    const view = mount({ anatomy: grid, detail: 'none', reducedMotion: true, tableCells: { selected: null, onSelect, onEdit } });
+    try {
+      view.measure(1200);
+      await view.update({ tableCells: { selected: { rowKey: 'a', columnKey: 'subject' }, onSelect, onEdit } });
+      structuralReads = 0;
+      await view.update({ tableCells: { selected: { rowKey: 'a', columnKey: 'owner' }, onSelect, onEdit } });
+      await view.update({ tableCells: { selected: { rowKey: 'b', columnKey: 'owner' }, onSelect, onEdit } });
+      expect(view.query('row:b:selected-cell')).not.toBeNull();
+      expect(structuralReads, 'declared column reads by the table-or-list fit on cell moves').toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('commits a pointer resize once after displaying its preview', async () => {
     const onResizeEnd = vi.fn();
     const anatomyWithField = { ...anatomy, columnsOverflow: 'scroll' as const, fields: [

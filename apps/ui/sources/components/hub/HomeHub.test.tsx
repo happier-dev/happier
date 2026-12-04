@@ -1,7 +1,7 @@
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } from '@react-navigation/native';
 import Color from 'color';
 import { useRouter } from 'expo-router';
@@ -373,6 +373,11 @@ function shownSections(text: string): string[] {
     return [...text.matchAll(/section:([a-z]+)/g)].map((match) => match[1]!);
 }
 
+
+/** A Home card menu's entries as it shows them open: group destinations are built only when it opens (`openActions`). */
+function openEntries(menu: ReactTestInstance) {
+    return menu.props.openActions?.() ?? menu.props.actions;
+}
 describe('HomeHub', () => {
     it('mounts the live Home planet only after the launch curtain has left', async () => {
         settings.measureAtmosphere = true;
@@ -1027,7 +1032,7 @@ describe('HomeHub plugin widgets', () => {
         expect(artifact.layout()).toEqual(before);
         if (kind === 'widget') {
             const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === `home-hub.${instance.id}.menuTrigger`)!;
-            await act(async () => menu.props.actions.find((action: { id: string }) => action.id === 'hide').onPress());
+            await act(async () => openEntries(menu).find((action: { id: string }) => action.id === 'hide').onPress());
             await vi.waitFor(() => expect(artifact.layout().items).toEqual([]));
             expect(artifact.layout().hidden).not.toContain(instance.id);
         }
@@ -1098,12 +1103,12 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.getTextContent()).toContain('happier');
 
         const childMenu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === `home-hub.${first.id}.menuTrigger`)!;
-        const ids = childMenu.props.actions.map((action: { id: string }) => action.id);
+        const ids = openEntries(childMenu).map((action: { id: string }) => action.id);
         expect(ids).toEqual(expect.arrayContaining(['removeFromGroup', 'ungroup']));
         expect(ids).not.toContain('frameStyle');
 
         // Remove from group: the widget goes back on its own card beside the group; the group keeps the other.
-        await act(async () => { childMenu.props.actions.find((action: { id: string }) => action.id === 'removeFromGroup').onPress(); });
+        await act(async () => { openEntries(childMenu).find((action: { id: string }) => action.id === 'removeFromGroup').onPress(); });
         await vi.waitFor(() => {
             const items = (artifact.layout() as unknown as { items: Array<{ kind: string; id?: string; instance?: { id: string }; children?: unknown[] }> }).items;
             expect(items.find(item => item.kind === 'group')?.children).toHaveLength(1);
@@ -1245,7 +1250,7 @@ describe('HomeHub plugin widgets', () => {
 
         // The bar's ⋯ is the one group menu, without a second Rename beside the field.
         const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === 'home-hub.section.g.bar.menu.trigger')!;
-        const ids = menu.props.actions.map((action: { id: string }) => action.id);
+        const ids = openEntries(menu).map((action: { id: string }) => action.id);
         expect(ids).toEqual(expect.arrayContaining(['saveGroup', 'ungroup']));
         expect(ids).not.toContain('rename');
 
@@ -1425,9 +1430,9 @@ describe('HomeHub plugin widgets', () => {
 
         // ⋯ → Rename: the title becomes a field; Enter keeps the new name for this copy only.
         const menu = screen.findByTestId(`home-hub.${main.id}.menu`)!.findByType(ItemRowActions);
-        const actionIds = menu.props.actions.map((action: { id: string }) => action.id);
+        const actionIds = openEntries(menu).map((action: { id: string }) => action.id);
         expect(actionIds.slice(0, 2)).toEqual(['editInputs', 'rename']);
-        const onRename = menu.props.actions.find((action: { id: string }) => action.id === 'rename')?.onPress;
+        const onRename = openEntries(menu).find((action: { id: string }) => action.id === 'rename')?.onPress;
         if (!onRename) throw new Error('Expected the rename action to be executable');
         await act(async () => { onRename(); });
         await flushHookEffects({ cycles: 2 });

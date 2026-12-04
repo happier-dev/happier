@@ -297,7 +297,9 @@ function menuOf(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
     return screen.findByTestId(`prs.pinned.widget.${id}.menu`)!.findByType(ItemRowActions);
 }
 async function runAction(screen: Awaited<ReturnType<typeof renderScreen>>, id: string, actionId: string) {
-    const action = menuOf(screen, id).props.actions.find((entry: { id: string }) => entry.id === actionId);
+    // The menu's open entries: group destinations are built only when it opens (`openActions`).
+    const menu = menuOf(screen, id).props;
+    const action = (menu.openActions?.() ?? menu.actions).find((entry: { id: string }) => entry.id === actionId);
     const onPress = action?.onPress;
     if (!onPress) throw new Error(`Missing widget action handler: ${actionId}`);
     await act(async () => { onPress(); });

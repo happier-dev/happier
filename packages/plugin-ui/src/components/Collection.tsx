@@ -1238,7 +1238,10 @@ function tableShowsBesideTitle<Item>(
 ): boolean {
   const hasColumns = SLOT_KEYS.some(slot => anatomy[slot] !== undefined && !hidden.has(slot))
     || (anatomy.fields ?? []).some(field => !hidden.has(`field:${field.key}`));
-  return !hasColumns || fitColumns(anatomy, hidden, width, textScale, rowAccessoryWidth, leadingWidth).length > 1;
+  // A scrolling grid keeps every declared column and scrolls sideways instead of dropping one, so any column it
+  // declares stands beside the title: there is nothing for the drop-to-fit solver to decide.
+  if (!hasColumns || anatomy.columnsOverflow === 'scroll') return true;
+  return fitColumns(anatomy, hidden, width, textScale, rowAccessoryWidth, leadingWidth).length > 1;
 }
 
 /** The first fact never shrinks, the last only once the middle is gone, the middle first. */
@@ -2672,8 +2675,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // happen to fill. A window that streams in (a pinned row first, the rest after) would otherwise recompose the rows
   // and mount the header under them once a later row fills a narrow column (delta check 41 A5). Empty columns still
   // give their width to the title inside the table.
-  const tableFits = size === null ? null : size.width >= props.minListWidth
-    && tableShowsBesideTitle(anatomy, EMPTY_COLUMN_DECISION.hidden, size.width, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth);
+  // Held on its own inputs: a cell move, a selection or a scroll changes none of them.
+  const stageWidth = size?.width ?? null;
+  const tableFits = useMemo(() => stageWidth === null ? null : stageWidth >= props.minListWidth
+    && tableShowsBesideTitle(anatomy, EMPTY_COLUMN_DECISION.hidden, stageWidth, accessibility.textScale, rowAccessoryWidth, treeLeadingWidth),
+  [accessibility.textScale, anatomy, props.minListWidth, rowAccessoryWidth, stageWidth, treeLeadingWidth]);
   const target = resolveHappierCollectionComposition({
     presentation,
     detail,

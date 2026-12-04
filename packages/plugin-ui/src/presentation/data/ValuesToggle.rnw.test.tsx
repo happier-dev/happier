@@ -6,7 +6,7 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { UsageChartValues } from '../usage/charts/chartKit.js';
 import { IntervalTimeline } from './IntervalTimeline.js';
 import { StackedSeriesChart } from './StackedSeriesChart.js';
-import { HappierDataValuesMenuContext, type HappierDataValuesMenuEntry } from './ValuesToggle.js';
+import { HappierDataValuesMenuContext, HappierDataValuesToggle, type HappierDataValuesMenuEntry } from './ValuesToggle.js';
 
 const query = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
@@ -67,5 +67,27 @@ describe("a frame's ⋯ takes every chart's values toggle", () => {
       expect(frame.labels()).toContain('Hide values');
     } finally { mount.unmount(); }
     expect(frame.entries.size).toBe(0);
+  });
+});
+
+describe('a toggle the frame hosts draws nothing of its own (ui-refinements r16 P3 #3)', () => {
+  it('lends its entry without resolving the inline text styles; standalone it still draws its quiet words', () => {
+    let themeReads = 0;
+    const counted = new Proxy(theme, { get(target, key, receiver) { themeReads += 1; return Reflect.get(target, key, receiver); } });
+    const lent: HappierDataValuesMenuEntry[] = [];
+    const hosted = mountThroughReactNativeWeb(<HappierDataValuesMenuContext.Provider value={(_key, entry) => { if (entry) lent.push(entry); }}>
+      <HappierDataValuesToggle theme={counted} label="Exact values" expanded={false} onPress={() => undefined} testID="hosted-toggle" />
+    </HappierDataValuesMenuContext.Provider>);
+    try {
+      expect(query(hosted.container, 'hosted-toggle')).toBeNull();
+      expect(lent.map((entry) => entry.label)).toEqual(['Exact values']);
+      expect(themeReads, 'theme reads for styles the hosted toggle never draws').toBe(0);
+    } finally { hosted.unmount(); }
+    const standalone = mountThroughReactNativeWeb(
+      <HappierDataValuesToggle theme={theme} label="Exact values" expanded={false} onPress={() => undefined} testID="inline-toggle" />);
+    try {
+      expect(query(standalone.container, 'inline-toggle')?.textContent).toBe('Exact values');
+      expect(toggleLook(standalone.container, 'inline-toggle').color).not.toBe('');
+    } finally { standalone.unmount(); }
   });
 });

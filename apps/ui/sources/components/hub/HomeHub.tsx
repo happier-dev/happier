@@ -330,8 +330,9 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
     const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, testID });
     const followed = useWidgetGroupCardSource(instance, widget, HOME_CONTEXT, scope?.owner, groupContext, groupLabels, props.parent?.header);
     const childTitle = React.useMemo(() => homeChildTitle(props.layout.sections), [props.layout]);
-    const groupActions = buildWidgetGroupMembershipActions({ instanceId: instance.id, size: props.section.size, items: props.layout.items, topLevelIds: props.topLevelIds,
-        childTitle, operations: props.groupOperations });
+    // Group destinations walk the whole layout and fit each group: the menu asks for them only when it opens.
+    const groupActions = () => buildWidgetGroupMembershipActions({ instanceId: instance.id, size: props.section.size, items: props.layout.items,
+        topLevelIds: props.topLevelIds, childTitle, operations: props.groupOperations });
     const parent = props.parent;
     const sizeLimit = parent ? resolveWidgetGroupChildSizeLimit({ group: parent.group.group, groupName: homeHubSectionTitle(parent.group),
         surface: 'home', sizes: resolveWidgetSizeChoicesV1('home', widget?.sizeDeclaration).sizes }) : undefined;

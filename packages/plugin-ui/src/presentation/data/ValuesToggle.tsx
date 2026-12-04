@@ -39,7 +39,6 @@ export function HappierDataValuesToggle(props: Readonly<{
   style?: HappierStyleProp;
   testID?: string;
 }>) {
-  const text = useHappierDataTextStyles(props.theme);
   const lend = useContext(HappierDataValuesMenuContext);
   const key = useId();
   const lent = lend !== null;
@@ -53,10 +52,24 @@ export function HappierDataValuesToggle(props: Readonly<{
       ...(props.testID ? { testID: props.testID } : {}) });
   }, [lent, lend, key, props.label, accessibilityLabel, props.expanded, props.testID]);
   useEffect(() => lent ? () => lend(key, null) : undefined, [lent, lend, key]);
+  // Lent to the frame's ⋯, the toggle draws nothing: its text styles are resolved only by the inline button.
   if (lent) return null;
+  return <HappierDataValuesInlineToggle {...props} accessibilityLabel={accessibilityLabel} />;
+}
+
+function HappierDataValuesInlineToggle(props: Readonly<{
+  theme: HappierUiTheme;
+  label: string;
+  accessibilityLabel: string;
+  expanded: boolean;
+  onPress: () => void;
+  style?: HappierStyleProp;
+  testID?: string;
+}>) {
+  const text = useHappierDataTextStyles(props.theme);
   return (
     // A button, so Space opens it as Enter does (review J-B52: the bare pressable answered Enter only).
-    <HappierPressable testID={props.testID} accessibilityRole="button" accessibilityLabel={props.accessibilityLabel ?? props.label}
+    <HappierPressable testID={props.testID} accessibilityRole="button" accessibilityLabel={props.accessibilityLabel}
       expanded={props.expanded} onPress={props.onPress} style={props.style}>
       <HappierText style={{ ...text.caption, color: props.theme.colors.secondaryText }}>{props.label}</HappierText>
     </HappierPressable>

@@ -58,8 +58,11 @@ export function HubSectionMenu(props: Readonly<{
      * Remove takes the widget off Home rather than hiding a section.
      */
     inGroup?: Readonly<{ index: number; count: number; onMove: (delta: -1 | 1) => void }>;
-    /** Move to group / Remove from group / Ungroup, or Group with… (`buildWidgetGroupMembershipActions`). */
-    groupActions?: readonly ItemAction[];
+    /**
+     * Move to group / Remove from group / Ungroup, or Group with… (`buildWidgetGroupMembershipActions`). Produced only
+     * when the menu opens: they walk the whole layout and fit each group.
+     */
+    groupActions?: () => readonly ItemAction[];
     /** Inside a half group: the sizes it cannot take there, and why. */
     sizeLimit?: WidgetSizeControl['unavailable'];
 }>) {
@@ -103,7 +106,12 @@ export function HubSectionMenu(props: Readonly<{
                 } : {})}
                 onOverflowTriggerKeyDown={key => stepWidgetSizeControl(sizeControl, key)}
                 renderOverflowSection={({ id }) => renderWidgetSizeMenuSection(sizeControl, id, `home-hub.${section.id}.size`)}
-                actions={orderWidgetMenu({
+                actions={orderWidgetMenu(menuParts([]))}
+                openActions={props.groupActions ? () => orderWidgetMenu(menuParts(props.groupActions?.() ?? [])) : undefined}
+            />
+    );
+    function menuParts(groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] {
+        return {
                     instance: buildWidgetInstanceActions({ editInputs: props.editInputs, onRename: props.onRename, onNetwork: props.onNetwork }),
                     size: buildWidgetSizeActions(sizeControl),
                     frame: frameActions,
@@ -113,7 +121,7 @@ export function HubSectionMenu(props: Readonly<{
                             count: layout.sections.length,
                             onMove: (delta) => { void layout.move(section.id, delta).catch(() => {}); },
                         })),
-                        ...(props.groupActions ?? []),
+                        ...groupActions,
                     ],
                     definition: buildWidgetDefinitionActions({ onAbout: props.onAbout, onAddTo: props.onAddTo }),
                     surface: [
@@ -128,9 +136,8 @@ export function HubSectionMenu(props: Readonly<{
                         icon: 'eye-slash' as const,
                         onPress: () => { void (section.kind === 'widget' ? layout.remove(section.id) : layout.setHidden(section.id, true)).catch(() => {}); },
                     }] : [],
-                })}
-            />
-    );
+        };
+    }
     return (
         <View
             ref={props.anchorRef}
