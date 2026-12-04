@@ -1,5 +1,5 @@
 import { isPluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   classifyJsonRpcSubmissionFailure,

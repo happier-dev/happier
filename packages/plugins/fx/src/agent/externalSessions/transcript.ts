@@ -207,7 +207,7 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
   }).catch((error: unknown) => {
     if (!(error instanceof FxReplayYield)) throw error;
     yielded = true;
-    return { truncated: false, reachedEnd: false };
+    return { truncated: false, reachedEnd: false, diagnostics: undefined };
   });
   if (!yielded && (scan.truncated || !scan.reachedEnd)) partial = true;
   signal.throwIfAborted();

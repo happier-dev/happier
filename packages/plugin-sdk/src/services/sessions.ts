@@ -40,7 +40,7 @@ import { resolveTranscriptBodySessionMessageRole as protocolResolveTranscriptBod
 import { readTranscriptPeerSenderV1 as protocolReadTranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
 import { SessionIdSchema as protocolSessionIdSchema, SessionIndexedIdentifierMaxLengthV1 as protocolSessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionMessageProvenanceV1Schema as protocolSessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionRuntimeIssueV1Schema as protocolSessionRuntimeIssueV1Schema } from '../sessions/runtimeIssue.js';
+import { SessionRuntimeIssueV1Schema as protocolSessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 as CanonicalSessionRuntimeIssueV1 } from '../sessions/runtimeIssue.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY as protocolSessionCapabilityNoticeSidecarKey,
     SessionCapabilityNoticeV1Schema as protocolSessionCapabilityNoticeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { SessionUsageLimitRecoveryV1Schema as protocolSessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -300,21 +300,7 @@ export type SessionUsageLimitRecoveryV1 = Readonly<{
     selectedAuth: unknown;
     recoveryCredits?: unknown;
 }>;
-export type SessionRuntimeIssueV1 = Readonly<{
-    v: 1;
-    scope: 'primary_session';
-    status: 'failed';
-    code: string;
-    source: string;
-    occurredAt: number;
-    sessionSeq?: number;
-    agentId?: string;
-    agentTurnId?: string;
-    sanitizedPreview?: string;
-    usageLimit?: unknown;
-    temporaryThrottle?: unknown;
-    agentProcessExitAfterSwitch?: unknown;
-}>;
+export type SessionRuntimeIssueV1 = CanonicalSessionRuntimeIssueV1;
 export type SessionStateCapabilitiesV1 = Readonly<{
     identity?: unknown;
     intent?: unknown;
