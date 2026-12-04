@@ -1,4 +1,5 @@
-import { HAPPIER_FRESHNESS_LINE_METRICS, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_FRESHNESS_LINE_METRICS, HAPPIER_ICON_BUTTON_SIZE, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import * as React from 'react';
 import { ScrollView, View, type ScrollViewProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -195,7 +196,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
+    // The roster's one text edge is its rows' (the collection column's `contentInset`, owner 2026-12-01).
+    paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     paddingTop: theme.space.s12,
     paddingBottom: theme.space.s4,
   },
@@ -204,7 +206,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: theme.space.s12,
-    paddingHorizontal: theme.space.s16,
+    paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     paddingBottom: theme.space.s6,
     // The line may become the freshness chip ("As of 10:42 · Retry"): the header keeps the chip's height so
     // nothing beneath it moves when the counts turn stale.
@@ -222,8 +224,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s6,
-    paddingLeft: theme.space.s16,
-    paddingRight: theme.space.s8,
+    // Counts on the rows' text edge; the trailing icon buttons' glyphs end on the same edge as the rows' columns.
+    paddingLeft: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
+    paddingRight: HAPPIER_COLLECTION_LIST_METRICS.contentInset - (HAPPIER_ICON_BUTTON_SIZE - resolveIconButtonGlyphSize(HAPPIER_ICON_BUTTON_SIZE)) / 2,
     paddingTop: theme.space.s6,
     minHeight: theme.space.s32 + theme.space.s2,
   },

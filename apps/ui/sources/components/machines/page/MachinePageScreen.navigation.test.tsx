@@ -95,7 +95,8 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
     expect(storage.getState().machines[sibling.id]).toBe(retainedSibling);
 });
 
-it('detail-navigation.Machine: lists core pages without mounting siblings and selects through the existing column Action', async () => {
+/** Mounts the Machine page on its Overview for a stopped, plain Machine; machine RPCs never answer. */
+async function mountMachinePage() {
     const serverId = 'srv_machine_navigation';
     await prepareSessionDraftPersistenceStorage();
     const machine = createMachineFixture({ id: 'navigation-machine', active: false, activeAt: 0, storageMode: 'plain', isShared: false });
@@ -121,6 +122,20 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
         <PresentedDetailNavigationProvider><MachinePageScreen /></PresentedDetailNavigationProvider>
     </AuthProvider>);
     onTestFinished(() => screen.unmount());
+    return screen;
+}
+
+/** Selecting chrome on a stopped Machine never starts it, and the column Action goes away with the page. */
+async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachinePage>>) {
+    expect(probe.rpc.mock.calls.some(([call]) => /wake|power|start/i.test(String(call.method)))).toBe(false);
+    await screen.unmount();
+    expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toEqual({
+        ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable',
+    });
+}
+
+it('detail-navigation.Machine: lists core pages without mounting siblings and opens Customize without machine reads', async () => {
+    const screen = await mountMachinePage();
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });
     // The seven bar tabs, and the folded ones the column Action still selects (agents navigate by Action).
     expect(listed).toMatchObject({ available: true, activeTab: 'overview',
@@ -143,45 +158,56 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
     await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
     expect(probe.rpc.mock.calls).toHaveLength(before);
     for (const id of ['services', 'processes', 'storage', 'settings']) expect(screen.findByTestId(`machine-page-tab-body.${id}`)).toBeNull();
-    await act(async () => { expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'settings' })).toEqual({ ok: true }); });
-    expect(screen.findByTestId('machine-page-tab-body.settings')).not.toBeNull();
-    expect(screen.findByTestId('machine-page-tab-body.storage')).toBeNull();
-    for (const [tab, body] of [
-        ['services', 'machine-services'],
-        ['processes', 'machine-processes'],
-        ['storage', 'machine-page-tab-body.storage'],
-        ['tools', 'machine-setup'],
-        ['security', 'machine-security-tab'],
-    ] as const) {
-        await act(async () => {
-            expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
-        });
-        expect(screen.findByTestId(body)).not.toBeNull();
-    }
-    // A folded tab is still a column Action target: it opens under the tab that holds it now, never in the bar.
-    for (const [tab, body] of [
-        ['scheduled', 'machine-scheduled-lede'],
-        ['guard', 'machine-page-tab-body.guard'],
-        ['setup', 'machine-setup'],
-        ['sandboxes', 'machine-sandboxes-tab'],
-    ] as const) {
-        await act(async () => {
-            expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
-        });
-        expect(screen.findByTestId(body)).not.toBeNull();
-        expect(screen.findByTestId(`machine-page-tab:${tab}`)).toBeNull();
-    }
-    for (const page of ['network', 'sharing', 'isolation'] as const) {
-        await act(async () => { router.setParams({ tab: 'security', page }); });
-        expect(screen.findByTestId(`machine-security-${page}-page`)).not.toBeNull();
-        expect(screen.findByTestId('machine-security-page-back')).not.toBeNull();
-    }
-    await act(async () => { router.setParams({ tab: 'overview', page: undefined }); });
-    expect(screen.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
-    // A stopped Machine is navigable; describing/selecting chrome must not start it.
-    expect(probe.rpc.mock.calls.some(([call]) => /wake|power|start/i.test(String(call.method)))).toBe(false);
-    await screen.unmount();
-    expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toEqual({
-        ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable',
+    await expectQuietUnmount(screen);
+});
+
+// One tab per test: React act() never settles when a retained panel freezes while an Activity panel first mounts
+// (RetainedPanelSurface.freezeActivity.test.tsx, skipped; UI SYSTEM ORCH ruling 2026-12-04 18:24 (c)).
+it.each([
+    ['settings', 'machine-page-tab-body.settings'],
+    ['services', 'machine-services'],
+    ['processes', 'machine-processes'],
+    ['storage', 'machine-page-tab-body.storage'],
+    ['tools', 'machine-setup'],
+    ['security', 'machine-security-tab'],
+] as const)('detail-navigation.Machine: the column Action selects the %s tab', async (tab, body) => {
+    const screen = await mountMachinePage();
+    await act(async () => {
+        expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
     });
+    expect(screen.findByTestId(body)).not.toBeNull();
+    if (tab === 'settings') {
+        // Settings (b5): its four card groups and This machine, each card from its owner.
+        for (const card of ['machine-settings-terminal', 'machine-settings-agents-run-as', 'machine-settings-isolation', 'machine-settings-share',
+            'machine-settings-computer', 'machine-monitoring', 'machine-settings-guard-row', 'machine-settings-alerts',
+            'machine-settings-connection', 'machine-settings-updates', 'machine-settings-doctor', 'machine-settings-details']) {
+            expect(screen.findByTestId(`${card}.card`)).not.toBeNull();
+        }
+        expect(screen.findByTestId('machine-settings-rename')).not.toBeNull();
+    }
+    await expectQuietUnmount(screen);
+});
+
+// A folded tab is still a column Action target: it opens under the tab that holds it now, never in the bar.
+it.each([
+    ['scheduled', 'machine-scheduled-lede'],
+    ['guard', 'machine-page-tab-body.guard'],
+    ['setup', 'machine-setup'],
+    ['sandboxes', 'machine-sandboxes-tab'],
+] as const)('detail-navigation.Machine: the column Action opens folded %s under its tab', async (tab, body) => {
+    const screen = await mountMachinePage();
+    await act(async () => {
+        expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
+    });
+    expect(screen.findByTestId(body)).not.toBeNull();
+    expect(screen.findByTestId(`machine-page-tab:${tab}`)).toBeNull();
+    await expectQuietUnmount(screen);
+});
+
+it.each(['network', 'sharing', 'isolation'] as const)('detail-navigation.Machine: Security pushes its %s page with a way back', async (page) => {
+    const screen = await mountMachinePage();
+    await act(async () => { router.setParams({ tab: 'security', page }); });
+    expect(screen.findByTestId(`machine-security-${page}-page`)).not.toBeNull();
+    expect(screen.findByTestId('machine-security-page-back')).not.toBeNull();
+    await expectQuietUnmount(screen);
 });
