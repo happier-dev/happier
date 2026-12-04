@@ -800,12 +800,22 @@ describe('daemon managed policy census transport', () => {
             controller,
             reason: 'admitted-work' as const,
         };
+        const webhookWake = {
+            homeId: wake.homeId,
+            presetId: wake.presetId,
+            requestId: 'delivery-1',
+            accountId: 'requester-b',
+            origin: { kind: 'webhook-delivery' as const, deliveryId: 'delivery-1', endpointId: 'endpoint-1' },
+            revision: wake.revision,
+            controller,
+            reason: wake.reason,
+        };
         const started: string[] = [];
         let aborted = false;
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
         const runtime = createDaemonManagedMachinePolicyRuntime({
-            readCensus: async () => ({ machines: [], targets: [], presetAcquisitions: [wake] }),
+            readCensus: async () => ({ machines: [], targets: [], presetAcquisitions: [webhookWake, wake] }),
             executePolicy: async () => { throw new Error('No row policy expected'); },
             acquirePresetForRun: async (item, signal) => {
                 started.push(`${item.runId}:${item.runAccountId}`);

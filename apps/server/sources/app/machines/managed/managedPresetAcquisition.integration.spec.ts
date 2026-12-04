@@ -56,6 +56,10 @@ function createPresetWorkflowRecipe(params: Readonly<{
             controllerMachineId: params.controllerMachineId,
         },
     });
+}
+
+function createPresetWorkflowTemplate(params: Parameters<typeof createPresetWorkflowRecipe>[0]): string {
+    const serialized = serializeAutomationStoredWorkflowDefinitionRecipeV2(createPresetWorkflowRecipe(params, 2));
     if (serialized.kind !== 'available') {
         throw new Error('Failed to serialize preset workflow recipe fixture');
     }

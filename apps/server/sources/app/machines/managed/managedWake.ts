@@ -6,8 +6,10 @@ import {
     type ManagedWakeTargetV1,
     type ManagedWakeTargetsReadRequestV1,
     ManagedIntentResultSchema,
+    type ExecutionTargetV1,
 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -341,14 +343,16 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     if (!guest || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationId) {
         throw new ManagedMachineError('enrollment_retired');
     }
-    const controllerAccess = await resolveMachineAdmissionInTx(tx, {
-        actorAccountId: input.requesterAccountId,
-        machineId: input.controller.machineId,
-        requiredRole: 'manage',
-        requireOnline: false,
-    });
-    if (controllerAccess.kind !== 'admitted' || controllerAccess.installationId !== input.controller.installationId) {
-        throw new ManagedMachineError('permission_denied');
+    if (input.controller) {
+        const controllerAccess = await resolveMachineAdmissionInTx(tx, {
+            actorAccountId: input.requesterAccountId,
+            machineId: input.controller.machineId,
+            requiredRole: 'manage',
+            requireOnline: false,
+        });
+        if (controllerAccess.kind !== 'admitted' || controllerAccess.installationId !== input.controller.installationId) {
+            throw new ManagedMachineError('permission_denied');
+        }
     }
     // Enforce requester-enrolled sandbox isolation (no custodian fallback).
     if (guest.accountId !== input.requesterAccountId) {
@@ -389,11 +393,12 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         throw new ManagedMachineError('admission_unavailable');
     }
     const parsedRecipe = parseAutomationStoredWorkflowDefinitionRecipeV2(run.automation.templateCiphertext);
+    const expectedControllerMachineId = input.controller?.machineId;
     if (
         parsedRecipe.kind !== 'available'
         || !parsedRecipe.recipe.presetTarget
         || parsedRecipe.recipe.presetTarget.homeId !== input.homeId
-        || parsedRecipe.recipe.presetTarget.controllerMachineId !== input.controller.machineId
+        || parsedRecipe.recipe.presetTarget.controllerMachineId !== expectedControllerMachineId
     ) {
         throw new ManagedMachineError('admission_unavailable');
     }

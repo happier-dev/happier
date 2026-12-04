@@ -710,7 +710,10 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             // awaiting this same host operation's terminal result.
             return request.response === 'admission' ? observed : completion ? await completion : observed;
         },
-        acquirePresetForRun: async (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
+        acquirePresetForRun: async (
+            wake: Extract<ManagedPresetAcquisitionWakeV1, { runId: string }>,
+            signal: AbortSignal,
+        ): Promise<void> => {
             signal.throwIfAborted();
             if (!params.installationIdentity
                 || wake.homeId !== params.serverId

@@ -12,6 +12,9 @@ const revision = () => z.int().check(z.gte(0));
 // Sibling catalogs can inspect these fields before their cyclic owners finish.
 const managedControllerSchema = lazyZodSchema(() => managedMachine.ManagedControllerV1Schema);
 const actionOperationSchema = lazyZodSchema(() => actionOperations.ActionOperationGetV1RequestSchema);
+const webhookDeliveryOriginSchema = lazyDefinition(() => z.strictObject({
+  kind: z.literal('webhook-delivery'), deliveryId: id(), endpointId: id(),
+}));
 
 /** Reviewed installation replacement, admitted through the same managed row revision. */
 export const DevcontainerRebuildIntentV1Schema = lazyDefinition(() => z.strictObject({
@@ -80,7 +83,7 @@ export const ManagedWakeTargetV1Schema = lazyDefinition(() => {
         assignment: z.strictObject({ machineId: id() }) }),
       z.strictObject({ kind: z.literal('context-delivery'), session,
         delivery: z.strictObject({ runId: id(), revision: revision() }) }),
-      z.strictObject({ kind: z.literal('webhook-delivery'), deliveryId: id(), endpointId: id() }),
+      webhookDeliveryOriginSchema,
       z.strictObject({ kind: z.literal('reply-handoff'), runId: id(), handoffId: id(), revision: revision() }),
     ]),
     reason: z.literal('admitted-work'),

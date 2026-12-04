@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
@@ -101,7 +100,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     reconcileNativeCredentials?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<void>;
     supportsNativeLifetimeRenewal?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<boolean>;
     /** Acquires and binds a preset sandbox for an admitted queued Automation Run. */
-    acquirePresetForRun?: (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
+    acquirePresetForRun?: ReturnType<typeof createDaemonManagedMachineActionAdapter>['acquirePresetForRun'];
     onSettled?: () => void;
     onUnavailable?: (error: unknown) => void;
 }>) {
@@ -295,7 +294,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
         }
         if (params.acquirePresetForRun) {
-            const wakes = census.presetAcquisitions ?? [];
+            const wakes = (census.presetAcquisitions ?? []).filter(wake => 'runId' in wake);
             const currentPresetRunIds = new Set(wakes.map(wake => wake.runId));
             for (const wake of wakes) {
                 if (activePresetAcquisitions.has(wake.runId)) continue;
