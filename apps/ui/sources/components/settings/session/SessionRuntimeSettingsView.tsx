@@ -11,7 +11,7 @@ import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
-import { resolveTerminalHost, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
+import { buildAccountTerminalSettingsPatch, resolveTerminalHost, TERMINAL_HOSTS, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
 import { useApplySettings } from '@/sync/store/settingsWriters';
 import { WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchModeOptions';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -20,6 +20,7 @@ export const SessionRuntimeSettingsView = React.memo(function SessionRuntimeSett
     const { theme } = useUnistyles();
     const useTmux = useSetting('sessionUseTmux');
     const terminalHost = useSetting('sessionTerminalHost');
+    const extendedTerminalHost = useSetting('sessionExtendedTerminalHost');
     const applySettings = useApplySettings();
     const [tmuxSessionName, setTmuxSessionName] = useSettingMutable('sessionTmuxSessionName');
     const [tmuxIsolated, setTmuxIsolated] = useSettingMutable('sessionTmuxIsolated');
@@ -31,26 +32,26 @@ export const SessionRuntimeSettingsView = React.memo(function SessionRuntimeSett
     const [openTerminalHostMenu, setOpenTerminalHostMenu] = React.useState(false);
     const selectedTerminalHost = resolveTerminalHost({ settings: {
         sessionUseTmux: useTmux, sessionTerminalHost: terminalHost,
+        sessionExtendedTerminalHost: extendedTerminalHost,
         sessionTmuxByMachineId: {}, sessionTerminalHostByMachineId: {}, sessionExtendedTerminalHostByMachineId: {},
     }, machineId: null });
 
     return (
         <ItemList style={{ paddingTop: 0 }}>
             <ItemGroup title={t('settingsSession.terminalHostTitle')}>
-                {/* agent-manager is a per-machine choice only: released readers reset sessionTerminalHost on values outside their enum. */}
                 <DropdownMenu
                     open={openTerminalHostMenu}
                     onOpenChange={setOpenTerminalHostMenu}
-                    items={[
-                        { id: 'none', title: t('settingsSession.terminalHostNone') },
-                        { id: 'tmux', title: TERMINAL_HOST_DISPLAY_NAMES.tmux, testID: 'settings-session-terminal-host-option-tmux' },
-                        { id: 'zellij', title: TERMINAL_HOST_DISPLAY_NAMES.zellij },
-                        { id: 'herdr', title: TERMINAL_HOST_DISPLAY_NAMES.herdr },
-                    ]}
+                    items={TERMINAL_HOSTS.map((id) => ({
+                        id,
+                        title: id === 'none' ? t('settingsSession.terminalHostNone') : TERMINAL_HOST_DISPLAY_NAMES[id],
+                        testID: `settings-session-terminal-host-option-${id}`,
+                    }))}
                     selectedId={selectedTerminalHost}
                     onSelect={(id) => {
-                        if (id === 'none' || id === 'tmux' || id === 'zellij' || id === 'herdr') {
-                            applySettings({ sessionTerminalHost: id, sessionUseTmux: id === 'tmux' });
+                        const host = TERMINAL_HOSTS.find(candidate => candidate === id);
+                        if (host) {
+                            applySettings(buildAccountTerminalSettingsPatch(host));
                             setOpenTerminalHostMenu(false);
                         }
                     }}

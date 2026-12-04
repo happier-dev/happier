@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 
 import { applySettings, settingsDefaults, settingsParse } from './settings';
-import { buildMachineTerminalSettingsPatch, resolveTerminalHost, resolveTerminalSpawnOptions } from './terminalSettings';
+import { buildAccountTerminalSettingsPatch, buildMachineTerminalSettingsPatch, resolveTerminalHost, resolveTerminalSpawnOptions } from './terminalSettings';
 import { mergePendingSettingsIntoRawBaseline } from '@/sync/engine/settings/writeback/accountSettingsRawDeltaMerge';
 
 // Exact released nested parser from ui-web-v0.2.12 commit
@@ -20,10 +20,37 @@ const ReleasedSessionTmuxMachineOverrideSchema = z.object({
 // A value outside the enum resets the whole field, and that UI's machine editor
 // then writes the reset map back. Do not replace it with the current schema.
 const ReleasedSessionTerminalHostByMachineIdSchema = z.record(z.string(), z.enum(['zellij', 'herdr']));
+const ReleasedSessionTerminalHostSchema = z.enum(['legacy', 'none', 'tmux', 'zellij', 'herdr']);
 
 const identityNormalization = (value: Record<string, unknown>) => ({ value, changed: false });
 
 describe('resolveTerminalSpawnOptions', () => {
+    it('inherits an Agent Manager account default and respects machine overrides and released account edits', () => {
+        const persisted = settingsParse({ sessionTerminalHost: 'legacy', sessionUseTmux: false, sessionExtendedTerminalHost: 'agent_manager' });
+        expect(resolveTerminalHost({ settings: persisted, machineId: null })).toBe('agent_manager');
+        const initial = settingsParse({ sessionTerminalHost: 'herdr' });
+        const chosen = applySettings(initial, buildAccountTerminalSettingsPatch('agent_manager'));
+        expect(ReleasedSessionTerminalHostSchema.parse(chosen.sessionTerminalHost)).toBe('legacy');
+        expect(chosen.sessionUseTmux).toBe(false);
+        expect(resolveTerminalHost({ settings: chosen, machineId: null })).toBe('agent_manager');
+        expect(resolveTerminalSpawnOptions({ settings: chosen, machineId: 'target' })).toEqual({ mode: 'agent_manager' });
+
+        const overridden = applySettings(chosen, buildMachineTerminalSettingsPatch({ settings: chosen, machineId: 'target', host: 'none' }));
+        expect(resolveTerminalSpawnOptions({ settings: overridden, machineId: 'target' })).toBeNull();
+        const inherited = applySettings(overridden, buildMachineTerminalSettingsPatch({ settings: overridden, machineId: 'target', host: null }));
+        expect(resolveTerminalSpawnOptions({ settings: inherited, machineId: 'target' })).toEqual({ mode: 'agent_manager' });
+
+        const releasedEdit = (pendingSettings: Record<string, unknown>) => settingsParse(mergePendingSettingsIntoRawBaseline({
+            rawBaseline: { ...chosen }, pendingSettings, normalizeForPersistedStorage: identityNormalization,
+        }).outgoingRaw);
+        expect(resolveTerminalHost({ settings: releasedEdit({ sessionTmuxIsolated: false }), machineId: null })).toBe('agent_manager');
+        expect(resolveTerminalHost({ settings: releasedEdit({ sessionTerminalHost: 'none', sessionUseTmux: false }), machineId: null })).toBe('none');
+        expect(resolveTerminalHost({ settings: releasedEdit({ sessionUseTmux: true }), machineId: null })).toBe('tmux');
+        const changed = applySettings(chosen, buildAccountTerminalSettingsPatch('herdr'));
+        expect(resolveTerminalHost({ settings: changed, machineId: null })).toBe('herdr');
+        expect(changed.sessionExtendedTerminalHost).toBeNull();
+    });
+
     it('returns null when tmux is disabled', () => {
         const settings: any = {
             ...settingsDefaults,

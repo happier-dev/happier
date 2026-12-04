@@ -37,6 +37,7 @@ import {
     buildMachineTerminalSettingsPatch,
     resolveTerminalHost,
     resolveTerminalSpawnOptions,
+    TERMINAL_HOSTS,
     TERMINAL_HOST_DISPLAY_NAMES,
     type TerminalHost,
 } from '@/sync/domains/settings/terminalSettings';
@@ -146,8 +147,6 @@ const styles = StyleSheet.create((theme) => ({
         }) as object),
     },
 }));
-
-const MACHINE_TERMINAL_HOSTS = ['none', 'tmux', 'zellij', 'herdr', 'agent_manager'] as const satisfies readonly TerminalHost[];
 
 function resolveMachineReplacementCandidateLabel(machine: Machine): string {
     return machine.metadata?.displayName || machine.metadata?.host || machine.id;
@@ -1062,13 +1061,13 @@ export default function MachineDetailScreen() {
                                 <DropdownMenu
                                     open={openTerminalHostOverrideMenu}
                                     onOpenChange={setOpenTerminalHostOverrideMenu}
-                                    items={MACHINE_TERMINAL_HOSTS.map((id) => ({
+                                    items={TERMINAL_HOSTS.map((id) => ({
                                         id,
                                         title: id === 'none' ? t('settingsSession.terminalHostNone') : TERMINAL_HOST_DISPLAY_NAMES[id],
                                     }))}
                                     selectedId={selectedMachineTerminalHost}
                                     onSelect={(id) => {
-                                        const host = MACHINE_TERMINAL_HOSTS.find((candidate) => candidate === id);
+                                        const host = TERMINAL_HOSTS.find((candidate) => candidate === id);
                                         if (host) {
                                             setTerminalHostOverride(host);
                                             setOpenTerminalHostOverrideMenu(false);

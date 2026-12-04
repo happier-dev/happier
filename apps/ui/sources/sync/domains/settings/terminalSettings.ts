@@ -9,7 +9,8 @@ export type TerminalSpawnOptions = {
     };
 } | { mode: 'zellij' } | { mode: 'herdr'; herdr: { sessionName: string } } | { mode: 'agent_manager' };
 
-export type TerminalHost = 'none' | 'tmux' | 'zellij' | 'herdr' | 'agent_manager';
+export const TERMINAL_HOSTS = ['none', 'tmux', 'zellij', 'herdr', 'agent_manager'] as const;
+export type TerminalHost = typeof TERMINAL_HOSTS[number];
 
 export const TERMINAL_HOST_DISPLAY_NAMES = {
     tmux: 'tmux',
@@ -18,10 +19,17 @@ export const TERMINAL_HOST_DISPLAY_NAMES = {
     agent_manager: 'agent-manager',
 } as const satisfies Record<Exclude<TerminalHost, 'none'>, string>;
 
-type TerminalHostSettings = Pick<
-    Settings,
-    'sessionTerminalHost' | 'sessionUseTmux' | 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionExtendedTerminalHostByMachineId'
->;
+type AccountTerminalHostSettings = Pick<Settings, 'sessionTerminalHost' | 'sessionUseTmux' | 'sessionExtendedTerminalHost'>;
+type TerminalHostSettings = AccountTerminalHostSettings
+    & Pick<Settings, 'sessionTmuxByMachineId' | 'sessionTerminalHostByMachineId' | 'sessionExtendedTerminalHostByMachineId'>;
+
+export function buildAccountTerminalSettingsPatch(host: TerminalHost): AccountTerminalHostSettings {
+    return {
+        sessionTerminalHost: host === 'agent_manager' ? 'legacy' : host,
+        sessionUseTmux: host === 'tmux',
+        sessionExtendedTerminalHost: host === 'agent_manager' ? host : null,
+    };
+}
 
 export function resolveTerminalHost(params: { settings: TerminalHostSettings; machineId: string | null }): TerminalHost {
     const { settings, machineId } = params;
@@ -35,9 +43,10 @@ export function resolveTerminalHost(params: { settings: TerminalHostSettings; ma
     const extendedHost = machineId ? settings.sessionExtendedTerminalHostByMachineId?.[machineId] : undefined;
     if (extendedHost === 'agent_manager') return extendedHost;
     if (override) return 'none';
-    return settings.sessionTerminalHost === 'legacy'
-        ? (settings.sessionUseTmux ? 'tmux' : 'none')
-        : settings.sessionTerminalHost ?? 'none';
+    if (settings.sessionTerminalHost !== 'legacy') return settings.sessionTerminalHost ?? 'none';
+    if (settings.sessionUseTmux) return 'tmux';
+    // Older apps see the legacy plain default. Their explicit host selection still wins.
+    return settings.sessionExtendedTerminalHost ?? 'none';
 }
 
 export function buildMachineTerminalSettingsPatch(params: {
