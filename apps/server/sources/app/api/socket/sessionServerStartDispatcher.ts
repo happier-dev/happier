@@ -19,6 +19,7 @@ import {
 } from "@/app/automations/automationRunCauseCodec";
 import { retainAutomationRunProducedSession } from "@/app/automations/automationRunService";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { publishManagedSessionStartWakeInTx } from "@/app/machines/managed/managedWake";
 import { workerLeaseActiveWhere } from "@/app/workers/workerLeaseContract";
 import { inTx } from "@/storage/inTx";
 
@@ -138,12 +139,25 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
     forwardRpc?: SessionServerStartForwardRpcCall;
     /** Test boundary; production reads the canonical Account and Machine owners. */
     resolveCurrentTarget?: ResolveCurrentTarget;
+    /** Test boundary; production wakes parked managed targets through managedWake. */
+    wakeManagedTarget?: (request: SessionServerStartDispatchRequestV1) => Promise<void>;
 }>): (
     raw: unknown,
     options?: Readonly<{ signal?: AbortSignal }>,
 ) => Promise<SessionServerStartDispatchResultV1> {
     const forwardRpc = params.forwardRpc ?? forwardRpcCall;
     const resolveCurrentTarget = params.resolveCurrentTarget ?? resolveCurrentTargetFromServer;
+    const wakeManagedTarget = params.wakeManagedTarget ?? (async (req: SessionServerStartDispatchRequestV1) => {
+        try {
+            await inTx((tx) => publishManagedSessionStartWakeInTx(tx, {
+                accountId: req.target.accountId,
+                machineId: req.target.machineId,
+                runId: req.start.runId,
+            }));
+        } catch {
+            // Wake publication is best-effort and must never mask the typed dispatch result.
+        }
+    });
 
     return async (raw, options = {}): Promise<SessionServerStartDispatchResultV1> => {
         const parsed = SessionServerStartDispatchRequestV1Schema.safeParse(raw);
@@ -206,15 +220,17 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
                 ...(forwardCancellation ? { cancellation: forwardCancellation } : {}),
             });
         } catch {
-            return options.signal?.aborted
-                ? cancelled()
-                : { type: "error", code: "machine_offline", retryable: true };
+            if (options.signal?.aborted) return cancelled();
+            await wakeManagedTarget(request);
+            return { type: "error", code: "machine_offline", retryable: true };
         } finally {
             options.signal?.removeEventListener("abort", cancelTarget);
         }
         if (!forwarded.ok) {
             if (submittedUnknown) return pendingUnknown();
-            return options.signal?.aborted ? cancelled() : unavailable();
+            if (options.signal?.aborted) return cancelled();
+            await wakeManagedTarget(request);
+            return unavailable();
         }
 
         const result = SessionServerStartDispatchResultV1Schema.safeParse(forwarded.result);

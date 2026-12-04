@@ -969,4 +969,54 @@ describe("Session server-start Automation ingress", () => {
         });
         expect(forward).not.toHaveBeenCalled();
     });
+
+    it('wakes a parked managed target when session start hits machine_offline or target_unavailable, without waking on abort or submittedUnknown', async () => {
+        const wakeManagedTarget = vi.fn(async () => {});
+        const offlineDispatcher = createSessionServerStartDaemonDispatcher({
+            io: {} as Server,
+            resolveCurrentTarget: async () => CURRENT,
+            wakeManagedTarget,
+            forwardRpc: async () => {
+                throw new Error("socket disconnected");
+            },
+        });
+        await expect(offlineDispatcher(request)).resolves.toEqual({
+            type: "error",
+            code: "machine_offline",
+            retryable: true,
+        });
+        expect(wakeManagedTarget).toHaveBeenCalledTimes(1);
+        expect(wakeManagedTarget).toHaveBeenCalledWith(request);
+
+        wakeManagedTarget.mockClear();
+        const unavailableDispatcher = createSessionServerStartDaemonDispatcher({
+            io: {} as Server,
+            resolveCurrentTarget: async () => CURRENT,
+            wakeManagedTarget,
+            forwardRpc: async () => ({ ok: false, error: "RPC method not available" }),
+        });
+        await expect(unavailableDispatcher(request)).resolves.toEqual({
+            type: "error",
+            code: "target_unavailable",
+            retryable: true,
+        });
+        expect(wakeManagedTarget).toHaveBeenCalledTimes(1);
+
+        wakeManagedTarget.mockClear();
+        const unknownDispatcher = createSessionServerStartDaemonDispatcher({
+            io: {} as Server,
+            resolveCurrentTarget: async () => CURRENT,
+            wakeManagedTarget,
+            forwardRpc: async ({ onSubmittedUnknown }) => {
+                onSubmittedUnknown?.();
+                return { ok: false, error: "ack timeout" };
+            },
+        });
+        await expect(unknownDispatcher(request)).resolves.toEqual({
+            type: "pending",
+            retryWithSameCreationKey: true,
+            outcome: "unknown",
+        });
+        expect(wakeManagedTarget).not.toHaveBeenCalled();
+    });
 });

@@ -1054,9 +1054,10 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedTrigger: request.scopedConversationTrigger,
         }));
     }
+    const hasPresetTargets = [...workflowRecipes.values()].some(recipe => recipe.presetTarget !== undefined);
     const presetControllerIds = [...new Set([...workflowRecipes.values()].flatMap(recipe =>
-        recipe.presetTarget ? [recipe.presetTarget.controllerMachineId] : []))];
-    const currentHomeId = presetControllerIds.length > 0
+        recipe.presetTarget?.controllerMachineId ? [recipe.presetTarget.controllerMachineId] : []))];
+    const currentHomeId = hasPresetTargets
         ? await readCurrentServerIdentityId(process.env, params.tx)
         : null;
     const presetControllerAdmissions = presetControllerIds.length > 0
@@ -1068,14 +1069,16 @@ export async function admitAutomationRunsTx(params: Readonly<{
         : new Map<string, Awaited<ReturnType<typeof resolveMachineAdmissionsInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
-        const controllerAdmission = presetTarget
+        const controllerAdmission = presetTarget?.controllerMachineId
             ? presetControllerAdmissions.get(presetTarget.controllerMachineId)
             : undefined;
-        const presetTargetAdmitted = presetTarget !== undefined
-            && currentHomeId !== null
-            && presetTarget.homeId === currentHomeId
-            && controllerAdmission?.kind === "admitted"
-            && Boolean(controllerAdmission.installationId);
+        const presetPlacement = !presetTarget ? undefined
+            : presetTarget.homeId !== currentHomeId ? { kind: "unavailable" as const }
+            : presetTarget.controllerMachineId === undefined
+                ? { kind: "admitted" as const, target: { presetId: presetTarget.presetId, hostedAccountId: params.accountId } }
+                : controllerAdmission?.kind === "admitted"
+                    ? { kind: "admitted" as const, target: { presetId: presetTarget.presetId, controller: controllerAdmission } }
+                    : { kind: "unavailable" as const };
         return prepareAutomationRunAdmission({
             request,
             cause,

@@ -152,7 +152,7 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     presetTarget: z.optional(z.strictObject({
       homeId: preservedBoundedNfcString(191, 'Home ids'),
       presetId: preservedBoundedNfcString(191, 'Preset ids'),
-      controllerMachineId: preservedBoundedNfcString(191, 'Controller machine ids'),
+      controllerMachineId: z.optional(preservedBoundedNfcString(191, 'Controller machine ids')),
     })),
     /** Selected Run audience, readable without opening the private trigger context. */
     visibleTeamId: visibleTeamIdSchema,

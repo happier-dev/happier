@@ -91,30 +91,31 @@ export type ManagedWakeTargetV1 = Readonly<z.infer<typeof ManagedWakeTargetV1Sch
 /** Canonical target union shared by Automations, Webhooks, and hosted runtime controllers. */
 export const ExecutionTargetV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('materializedMachine'), machineId: id() }),
-  z.strictObject({ kind: z.literal('managedPreset'), homeId: id(), presetId: id(), controllerMachineId: id() }),
+  z.strictObject({ kind: z.literal('managedPreset'), homeId: id(), presetId: id(), controllerMachineId: z.optional(id()) }),
 ]));
 export type ExecutionTargetV1 = Readonly<z.infer<typeof ExecutionTargetV1Schema>>;
 
 export const ManagedPresetAcquisitionOriginV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('automation-run'), runId: id(), revision: revision() }),
-  z.strictObject({ kind: z.literal('webhook-delivery'), deliveryId: id(), endpointId: id() }),
+  webhookDeliveryOriginSchema,
 ]));
 export type ManagedPresetAcquisitionOriginV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionOriginV1Schema>>;
 
 /** Admitted work waiting for a controller (daemon or hosted runtime_controller) to acquire a preset sandbox. */
-export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => z.strictObject({
-  homeId: id(),
-  presetId: id(),
-  runId: id(),
-  runAccountId: id(),
-  revision: revision(),
-  /** Generalized idempotency key (`runId` or `deliveryId`) and origin for non-AutomationRun callers. */
-  requestId: z.optional(id()),
-  origin: z.optional(ManagedPresetAcquisitionOriginV1Schema),
-  controller: managedControllerSchema,
-  reason: z.literal('admitted-work'),
-}));
+export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => {
+  const shared = { homeId: id(), presetId: id(), revision: revision(), controller: managedControllerSchema,
+    reason: z.literal('admitted-work') };
+  return z.union([
+    z.strictObject({ ...shared, runId: id(), runAccountId: id(), requestId: z.optional(id()),
+      origin: z.optional(ManagedPresetAcquisitionOriginV1Schema) }),
+    z.strictObject({ ...shared, requestId: id(), accountId: id(), origin: webhookDeliveryOriginSchema }),
+  ]);
+});
 export type ManagedPresetAcquisitionWakeV1 = Readonly<z.infer<typeof ManagedPresetAcquisitionWakeV1Schema>>;
+
+export function readManagedPresetAcquisitionRequestIdV1(wake: ManagedPresetAcquisitionWakeV1): string {
+  return 'runId' in wake ? wake.runId : wake.requestId;
+}
 
 /** Existing accepted work is reread on reconnect; this is not a persisted wake queue. */
 export const ManagedWakeTargetsReadRequestV1Schema = lazyDefinition(() => z.strictObject({
