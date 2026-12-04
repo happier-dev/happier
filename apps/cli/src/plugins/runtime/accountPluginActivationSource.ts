@@ -190,7 +190,7 @@ export type AccountPluginActivationSourcesInput = Readonly<{
     serverUrl: string;
     isCurrent: () => boolean;
     isCredentialCurrent?: () => boolean | Promise<boolean>;
-    resolveBundledActivationSource: (...args: Parameters<ReturnType<typeof createBundledActivationSourceResolver>>) => PluginActivationSource<PluginDaemonModuleNamespace> | null;
+    resolveBundledActivationSource: ReturnType<typeof createBundledActivationSourceResolver>;
     signal?: AbortSignal;
 }>;
 
@@ -256,7 +256,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
         let accountSelection: PluginAccountExecutionSelectionV1 = pluginEnablementById[pluginId]?.enabled === false
             ? { kind: 'unavailable', code: 'plugin_disabled' }
             : resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
-        let hostSource: PluginActivationSource<PluginDaemonModuleNamespace> | null = null;
+        let hostSource: ReturnType<AccountPluginActivationSourcesInput['resolveBundledActivationSource']> = null;
         let bundledSelection: AccountBundledSelection;
         // An explicit Account override is authoritative independently of the
         // optional host bundle. Only the shared selector's no-selection result
@@ -300,6 +300,9 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             // custody (the census above, plus the Action/Resource admission).
             resolveRelativeModule: async artifactId => {
                 if (!isCurrent(pluginId)) throw new Error('plugin_account_execution_retired');
+                if (hostSource?.isAccountRootCurrent?.() === false) {
+                    throw accountArtifactUnavailable('The bundled Account plugin root changed. Retry with the current plugin files.');
+                }
                 const graph = graphs.get(artifactId);
                 const release = selection.release;
                 if (!graph || graph.tier !== 'reactNative') {

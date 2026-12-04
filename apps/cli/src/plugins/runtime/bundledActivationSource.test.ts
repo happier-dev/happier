@@ -381,6 +381,46 @@ describe('createBundledActivationSourceResolver', () => {
       packageRootReads.mockRestore();
     }
   });
+  it('reuses an equal Account bundle root across runtime resolutions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-account-root-reuse-'));
+    tempDirs.push(root);
+    const pluginId = 'happier.scm.forge.github';
+    const packageName = '@happier-dev/plugins-scm-github';
+    const packageRoot = join(root, 'scm-github');
+    await mkdir(packageRoot);
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: packageName }));
+    const declaration = {
+      pluginId, pluginRootPath: packageRoot, manifestPath: 'bundled:scm-github',
+      daemonEntryPath: null, devDaemonEntryPath: null,
+      sourceSpec: { kind: 'bundled' as const, locator: packageName, trustPolicy: 'prompt' as const, installPolicy: 'copy' as const },
+      manifest: normalizePluginManifestV2(createPluginManifestV2Fixture({ id: pluginId })),
+    };
+    const resolveRoot = () => createRuntimeBundledActivationSourceResolver({
+      activationTargets: [], bundledDeclarations: [{ ...declaration }], packagedRuntime: null,
+    })({ ...declaration }, { realm: 'account' });
+    const packageRootReads = vi.spyOn(fileSystem, 'realpathSync');
+    try {
+      const expectedRoot = await realpath(packageRoot);
+      expect(resolveRoot()?.sourceAuthority).toMatchObject({ resolvedRoot: expectedRoot });
+      const held = resolveRoot();
+      expect(held?.sourceAuthority).toMatchObject({ resolvedRoot: expectedRoot });
+      expect(packageRootReads.mock.calls.filter(([path]) => path === packageRoot)).toHaveLength(1);
+
+      const replacement = join(root, 'replacement');
+      await mkdir(replacement);
+      await rm(packageRoot, { recursive: true });
+      await symlink(replacement, packageRoot, 'junction');
+      expect(held?.isAccountRootCurrent?.()).toBe(false);
+      const refreshed = resolveRoot();
+      expect(refreshed?.sourceAuthority).toMatchObject({ resolvedRoot: await realpath(replacement) });
+      expect(refreshed?.isAccountRootCurrent?.()).toBe(true);
+      await rm(packageRoot);
+      expect(refreshed?.isAccountRootCurrent?.()).toBe(false);
+      expect(resolveRoot()).toBeNull();
+    } finally {
+      packageRootReads.mockRestore();
+    }
+  });
   it('activates frozen bundle plugins and runner leaves on first demand from a bundled host chunk', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-source-first-demand-'));
     tempDirs.push(root);

@@ -50,6 +50,7 @@ type BundledActivationSource = Readonly<{
     sourceAuthority?: PluginRuntimeSourceAuthority;
     moduleId: string;
     prepare?: () => Promise<void>;
+    isAccountRootCurrent?: () => boolean;
     load: () => Promise<PluginDaemonModuleNamespace>;
     resolveRelativeModule: (
         module: string,
@@ -310,6 +311,37 @@ export function resolveSourceDevelopmentBundledPackageNames(params: Readonly<{
     return sourceDevelopmentPackageNames;
 }
 
+type AccountBundleRoot = Readonly<{
+    runtimeRoot: string | undefined;
+    declaredPath: string;
+    canonicalPath: string;
+}>;
+
+// Runtime-owned declarations use the same bundled package paths across Account
+// operations. Cache only the positive filesystem projection of those paths.
+const currentAccountBundleRoots = new Map<string, AccountBundleRoot>();
+
+function resolveAccountBundleRoot(
+    declaredPath: string,
+    targetPath: string,
+    runtimeRoot: string | undefined,
+    packageName: string,
+): string | null {
+    try {
+        const canonicalPath = realpathSync(declaredPath);
+        if (targetPath !== declaredPath && realpathSync(targetPath) !== canonicalPath) return null;
+        if (runtimeRoot) {
+            const packagedPath = resolve(runtimeRoot, 'node_modules', ...parseContainedPackageNameSegments(packageName));
+            if (packagedPath !== declaredPath && packagedPath !== targetPath
+                && realpathSync(packagedPath) !== canonicalPath) return null;
+        }
+        return canonicalPath;
+    } catch {
+        // An unavailable bundle refuses this source, not the whole census.
+        return null;
+    }
+}
+
 /** Resolve admitted bundled identities in the executing runtime's filesystem.
  * Both the daemon and its managed guest use the same packaged source owner. */
 export function createRuntimeBundledActivationSourceResolver(params: Readonly<{
@@ -333,7 +365,7 @@ export function createRuntimeBundledActivationSourceResolver(params: Readonly<{
             immutableArtifactRootPathsByPackageName: paths.rootPathsByPackageName } : {}),
         resolveDevelopmentSourceAuthority: params.resolveDevelopmentSourceAuthority,
         ...(runtime ? { packagedRuntime: runtime.packagedRuntime, packagedRuntimeRoot: runtime.root } : {}),
-    });
+    }, currentAccountBundleRoots);
 }
 
 export function createBundledActivationSourceResolver(params: Readonly<{
@@ -360,7 +392,7 @@ export function createBundledActivationSourceResolver(params: Readonly<{
         pluginId: string;
         rootPath: string;
     }>) => Extract<PluginRuntimeSourceAuthority, { kind: 'development' }> | null;
-}>) {
+}>, accountBundleRoots?: Map<string, AccountBundleRoot>) {
     const bundledPackageNames = new Set(params.bundledPackageNames);
     const immutableArtifactPackageNames = new Set(params.immutableArtifactPackageNames ?? []);
     const immutableArtifactEntryPathsByPackageName = params.immutableArtifactEntryPathsByPackageName ?? new Map();
@@ -435,22 +467,18 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             if (!declaration || !target.manifest || !target.pluginRootPath) return null;
             if (target.manifest.id !== declaration.manifest.id || target.manifest.version !== declaration.manifest.version) return null;
             if (!isAbsolute(declaration.pluginRootPath) || !isAbsolute(target.pluginRootPath)) return null;
-            let packageRoot: string;
-            try {
-                packageRoot = realpathSync(declaration.pluginRootPath);
-                if (target.pluginRootPath !== declaration.pluginRootPath
-                    && realpathSync(target.pluginRootPath) !== packageRoot) return null;
-                if (params.packagedRuntimeRoot) {
-                    const expectedPath = resolve(params.packagedRuntimeRoot, 'node_modules',
-                        ...parseContainedPackageNameSegments(packageName));
-                    if (!params.packagedRuntime || (expectedPath !== declaration.pluginRootPath
-                        && expectedPath !== target.pluginRootPath && realpathSync(expectedPath) !== packageRoot)) return null;
-                }
-            } catch {
-                // Missing/unreadable bytes refuse this source through the existing
-                // per-plugin selection, rather than aborting the entire census.
-                return null;
-            }
+            const runtimeRoot = params.packagedRuntimeRoot;
+            if (runtimeRoot && !params.packagedRuntime) return null;
+            const declaredPath = declaration.pluginRootPath;
+            const targetPath = target.pluginRootPath;
+            // Aliases supplied by a caller still require the full containment proof.
+            const roots = options.realm === 'account' && declaredPath === targetPath ? accountBundleRoots : undefined;
+            const previous = roots?.get(packageName);
+            const heldRoot = previous?.runtimeRoot === runtimeRoot && previous?.declaredPath === declaredPath ? previous : undefined;
+            const packageRoot = heldRoot?.canonicalPath ?? resolveAccountBundleRoot(declaredPath, targetPath, runtimeRoot, packageName);
+            if (!packageRoot) return null;
+            const admittedRoot = heldRoot ?? { runtimeRoot, declaredPath, canonicalPath: packageRoot };
+            if (!heldRoot) roots?.set(packageName, admittedRoot);
             const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: {
                 kind: 'bundled_first_party', packagedRuntime: params.packagedRuntimeRoot && params.packagedRuntime
                     ? params.packagedRuntime
@@ -458,6 +486,13 @@ export function createBundledActivationSourceResolver(params: Readonly<{
             }, resolvedRoot: packageRoot });
             return {
                 kind: 'bundled', moduleId: packageName, sourceAuthority,
+                ...(roots ? { isAccountRootCurrent: () => {
+                    // The census only projects declarations. Verify the selected
+                    // package before using its artifact, including held modules.
+                    if (resolveAccountBundleRoot(declaredPath, targetPath, runtimeRoot, packageName) === packageRoot) return true;
+                    if (roots.get(packageName) === admittedRoot) roots.delete(packageName);
+                    return false;
+                } } : {}),
                 prepare: async () => {
                     params.signal?.throwIfAborted();
                     const metadataPath = join(packageRoot, 'package.json');
