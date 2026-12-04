@@ -488,6 +488,7 @@ html.light .ed--design {
   transition:
     padding 0.35s var(--ease-out),
     gap 0.35s var(--ease-out),
+    border-radius 0.3s var(--ease-out),
     background-color 0.3s,
     color 0.3s,
     box-shadow 0.3s;
@@ -497,7 +498,7 @@ html.light .ed--design {
   align-items: center;
   gap: calc(var(--u) * 36);
   height: calc(var(--u) * 76);
-  padding: 0 calc(var(--u) * 96);
+  padding: 0 calc(var(--u) * var(--nw-page, 96));
   font-size: calc(var(--u) * 16);
   color: var(--nw-mute);
 }
@@ -537,19 +538,19 @@ html.light .ed--design {
   background: var(--nw-ink);
 }
 .ed--design .nw-hero {
-  padding: calc(var(--u) * var(--s)) calc(var(--u) * 96)
+  padding: calc(var(--u) * var(--s)) calc(var(--u) * var(--nw-page, 96))
     calc(var(--u) * var(--s) * 0.8);
   text-align: center;
 }
 .ed--design .nw-hero h4 {
   max-width: 13ch;
   margin: 0 auto;
-  font-family: 'Newsreader', 'Iowan Old Style', Georgia, serif;
-  font-size: calc(var(--u) * 76);
+  font-family: var(--nw-h1-font, 'Newsreader', 'Iowan Old Style', Georgia, serif);
+  font-size: calc(var(--u) * var(--nw-h1, 76));
   font-weight: 500;
   line-height: 1;
   letter-spacing: -0.025em;
-  color: inherit;
+  color: var(--nw-h1-c, inherit);
 }
 .ed--design .nw-hero p {
   max-width: 38ch;
@@ -570,7 +571,7 @@ html.light .ed--design {
   justify-content: center;
   height: calc(var(--u) * 56);
   padding: 0 calc(var(--u) * 28);
-  border-radius: 999px;
+  border-radius: calc(var(--u) * var(--nw-btn-r, 999));
   font-size: calc(var(--u) * 17);
   font-style: normal;
   font-weight: 600;
@@ -641,16 +642,16 @@ html.light .ed--design {
 .ed--design .nw-plans {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: calc(var(--u) * 24);
-  padding: 0 calc(var(--u) * 96) calc(var(--u) * var(--s));
+  gap: calc(var(--u) * var(--nw-gap, 24));
+  padding: 0 calc(var(--u) * var(--nw-page, 96)) calc(var(--u) * var(--s));
 }
 .ed--design .nw-card {
   display: grid;
   align-content: start;
   gap: calc(var(--u) * 10);
-  padding: calc(var(--u) * 28);
-  border-radius: calc(var(--u) * 18);
-  background: #fff;
+  padding: calc(var(--u) * var(--nw-pad, 28));
+  border-radius: calc(var(--u) * var(--nw-r, 18));
+  background: var(--nw-card, #fff);
   box-shadow: inset 0 0 0 calc(var(--u) * 1.5) var(--nw-line);
 }
 .ed--design .nw-card small {
@@ -666,7 +667,7 @@ html.light .ed--design {
   font-size: calc(var(--u) * 12);
   font-style: normal;
   color: var(--acc);
-  background: color-mix(in srgb, var(--acc) 13%, #fff);
+  background: color-mix(in srgb, var(--acc) 13%, var(--nw-card, #fff));
 }
 .ed--design .nw-card b {
   font-family: 'Newsreader', 'Iowan Old Style', Georgia, serif;
@@ -774,14 +775,14 @@ html.light .ed--design {
 /* Phone frame */
 .ed--design .nw--phone .nw-nav {
   height: calc(var(--u) * 56);
-  padding: 0 calc(var(--u) * 20);
+  padding: 0 calc(var(--u) * var(--nw-page, 96) * 0.21);
 }
 .ed--design .nw--phone .nw-hero {
-  padding: calc(var(--u) * var(--s) * 0.62) calc(var(--u) * 22)
+  padding: calc(var(--u) * var(--s) * 0.62) calc(var(--u) * var(--nw-page, 96) * 0.23)
     calc(var(--u) * var(--s) * 0.5);
 }
 .ed--design .nw--phone .nw-hero h4 {
-  font-size: calc(var(--u) * 40);
+  font-size: calc(var(--u) * var(--nw-h1, 76) * 0.5263);
 }
 .ed--design .nw--phone .nw-hero p {
   font-size: calc(var(--u) * 15.5);
@@ -806,13 +807,13 @@ html.light .ed--design {
 }
 .ed--design .nw--phone .nw-plans {
   grid-template-columns: minmax(0, 1fr);
-  gap: calc(var(--u) * 12);
-  padding: 0 calc(var(--u) * 18) calc(var(--u) * var(--s) * 0.5);
+  gap: calc(var(--u) * var(--nw-gap, 24) * 0.5);
+  padding: 0 calc(var(--u) * var(--nw-page, 96) * 0.1875) calc(var(--u) * var(--s) * 0.5);
 }
 .ed--design .nw--phone .nw-card {
   gap: calc(var(--u) * 6);
-  padding: calc(var(--u) * 18);
-  border-radius: calc(var(--u) * 16);
+  padding: calc(var(--u) * var(--nw-pad, 28) * 0.643);
+  border-radius: calc(var(--u) * var(--nw-r, 18) * 0.9);
 }
 .ed--design .nw--phone .nw-card small {
   font-size: calc(var(--u) * 15);
@@ -1321,16 +1322,26 @@ html.light .ed--design {
   display: grid;
   gap: 2px;
 }
-.ed--design .dz-vps li {
+.ed--design .dz-vps button {
   display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
   height: 32px;
   padding: 0 8px;
   border-radius: 7px;
+  font: inherit;
   color: var(--fg-3);
+  text-align: left;
+  transition:
+    background-color 0.18s,
+    color 0.18s;
 }
-.ed--design .dz-vps li.is-on {
+.ed--design .dz-vps button:hover {
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--aui-fill) 50%, transparent);
+}
+.ed--design .dz-vps button[aria-pressed='true'] {
   color: var(--fg);
   background: var(--aui-fill);
 }
@@ -2414,4 +2425,517 @@ html.light .ed--design {
   .ed--design #reviews :is(.dz-bar, .dz-rv__range, .dz-prop__t) { display: none; }
   .ed--design #reviews :is(.dz-prop__acts, .dz-prop__done) { grid-area: 2 / 1; }
   .ed--design #reviews .dz-rv__canvas { padding-bottom: 4px; }
+}
+
+/* ── Try the canvas (#canvas): select a layer, edit its tokens, switch modes, pin a comment ───────────────────────────
+   The demo root carries one custom property per token (--acc, --nw-r, --nw-pad, --nw-gap, --nw-h1, --nw-h1-font,
+   --nw-h1-c, --nw-btn-r); the Northwind rules above read them with their defaults, so every frame follows a change. */
+.ed--design .dz-pg[data-mode='dark'] {
+  --nw-paper: #1b1714;
+  --nw-ink: #f2ebe3;
+  --nw-mute: #a99d91;
+  --nw-line: rgba(242, 235, 227, 0.14);
+  --nw-card: #27211d;
+}
+.ed--design .dz-pg__win {
+  display: flex;
+  flex-direction: column;
+  height: clamp(500px, 42vw, 580px);
+}
+.ed--design .dz-pg__mode > button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.ed--design .dz-pg__body {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr) 248px;
+  flex: 1;
+  min-height: 0;
+}
+.ed--design .dz-pg .dz-tree li:has(> button) {
+  height: auto;
+  padding: 0;
+}
+.ed--design .dz-pg .dz-tree button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px 0 calc(6px + var(--d, 0) * 13px);
+  border-radius: 6px;
+  font: inherit;
+  color: var(--fg-2);
+  text-align: left;
+}
+.ed--design .dz-pg .dz-tree button > i:first-child {
+  flex: none;
+  width: 12px;
+}
+.ed--design .dz-pg .dz-tree button > svg {
+  flex: none;
+  color: var(--fg-3);
+}
+.ed--design .dz-pg .dz-tree button:hover {
+  color: var(--fg);
+  background: var(--aui-fill);
+}
+.ed--design .dz-pg .dz-tree button[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--dz-sel-soft);
+}
+.ed--design .dz-pg__canvas {
+  display: grid;
+  align-content: center;
+}
+.ed--design .dz-pg__canvas .dz-board {
+  padding-top: 8px;
+  padding-bottom: 60px;
+}
+.ed--design .dz-pg__canvas .dz-frame--desk {
+  width: 68%;
+}
+.ed--design .dz-pg__canvas .dz-frame--phone {
+  width: 22%;
+}
+.ed--design .dz-pg[data-tool='comment'] .dz-frame__box {
+  cursor: crosshair;
+}
+.ed--design .dz-pg .is-pk,
+.ed--design .dz-pg .is-hv {
+  outline: max(1.5px, calc(var(--u) * 3)) solid var(--dz-sel);
+  outline-offset: max(2px, calc(var(--u) * 5));
+}
+.ed--design .dz-pg .is-hv {
+  outline-width: max(1px, calc(var(--u) * 2));
+  outline-color: color-mix(in srgb, var(--dz-sel) 60%, transparent);
+}
+.ed--design .dz-pg__tools button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--fg-2);
+}
+.ed--design .dz-pg__tools button:hover {
+  color: var(--fg);
+}
+.ed--design .dz-pg__tools button[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--aui-fill-2);
+}
+.ed--design .dz-pg__side {
+  gap: 12px;
+  overflow: hidden;
+}
+.ed--design .dz-pg__chips {
+  display: none;
+}
+.ed--design .dz-pg__insp {
+  display: grid;
+  gap: 14px;
+}
+.ed--design .dz-pg__insp[hidden] {
+  display: none;
+}
+.ed--design .dz-pg__insp .dz-sel {
+  padding-bottom: 0;
+}
+.ed--design .dz-pr {
+  display: grid;
+  gap: 7px;
+}
+.ed--design .dz-pr__h {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.ed--design .dz-pr__h span {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--design .dz-pr__h code {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fg-2);
+  text-overflow: ellipsis;
+}
+.ed--design .dz-pr__h b {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--design .dz-opts {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--aui-fill);
+}
+.ed--design .dz-opts button {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  height: 28px;
+  border-radius: 6px;
+  font: 500 12px/1 var(--sans);
+  color: var(--fg-3);
+  transition:
+    background-color 0.18s,
+    color 0.18s;
+}
+.ed--design .dz-opts button:hover {
+  color: var(--fg);
+}
+.ed--design .dz-opts button[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--aui-bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.ed--design .dz-opts--sw button i {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
+}
+.ed--design .dz-cpin {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50% 50% 50% 2px;
+  font: 600 10px/1 var(--sans);
+  color: #fff;
+  background: #7a7cf0;
+  box-shadow: 0 0 0 2px #fff, 0 4px 10px -2px rgba(0, 0, 0, 0.4);
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+.ed--design .dz-cpin.is-draft {
+  background: var(--dz-sel);
+}
+.ed--design .dz-cdraft {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  gap: 8px;
+  width: 244px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--aui-menu);
+  box-shadow: var(--aui-menu-sh);
+}
+.ed--design .dz-cdraft__h {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.ed--design .dz-cdraft__h i {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font: 600 9px/1 var(--sans);
+  font-style: normal;
+  color: #fff;
+  background: #7a7cf0;
+}
+.ed--design .dz-cdraft__h b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--design .dz-cdraft__h small {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--design .dz-cdraft textarea {
+  width: 100%;
+  min-height: 52px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  font: 400 13px/1.4 var(--sans);
+  color: var(--fg);
+  background: var(--aui-fill);
+  resize: none;
+}
+.ed--design .dz-cdraft textarea:focus-visible {
+  outline: 2px solid var(--dz-sel);
+  outline-offset: 0;
+}
+.ed--design .dz-cdraft__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.ed--design .dz-cdraft__acts .dz-btn {
+  height: 28px;
+}
+/* Narrower desktops: Layers folds into the inspector as a layer switch. */
+@media (max-width: 1000px) {
+  .ed--design .dz-pg__body {
+    grid-template-columns: minmax(0, 1fr) 248px;
+  }
+  .ed--design .dz-pg__layers {
+    display: none;
+  }
+  .ed--design .dz-pg__chips {
+    display: flex;
+  }
+  .ed--design .dz-pg__chips > button {
+    min-height: 26px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+}
+/* Phones: one idea, select and edit. The phone frame beside the inspector; the desktop frame, Layers, the comment tool
+   and the Tokens | Style | Code tabs return on wider screens. */
+@media (max-width: 720px) {
+  .ed--design .dz-pg__win {
+    height: auto;
+  }
+  .ed--design .dz-pg__mode > button {
+    min-height: 26px;
+    padding: 0 8px;
+  }
+  .ed--design .dz-pg__mode span {
+    display: none;
+  }
+  .ed--design .dz-pg__body {
+    grid-template-columns: minmax(0, 0.82fr) minmax(0, 1fr);
+  }
+  .ed--design .dz-pg__side {
+    display: contents;
+  }
+  .ed--design .dz-pg__chips {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-content: center;
+    margin: 10px 10px 0;
+    background: none;
+    padding: 0;
+  }
+  .ed--design .dz-pg__chips {
+    flex-wrap: nowrap;
+  }
+  .ed--design .dz-pg__chips > button {
+    min-height: 30px;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .ed--design .dz-pg__side > .dz-seg3,
+  .ed--design .dz-pg__tools,
+  .ed--design .dz-pg__canvas .dz-frame--desk {
+    display: none;
+  }
+  .ed--design .dz-pg__canvas {
+    grid-row: 2;
+    margin: 10px 0 10px 10px;
+    border-radius: 10px;
+  }
+  .ed--design .dz-pg__canvas .dz-board {
+    padding: 10px 12px 12px;
+  }
+  .ed--design .dz-pg__canvas .dz-frame--phone {
+    width: 100%;
+  }
+  .ed--design .dz-pg__insp {
+    grid-row: 2;
+    align-content: start;
+    gap: 12px;
+    padding: 12px 10px 12px 12px;
+  }
+  .ed--design .dz-pg__insp .dz-sel {
+    padding: 0;
+  }
+  .ed--design .dz-pg__insp .dz-sel > svg {
+    display: none;
+  }
+  .ed--design .dz-pr__h b {
+    display: none;
+  }
+  .ed--design .dz-opts button {
+    height: 30px;
+  }
+}
+.ed--design .dz-pg__toks {
+  margin-top: auto;
+}
+.ed--design .dz-pg__toks .dz-cap {
+  margin-top: 0;
+}
+.ed--design .dz-pg__toks li {
+  height: 26px;
+  color: var(--fg-3);
+  background: none;
+  transition:
+    background-color 0.18s,
+    color 0.18s;
+}
+.ed--design .dz-pg__toks li code {
+  font-size: 11.5px;
+  color: inherit;
+}
+.ed--design .dz-pg__toks li.is-on {
+  color: var(--fg);
+  background: var(--aui-fill);
+}
+@media (max-width: 720px) {
+  .ed--design .dz-pg__toks {
+    display: none;
+  }
+}
+
+/* 1.3 · switching viewports: the open frames share one height (each grows by its width-to-height ratio --a), so
+   opening Tablet resizes the row instead of the window. Phones keep desktop and phone side by side. */
+.ed--design .nw--tab {
+  --u: calc(100cqw / 834);
+}
+.ed--design .dz-frame--tab .dz-frame__box {
+  aspect-ratio: 834 / 1194;
+  border-radius: 8px;
+}
+.ed--design .dz-vp .dz-frame[hidden],
+.ed--design .dz-vp[data-desk='false'] .dz-link {
+  display: none;
+}
+@media (min-width: 721px) {
+  .ed--design .dz-vp .dz-vp__canvas .dz-frame {
+    flex: var(--a) 1 0;
+    width: auto;
+    max-width: calc(var(--a) * 360px);
+  }
+  .ed--design .dz-vp .dz-vp__canvas .dz-board {
+    align-items: center;
+  }
+  .ed--design .dz-vp .dz-vp__canvas .dz-link {
+    margin-top: 0;
+  }
+}
+
+/* ── Export (#export): format list, the code with its tokens marked, Copy and Download ────────────────────────────── */
+.ed--design .dz-ex {
+  max-width: 560px;
+}
+.ed--design .dz-ex__body {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+}
+.ed--design .dz-ex__fmts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px 12px;
+  border-right: 1px solid var(--aui-hair);
+  background: var(--aui-pane);
+}
+.ed--design .dz-ex__fmts .dz-cap {
+  margin: 10px 6px 4px;
+}
+.ed--design .dz-ex__fmts button {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font: 500 12.5px/1 var(--sans);
+  color: var(--fg-3);
+  text-align: left;
+  white-space: nowrap;
+  transition:
+    background-color 0.18s,
+    color 0.18s;
+}
+.ed--design .dz-ex__fmts button:hover {
+  color: var(--fg);
+}
+.ed--design .dz-ex__fmts button[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--aui-fill);
+}
+.ed--design .dz-ex__out {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+}
+.ed--design .dz-ex__code {
+  height: 300px;
+  margin: 0;
+  padding: 14px 16px;
+  overflow: auto;
+  font: 400 11.5px/1.6 var(--mono);
+  color: var(--fg-2);
+  white-space: pre;
+}
+.ed--design .dz-ex__code code {
+  font: inherit;
+}
+.ed--design .dz-ex__code em {
+  font-style: normal;
+  color: #e08a6f;
+}
+:root[data-theme='light'] .ed--design .dz-ex__code em,
+html.light .ed--design .dz-ex__code em {
+  color: #b14a33;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']):not(.dark) .ed--design .dz-ex__code em {
+    color: #b14a33;
+  }
+}
+.ed--design .dz-ex__foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--aui-hair);
+}
+.ed--design .dz-ex__file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 400 11.5px/1 var(--mono);
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .ed--design .dz-ex__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--design .dz-ex__fmts {
+    flex-flow: row wrap;
+    justify-content: center;
+    padding: 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--aui-hair);
+  }
+  .ed--design .dz-ex__fmts .dz-cap {
+    display: none;
+  }
+  .ed--design .dz-ex__fmts button {
+    height: 30px;
+    padding: 0 10px;
+  }
+  .ed--design .dz-ex__code {
+    height: 250px;
+    padding: 12px;
+    font-size: 10.5px;
+  }
 }

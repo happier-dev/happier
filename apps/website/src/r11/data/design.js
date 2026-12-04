@@ -89,6 +89,17 @@ const I = {
     16,
     1.7,
   ),
+  sun: SVG(
+    '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+    13,
+  ),
+  moon: SVG('<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/>', 13),
+  code: SVG('<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/>', 14),
+  copy: SVG(
+    '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+    13,
+  ),
+  down: SVG('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>', 13),
 };
 
 /* ── Northwind: the one fictional site every demo designs ─────────────────────────────────────────────────────────── */
@@ -217,7 +228,7 @@ const INSPECTOR = `<aside class="dz-rail dz-rail--insp" aria-hidden="true">
     <p class="dz-sel">${I.comp}<span><b>Regular card</b><small>Plans · linked in 2 viewports</small></span></p>
     <p class="dz-seg3"><span>Tokens</span><span class="is-on">Style</span><span>Code</span></p>
     <p class="dz-cap">Style</p>
-    <ul class="dz-props"><li><span>Fill</span><b><i style="background:#fbe9e2"></i>accent.soft</b></li><li><span>Border</span><b><i style="background:#C8553D"></i>accent</b></li><li><span>Radius</span><b class="tnum">radius.card · 14</b></li><li><span>Padding</span><b class="tnum">space.4 · 28</b></li></ul>
+    <ul class="dz-props"><li><span>Fill</span><b><i style="background:#fbe9e2"></i>accent.soft</b></li><li><span>Border</span><b><i style="background:#C8553D"></i>accent</b></li><li><span>Radius</span><b class="tnum">radius.card · 18</b></li><li><span>Padding</span><b class="tnum">space.4 · 28</b></li></ul>
     <p class="dz-cap">Project tokens</p>
     <ul class="dz-toks">${tokRow('accent', '#C8553D', '#C8553D')}${tokRow('ink', '#221C18', '#221C18')}${tokRow('paper', '#FBF7F1', '#FBF7F1')}${tokRow('font.display', 'Newsreader')}</ul>
   </aside>`;
@@ -242,6 +253,272 @@ const HERO_STAGE = `<div class="dzh">
     </div>
   </div>
 </div>`;
+
+/* ── Try the canvas: select a layer, edit it through tokens, switch modes, pin a comment ──────────────────────────── */
+// Product truth: DesignCanvasEditor (Select and Comment tools, the Layers rail, the Style inspector whose values are
+// project tokens, light/dark token modes) and tokens/set (one token change re-renders every layer that uses it).
+// The page sets one CSS custom property per token on the demo root; the Northwind rules read them with their defaults.
+
+const PG_TOKENS = {
+  font: { name: 'font.display', css: '--nw-h1-font', v: 'serif', opts: [{ v: 'serif', l: 'Newsreader', css: "'Newsreader', 'Iowan Old Style', Georgia, serif" }, { v: 'sans', l: 'Inter', css: 'var(--sans)' }] },
+  h1: { name: 'type.display', css: '--nw-h1', v: 76, opts: [{ v: 60 }, { v: 76 }, { v: 92 }] },
+  headc: { name: 'color.heading', css: '--nw-h1-c', v: 'ink', swatch: true, opts: [{ v: 'ink', l: 'ink', hex: 'var(--nw-ink)', css: 'var(--nw-ink)' }, { v: 'accent', l: 'accent', hex: 'var(--acc)', css: 'var(--acc)' }] },
+  acc: { name: 'accent', css: '--acc', v: ACCENTS[0].hex, swatch: true, opts: ACCENTS.map((a) => ({ v: a.hex, l: a.label, hex: a.hex, css: a.hex })) },
+  btnr: { name: 'radius.button', css: '--nw-btn-r', v: 999, opts: [{ v: 4 }, { v: 12 }, { v: 999, l: 'Full' }] },
+  r: { name: 'radius.card', css: '--nw-r', v: 18, opts: [{ v: 6 }, { v: 18 }, { v: 32 }] },
+  pad: { name: 'space.4', css: '--nw-pad', v: 28, opts: [{ v: 20 }, { v: 28 }, { v: 40 }] },
+  gap: { name: 'space.grid', css: '--nw-gap', v: 24, opts: [{ v: 8 }, { v: 24 }, { v: 48 }] },
+  page: { name: 'space.page', css: '--nw-page', v: 96, opts: [{ v: 48 }, { v: 96 }, { v: 160 }] },
+};
+/** The four layers the demo can select: where each sits, which tokens it uses, and how a press on the canvas finds it. */
+const PG_LAYERS = [
+  { id: 'headline', name: 'Headline', glyph: I.textL, path: 'Hero · Text', sel: '.nw-hero h4', props: [['Font', 'font'], ['Size', 'h1'], ['Color', 'headc']], used: { h1: 'the headline in both frames', font: 'every headline in both frames', headc: 'the headline in both frames' } },
+  { id: 'button', name: 'Button', glyph: I.comp, path: 'Component · 4 instances per frame', sel: '.nw-btn:not(.nw-btn--ghost)', props: [['Fill', 'acc'], ['Radius', 'btnr']], used: { acc: 'buttons, badges and the card border in both frames', btnr: 'every button in both frames' } },
+  { id: 'card', name: 'Regular card', glyph: I.comp, path: 'Plans · Card component', sel: '.nw-card.is-pop', props: [['Radius', 'r'], ['Padding', 'pad']], used: { r: 'all three cards in both frames', pad: 'all three cards in both frames' } },
+  { id: 'plans', name: 'Plans', glyph: I.layers, path: 'Auto layout · 3 cards', sel: '.nw-plans', props: [['Gap', 'gap'], ['Edges', 'page']], used: { gap: 'the plans in both frames', page: 'the nav, hero and plans edges in both frames' } },
+];
+const PG_PICK = ['button', 'card', 'headline', 'plans'];
+const PG_DRAFT = {
+  headline: 'Can this fit on two lines on phones?',
+  button: 'This should read as the main action.',
+  card: 'Regular should stand out more than its badge does.',
+  plans: 'Leave room for a fourth plan later.',
+  frame: 'Check this against the brand guide.',
+};
+const optLabel = (t, o) => o.l ?? String(o.v);
+/** The Project tokens list under the inspector: one row per token, its live value. */
+const PG_TOKROWS = ['acc', 'h1', 'r', 'pad', 'gap'];
+const pgOpts = (key) => {
+  const t = PG_TOKENS[key];
+  return `<div class="dz-opts${t.swatch ? ' dz-opts--sw' : ''}" role="radiogroup" aria-label="${esc(t.name)}">${t.opts
+    .map(
+      (o) =>
+        `<button type="button" role="radio" aria-checked="${o.v === t.v}" data-dz-tok="${key}" data-v="${esc(o.v)}"${t.swatch ? ` aria-label="${esc(o.l)}"` : ''}>${t.swatch ? `<i style="background:${o.hex}"></i>` : `<span class="tnum">${esc(optLabel(t, o))}</span>`}</button>`,
+    )
+    .join('')}</div>`;
+};
+const pgProp = ([label, key]) => {
+  const t = PG_TOKENS[key];
+  const cur = t.opts.find((o) => o.v === t.v);
+  return `<div class="dz-pr"><p class="dz-pr__h"><span>${esc(label)}</span><code>${esc(t.name)}</code><b class="tnum" data-dz-tok-v="${key}">${esc(optLabel(t, cur))}</b></p>${pgOpts(key)}</div>`;
+};
+const pgInsp = (l) =>
+  `<div class="dz-pg__insp" data-dz-insp="${l.id}"${l.id === 'card' ? '' : ' hidden'}>
+    <p class="dz-sel">${l.glyph}<span><b>${esc(l.name)}</b><small>${esc(l.path)}</small></span></p>
+    ${l.props.map(pgProp).join('')}
+  </div>`;
+const pgTreeBtn = (depth, id, label, glyph) =>
+  `<li style="--d:${depth}"><button type="button" role="radio" aria-checked="${id === 'card'}" data-dz-pick="${id}"><i></i>${glyph}<span>${esc(label)}</span></button></li>`;
+const pgTreeRow = (depth, glyph, label, open) =>
+  `<li style="--d:${depth}">${open === undefined ? '<i></i>' : open ? I.chevD : I.chevR}${glyph}<span>${esc(label)}</span></li>`;
+const PG_HTML = `<div class="dz-pg" data-dz-pg data-tool="select" data-mode="light">
+  <div class="ed-plate dz-stage" data-palette="sand" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
+    <div class="aui dz-win dz-pg__win">
+      <div class="dz-bar">
+        <span class="dz-bar__id">${I.hashf}<b>Spring pricing</b><small>northwind-web · revision <span class="tnum" data-dz-pg-rev>12</span></small></span>
+        <div class="ed-seg dz-pg__mode" role="radiogroup" aria-label="Token mode">
+          <button type="button" role="radio" aria-checked="true" data-dz-mode="light">${I.sun}<span>Light</span></button>
+          <button type="button" role="radio" aria-checked="false" data-dz-mode="dark">${I.moon}<span>Dark</span></button>
+        </div>
+      </div>
+      <div class="dz-pg__body">
+        <aside class="dz-rail dz-rail--layers dz-pg__layers">
+          <p class="dz-tabsm" aria-hidden="true"><b>Layers</b><span>Comments <span class="tnum" data-dz-pg-count>2</span></span></p>
+          <ul class="dz-tree" role="radiogroup" aria-label="Layers">
+            ${pgTreeRow(0, I.hashf, 'Pricing · Desktop', true)}
+            ${pgTreeRow(1, I.comp, 'Nav', false)}
+            ${pgTreeRow(1, I.layers, 'Hero', true)}
+            ${pgTreeBtn(2, 'headline', 'Headline', I.textL)}
+            ${pgTreeBtn(2, 'button', 'Start a subscription', I.comp)}
+            ${pgTreeBtn(1, 'plans', 'Plans', I.layers)}
+            ${pgTreeRow(2, I.comp, 'Taster card')}
+            ${pgTreeBtn(2, 'card', 'Regular card', I.comp)}
+            ${pgTreeRow(2, I.comp, 'Office card')}
+            ${pgTreeRow(0, I.hashf, 'Pricing · Phone', false)}
+          </ul>
+        </aside>
+        <div class="dz-canvas dz-pg__canvas" data-dz-pg-canvas>
+          <div class="dz-board" aria-hidden="true">
+            ${frame({ vp: 'desk', label: 'Pricing · Desktop', size: '1440' })}
+            ${frame({ vp: 'phone', label: 'Phone', size: '390' })}
+          </div>
+          <div class="dz-tools dz-pg__tools" role="radiogroup" aria-label="Canvas tools">
+            <button type="button" role="radio" aria-checked="true" data-dz-tool="select" aria-label="Select" title="Select  V">${I.pointer}</button>
+            <button type="button" role="radio" aria-checked="false" data-dz-tool="comment" aria-label="Comment" title="Comment  C">${I.comment}</button>
+            <b class="tnum" aria-hidden="true">50%</b>
+          </div>
+        </div>
+        <aside class="dz-rail dz-rail--insp dz-pg__side">
+          <div class="ed-seg dz-pg__chips" role="radiogroup" aria-label="Layer">
+            ${['headline', 'button', 'card', 'plans'].map((id) => `<button type="button" role="radio" aria-checked="${id === 'card'}" data-dz-pick="${id}">${esc(PG_LAYERS.find((l) => l.id === id).name)}</button>`).join('')}
+          </div>
+          <p class="dz-seg3" aria-hidden="true"><span>Tokens</span><span class="is-on">Style</span><span>Code</span></p>
+          ${PG_LAYERS.map(pgInsp).join('')}
+          <div class="dz-pg__toks" aria-hidden="true">
+            <p class="dz-cap">Project tokens</p>
+            <ul class="dz-toks">${PG_TOKROWS.map((k) => `<li data-dz-tokrow="${k}"><span>${k === 'acc' ? `<i data-dz-tokrow-sw style="background:${ACCENTS[0].hex}"></i>` : ''}<code>${esc(PG_TOKENS[k].name)}</code></span><b class="tnum" data-dz-tokrow-v>${esc(PG_TOKENS[k].v)}</b></li>`).join('')}</ul>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <p class="dz-note" aria-live="polite" data-dz-pg-say>Select a layer. Its values are your project’s tokens.</p>
+</div>`;
+
+function mountPlayground(sec) {
+  const root = sec.querySelector('[data-dz-pg]');
+  if (!root) return;
+  const canvas = root.querySelector('[data-dz-pg-canvas]');
+  const sayEl = root.querySelector('[data-dz-pg-say]');
+  const countEl = root.querySelector('[data-dz-pg-count]');
+  const revEl = root.querySelector('[data-dz-pg-rev]');
+  const say = (t) => {
+    if (sayEl) sayEl.textContent = t;
+  };
+  const radio = (list, on) => list.forEach((b) => b.setAttribute('aria-checked', String(b === on)));
+  const val = {};
+  for (const k of Object.keys(PG_TOKENS)) val[k] = PG_TOKENS[k].v;
+  let rev = 12;
+  let comments = 2;
+  let draft = null;
+  const pins = [];
+
+  const select = (id) => {
+    root.querySelectorAll('[data-dz-pick]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.dzPick === id)));
+    root.querySelectorAll('[data-dz-insp]').forEach((p) => {
+      p.hidden = p.dataset.dzInsp !== id;
+    });
+    const layer = PG_LAYERS.find((l) => l.id === id);
+    root.querySelectorAll('[data-dz-tokrow]').forEach((r) => r.classList.toggle('is-on', layer.props.some((p) => p[1] === r.dataset.dzTokrow)));
+    root.querySelectorAll('.is-pk').forEach((e) => e.classList.remove('is-pk'));
+    root.querySelectorAll(`.dz-frame__box ${layer.sel}`).forEach((e, i, all) => {
+      // A component selects one instance per frame: the first in each.
+      if (id !== 'button' || !all[i - 1] || all[i - 1].closest('.dz-frame') !== e.closest('.dz-frame')) e.classList.add('is-pk');
+    });
+  };
+  const setTok = (key, v) => {
+    const t = PG_TOKENS[key];
+    const o = t.opts.find((x) => String(x.v) === String(v));
+    if (!o || String(val[key]) === String(o.v)) return;
+    val[key] = o.v;
+    root.style.setProperty(t.css, o.css ?? String(o.v));
+    root.querySelectorAll(`[data-dz-tok="${key}"]`).forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === String(o.v))));
+    root.querySelectorAll(`[data-dz-tok-v="${key}"]`).forEach((b) => {
+      b.textContent = optLabel(t, o);
+    });
+    const row = root.querySelector(`[data-dz-tokrow="${key}"]`);
+    if (row) {
+      row.querySelector('[data-dz-tokrow-v]').textContent = String(o.v);
+      const sw = row.querySelector('[data-dz-tokrow-sw]');
+      if (sw) sw.style.background = o.hex;
+    }
+    rev += 1;
+    if (revEl) revEl.textContent = String(rev);
+    const layer = PG_LAYERS.find((l) => l.props.some((p) => p[1] === key));
+    say(`${t.name} is now ${optLabel(t, o)}. That changes ${layer.used[key]}. Saved as revision ${rev}.`);
+  };
+  const closeDraft = (keep) => {
+    if (!draft) return;
+    if (keep) {
+      draft.pin.classList.remove('is-draft');
+      draft.pin.textContent = String(comments + 1);
+      comments += 1;
+      if (countEl) countEl.textContent = String(comments);
+      pins.push(draft.pin);
+      if (pins.length > 3) pins.shift().remove();
+      say(`Pinned to ${draft.name}. Everyone on the design sees it on the canvas and in Comments.`);
+    } else draft.pin.remove();
+    draft.box.remove();
+    draft = null;
+  };
+  const setTool = (tool) => {
+    closeDraft(false);
+    root.dataset.tool = tool;
+    root.querySelectorAll('[data-dz-tool]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.dzTool === tool)));
+    say(tool === 'comment' ? 'Comment tool: press any layer to pin a note to it.' : 'Select a layer. Its values are your project’s tokens.');
+  };
+  const hit = (target) => {
+    for (const id of PG_PICK) {
+      const l = PG_LAYERS.find((x) => x.id === id);
+      const el = target.closest(l.sel);
+      if (el) return { layer: l, el };
+    }
+    return null;
+  };
+  const openDraft = (ev, box) => {
+    closeDraft(false);
+    const found = hit(ev.target);
+    const name = found ? found.layer.name : 'Pricing';
+    const fr = box.getBoundingClientRect();
+    const cr = canvas.getBoundingClientRect();
+    const x = ((ev.clientX - fr.left) / fr.width) * 100;
+    const y = ((ev.clientY - fr.top) / fr.height) * 100;
+    const pin = document.createElement('span');
+    pin.className = 'dz-cpin is-draft';
+    pin.style.left = `${x}%`;
+    pin.style.top = `${y}%`;
+    pin.textContent = 'Y';
+    box.append(pin);
+    const card = document.createElement('div');
+    card.className = 'dz-cdraft';
+    const px = ev.clientX - cr.left;
+    const flip = px > cr.width - 260;
+    card.style.left = `${Math.max(8, flip ? px - 252 : px + 16)}px`;
+    card.style.top = `${Math.min(Math.max(8, ev.clientY - cr.top - 20), cr.height - 168)}px`;
+    card.innerHTML = `<p class="dz-cdraft__h"><i>Y</i><b>${esc(name)}</b><small>Pricing · ${box.closest('.dz-frame--phone') ? 'Phone' : 'Desktop'}</small></p>
+      <label class="dz-sr" for="dz-cdraft-t">Comment</label><textarea id="dz-cdraft-t" rows="2">${esc(PG_DRAFT[found ? found.layer.id : 'frame'])}</textarea>
+      <p class="dz-cdraft__acts"><button type="button" class="dz-btn" data-dz-c="cancel">Cancel</button><button type="button" class="dz-btn dz-btn--solid" data-dz-c="post">Post</button></p>`;
+    canvas.append(card);
+    draft = { pin, box: card, name };
+    card.querySelector('[data-dz-c="post"]').addEventListener('click', () => closeDraft(true));
+    card.querySelector('[data-dz-c="cancel"]').addEventListener('click', () => closeDraft(false));
+    card.querySelector('textarea').focus({ preventScroll: true });
+  };
+
+  root.querySelectorAll('[data-dz-pick]').forEach((b) =>
+    b.addEventListener('click', () => {
+      select(b.dataset.dzPick);
+      const l = PG_LAYERS.find((x) => x.id === b.dataset.dzPick);
+      say(`${l.name}: ${l.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`);
+    }),
+  );
+  root.querySelectorAll('[data-dz-tok]').forEach((b) => b.addEventListener('click', () => setTok(b.dataset.dzTok, b.dataset.v)));
+  root.querySelectorAll('[data-dz-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.dzTool)));
+  const modes = [...root.querySelectorAll('[data-dz-mode]')];
+  modes.forEach((b) =>
+    b.addEventListener('click', () => {
+      if (root.dataset.mode === b.dataset.dzMode) return;
+      radio(modes, b);
+      root.dataset.mode = b.dataset.dzMode;
+      say(b.dataset.dzMode === 'dark' ? 'Dark mode: ink, paper and surface take their dark values. Every frame follows.' : 'Light mode: the tokens take their light values again.');
+    }),
+  );
+  canvas.querySelectorAll('.dz-frame__box').forEach((box) => {
+    box.addEventListener('click', (ev) => {
+      if (root.dataset.tool === 'comment') {
+        if (ev.target.closest('.dz-cpin')) return;
+        openDraft(ev, box);
+        return;
+      }
+      const found = hit(ev.target);
+      if (found) {
+        select(found.layer.id);
+        say(`${found.layer.name}: ${found.layer.props.map((p) => PG_TOKENS[p[1]].name).join(', ')}. Change a value to change the token.`);
+      }
+    });
+    box.addEventListener('pointermove', (ev) => {
+      const found = root.dataset.tool === 'select' ? hit(ev.target) : null;
+      const prev = box.querySelector('.is-hv');
+      if (prev && prev !== found?.el) prev.classList.remove('is-hv');
+      if (found && !found.el.classList.contains('is-pk')) found.el.classList.add('is-hv');
+    });
+    box.addEventListener('pointerleave', () => box.querySelector('.is-hv')?.classList.remove('is-hv'));
+  });
+  root.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && draft) closeDraft(false);
+  });
+  select('card');
+}
 
 /* ── 1.1 One canvas: the same editor beside a session and in Studio ───────────────────────────────────────────────── */
 
@@ -363,7 +640,7 @@ const SYS_HTML = `<div class="dz-sys" data-dz-sys data-repo data-saved="false">
           `<li data-from="${c.from}"><i style="background:${c.hex}"></i><code>${c.name}</code></li>`,
       ).join('')}</ul></div>
       <div class="dz-plan__row"><span>Type</span><p><b data-from="repo">Inter for text</b><b data-from="site">Newsreader for headlines</b></p></div>
-      <div class="dz-plan__row"><span>Space</span><p class="tnum"><b data-from="repo">4 · 8 · 12 · 16 · 28 · 56</b><b data-from="site">Cards round to 14</b></p></div>
+      <div class="dz-plan__row"><span>Space</span><p class="tnum"><b data-from="repo">4 · 8 · 12 · 16 · 28 · 56</b><b data-from="site">Cards round to 18</b></p></div>
       <div class="dz-plan__row"><span>Rules</span><p><b data-from="shots">One accent per screen. Generous room around prices.</b></p></div>
     </div>
     <div class="dz-sys__foot">
@@ -413,6 +690,15 @@ const SPACES = [
   { v: 56, l: '56' },
   { v: 88, l: '88' },
 ];
+const VPS = [
+  { id: 'desk', name: 'Desktop', size: '1440 × 900', g: I.laptop, on: true },
+  { id: 'tab', name: 'Tablet', size: '834 × 1194', g: I.tablet, on: false },
+  { id: 'phone', name: 'Phone', size: '390 × 844', g: I.phone, on: true },
+];
+const vpList = (ids) => {
+  const names = VPS.filter((v) => ids.includes(v.id)).map((v) => `<b>${v.name}</b>`);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+};
 const VP_HTML = `<div class="dz-vp" data-dz-vp style="--sp:56">
   <div class="dz-ctl">
     <div class="dz-ctl__tok"><code>space.section</code>
@@ -420,28 +706,27 @@ const VP_HTML = `<div class="dz-vp" data-dz-vp style="--sp:56">
         ${SPACES.map((s) => `<button type="button" role="radio" aria-checked="${s.v === 56}" data-dz-sp="${s.v}"><span class="tnum">${s.l}</span></button>`).join('')}
       </div>
     </div>
-    <p class="dz-note dz-vp__note" aria-live="polite" data-dz-vp-say>Change it once. Desktop and phone update together.</p>
+    <p class="dz-note dz-vp__note" aria-live="polite" data-dz-vp-say>Change it once. Every width updates together.</p>
   </div>
   <div class="ed-plate dz-stage" data-palette="sand" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-    <div class="aui dz-win dz-vp__win" role="img" aria-label="The Northwind pricing page open in two linked viewports, desktop 1440 and phone 390, with the list of breakpoints beside them.">
+    <div class="aui dz-win dz-vp__win" aria-label="The Northwind pricing page open in linked viewports, with the list of viewports beside them.">
       <div class="dz-canvas dz-vp__canvas" aria-hidden="true">
         <div class="dz-board">
-          ${frame({ vp: 'desk', label: 'Pricing · Desktop', size: '1440 × 900' })}
+          ${frame({ vp: 'desk', label: 'Pricing · Desktop', size: '1440 × 900', attrs: 'data-dz-vpf="desk" style="--a:1.6"' })}
           <span class="dz-link" aria-hidden="true">${I.link}</span>
-          ${frame({ vp: 'phone', label: 'Phone', size: '390 × 844' })}
+          ${frame({ vp: 'tab', label: 'Tablet', size: '834 × 1194', page: nwPage({ vp: 'tab' }), attrs: 'data-dz-vpf="tab" style="--a:0.6985" hidden' })}
+          ${frame({ vp: 'phone', label: 'Phone', size: '390 × 844', attrs: 'data-dz-vpf="phone" style="--a:0.5132"' })}
         </div>
       </div>
-      <aside class="dz-rail dz-vp__side" aria-hidden="true">
+      <aside class="dz-rail dz-vp__side">
         <p class="dz-cap">Linked viewports</p>
-        <ul class="dz-vps">
-          <li class="is-on">${I.laptop}<span>Desktop</span><b class="tnum">1440 × 900</b></li>
-          <li class="is-on">${I.phone}<span>Phone</span><b class="tnum">390 × 844</b></li>
-          <li>${I.tablet}<span>Tablet</span><b class="tnum">834 × 1194</b></li>
+        <ul class="dz-vps" aria-label="Linked viewports">
+          ${VPS.map((v) => `<li><button type="button" aria-pressed="${v.on}" data-dz-vpt="${v.id}">${v.g}<span>${v.name}</span><b class="tnum">${v.size}</b></button></li>`).join('')}
         </ul>
         <p class="dz-vps__from">From the northwind-web project defaults</p>
         <p class="dz-cap">Agent checks</p>
-        <ul class="dz-checks">
-          <li>${mark('claude', 13)}<span>Captured <b>Desktop</b> and <b>Phone</b></span></li>
+        <ul class="dz-checks" aria-hidden="true">
+          <li>${mark('claude', 13)}<span data-dz-vp-cap>Captured ${vpList(['desk', 'phone'])}</span></li>
           <li>${mark('claude', 13)}<span>Read computed styles for <b>Plans</b></span></li>
         </ul>
       </aside>
@@ -453,13 +738,37 @@ function mountVp(sec) {
   const root = sec.querySelector('[data-dz-vp]');
   if (!root) return;
   const btns = [...root.querySelectorAll('[data-dz-sp]')];
+  const toggles = [...root.querySelectorAll('[data-dz-vpt]')];
   const sayEl = root.querySelector('[data-dz-vp-say]');
+  const capEl = root.querySelector('[data-dz-vp-cap]');
+  const on = new Set(VPS.filter((v) => v.on).map((v) => v.id));
   btns.forEach((b) =>
     b.addEventListener('click', () => {
       btns.forEach((x) => x.setAttribute('aria-checked', String(x === b)));
       root.style.setProperty('--sp', b.dataset.dzSp);
+      if (sayEl) sayEl.textContent = `space.section is ${b.dataset.dzSp}. Every open width moved with it.`;
+    }),
+  );
+  toggles.forEach((b) =>
+    b.addEventListener('click', () => {
+      const id = b.dataset.dzVpt;
+      const v = VPS.find((x) => x.id === id);
+      if (on.has(id)) {
+        if (on.size === 1) {
+          if (sayEl) sayEl.textContent = 'One viewport stays open.';
+          return;
+        }
+        on.delete(id);
+      } else on.add(id);
+      b.setAttribute('aria-pressed', String(on.has(id)));
+      root.querySelector(`[data-dz-vpf="${id}"]`).hidden = !on.has(id);
+      root.dataset.desk = String(on.has('desk'));
+      const ids = VPS.filter((x) => on.has(x.id)).map((x) => x.id);
+      if (capEl) capEl.innerHTML = `Captured ${vpList(ids)}`;
       if (sayEl)
-        sayEl.textContent = `space.section is ${b.dataset.dzSp}. Desktop and phone both moved.`;
+        sayEl.textContent = on.has(id)
+          ? `${v.name} ${v.size.split(' ')[0]} opened beside the others. Same frame, same tokens.`
+          : `${v.name} closed. ${VPS.filter((x) => on.has(x.id)).map((x) => x.name).join(' and ')} still update together.`;
     }),
   );
 }
@@ -567,6 +876,147 @@ function mountMix(sec) {
   });
 }
 
+/* ── Export: the selection or the frame as code that keeps its tokens ─────────────────────────────────────────────── */
+// Product truth: artifacts/designExport.ts (code formats react-tailwind, react-inline, html-css, vue, svelte, svg; token
+// formats css-tokens, tailwind-config, design-md, tokens-json) and the editor's Export / Code tab (format menu, Copy,
+// Download; the selection or the whole frame, in the current mode and viewport).
+
+const EXPORTS = [
+  { id: 'react-tailwind', group: 'Code', name: 'React + Tailwind', file: 'RegularCard.tsx', code: `export function RegularCard() {
+  return (
+    <div className="grid gap-2.5 p-[var(--space-4)]
+      rounded-[var(--radius-card)] bg-[var(--surface)]
+      ring-2 ring-[var(--accent)]">
+      <p className="font-semibold">Regular</p>
+      <p className="text-5xl">$26</p>
+      <a className="bg-[var(--accent)]
+        rounded-[var(--radius-button)]">
+        Choose Regular
+      </a>
+    </div>
+  );
+}` },
+  { id: 'html-css', group: 'Code', name: 'HTML + CSS', file: 'regular-card.html', code: `<div class="regular-card">
+  <p class="name">Regular</p>
+  <p class="price">$26 <span>/ month</span></p>
+  <a class="button">Choose Regular</a>
+</div>
+<style>
+  .regular-card {
+    padding: var(--space-4);
+    border-radius: var(--radius-card);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .button {
+    background: var(--accent);
+    border-radius: var(--radius-button);
+  }
+</style>` },
+  { id: 'vue', group: 'Code', name: 'Vue', file: 'RegularCard.vue', code: `<template>
+  <div class="regular-card">
+    <p class="name">Regular</p>
+    <p class="price">$26 <span>/ month</span></p>
+    <a class="button">Choose Regular</a>
+  </div>
+</template>
+<style scoped>
+  .regular-card {
+    padding: var(--space-4);
+    border-radius: var(--radius-card);
+  }
+  .button { background: var(--accent); }
+</style>` },
+  { id: 'svelte', group: 'Code', name: 'Svelte', file: 'RegularCard.svelte', code: `<div class="regular-card">
+  <p class="name">Regular</p>
+  <p class="price">$26 <span>/ month</span></p>
+  <a class="button">Choose Regular</a>
+</div>
+<style>
+  .regular-card {
+    padding: var(--space-4);
+    border-radius: var(--radius-card);
+  }
+  .button { background: var(--accent); }
+</style>` },
+  { id: 'css-tokens', group: 'Tokens', name: 'CSS variables', file: 'tokens.css', code: `:root {
+  --accent: #C8553D;
+  --ink: #221C18;
+  --paper: #FBF7F1;
+  --surface: #FFFFFF;
+  --radius-card: 18px;
+  --radius-button: 999px;
+  --space-4: 28px;
+  --font-display: "Newsreader", Georgia, serif;
+}
+[data-mode="dark"] {
+  --ink: #F2EBE3;
+  --paper: #1B1714;
+  --surface: #27211D;
+}` },
+  { id: 'design-md', group: 'Tokens', name: 'DESIGN.md', file: 'DESIGN.md', code: `# Northwind
+
+## Color
+- accent #C8553D: the one main action per screen
+- ink on paper; surface for cards
+
+## Type
+- Newsreader for headlines, Inter for text
+
+## Space and shape
+- 4 · 8 · 12 · 16 · 28 · 56
+- Cards round to 18, buttons are pills` },
+];
+const hiCode = (code) =>
+  esc(code).replace(/var\(--[a-z0-9-]+\)|--[a-z][a-z0-9-]*(?=:)/g, (m) => `<em>${m}</em>`);
+const EXPORT_HTML = `<div class="aui dz-win dz-ex" data-dz-ex>
+  <div class="dz-bar">
+    <span class="dz-bar__id">${I.code}<b>Export</b><small>Regular card · Light · Desktop</small></span>
+  </div>
+  <div class="dz-ex__body">
+    <div class="dz-ex__fmts" role="radiogroup" aria-label="Export format">
+      ${['Code', 'Tokens']
+        .map(
+          (g) =>
+            `<p class="dz-cap">${g}</p>${EXPORTS.filter((e) => e.group === g)
+              .map((e, i) => `<button type="button" role="radio" aria-checked="${g === 'Code' && i === 0}" data-dz-fmt="${e.id}">${esc(e.name)}</button>`)
+              .join('')}`,
+        )
+        .join('')}
+    </div>
+    <div class="dz-ex__out">
+      <pre class="dz-ex__code" tabindex="0" aria-label="Exported code"><code data-dz-ex-code>${hiCode(EXPORTS[0].code)}</code></pre>
+      <p class="dz-ex__foot"><span class="dz-ex__file" data-dz-ex-file>${EXPORTS[0].file}</span><button type="button" class="dz-btn" data-dz-ex-copy>${I.copy}<span>Copy</span></button><span class="dz-btn" aria-hidden="true">${I.down}Download</span></p>
+    </div>
+  </div>
+</div>`;
+
+function mountExport(sec) {
+  const root = sec.querySelector('[data-dz-ex]');
+  if (!root) return;
+  const fmts = [...root.querySelectorAll('[data-dz-fmt]')];
+  const codeEl = root.querySelector('[data-dz-ex-code]');
+  const fileEl = root.querySelector('[data-dz-ex-file]');
+  const copy = root.querySelector('[data-dz-ex-copy]');
+  let cur = EXPORTS[0];
+  fmts.forEach((b) =>
+    b.addEventListener('click', () => {
+      cur = EXPORTS.find((e) => e.id === b.dataset.dzFmt);
+      fmts.forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+      codeEl.innerHTML = hiCode(cur.code);
+      fileEl.textContent = cur.file;
+      copy.querySelector('span').textContent = 'Copy';
+    }),
+  );
+  copy?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(cur.code);
+      copy.querySelector('span').textContent = 'Copied';
+    } catch {
+      copy.querySelector('span').textContent = 'Select and copy';
+    }
+  });
+}
+
 /* ── 1.5 Reviews: a pinned comment, an agent's proposal, a person decides ─────────────────────────────────────────── */
 
 const cardHTML = (state) =>
@@ -666,6 +1116,15 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'canvas',
+      eyebrow: 'TRY THE CANVAS',
+      title: 'Select any layer and edit it through your tokens',
+      lede: 'Select a layer on the canvas or in Layers, and the inspector shows what it is made of: each color, size and spacing value is a token from your project. Change a token and every layer that uses it follows, in every frame and at every width. Switch the design between its light and dark modes, or pick the comment tool and pin a note to a layer.',
+      html: PG_HTML,
+      mount: mountPlayground,
+    },
+    {
+      type: 'custom',
       id: 'one-canvas',
       eyebrow: 'STUDIO AND SESSIONS',
       title: 'One canvas from first idea to finished screen',
@@ -692,11 +1151,18 @@ export default {
     {
       type: 'custom',
       id: 'variants',
-      eyebrow: 'TRY IT',
+      eyebrow: 'VARIANTS',
       title: 'Generate variants, mix the best parts, and hand off to code',
       lede: 'Run a design panel to explore multiple directions side by side in your session transcript. Click directly on the header from variant one and the card layout from variant two to blend them into a single frame. When the layout looks right, press Implement to hand the exact tokens, structure, and visual target to your coding agent.',
       html: MIX_HTML,
       mount: mountMix,
+    },
+    {
+      type: 'custom',
+      id: 'export',
+      label: 'Export to code',
+      html: `<div class="ed-spot dz-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">EXPORT</p><h3 id="export-h">Export code that keeps your tokens</h3><p>Export the selected layer or the whole frame, in the mode and at the width you are looking at. Every value that comes from a token stays a token in the code, so what you paste into your project already follows your design system. Copy it, download the files, or export the tokens themselves.</p><ul class="ed-spot__pts"><li>Code: React with Tailwind or inline styles, HTML and CSS, Vue, Svelte, SVG</li><li>Tokens: CSS variables, a Tailwind config, <code>DESIGN.md</code>, tokens JSON</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage dz-stage" data-palette="sand" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${EXPORT_HTML}</div></figure></div>`,
+      mount: mountExport,
     },
     {
       type: 'custom',
