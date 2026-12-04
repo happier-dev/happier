@@ -15,6 +15,7 @@
     "paths": {
       "@/*": ["./../../apps/cli/src/*"],
       "@happier-tests/ui-action-client": ["./../../apps/ui/sources/dev/testkit/actionClientIntegrationTestkit.d.mts"],
+      "@happier-tests/ui-attachment-dispatch": ["./../../apps/ui/sources/dev/testkit/sessionAttachmentDispatchTestkit.d.mts"],
       "@happier-tests/ui-terminal-enrollment": ["./../../apps/ui/sources/dev/testkit/terminalEnrollmentIntegrationTestkit.d.mts"],
       "@happier-tests/ui-machine-carrier": ["./../../apps/ui/sources/dev/testkit/machineCarrierHttpIntegrationTestkit.d.mts"],
       "@happier-tests/ui-scm-refine-admission": ["./../../apps/ui/sources/dev/testkit/scmRefineAdmissionIntegrationTestkit.d.mts"],

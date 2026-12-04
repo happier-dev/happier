@@ -73,10 +73,29 @@ export async function mountUiInboxJourney() {
     return mountUiInboxJourney();
 }
 
-export async function readUiChannelProviderProjection(machineId: string, input: Readonly<{ pluginId: string; serverId: string }>) {
-    const { machinePluginUiTargetedContributionsRead } = await import('@/sync/ops/machineContributionRegistryProjection');
-    return machinePluginUiTargetedContributionsRead(machineId, input);
-}
+export const readUiTargetedPluginProjection: typeof import('./actionClientIntegrationTestkit.d.mts').readUiTargetedPluginProjection =
+    async (machineId, input) => {
+        const { machinePluginUiTargetedContributionsRead } = await import('@/sync/ops/machineContributionRegistryProjection');
+        return machinePluginUiTargetedContributionsRead(machineId, input);
+    };
+
+export const captureUiSavedSecretUpdate: typeof import('./actionClientIntegrationTestkit.d.mts').captureUiSavedSecretUpdate =
+    async (serverId) => {
+        const [{ captureLazyActionAccountContext }, { updateSavedSecretResourceInContext }, { runTeamAction }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/ops/settings/savedSecretResourceOperations'),
+            import('@/sync/ops/teams/teamActionClient'),
+        ]);
+        const context = await captureLazyActionAccountContext(serverId);
+        return {
+            scope: { serverId: context.serverId, accountId: context.accountId },
+            update: (input, actionContext) => updateSavedSecretResourceInContext(context, {
+                ...input,
+                executeAdmittedMutation: mutation => runTeamAction({ ...mutation, actionContext }),
+            }),
+            dispose: () => context.dispose(),
+        };
+    };
 
 export { mountUiWorkflowActionCatalog } from './workflowAuthoringIntegrationTestkit';
 export { mountUiWorkflowEnginePicker, readUiBundledClaudeDeclaration } from './workflowAuthoringIntegrationTestkit';

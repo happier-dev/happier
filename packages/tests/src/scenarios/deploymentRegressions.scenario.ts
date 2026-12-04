@@ -3,7 +3,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect } from 'vitest';
-import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
+import { captureUiSavedSecretUpdate, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -17,8 +17,7 @@ import { buildCatalogAppTemplateBindings, DeploymentTemplateInstantiateInputV1Sc
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
-import { createSavedSecretResource, updateSavedSecretResourceInContext } from '../../../../apps/ui/sources/sync/ops/settings/savedSecretResourceOperations';
-import { captureLazyActionAccountContext } from '../../../../apps/ui/sources/sync/ops/actions/actionAccountContext';
+import { createSavedSecretResource } from '../../../../apps/ui/sources/sync/ops/settings/savedSecretResourceOperations';
 import { runTeamAction, TeamActionApprovalPendingError } from '../../../../apps/ui/sources/sync/ops/teams/teamActionClient';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 
@@ -36,9 +35,9 @@ export async function runAgentAskDeploymentRegression(fixture: TeamSetupFFixture
   try {
     const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', serverId: ui.serverId,
       actionCaller: { kind: 'host' }, serverIdentityId: fixture.serverId };
-    const context = await captureLazyActionAccountContext(ui.serverId);
+    const secretUpdate = await captureUiSavedSecretUpdate(ui.serverId);
     try {
-      const scope = { serverId: context.serverId, accountId: context.accountId };
+      const { scope } = secretUpdate;
       const secret = await createSavedSecretResource({ scope, name: 'Original deployment credential', kind: 'token',
         value: 'journey-private-test-value', accountGrants: [], teamGrants: [], groupGrants: [] });
       expect(secret, 'Saved Secret setup must complete before approval regression').toMatchObject({ ok: true });
@@ -58,10 +57,9 @@ export async function runAgentAskDeploymentRegression(fixture: TeamSetupFFixture
       const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
         serverId: ui.serverId, serverIdentityId: fixture.serverId, defaultSessionMachineId: machine.target.machineId,
         actionCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 } };
-      const secretPending: unknown = await updateSavedSecretResourceInContext(context, {
+      const secretPending = await secretUpdate.update({
         resourceId: ref.resourceId, expectedRevision: secret.revision, nextName: 'Agent requested rename',
-        executeAdmittedMutation: mutation => runTeamAction({ ...mutation, actionContext: agent }),
-      }).catch((error: unknown) => error);
+      }, agent).catch((error: unknown) => error);
       const teamPending: unknown = await runTeamAction({ scope, actionId: 'teams.update',
         input: { v: 1, teamId: team.id, name: 'Agent requested Team rename' },
         parse: value => TeamSummaryV1Schema.parse(value), actionContext: agent,
@@ -84,7 +82,7 @@ export async function runAgentAskDeploymentRegression(fixture: TeamSetupFFixture
         .toContainEqual(expect.objectContaining({ ref: secret.resourceRef, name: 'Original deployment credential', revision: secret.revision }));
       const unchangedTeam = await ui.execute('teams.get', { v: 1, teamId: team.id }, person);
       expect(unchangedTeam).toMatchObject({ ok: true, result: { id: team.id, name: team.name } });
-    } finally { context.dispose(); }
+    } finally { secretUpdate.dispose(); }
   } finally { await ui.close(); }
 }
 

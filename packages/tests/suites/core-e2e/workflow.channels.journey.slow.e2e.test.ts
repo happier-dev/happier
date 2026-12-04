@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
-import { connectUiPersonActionClient, readUiChannelProviderProjection } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
   ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -153,7 +153,7 @@ async function exerciseProvider(provider: typeof providers[number], prepared: Aw
     body: JSON.stringify(mutation) });
   expect(imported.status).toBe(200);
   QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(imported.data);
-  const projection = await readUiChannelProviderProjection(machine.target.machineId,
+  const projection = await readUiTargetedPluginProjection(machine.target.machineId,
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
   if (!projection.supported || !('targetedContributions' in projection)) throw new Error('Channels provider projection unavailable');
   const observed = projection.targetedContributions;

@@ -20,6 +20,7 @@ import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema,
   SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { SessionAttachmentsMessageMetaV1Schema } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { activateUiAttachmentDispatchScope, seedUiAttachmentDispatchSession } from '@happier-tests/ui-attachment-dispatch';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../apps/ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionFixture, standardCleanup } from '../../../../apps/ui/sources/dev/testkit';
 import { createPlainSessionByIdResponseFixture } from '../../../../apps/ui/sources/dev/testkit/fixtures/sessionFixtures';
@@ -27,7 +28,6 @@ import { loadSyncSingletonForTests } from '../../../../apps/ui/sources/dev/testk
 import { currentPendingEnqueueAck } from '../../../../apps/ui/sources/sync/engine/pending/pendingQueueV2.testHelpers';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../apps/ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { serverScopedRpcSocketPool } from '../../../../apps/ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
-import { storage } from '../../../../apps/ui/sources/sync/domains/state/storage';
 import { enqueuePendingMessageV2 } from '../../../../apps/ui/sources/sync/engine/pending/pendingQueueV2';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -44,10 +44,7 @@ beforeEach(async () => {
   await homes.reset();
   await loadSyncSingletonForTests();
   serverId = await homes.addHome({ name: 'Attachment Home', serverUrl: 'https://attachment-dispatch.test', accountId: 'attachment-owner' });
-  const scope = { serverId, accountId: 'attachment-owner' };
-  storage.getState().activateProfileScope(scope);
-  await storage.getState().activateSettingsScope(scope);
-  storage.getState().activateSessionLocalStateScope(scope);
+  await activateUiAttachmentDispatchScope({ serverId, accountId: 'attachment-owner' });
   directory = await mkdtemp(join(tmpdir(), 'FIX15-ATTACH-'));
   store = new TransferSessionStore({ ttlMs: 30_000 });
 });
@@ -103,7 +100,7 @@ describe('issued attachments from Pending enqueue to shared provider dispatch', 
     });
     const session = createSessionFixture({ id: sessionId, serverId, encryptionMode: 'plain', active: true,
       metadata: { path: directory, host: 'test', machineId: 'machine', flavor: 'codex' } });
-    storage.setState({ sessions: { [sessionId]: session } });
+    seedUiAttachmentDispatchSession(session);
     homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

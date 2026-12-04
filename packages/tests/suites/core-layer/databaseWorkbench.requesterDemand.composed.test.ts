@@ -2,8 +2,7 @@ import { expect, it } from 'vitest';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createPluginContextualResourceWatchClient } from '../../../../apps/ui/sources/components/plugins/surfaces/pluginSurfaceResourceWatch';
-import { connectUiPersonActionClient } from '../../../../apps/ui/sources/dev/testkit/actionClientIntegrationTestkit';
-import { machinePluginUiTargetedContributionsRead } from '../../../../apps/ui/sources/sync/ops/machineContributionRegistryProjection';
+import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
@@ -31,7 +30,7 @@ it('reuses one native connection for its requester, refuses a second requester, 
         target: { serverIdentityId: fixture.serverId, machineId } } });
     try {
       await waitFor(ui.isPresentedMachineActionReady, { context: 'selected database Action presentation' });
-      const projection = await machinePluginUiTargetedContributionsRead(machineId,
+      const projection = await readUiTargetedPluginProjection(machineId,
         { pluginId: DATABASE_PLUGIN_ID_V1, serverId: ui.serverId });
       if (!projection.supported) throw new Error('Database projection unavailable ' + projection.reason);
       const client = createPluginContextualResourceWatchClient({ pluginId: DATABASE_PLUGIN_ID_V1,

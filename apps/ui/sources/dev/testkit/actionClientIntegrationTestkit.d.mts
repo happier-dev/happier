@@ -143,7 +143,16 @@ export function mountUiWorkflowEnginePicker(params: Readonly<{
 }>>;
 
 export const mountUiInboxJourney: typeof import('./inboxJourneyIntegrationTestkit.js').mountUiInboxJourney;
-export const readUiChannelProviderProjection: typeof import('../../sync/ops/machineContributionRegistryProjection.js').machinePluginUiTargetedContributionsRead;
+export function readUiTargetedPluginProjection(machineId: string, input: Readonly<{ pluginId: string; serverId: string }>):
+    Promise<Readonly<{ supported: true; targetedContributions: import('@happier-dev/protocol/plugins/ui').PluginUiTargetedContributionsV1 }>
+        | Readonly<{ supported: false; reason: string }>>;
+
+export function captureUiSavedSecretUpdate(serverId: string): Promise<Readonly<{
+    scope: Readonly<{ serverId: string; accountId: string }>;
+    update(input: Readonly<{ resourceId: string; expectedRevision: number; nextName: string }>,
+        actionContext: ActionExecutorContext): Promise<unknown>;
+    dispose(): void;
+}>>;
 
 export function createUiMachineOutputFixture(serverId: string): Readonly<{
     cases: ReadonlyMap<ActionId, () => unknown | Promise<unknown>>;
@@ -285,7 +294,9 @@ export { act } from 'react-test-renderer';
 type ProjectSetupLinkSelection = Readonly<{ sourceId: string; homeTarget: string }>;
 export function buildProjectSourceSetupUrl(input: ProjectSetupLinkSelection & Readonly<{applicationOrigin: string}>): string;
 export function parseProjectSourceSetupLink(raw: string): (ProjectSetupLinkSelection & Readonly<{path: `/projects/setup?${string}`}>) | null;
-export const TokenStorage: Readonly<{getCredentialsForServerUrl(serverUrl: string): Promise<AuthCredentials | null>}>;
+export const TokenStorage: Readonly<{
+    getCredentialsForServerUrl(serverUrl: string, options?: Readonly<{ serverId: string }>): Promise<AuthCredentials | null>;
+}>;
 type ProjectSetupScope = import('../../sync/domains/scope/serverAccountScope.js').ServerAccountScope;
 type ProjectSetupScopeLifetime = import('../../sync/domains/scope/serverAccountScope.js').ServerAccountScopeLifetime;
 type BoundProjectSetupScope = Readonly<{kind: 'bound'; scope: ProjectSetupScope}>;

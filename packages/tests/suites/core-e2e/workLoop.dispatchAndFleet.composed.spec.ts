@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
-import { connectUiPersonActionClient, readUiChannelProviderProjection } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
@@ -511,9 +511,9 @@ async function bindSlackToBot(
   const ui = await connectUiPersonActionClient({ ...home.personActionConnection, accountSecret: account.auth.accountSigningSeed });
   try {
     await waitFor(() => ui.isMachineActive(machine.target.machineId), { context: 'Channels setup observes the enrolled Machine' });
-    let projection: Awaited<ReturnType<typeof readUiChannelProviderProjection>> | undefined;
+    let projection: Awaited<ReturnType<typeof readUiTargetedPluginProjection>> | undefined;
     await waitFor(async () => {
-      projection = await readUiChannelProviderProjection(machine.target.machineId,
+      projection = await readUiTargetedPluginProjection(machine.target.machineId,
         { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, serverId: ui.serverId });
       return projection.supported && 'targetedContributions' in projection;
     }, { context: 'Channels provider projection becomes available on the enrolled Machine', timeoutMs: 60_000 });

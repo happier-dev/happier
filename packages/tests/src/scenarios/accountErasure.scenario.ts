@@ -2,12 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
-import React from 'react';
 import { Alert } from 'react-native';
-import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
-import { AuthProvider } from '../../../../apps/ui/sources/auth/context/AuthContext';
-import { TokenStorage } from '../../../../apps/ui/sources/auth/storage/tokenStorage';
-import { renderScreen } from '../../../../apps/ui/sources/dev/testkit';
+import { connectUiPersonActionClient, TokenStorage } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { db, initDbPostgres, shutdownDbClient } from '../../../../apps/server/sources/storage/db';
 import { inTx } from '../../../../apps/server/sources/storage/inTx';
@@ -44,7 +40,6 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
       if (!accountId) throw new Error('Self-erasure token omitted its Account ID');
       const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
         accountSecret: account.auth.accountSigningSeed });
-      let mounted: Awaited<ReturnType<typeof renderScreen>> | undefined;
       // The native alert renderer is an OS boundary; this person acknowledges
       // the informational completion alert after the real lifecycle settles.
       const alert = vi.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
@@ -53,7 +48,6 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
       try {
         const before = await TokenStorage.getCredentialsForServerUrl(server.baseUrl, { serverId: ui.serverId });
         if (!before) throw new Error('Signed-in Account omitted its real UI credentials');
-        mounted = await renderScreen(React.createElement(AuthProvider, { initialCredentials: before, children: null }));
         const result = await ui.executeConfirmed('account.delete', { serverId: ui.serverId, accountId },
           { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: ui.serverId, serverIdentityId: fixture.serverId, actionRequestId: randomUUID() });
@@ -61,8 +55,7 @@ export async function runAccountErasureJourney(fixture: TeamSetupFFixture, datab
         return { result, before, after };
       } finally {
         alert.mockRestore();
-        try { await mounted?.unmount(); }
-        finally { await ui.close(); }
+        await ui.close();
       }
     };
 
