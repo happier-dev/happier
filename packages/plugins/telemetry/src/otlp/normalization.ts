@@ -235,15 +235,15 @@ function span(value: unknown, resource: NormalizedResourceIdentity, normalizeSta
         type: 'span', traceId, spanId, ...(parentSpanId ? { parentSpanId } : {}),
         ...resource,
         // A DB span's free-form name may contain the original SQL. Only the dialect result leaves ingress.
-        name: isDatabase ? normalized?.shape ?? 'database' : text(input.name) ?? '',
+        name: isDatabase ? normalized?.shape ?? 'database' : redactBugReportSensitiveText(text(input.name) ?? ''),
         kind, startTimeUnixNano, endTimeUnixNano, durationMs: Number(duration) / 1_000_000,
         status: statusCode === 2 ? 'error' : statusCode === 1 ? 'ok' : 'unset',
-        ...(kind === 2 && route && method ? { endpoint: { method, route } } : {}),
+        ...(kind === 2 && route && method ? { endpoint: { method, route: redactBugReportSensitiveText(route) } } : {}),
         ...(typeof httpStatusCode === 'number' && Number.isSafeInteger(httpStatusCode) ? { httpStatusCode } : {}),
         ...(isDatabase ? { database: {
             ...(normalized ?? { shape: null, fingerprint: null, statementKind: 'unknown' as const, maskedSql: null }),
             ...(dbEndpoint ? { endpoint: dbEndpoint } : {}),
-            ...(callsite ? { callsite } : {}),
+            ...(callsite ? { callsite: redactBugReportSensitiveText(callsite) } : {}),
             ...(executionIdentity ? { executionIdentity } : {}),
         } } : {}),
         ...(exceptions.length > 0 ? { exceptions } : {}),
@@ -263,7 +263,7 @@ function log(value: unknown, resource: NormalizedResourceIdentity, scopeName: st
     const exception = exceptionRecord(values, timeUnixNano !== '0' ? timeUnixNano : observedTimeUnixNano, scopeName);
     return {
         type: 'log', timeUnixNano, observedTimeUnixNano,
-        severityNumber: integer(input.severityNumber), ...(severityText ? { severityText } : {}),
+        severityNumber: integer(input.severityNumber), ...(severityText ? { severityText: redactBugReportSensitiveText(severityText) } : {}),
         body: input.body === undefined ? null : redactValue(anyValue(input.body)),
         ...(traceId ? { traceId } : {}), ...(spanId ? { spanId } : {}), ...resource,
         ...(recordUid ? { recordUid } : {}), ...(exception ? { exception } : {}),

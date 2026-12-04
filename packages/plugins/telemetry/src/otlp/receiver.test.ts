@@ -218,6 +218,64 @@ describe('OTLP HTTP ingress', () => {
         expect(JSON.stringify(batches)).not.toContain('/users/493');
     });
 
+    it('redacts secrets and excludes unallowlisted attributes before handing OTLP records to storage', async () => {
+        const batches: NormalizedTelemetryBatch[] = [];
+        const url = await listen(receiver(batch => batches.push(batch)));
+        const databaseUrl = 'postgres://app:hunter2@db.internal/app';
+        const apiKey = 'sk-live-abcdefghijklmnopqrstuvwxyz0123';
+        const bearer = 'Bearer secret-token-123';
+        const stacktrace = 'Error: checkout failed\n    at checkout (/srv/app/src/checkout.ts:42:7)';
+        const excludedAttributes = {
+            'gen_ai.input.messages': 'private prompt',
+            'gen_ai.output.messages': 'private completion',
+            'user.email': 'customer@example.com',
+            'url.full': 'https://example.com/private-url',
+            'http.request.header.authorization': 'private authorization header',
+        };
+        const stringAttributes = (values: Record<string, string>) => Object.entries(values)
+            .map(([key, stringValue]) => ({ key, value: { stringValue } }));
+        const baseSpan = traceRequest.resourceSpans[0]!.scopeSpans[0]!.spans[0]!;
+        const spans = [baseSpan, {
+            ...baseSpan, spanId: '1234567890abcdee', name: `connect ${databaseUrl}`,
+            attributes: stringAttributes({ ...excludedAttributes, 'http.request.method': 'GET', 'http.route': `/users/${apiKey}` }),
+        }, {
+            ...baseSpan, spanId: '1234567890abcded', kind: 3,
+            attributes: stringAttributes({
+                'db.system.name': 'postgresql', 'db.namespace': 'app', 'server.address': 'db.internal',
+                'server.port': '5432', 'code.function': `loadUser ${apiKey}`,
+            }),
+        }];
+        const logRecords = [{
+            severityText: bearer, body: { stringValue: `checkout failed with ${bearer}` },
+            attributes: stringAttributes({ ...excludedAttributes, 'exception.type': 'Error', 'exception.stacktrace': stacktrace }),
+        }, { body: { stringValue: 'checkout succeeded' } }];
+        for (const [signal, body] of [
+            ['traces', { resourceSpans: [{ scopeSpans: [{ spans }] }] }],
+            ['logs', { resourceLogs: [{ scopeLogs: [{ logRecords }] }] }],
+        ] as const) {
+            const response = await fetch(`${url}/v1/${signal}`, {
+                method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+            });
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({});
+        }
+
+        expect(batches).toHaveLength(2);
+        expect(batches[0]?.spans[0]?.name).toBe('GET /users/:id');
+        expect.soft(batches[0]?.spans[1]?.name).toBe('connect postgres://[REDACTED]@db.internal/app');
+        expect.soft(batches[0]?.spans[1]?.endpoint?.route).toBe('/users/[REDACTED]');
+        expect.soft(batches[0]?.spans[2]?.database?.callsite).toBe('loadUser [REDACTED]');
+        expect(batches[0]?.spans[2]?.database?.endpoint?.hostname).toBe('db.internal');
+        expect.soft(batches[1]?.logs[0]?.severityText).toBe('Bearer [REDACTED]');
+        expect(batches[1]?.logs[0]?.body).toBe('checkout failed with Bearer [REDACTED]');
+        expect(batches[1]?.logs[0]?.exception?.stacktrace).toBe(stacktrace);
+        expect(batches[1]?.logs[1]?.body).toBe('checkout succeeded');
+        const normalized = JSON.stringify(batches);
+        for (const excluded of ['hunter2', apiKey, 'secret-token-123', ...Object.entries(excludedAttributes).flat()]) {
+            expect(normalized).not.toContain(excluded);
+        }
+    });
+
     it('preserves structured log bodies and links, reports record rejection as permanent partial success', async () => {
         const batches: NormalizedTelemetryBatch[] = [];
         const url = await listen(receiver(batch => batches.push(batch)));
