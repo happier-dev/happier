@@ -161,12 +161,14 @@ export function startHomeDiscordGateway(params: Readonly<{
                     const result = runWithGatewayLease(applicationId, cancel.signal,
                         signal => runGateway(signal, route, discord)).catch(() => {
                         if (!cancel.signal.aborted) log({ module: 'webhooks' }, 'Home Discord Gateway stopped unexpectedly');
+                    }).finally(() => {
+                        if (gateway === handle) gateway = null;
                     });
-                    gateway = { cancel, result };
+                    const handle = { cancel, result };
+                    gateway = handle;
                 } else if (!route && gateway) {
                     gateway.cancel.abort();
                     await gateway.result;
-                    gateway = null;
                 }
             }
         })().catch(() => {

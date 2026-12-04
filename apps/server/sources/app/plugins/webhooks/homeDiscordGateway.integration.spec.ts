@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 
-import type { HttpService, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
+import type { HttpService, PluginWebSocketClose, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
 import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
 import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -37,7 +37,7 @@ function deferred<T>() {
 function gatewayTransport() {
     const opened = deferred<void>();
     const close = { kind: 'local', code: 4_000, wasClean: true } as const;
-    const closed = deferred<typeof close>();
+    const closed = deferred<PluginWebSocketClose>();
     const frames = [
         { op: 10, d: { heartbeat_interval: 120_000 } },
         { op: 0, s: 1, t: 'READY', d: { session_id: 'fixture', resume_gateway_url: 'wss://gateway.discord.gg' } },
@@ -68,7 +68,12 @@ function gatewayTransport() {
         opened.resolve();
         return socket;
     });
-    return { http: { request, openWebSocket }, opened: opened.promise, closed: closed.promise };
+    return {
+        http: { request, openWebSocket },
+        opened: opened.promise,
+        closed: closed.promise,
+        closeFromProvider: (code: number) => closed.resolve({ kind: 'remote', code, wasClean: false }),
+    };
 }
 
 async function bindDirectMessages(userId: string) {
@@ -240,6 +245,38 @@ describe('shared Home Discord Gateway', () => {
             await revoke();
         }
         await expect(db.globalLock.count()).resolves.toBe(0);
+    });
+
+    it('opens a replacement on a binding wake after a terminal close and stays stopped after shutdown', async () => {
+        const bindings = [await bindDirectMessages('144000000000000011')];
+        const incumbent = gatewayTransport();
+        const replacement = gatewayTransport();
+        const openWebSocket = vi.fn<HttpService['openWebSocket']>(replacement.http.openWebSocket)
+            .mockImplementationOnce(incumbent.http.openWebSocket);
+        const worker = startHomeDiscordGateway({ env, role: 'worker', http: {
+            request: incumbent.http.request,
+            openWebSocket,
+        } })!;
+        try {
+            await incumbent.opened;
+            incumbent.closeFromProvider(4_011); // Discord's terminal sharding-required close.
+            await vi.waitFor(async () => { expect(await db.globalLock.count()).toBe(0); });
+            expect(openWebSocket).toHaveBeenCalledOnce();
+
+            bindings.push(await bindDirectMessages('144000000000000012'));
+            await vi.waitFor(() => expect(replacement.http.openWebSocket).toHaveBeenCalledOnce());
+            await expect(db.globalLock.count()).resolves.toBe(1);
+
+            await worker.stop();
+            await replacement.closed;
+            bindings.push(await bindDirectMessages('144000000000000013'));
+            await setImmediate();
+            expect(openWebSocket).toHaveBeenCalledTimes(2);
+            await expect(db.globalLock.count()).resolves.toBe(0);
+        } finally {
+            await worker.stop();
+            for (const binding of bindings) await binding.revoke();
+        }
     });
 
     it('receives committed API binding changes on a separate worker through Redis', async () => {
