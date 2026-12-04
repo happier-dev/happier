@@ -48,7 +48,7 @@ test('server and daemon logs are windowed, query attempts correlate by request i
 
 test('freeze diagnostics retain only the reporting process, operation and worst delay', () => {
   const result = summarizeLogs(
-    '[00:00:01.002] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":355,"body":"omit"}',
+    '[00:00:01.002] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":355,"body":"omit"} [session private-session]',
     { startMs: 1000, endMs: 1003, date: '1970-01-01' },
   );
   assert.deepEqual(result.daemon, [{

@@ -231,13 +231,16 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
     const brace = line.indexOf('{');
     if (brace >= 0) {
       try {
-        const event = JSON.parse(line.slice(brace));
+        const isFreeze = line.includes('[Event loop] Freeze detected');
+        const json = line.slice(brace);
+        // File logging may append the hosted Session tag after structured fields.
+        const event = JSON.parse(isFreeze ? json.replace(/\s+\[session [^\]\r\n]+\]$/, '') : json);
         const time = event.time ?? event.timestamp ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
         const atMs = typeof time === 'number' ? time : Date.parse(time) + (event.time === undefined && !event.timestamp && !iso && clock ? timezoneOffsetMinutes * 60000 : 0);
         if (Number.isFinite(atMs)) {
           flush();
           const record = project({ ...event, atMs });
-          if (line.includes('[Event loop] Freeze detected')
+          if (isFreeze
               && ['daemon', 'session-host'].includes(event.processRole)
               && typeof event.operation === 'string' && /^[a-z_-]+$/.test(event.operation)
               && Number.isFinite(event.maxDelayMs)) {

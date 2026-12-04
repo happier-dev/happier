@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createStorageScanIndex } from '@/storage/scan/scanIndex';
 import { logger } from '@/ui/logger';
-import { DAEMON_EVENT_LOOP_STALL_WARNING_THRESHOLD_MS } from '@/daemon/diagnostics/daemonEventLoopStallMonitor';
+import { STORAGE_SLOW_READ_LOG_THRESHOLD_MS } from '@/daemon/externalActions/webLatencyTrace';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from './storage';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
@@ -100,7 +100,7 @@ describe('storage RPC verification boundaries', () => {
         try {
             await f.depsEntered.promise;
             expect(sink.mock.calls.filter(([message]) => message === '[storage-read]')).toEqual([]);
-            now = DAEMON_EVENT_LOOP_STALL_WARNING_THRESHOLD_MS + 1; f.releaseDeps.resolve();
+            now = STORAGE_SLOW_READ_LOG_THRESHOLD_MS + 1; f.releaseDeps.resolve();
             expect(await pending).toMatchObject({ state: { scanId: f.state.scanId } });
             expect(sink).toHaveBeenCalledWith('[storage-read]', expect.objectContaining({
                 stage: 'storage.rpc.service', requestId, status: 'settled', elapsedMs: now, outcome: 'completed',

@@ -16,7 +16,11 @@ type OperationContext = {
 
 let context: OperationContext | undefined;
 
-export function startEventLoopFreezeWatch(processRole: ProcessRole, warn: (fields: Freeze) => void): () => void {
+export function startEventLoopFreezeWatch(
+    processRole: ProcessRole,
+    warn: (fields: Freeze) => void,
+    options?: Readonly<{ readActiveOperation?: () => string | undefined; onSample?: () => void }>,
+): () => void {
     if (context) throw new Error('An event-loop freeze watch already owns this process');
     const operations: OperationContext = { active: new Map(), recentlyCompleted: undefined };
     context = operations;
@@ -25,9 +29,12 @@ export function startEventLoopFreezeWatch(processRole: ProcessRole, warn: (field
     const interval = setInterval(() => {
         const maxDelayMs = Math.round(histogram.max / 1e6);
         histogram.reset();
-        const operation = operations.recentlyCompleted ?? operations.active.keys().next().value ?? processRole;
+        options?.onSample?.();
+        const completed = operations.recentlyCompleted;
         operations.recentlyCompleted = undefined;
-        if (maxDelayMs >= freezeThresholdMs) warn({ processRole, operation, maxDelayMs });
+        if (maxDelayMs < freezeThresholdMs) return;
+        const operation = completed ?? operations.active.keys().next().value ?? options?.readActiveOperation?.() ?? processRole;
+        warn({ processRole, operation, maxDelayMs });
     }, reportIntervalMs);
     interval.unref();
     return () => {

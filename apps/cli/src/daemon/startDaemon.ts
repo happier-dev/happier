@@ -154,7 +154,7 @@ export { buildTmuxSpawnConfig, buildTmuxWindowEnv } from './platform/tmux/spawnC
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
-import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
+import { createDaemonSelfVitalsReader } from './diagnostics/daemonEventLoopStallMonitor';
 import { ensureDaemonStartupOwnership } from './startup/ensureDaemonStartupOwnership';
 import { settleDaemonOptionalCapability, type DaemonOptionalCapabilityResult } from './startup/optionalCapabilities';
 import { createDaemonCleanupAndShutdown } from './startup/createDaemonCleanupAndShutdown';
@@ -540,8 +540,16 @@ export async function startDaemon(
       ...(options?.retainProjectServices ? { retainProjectServices: true } : {}),
     });
   };
+  let apiMachineForSessions: ApiMachineClient | null = null;
+  const daemonSelfVitals = createDaemonSelfVitalsReader();
   const stopFreezeWatch = startEventLoopFreezeWatch('daemon', (fields) => {
     logger.warnLocalFile('[Event loop] Freeze detected', fields);
+  }, {
+    readActiveOperation: () => {
+      const first = apiMachineForSessions?.getActiveRpcHandlerExecutions()[0];
+      return first ? 'active_rpc' : undefined;
+    },
+    onSample: daemonSelfVitals.sample,
   });
   try {
     const ownershipGate = await ensureDaemonStartupOwnership({
@@ -824,7 +832,6 @@ export async function startDaemon(
     let teamCredentialDirectMaterialAccountChangeCleanup: (() => void) | null = null;
     let reconcileTeamCredentialDirectMaterialAfterSourceChange = (_reason: TeamCredentialDirectMaterialWakeReason): void => {};
     let daemonServerWorkScheduler: DaemonServerWorkScheduler | null = null;
-    let apiMachineForSessions: ApiMachineClient | null = null;
     const postWorkflowMessage: NonNullable<import('./workflows/production').WorkflowProductionExecutionDeps['postWorkflowMessage']> = async (publication, options) => {
       const client = apiMachineForSessions;
       if (!client || homeTransportCancellation.signal.aborted || isDaemonQuiescing()
@@ -860,12 +867,6 @@ export async function startDaemon(
     let apiMachine: ApiMachineClient | null = null;
     let machineBootstrapRuntime: ReturnType<typeof createDaemonMachineBootstrapRuntime> | null = null;
     let homeTransportReplacementPending = false;
-    const eventLoopStallMonitor = createDaemonEventLoopStallMonitor({
-      getActiveRpcOperations: () =>
-        apiMachineForSessions?.getActiveRpcHandlerExecutions() ?? [],
-      warn: (message, data) => logger.warn(message, data),
-    });
-    eventLoopStallMonitor.start();
     let localServiceInventoryRoutes: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'watchSnapshot'> | null = null;
     let readNativePreviewRoutes: LocalServicePublicPreviewRoutes['readNativeRoutes'];
     let localServiceSummary: Parameters<typeof createDaemonMachineBootstrapRuntime>[0]['localServiceSummary'];
@@ -2790,7 +2791,7 @@ export async function startDaemon(
       readMachineResourcesPolicy: () => machineResourcesPolicy?.read() ?? { status: 'unavailable' },
       readMachineMemory: () => machineVitals?.latest()?.memory ?? null,
       readDoctorResourceVitals: () => ({ sample: machineVitals?.latest() ?? null,
-        attention: machineResourceSummary?.getSummary()?.attention ?? null, self: eventLoopStallMonitor.snapshot() }),
+        attention: machineResourceSummary?.getSummary()?.attention ?? null, self: daemonSelfVitals.snapshot() }),
       checkRegistryUpdates,
       openTeamCredentialQuotaTunnel,
       skillStore,
@@ -5152,7 +5153,6 @@ export async function startDaemon(
       stopKeepAwake: async () => { await daemonGuard?.stop(); daemonGuard = null; await daemonKeepAwake?.stop(); daemonKeepAwake = null; },
       markShutdownInitiated: () => {
         admissionDrain.beginShutdown();
-        eventLoopStallMonitor.stop();
       },
       processEnv: process.env,
       resolvePositiveIntEnv,

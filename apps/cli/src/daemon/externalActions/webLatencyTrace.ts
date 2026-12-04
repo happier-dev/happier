@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from '@/ui/logger';
 import { resolveFileLogLevel } from '@/ui/logFileLevel';
-import { DAEMON_EVENT_LOOP_STALL_WARNING_THRESHOLD_MS } from '@/daemon/diagnostics/daemonEventLoopStallMonitor';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type TraceContext = Readonly<{
@@ -14,6 +13,7 @@ type TraceContext = Readonly<{
   approval?: { actionId: string; artifactId: string | null };
 }>;
 const context = new AsyncLocalStorage<TraceContext>();
+export const STORAGE_SLOW_READ_LOG_THRESHOLD_MS = 2_000;
 
 export type WebLatencyTracePoint = Readonly<{ requestId: string; spanId?: number }>;
 
@@ -130,7 +130,7 @@ async function timeStorageReadStage<T>(stage: string, operation: () => T | Promi
     const elapsedMs = Math.max(0, performance.now() - started);
     const settled = { ...start, status: 'settled' as const, atMs: Date.now(), elapsedMs, outcome };
     try {
-      if (elapsedMs >= DAEMON_EVENT_LOOP_STALL_WARNING_THRESHOLD_MS) {
+      if (elapsedMs >= STORAGE_SLOW_READ_LOG_THRESHOLD_MS) {
         // Promote the matching start retrospectively, without a timer or fast-read logs.
         logger.infoFile('[storage-read]', start);
         logger.infoFile('[storage-read]', settled);
