@@ -35,3 +35,22 @@ test('plugin UI .bundle entries get the same brotli and gzip sidecars as JS chun
     assert.ok(existsSync(`${file}.gz`), `${file}.gz`);
   }
 });
+
+// Exported web fonts (Expo copies TrueType/OpenType assets verbatim) compress
+// well and were the largest remaining uncompressed transfer on cold Home.
+test('TrueType and OpenType fonts get brotli and gzip sidecars', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'precompress-fonts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fontDir = join(dir, 'assets', 'node_modules', 'fonts');
+  await mkdir(fontDir, { recursive: true });
+  const glyphs = 'glyf loca hmtx repeated outline table '.repeat(400);
+  const fonts = [join(fontDir, 'Inter.0123abcd.ttf'), join(fontDir, 'Mono.4567ef01.otf')];
+  for (const font of fonts) await writeFile(font, glyphs);
+
+  await precompressUiWebAssets({ dir });
+
+  for (const font of fonts) {
+    assert.ok(existsSync(`${font}.br`), `${font}.br`);
+    assert.ok(existsSync(`${font}.gz`), `${font}.gz`);
+  }
+});
