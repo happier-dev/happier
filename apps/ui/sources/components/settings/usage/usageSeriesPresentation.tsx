@@ -30,6 +30,18 @@ type UsageCalendarMix = Omit<UsageModelMix, 'buckets'> & Readonly<{ buckets: rea
     startMs: number; endMs: number; total: number | null; tokens: readonly (number | null)[]; shares: readonly (number | null)[];
 }>[] }>;
 
+export function projectUsageBucketCoverageMarks(
+  buckets: readonly Readonly<{ id: string; partial: boolean; total: number | null }>[],
+) {
+  const partialIds = new Set<string>();
+  let completeCount = 0;
+  for (const bucket of buckets) {
+    if (bucket.partial) partialIds.add(bucket.id);
+    else if (bucket.total !== null) completeCount++;
+  }
+  return { partialIds, hatchIds: partialIds.size < completeCount ? [...partialIds] : [] };
+}
+
 /**
  * Preserve the incumbent volume grow-in (350ms, 30ms stagger, eight-slot budget) and host spring.
  * `bucket` identity is the period morph (lab `kitstates` morph): the days that stay keep their marks

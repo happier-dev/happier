@@ -510,6 +510,20 @@ describe('Daily period chart', () => {
     expect(screen.findHostByTestId('daily.chart-peak')).toBeNull();
   });
 
+  it.each([1, 2])('hatches token parts only when their buckets are the minority (%s partial)', async partial => {
+    const endMs = start + 3 * day;
+    vi.spyOn(Date, 'now').mockReturnValue(endMs + day);
+    const props = fixture([3, 5, 7], endMs, false);
+    const observed = props.slice.accounting!;
+    const slice = resolveUsagePageAggregation({ queries: [props.query], accounting: [{ query: props.query, status: 'available', value: {
+      ...observed,
+      series: observed.series?.map((bucket, index) => index < partial
+        ? { ...bucket, tokens: { ...bucket.tokens, input: bucket.tokens.total, total: null } } : bucket),
+    } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const screen = await renderScreen(<UsageDailyWidget {...props} slice={slice} />);
+    expect(screen.findByType(StackedSeriesChart).props.partialBucketIds).toHaveLength(partial === 1 ? 1 : 0);
+  });
+
   it('keys the hatched day in the legend, so a day with no figure reads as one (R137 Costs)', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
     const screen = await renderScreen(<UsageDailyWidget {...fixture([10, null, 0, 30], start + 4 * day)} />);

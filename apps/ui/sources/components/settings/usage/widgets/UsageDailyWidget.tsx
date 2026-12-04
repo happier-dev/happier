@@ -30,6 +30,7 @@ import {
   usageSourceTimelineSeries,
   useUsageSeriesLens,
   usageSeriesGapLabel,
+  projectUsageBucketCoverageMarks,
   useUsageSeriesMotion,
   type UsageSeriesChoice,
 } from '../usageSeriesPresentation';
@@ -195,7 +196,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
-  const { partialBucketIds, ...dailyContext } = React.useMemo(() => {
+  const { partialIds, hatchIds, ...dailyContext } = React.useMemo(() => {
     const empty = { reference: undefined, barRanges: [], bucketShading: [] };
     const incompleteTrend = metric === 'cost'
       ? costTrend?.filter(point => point.partialCost)
@@ -220,7 +221,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     const peak = {
       peakEligibleBucketIds: buckets.filter(bucket => bucket.total !== null).map(bucket => bucket.id),
       gapBucketIds: buckets.filter(bucket => bucket.gap).map(bucket => bucket.id),
-      partialBucketIds: new Set(buckets.filter(bucket => bucket.partial).map(bucket => bucket.id)),
+      ...projectUsageBucketCoverageMarks(buckets),
     };
     if (props.query.granularity !== 'day') return { ...empty, ...peak };
     const now = Date.now();
@@ -298,9 +299,9 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       // Keep the timestamp as identity and share the axis's formatted date with exact values.
       x: point.label ?? bucketLabel(byAgent ? Number(point.x) : Number(point.x) * 1000),
       y: measuredZeroWeek ? point.y ?? 0 : point.y,
-      ...(index === 0 && partialBucketIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
+      ...(index === 0 && partialIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
     })),
-  })), [series, bucketLabel, byAgent, measuredZeroWeek, partialBucketIds]);
+  })), [series, bucketLabel, byAgent, measuredZeroWeek, partialIds]);
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
@@ -320,10 +321,10 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         ...(metric === 'cost' ? {} : { minimumMaximum: 1 }),
         showScaleValues: !measuredZeroWeek,
         showPeakValue: !measuredZeroWeek && dailyShowsPeak(phone, compact),
-        showLegend: !compact && !measuredZeroWeek && (series.length > 1 || dailyContext.gapBucketIds.length > 0 || partialBucketIds.size > 0),
+        showLegend: !compact && !measuredZeroWeek && (series.length > 1 || dailyContext.gapBucketIds.length > 0 || hatchIds.length > 0),
         gapLabel,
-        // A partial day draws its bars with the paper hatch and the key names it, so the peak on a complete day reads true (78 N1).
-        partialBucketIds: [...partialBucketIds],
+        // Hatch the partial minority; the exact values still explain individual partial days.
+        partialBucketIds: hatchIds,
         partialLabel: t('usage.board.charts.coveragePartialShort'),
         ...dailyContext,
         ...motion,
