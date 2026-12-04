@@ -1,0 +1,58 @@
+/** The small marks every SEO page shares, each drawn through its shared owner. */
+import {
+  Avatar,
+  HappierStatusDot,
+  Stack,
+  Text,
+  usePluginTheme,
+} from '@happier-dev/plugin-ui';
+import type { SeoSeverity, SeoStateWord } from './model.js';
+
+/** Rose for critical, amber for warnings, quiet ink for info: colour means state, never decoration. */
+export function SeverityDot(props: Readonly<{ severity: SeoSeverity }>) {
+  const theme = usePluginTheme();
+  const color =
+    props.severity === 'Critical'
+      ? theme.colors.danger
+      : props.severity === 'Warning'
+        ? theme.colors.warning
+        : theme.colors.mutedText;
+  return <HappierStatusDot color={color} accessibilityLabel={props.severity} />;
+}
+
+/**
+ * A severity dot as a row's leading glyph: centred on the row title's first line, so the dot reads beside the
+ * title rather than above it when the glyph slot is a line tall (lab R3 audit list).
+ */
+export function SeverityGlyph(props: Readonly<{ severity: SeoSeverity }>) {
+  const theme = usePluginTheme();
+  return (
+    <Stack justify="center" align="center" style={{ height: theme.typography.body.lineHeight }}>
+      <SeverityDot severity={props.severity} />
+    </Stack>
+  );
+}
+
+/** The one good state worth saying (a page that sends its card). */
+export function SuccessDot() {
+  const theme = usePluginTheme();
+  return <HappierStatusDot color={theme.colors.success} />;
+}
+
+export function SeoStateText(props: Readonly<{ state: SeoStateWord }>) {
+  return (
+    <Text
+      variant="meta"
+      tone={props.state.tone}
+      value={props.state.text}
+      numberOfLines={1}
+    />
+  );
+}
+
+/** A site's mark: its monogram until a site icon is read. */
+export function SiteMark(
+  props: Readonly<{ name: string; size?: 'small' | 'medium' }>,
+) {
+  return <Avatar name={props.name} size={props.size ?? 'medium'} />;
+}

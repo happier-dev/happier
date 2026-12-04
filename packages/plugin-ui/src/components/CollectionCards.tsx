@@ -25,6 +25,7 @@ import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { Button } from './Button.js';
 import { DropTarget } from './EntityDragDrop.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import { HAPPIER_WIDGET_FRAME_METRICS, HappierWidgetFrame } from '../presentation/layout/WidgetFrame.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle, HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
@@ -73,6 +74,13 @@ const CARD = Object.freeze({
   rowLayerEdge: 2,
 });
 const GUTTER = HAPPIER_PAGE_METRICS.sheetInsetPx;
+/**
+ * The grid's side gutter: the page sheet edge less what the page's column already draws, as a list's sheets take it
+ * (UISYS-RHYTHM: a plugin column draws 8, so cards stand on 16 and shelf titles on 20, never 24 and 28).
+ */
+function useGridGutterPx(): number {
+  return useHappierColumnEdgeRemainder(GUTTER);
+}
 /** Cards sit the card gap apart, across a row and between rows (DESIGN.md → one card). */
 const CARD_GAP = HAPPIER_PAGE_METRICS.cardGapPx;
 const RADIUS = HAPPIER_PAGE_METRICS.sheetRadiusPx;
@@ -216,7 +224,10 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   // A board card's mark centres on the title's first line, so a wrapped title keeps the mark beside its opening
   // words. A face card's mark (`markBesideTitle`) is its full identity box, the title centred beside it.
   const inlineMark = board || anatomy.card?.markBesideTitle === true;
-  const boardMark = inlineMark ? <View style={[boardMarkStyle, board ? { height: cardText.title } : null]}>{anatomy.glyph(item)}</View> : null;
+  // No mark (a plugin that draws none for this item) holds no box: an empty one would indent the title line.
+  const mark = anatomy.glyph(item);
+  const boardMark = inlineMark && mark !== null && mark !== undefined && mark !== false
+    ? <View style={[boardMarkStyle, board ? { height: cardText.title } : null]}>{mark}</View> : null;
   const footer = anatomy.card?.footer?.render(item);
   // On a board the reason moves to the facts line, so the top-right slot holds only the item's own control.
   const headerReason = board || previewCard ? undefined : reason;
@@ -249,7 +260,7 @@ function BoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatom
   return <HappierWidgetFrame frameStyle="card" placement="board" anatomy={previewCard ? 'previewItem' : 'item'} testID={testID === undefined ? undefined : `${testID}:chrome`}
     cardStyle={[boardCardStyle, { backgroundColor: palette.sheet, borderColor: palette.sheetBorder }, props.minHeight === undefined ? null : { minHeight: props.minHeight },
       props.previewInset ? { paddingTop: props.previewInset } : null, props.fillsCell && Platform.OS === 'web' ? CELL_FILL_STYLE : null]}
-    mark={inlineMark ? undefined : anatomy.glyph(item)} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
+    mark={inlineMark ? undefined : mark} title={titleSuffix || anatomy.titleMeta ? <View pointerEvents="none" style={[card.lineStyle, { flexWrap: 'wrap' }]}>
       {boardMark}
       {pendingTitle ?? <HappierText variant="heading" tone="neutral">{anatomy.title(item)}</HappierText>}
       <Slot value={titleSuffix?.(item)} />
@@ -643,8 +654,9 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
   const card = useCardLayout();
   const text = useCardText();
   const { textScale } = useHappierUiAccessibility();
+  const gutter = useGridGutterPx();
   return useCallback((slots: GridSlots): GridGeometry => {
-    const inner = Math.max(0, (width ?? 0) - 2 * GUTTER);
+    const inner = Math.max(0, (width ?? 0) - 2 * gutter);
     const { columns, cardWidth } = resolveHappierCollectionGridGeometry({ width: inner, minCardWidth: minCardWidth * textScale, gap: CARD_GAP });
     const previewHeight = !slots.preview ? 0 : previewAspectRatio ? Math.round(cardWidth / previewAspectRatio)
       : Math.min(CARD.previewHeight, Math.round(cardWidth * CARD.previewHeight / (CARD.gridMinCardWidth * textScale)));
@@ -672,7 +684,7 @@ function useGridGeometryResolver(width: number | null, minCardWidth: number, con
       + (slots.facts ? (slots.body ? 0 : F.cardFactsGapPx) + factsLine + card.padding : slots.body ? 0 : card.padding);
     return { compact: false, columns, cardWidth, cardHeight, previewHeight,
       fitContent: columns === 1 };
-  }, [card, contentHeightAtNormalText, minCardWidth, previewAspectRatio, text, textScale, width]);
+  }, [card, contentHeightAtNormalText, gutter, minCardWidth, previewAspectRatio, text, textScale, width]);
 }
 
 function GridCardView<Item>(props: Readonly<{
@@ -819,11 +831,12 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
     anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio);
   const gridSlots = useGridSlots(model, anatomy);
   const { textScale } = useHappierUiAccessibility();
-  const inner = props.width === null ? null : props.width - 2 * GUTTER;
+  const gutter = useGridGutterPx();
+  const inner = props.width === null ? null : props.width - 2 * gutter;
   const longestGroup = Math.max(0, ...model.sections.map((section) => section.items.length));
   // A lone card has nothing to page to: it stacks like any one-column grid.
   const pageWidth = props.narrowGrid === 'page' && inner !== null && (longestGroup > 1 || props.loading === true)
-    ? Math.min((props.minCardWidth ?? CARD.gridMinCardWidth) * textScale, inner - CARD_GAP - GUTTER) : null;
+    ? Math.min((props.minCardWidth ?? CARD.gridMinCardWidth) * textScale, inner - CARD_GAP - gutter) : null;
   const resolvePageableGeometry = useCallback((slots: GridSlots): GridGeometry => {
     const resolved = resolveGeometry(slots);
     // A paging shelf: the cards stand in one row at its card width and share the row's height.
@@ -934,7 +947,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
           </View>
         )}
         {rows.map((row, rowIndex) => (
-          <View key={rowIndex} style={paged ? [gridRowStyle, pagedSkeletonRowStyle] : gridRowStyle}>
+          <View key={rowIndex} style={paged ? [gridRowStyle, pagedSkeletonRowStyle, { marginRight: -gutter }] : gridRowStyle}>
             {row.map((index) => (
               <HappierSkeletonBlock
                 key={index}
@@ -1141,6 +1154,7 @@ function PageWindowedGridRow<Item>(props: Readonly<{
  * each card's snap point, native by the card interval.
  */
 function GridRow(props: Readonly<{ paged: boolean; snapInterval: number; testID?: string; children?: ReactNode }>): ReactElement {
+  const gutter = useGridGutterPx();
   if (!props.paged) {
     // On the web each wrapped line stretches its cards to the tallest (lab nav-N3, QA-DESIGN-R2 G1). Native keeps
     // `flex-start`: Yoga's wrapped-row erratum stretches a growing child to the whole grid's height.
@@ -1149,7 +1163,7 @@ function GridRow(props: Readonly<{ paged: boolean; snapInterval: number; testID?
   return (
     <ScrollView horizontal pagingEnabled snapToInterval={props.snapInterval} snapToAlignment="start"
       decelerationRate="fast" showsHorizontalScrollIndicator={false}
-      style={pagedRowStyle} contentContainerStyle={[gridRowStyle, pagedRowContentStyle]}
+      style={[pagedRowStyle, { marginRight: -gutter }]} contentContainerStyle={[gridRowStyle, { paddingRight: gutter }]}
       {...(props.testID === undefined ? {} : { testID: props.testID })}>
       {props.children}
     </ScrollView>
@@ -1162,7 +1176,9 @@ function GridScroller(props: Readonly<{ singleChoice?: boolean; pageScroll: bool
   useLayoutEffect(() => {
     if (!props.pageScroll) scroll.current?.scrollTo({ y: props.request.offset, animated: false });
   }, [props.pageScroll, props.request]);
-  const content = <View role={props.singleChoice ? 'radiogroup' : 'grid'} accessibilityLabel={props.accessibilityLabel} style={gridContentStyle}>{props.children}</View>;
+  const gutter = useGridGutterPx();
+  const content = <View role={props.singleChoice ? 'radiogroup' : 'grid'} accessibilityLabel={props.accessibilityLabel}
+    style={[gridContentStyle, { paddingHorizontal: gutter }]}>{props.children}</View>;
   return props.pageScroll ? content
     : <ScrollView ref={scroll} style={fillStyle} scrollEventThrottle={16}
         onScroll={event => { props.viewport.offsetRef.current = event.nativeEvent.contentOffset.y; }}>{content}</ScrollView>;
@@ -1246,9 +1262,8 @@ const shelfHeaderStyle: HappierPortableStyle = { flexDirection: 'row', alignItem
 // Row peers start on one edge. A card taller than its track (a body has no clipping cap) must not centre its shorter
 // neighbours' frames, which sit inside rows that centre their content, or leave their selection ring around empty room.
 const gridRowStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'flex-start', gap: CARD_GAP };// A paging shelf runs out through the grid's end gutter to the page edge, its last card ending on the gutter.
-const pagedRowStyle: HappierPortableStyle = { marginRight: -GUTTER, flexGrow: 0 };
-const pagedRowContentStyle: HappierPortableStyle = { paddingRight: GUTTER };
-const pagedSkeletonRowStyle: HappierPortableStyle = { overflow: 'hidden', marginRight: -GUTTER };
+const pagedRowStyle: HappierPortableStyle = { flexGrow: 0 };
+const pagedSkeletonRowStyle: HappierPortableStyle = { overflow: 'hidden' };
 const gridCardStyle: HappierPortableStyle = { borderRadius: RADIUS };
 const GRID_CARD_ITEM_STYLE = Platform.OS === 'web'
   ? { padding: 0, borderRadius: RADIUS - 1, height: '100%' } as const : { padding: 0, borderRadius: RADIUS - 1 } as const;

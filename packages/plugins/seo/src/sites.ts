@@ -1,0 +1,215 @@
+import { randomUUID } from 'node:crypto';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isDeepStrictEqual } from 'node:util';
+import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
+import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { GSC_SERVICE } from './gscAccount.js';
+import { SEO_PLUGIN_ID } from './seoActionIds.js';
+import { crawlAfterDeploy, dailySearchSync } from './workflow.js';
+
+export const SITE_PAGE_LIMIT = 500;
+export const text = defineProtocolString({ minLength: 1 });
+export const integer = defineProtocolNumber({ integer: true, minimum: 0 });
+const nullableText = defineProtocolUnion([text, defineProtocolLiteral(null)]);
+const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
+const workspaceTarget = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, { policy: 'closed' });
+const triggerRef = defineProtocolObject({ automationId: text, triggerId: text }, { policy: 'closed' });
+const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
+const settings = {
+    displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
+    environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
+    gscConnectedAccountId: nullableText.optional(),
+    crawlAfterDeploy: boolean.optional(), syncGscDaily: boolean.optional(),
+    workspaceTarget: defineProtocolUnion([workspaceTarget, defineProtocolLiteral(null)]).optional(),
+    noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
+    sitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),
+};
+const siteSchema = defineProtocolObject({
+    ...settings, id: text, environmentId: nullableText, gscProperty: nullableText,
+    gscConnectedAccountId: nullableText, noSitemapPageLimit: defineProtocolNumber({ integer: true, minimum: 1 }),
+    createdAt: integer, updatedAt: integer, workflowTriggers: triggerRefs.optional(),
+}, { policy: 'closed' });
+export const sites = defineAccountCollection({
+    id: 'sites', schemaVersion: 1, schema: siteSchema, rowIdField: 'id',
+    identityFields: ['id'], serverReadable: ['id'], indexes: [],
+});
+export const saveSiteInput = defineProtocolObject({ ...settings, id: text.optional() }, { policy: 'closed' });
+export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'closed' });
+export const listSitesInput = defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' });
+export type Site = ReturnType<typeof siteSchema.parse>;
+
+function collection(context: PluginInvocationContext) {
+    return requireAccountStorage(context, { code: 'seo_account_storage_unavailable', message: 'Site settings are unavailable.' }).collection(sites);
+}
+
+export async function listSites(input: ReturnType<typeof listSitesInput.parse>, context: PluginInvocationContext) {
+    const { rows, nextCursor } = await collection(context).query({
+        index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
+    }, { signal: context.signal });
+    return { items: rows.map(row => row.value), nextCursor: nextCursor ?? null };
+}
+
+export async function readSite(siteId: string, context: PluginInvocationContext, onHomeMachine = false) {
+    const row = await collection(context).get(siteId, { signal: context.signal });
+    if (!row) throw new PluginError({ code: 'seo_site_not_found' });
+    if (onHomeMachine && context.chosenMachine?.machineId !== row.value.homeMachineId) {
+        throw new PluginError({ code: 'seo_history_machine_unavailable', details: { homeMachineId: row.value.homeMachineId } });
+    }
+    return row;
+}
+
+export function httpUrl(raw: string, base?: string): URL | null {
+    try {
+        const url = new URL(raw, base);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+        url.hash = '';
+        return url;
+    } catch { return null; }
+}
+
+type TriggerKind = 'deploy' | 'daily';
+const triggerKinds: readonly TriggerKind[] = ['deploy', 'daily'];
+type TriggerRef = ReturnType<typeof triggerRef.parse>;
+type SiteTriggers = Partial<Record<TriggerKind, TriggerRef>>;
+type AddTrigger = PluginActionInputById['workflow.trigger.add'];
+
+function wantsTrigger(site: Site, kind: TriggerKind) {
+    return kind === 'deploy' ? site.crawlAfterDeploy : site.syncGscDaily;
+}
+
+function triggerScope(site: Site, kind: TriggerKind) {
+    return kind === 'deploy' ? [site.serverId, site.environmentId] : [site.gscConnectedAccountId];
+}
+
+async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>, context: PluginInvocationContext) {
+    const { actions } = context.services;
+    const { signal } = context;
+    let input: AddTrigger;
+    if (kind === 'deploy') {
+        const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+        const catalog = await actions.execute('workflow.events.list', { machineId: project.machineId, serverId: site.serverId }, { signal });
+        if (isPluginActionApprovalRequestCreated(catalog)) throw new PluginError({ code: 'approval_required' });
+        const declaration = catalog.events.find(({ event }) => event.identity.pluginId === eventRef.pluginId && event.identity.localId === eventRef.localId);
+        const binding = declaration?.observationBinding;
+        if (!binding || !declaration) throw new PluginError({ code: 'seo_deploy_watcher_unavailable' });
+        const { result } = await actions.executeWithExecutionOrigin(declaration.setupAction.identity,
+            { v: 1, serverId: site.serverId, environmentId: site.environmentId }, { signal, expectedExecutionOrigin: binding.executionOrigin });
+        if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+        const { sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel } = PluginEventAutomationSetupResultV1Schema.parse(result);
+        input = {
+            project, executionTarget: { kind: 'detached_run' },
+            display: { name: `Crawl after deploy · ${site.displayName}`, description: null },
+            target: { kind: 'inline', definition: crawlAfterDeploy.definition },
+            inputs: { siteId: site.id, environmentId: site.environmentId },
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel,
+                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: binding.materializationRef },
+                filter: null, maximumObservationAgeMs: null },
+        };
+    } else {
+        input = {
+            project, executionTarget: { kind: 'detached_run' },
+            display: { name: `Sync Search Console · ${site.displayName}`, description: null },
+            target: { kind: 'inline', definition: dailySearchSync },
+            inputs: { siteId: site.id, connectedAccount: {
+                service: { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE }, accountId: site.gscConnectedAccountId,
+            } },
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } },
+        };
+    }
+    const result = await actions.execute('workflow.trigger.add', input, { signal });
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+    if (!result.triggerId) throw new PluginError({ code: 'seo_trigger_id_unavailable' });
+    return { automationId: result.set.automationId, triggerId: result.triggerId };
+}
+
+async function removeTrigger(ref: TriggerRef, context: PluginInvocationContext) {
+    // Each inline workflow is private to one site and owns one trigger.
+    const result = await context.services.actions.execute('workflow.trigger.remove', { automationId: ref.automationId }, { signal: context.signal });
+    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+}
+
+export async function saveSite(input: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) {
+    const url = httpUrl(input.baseUrl);
+    if (!url) throw new PluginError({ code: 'seo_invalid_site_url' });
+    const previous = input.id === undefined ? null : await readSite(input.id, context);
+    const old = previous?.value;
+    const now = Date.now();
+    const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
+    const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
+    const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
+    const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
+    const site: Site = {
+        id: previous?.rowId ?? randomUUID(), displayName: input.displayName, baseUrl: url.href,
+        homeMachineId: input.homeMachineId, serverId: input.serverId,
+        environmentId: input.environmentId ?? null, gscProperty: input.gscProperty ?? null,
+        gscConnectedAccountId: input.gscConnectedAccountId ?? null,
+        noSitemapPageLimit: input.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
+        ...(sitemapPageLimit === undefined ? {} : { sitemapPageLimit }),
+        ...(crawlAfterDeploy === undefined ? {} : { crawlAfterDeploy }),
+        ...(syncGscDaily === undefined ? {} : { syncGscDaily }),
+        ...(workspaceTarget === undefined ? {} : { workspaceTarget }),
+        createdAt: old?.createdAt ?? now, updatedAt: old?.updatedAt ?? now,
+    };
+    const project = site.workspaceTarget;
+    if ((site.crawlAfterDeploy || site.syncGscDaily) && (!project || project.machineId !== site.homeMachineId)) {
+        throw new PluginError({ code: 'seo_trigger_workspace_required' });
+    }
+    if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
+    if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
+    const refs: SiteTriggers = { ...old?.workflowTriggers };
+    const store = collection(context);
+    const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },
+        { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
+    let pending = old;
+    try {
+        for (const kind of triggerKinds) {
+            const ref = refs[kind];
+            if (ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
+                || !isDeepStrictEqual(old && triggerScope(old, kind), triggerScope(site, kind)))) {
+                await removeTrigger(ref, context);
+                delete refs[kind];
+            }
+        }
+        pending = site;
+        if (project) {
+            for (const kind of triggerKinds) {
+                if (wantsTrigger(site, kind) && !refs[kind]) refs[kind] = await addTrigger(kind, site, project, context);
+            }
+        }
+    } catch (error) {
+        // Keep the IDs of child mutations that already settled, so another Save can reconcile them.
+        if (!isDeepStrictEqual(refs, old?.workflowTriggers ?? {})) {
+            try { await save(pending ?? site); } catch { /* The original child failure is the Action outcome. */ }
+        }
+        throw error;
+    }
+    const desired = { ...site, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}) };
+    if (old && isDeepStrictEqual(desired, old)) return { site: old };
+    const row = await save(site);
+    return { site: row.value };
+}
+
+export async function removeSite(siteId: string, context: PluginInvocationContext) {
+    const { value, revision } = await readSite(siteId, context);
+    const store = collection(context);
+    const refs = { ...value.workflowTriggers };
+    try {
+        for (const kind of triggerKinds) {
+            const ref = refs[kind];
+            if (!ref) continue;
+            await removeTrigger(ref, context);
+            delete refs[kind];
+        }
+    } catch (error) {
+        if (!isDeepStrictEqual(refs, value.workflowTriggers ?? {})) {
+            try { await store.put({ ...value, workflowTriggers: refs }, { expectedRevision: revision, signal: context.signal }); }
+            catch { /* The original child failure is the Action outcome. */ }
+        }
+        throw error;
+    }
+    await store.delete(siteId, { expectedRevision: revision, signal: context.signal });
+    return { removed: true };
+}

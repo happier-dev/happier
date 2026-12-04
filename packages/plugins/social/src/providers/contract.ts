@@ -1,0 +1,103 @@
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { HttpRequest, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
+
+export type Provider = 'x' | 'linkedin' | 'bluesky';
+export type Identity = { id: string; handle: string; displayName: string; profileUrl: string };
+export type Grant = { token: string; identity: Identity };
+export type Transport = { http: Pick<HttpService, 'request'>; signal: AbortSignal };
+export type Media = {
+    type: 'image/png' | 'image/jpeg' | 'video/mp4';
+    name: string;
+    size: number;
+    altText?: string;
+    read(start: number, end: number): Promise<Uint8Array>;
+};
+export type Part = { text: string; media?: readonly Media[] };
+export type Post = { id: string; url: string; cid?: string };
+export type ReplyTarget = { root: Post; parent: Post };
+export type Replies = { items: { id: string; text: string; author: string; url?: string }[]; nextCursor: string | null };
+export type Constraints = {
+    maxLength: number;
+    lengthUnit: 'chars' | 'graphemes' | 'weighted';
+    threadSupported: boolean;
+    replyReadSupported: boolean;
+    maxImages: number;
+    maxImageSizeBytes: number | null;
+    maxVideoSizeBytes: number;
+};
+export type Adapter = {
+    info: Identity & { provider: Provider; constraints: Constraints };
+    countLength(text: string): number;
+    publish(part: Part, reply?: ReplyTarget): Promise<Post>;
+    reply(postId: string, part: Part): Promise<Post>;
+    listReplies(postId: string, cursor?: string): Promise<Replies>;
+};
+
+export function refusal(code: string, details?: Record<string, string | number>) {
+    return new PluginError({ code, ...(details ? { details } : {}) });
+}
+
+export function asObject(value: unknown): Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+export function jsonBody(response: HttpResponse): Record<string, unknown> {
+    try { return asObject(JSON.parse(Buffer.from(response.body).toString('utf8'))); }
+    catch { return {}; }
+}
+
+export function json(value: unknown) {
+    return { headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(value)) };
+}
+
+export function header(response: HttpResponse, name: string) {
+    return Object.entries(response.headers).find(([key]) => key.toLowerCase() === name)?.[1];
+}
+
+export async function request(
+    transport: Transport, input: Omit<HttpRequest, 'redirect'>,
+    options: { token?: string; publication?: boolean; forbidden?: string } = {},
+) {
+    transport.signal.throwIfAborted();
+    let response: HttpResponse;
+    try {
+        response = await transport.http.request({
+            ...input, redirect: 'error',
+            headers: { ...input.headers, ...(options.token ? { authorization: `Bearer ${options.token}` } : {}) },
+        }, { signal: transport.signal });
+    } catch (error) {
+        if (isPluginError(error)) {
+            if (options.publication && error.code === 'plugin_fetch_response_too_large') throw refusal('outcome_unknown');
+            if (options.publication || error.code !== 'outcome_unknown') throw error;
+        }
+        if (options.publication) throw refusal('outcome_unknown');
+        transport.signal.throwIfAborted();
+        throw refusal('provider_unavailable');
+    }
+    if (response.status >= 200 && response.status < 300) return response;
+    const providerError = jsonBody(response).error;
+    if (response.status === 401 || providerError === 'ExpiredToken' || providerError === 'InvalidToken') {
+        throw refusal('reconnect_required');
+    }
+    if (response.status === 403) throw refusal(options.forbidden ?? 'unsupported_by_provider');
+    if (response.status === 402 && options.forbidden) throw refusal(options.forbidden);
+    if (response.status === 429) {
+        const epoch = header(response, 'x-rate-limit-reset');
+        const retryAfter = header(response, 'retry-after');
+        const seconds = Number(retryAfter);
+        const resetAt = epoch ? Number(epoch) * 1000 : !retryAfter ? NaN
+            : Number.isFinite(seconds) ? Date.now() + seconds * 1000 : Date.parse(retryAfter);
+        throw refusal('rate_limited', Number.isFinite(resetAt) ? { resetAt } : undefined);
+    }
+    if (options.publication && (response.status >= 500 || response.status === 408)) throw refusal('outcome_unknown');
+    throw refusal(response.status >= 500 ? 'provider_unavailable' : 'provider_rejected');
+}
+
+export function field(value: unknown, failure = 'provider_unavailable'): string {
+    if (typeof value !== 'string' || value.length === 0) throw refusal(failure);
+    return value;
+}
+
+export function list(value: unknown) {
+    return Array.isArray(value) ? value.map(asObject) : [];
+}

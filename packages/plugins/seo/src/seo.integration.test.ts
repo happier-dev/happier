@@ -1,0 +1,730 @@
+import type { LookupAddress, LookupAllOptions } from 'node:dns';
+import dns from 'node:dns/promises';
+import { createServer } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
+    type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
+import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
+import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflows/triggers/workflowTriggerActionsV1.js';
+import { validateWorkflowDefinition } from '../../../protocol/src/workflows/workflowValidationV1.js';
+import { plugin } from './manifest.js';
+import { auditCrawl } from './audit.js';
+import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
+import { diffCrawl, listPages, readAuditSnapshot, runCrawl } from './history.js';
+import { parseRobots } from './robots.js';
+import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/context/databaseRetention.js';
+import { seoDatabase } from './database.js';
+import { parsePage } from './html.js';
+import { saveSite } from './sites.js';
+
+const placement = { chosenMachine: { machineId: 'history', installationId: 'fixture' }, requesterAccount: { accountId: 'requester' } };
+const resolver: { lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]> } = dns;
+const publicAddress = { address: '93.184.216.34', family: 4 };
+const fixtureOrigin = 'http://fathom.example';
+const disposals: Array<() => unknown> = [];
+afterEach(async () => {
+    while (disposals.length) await disposals.pop()!();
+    vi.restoreAllMocks();
+});
+
+async function siteFixture({ interceptSitemap = false } = {}) {
+    vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+    let regressed = false;
+    const shared = 'a'.repeat(200);
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+        const path = request.url!;
+        requests.push(path);
+        if (path === '/robots.txt') return response.end('User-agent: GPTBot\nDisallow: /\nUser-agent: OAI-SearchBot\nDisallow: /\nAllow: /news\n');
+        if (path === '/llms.txt') return response.end('# Docs\n- [Missing](/gone)');
+        if (path === '/sitemap.xml') return response.end(interceptSitemap
+            ? '<!doctype html><title>Verify your browser</title>'
+            : `<sitemapindex><sitemap><loc>${baseUrl}/routes.xml</loc></sitemap></sitemapindex>`);
+        if (path === '/routes.xml') return response.end(`<urlset>${['/', '/gone', '/article'].map(route => `<url><loc>${baseUrl}${route}</loc></url>`).join('')}</urlset>`);
+        if (path === '/gone' && regressed) { response.statusCode = 404; return response.end(); }
+        response.setHeader('content-type', 'text/html');
+        if (path === '/article') return response.end(`<title>${shared}Article</title><meta name="description" content="${shared}Article"><link rel="canonical" href="${regressed ? '/gone' : '/article'}">`);
+        if (path === '/gone') return response.end('<title>Archived</title><h1>Archived</h1>');
+        response.end(`<title>${shared}${regressed ? "Changed" : "Home"}</title><meta name="description" content="${shared}${regressed ? "Changed" : "Home"}"><a href="/article">Article</a>${regressed ? '<meta name="robots" content="noindex">' : ''}
+            <!--$?--><template id="B:0"></template><h1>Loading</h1><!--/$-->
+            <div hidden id="S:0"><template id="P:0"></template></div><div hidden id="S:1"><h1>${regressed ? shared + "Changed" : "Ready &amp; searchable"}</h1><meta property="og:title" content="Share this"></div>
+            <script>$RS("S:1","P:0");$RC("B:0","S:0")</script>
+            <script type="application/ld+json">{"@graph":[{"@type":"FAQPage"},{"potentialAction":{"@type":"SearchAction"}}]}</script>`);
+    });
+    disposals.push(() => new Promise(resolve => server.close(resolve)));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
+    const baseUrl = `${fixtureOrigin}:${address.port}`;
+    return { baseUrl, requests, regress: () => { regressed = true; } };
+}
+
+function storageAndHttpFixture(baseUrl: string) {
+    const sqlite = createCaptureSqliteFixture();
+    disposals.push(sqlite.close);
+    const sites = new Map<string, { rowId: string; revision: number; value: Record<string, JsonValue> }>();
+    let migration: Promise<void> | undefined;
+    const db: DaemonDatabase = { ...sqlite.db, async query<T extends DaemonDatabaseRow>(
+        statement: string, params: readonly DaemonDatabaseValue[] = [], options?: DaemonDatabaseOperationOptions,
+    ) {
+        const rows = await sqlite.db.query<T>(statement, params, options);
+        expect(rows.length).toBeLessThanOrEqual(limits.maximumResultRows);
+        expect(Buffer.byteLength(JSON.stringify(rows)) - 2).toBeLessThanOrEqual(limits.maximumResultBytes);
+        return rows;
+    } };
+    const notifications: unknown[] = [];
+    const siteWrites: string[] = [];
+    const triggers = new Map<string, JsonValue>();
+    const fail = { search: false, dailyTrigger: false };
+    const deploymentEvent = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+    const materializationRef = { machineId: 'history', materializationId: 'fixture', pluginId: deploymentEvent.pluginId };
+    const executionOrigin = { serverIdentityId: 'sid_fixture', sourceRef: { machineId: 'history', pluginId: deploymentEvent.pluginId,
+        sourceCustody: { kind: 'development', registeredRootId: 'fixture' } } };
+    const auditContributors: string[] = [];
+    const auditCalls: string[] = [];
+    let nextTrigger = 0;
+    const searchRequests: Array<Record<string, unknown>> = [];
+    const searchMaterializations: unknown[] = [];
+    const searchBoundary: {
+        afterRequest?: (input: Record<string, unknown>) => Promise<void>;
+        queries?: string[];
+    } = {};
+    const receiptReads: JsonValue[] = [];
+    // Only host storage, Action transport and HTTP cross the plugin boundary in this fixture.
+    const services = {
+        storage: {
+            account: { collection: () => ({
+                async get(id: string) { return sites.get(id) ?? null; },
+                async query() { return { rows: [...sites.values()], changeCursor: 0 }; },
+                async put(value: Record<string, JsonValue>) {
+                    const rowId = String(value.id);
+                    const row = { rowId, revision: (sites.get(rowId)?.revision ?? 0) + 1, value };
+                    sites.set(rowId, row);
+                    siteWrites.push(rowId);
+                    return row;
+                },
+                async delete(id: string) { sites.delete(id); },
+            }) },
+            daemon: { async database(_name: string, options: { migrations: readonly { up(db: typeof sqlite.db): Promise<void> }[] }) {
+                migration ??= sqlite.db.transaction(async () => { for (const step of options.migrations) await step.up(sqlite.db); });
+                await migration;
+                return db;
+            } },
+        },
+        targetedContributions: { observeForSelf() {
+            return { async readCurrent() {
+                return { contributions: auditContributors.map(pluginId => ({ contributor: { pluginId }, operations: { audit: pluginId } })) };
+            }, dispose() {} };
+        } },
+        actions: {
+            async executeAdmittedTargetedOperation(source: string) {
+                auditCalls.push(source);
+                if (source === 'happier.test-seo-broken') throw new PluginError({ code: 'check_unavailable' });
+                return { findings: [{ code: 'healthy_extension', kind: 'review', severity: 'Info', message: 'Extension ran.', urls: [] }] };
+            },
+            async executeWithExecutionOrigin(ref: { localId: string; pluginId: string }, input: JsonValue, options: { expectedExecutionOrigin?: unknown }) {
+                expect(ref.localId).toBe('deployment-succeeded/setup');
+                expect(input).toMatchObject({ v: 1, serverId: 'server', environmentId: 'production' });
+                expect(options.expectedExecutionOrigin).toEqual(executionOrigin);
+                return { result: { v: 1, sourceContractVersion: 1, sourceInstanceId: 'environment:production', displayLabel: 'Production', sourceConfig: input },
+                    executionOrigin };
+            },
+            async execute(ref: string, input: JsonValue) {
+                if (ref === 'workflow.events.list') {
+                    expect(input).toEqual({ machineId: 'history', serverId: 'server' });
+                    return { machineId: 'history', events: [{ event: { identity: deploymentEvent },
+                        setupAction: { identity: { ...deploymentEvent, localId: 'deployment-succeeded/setup' } },
+                        observationBinding: { executionOrigin, materializationRef } }] };
+                }
+                if (ref === 'workflow.trigger.add') {
+                    const parsed = WorkflowTriggerAddRequestV1Schema.safeParse(input);
+                    if (!parsed.success) throw new PluginError({ code: 'fixture_trigger_input_invalid', message: parsed.error.message });
+                    const request = parsed.data;
+                    const trigger = request.trigger;
+                    if (trigger.kind === 'pluginEvent') expect(trigger.observationTransport).toEqual({ kind: 'checkpointedPull', watcherMaterializationRef: materializationRef });
+                    if ('target' in request && request.target?.kind === 'inline') {
+                        const { valid, issues } = validateWorkflowDefinition(request.target.definition);
+                        if (!valid) throw new PluginError({ code: 'fixture_trigger_workflow_invalid', message: JSON.stringify(issues) });
+                    }
+                    if (fail.dailyTrigger && trigger.kind === 'schedule') throw new PluginError({ code: 'fixture_daily_enrolment_unavailable' });
+                    const automationId = 'automation-' + ++nextTrigger;
+                    triggers.set(automationId, input);
+                    return { set: { automationId }, triggerId: 'trigger-' + nextTrigger };
+                }
+                if (ref === 'workflow.trigger.remove') {
+                    const { automationId } = input as { automationId: string };
+                    expect(triggers.delete(automationId)).toBe(true);
+                    return { automationId, deleted: true };
+                }
+                if (ref === 'deployments.receipts.get') {
+                    receiptReads.push(input);
+                    return { ok: true, investigation: { source: { kind: 'repository', sha: 'commit-sha' } } };
+                }
+                throw new Error(`Unexpected Action ${ref}`);
+            },
+        },
+        notifications: { async send(request: unknown) {
+            notifications.push(request);
+            return { deliveries: [{ deliveryId: 'delivery', channelId: 'inbox', status: 'accepted', evidence: 'hostAdapter' }], replayed: false };
+        } },
+        connectedAccounts: { async materialize(...args: unknown[]) {
+            searchMaterializations.push(args);
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } };
+        } },
+        http: { async request(request: { url: string; method: string; headers?: Record<string, string>; redirect?: RequestRedirect; body?: Uint8Array }, options?: { signal?: AbortSignal }) {
+            if (request.url.startsWith('https://www.googleapis.com/')) {
+                const input = JSON.parse(new TextDecoder().decode(request.body));
+                searchRequests.push(input);
+                if (fail.search) return { status: 503, headers: {}, body: new Uint8Array() };
+                const keys = input.dimensions.join(',');
+                const row = (keys: string[], impressions: number) => ({ keys, clicks: impressions ? 1 : 0, impressions, ctr: impressions ? 1 / impressions : 0, position: 11 });
+                const rows = keys === 'date' ? [row([input.endDate], input.dimensionFilterGroups ? 12 : 50)]
+                    : keys === 'query' ? (searchBoundary.queries ?? ['growth']).map(key => row([key], 50))
+                    : keys === 'query,page' ? [row(['growth', `${baseUrl}/`], 70), row(['growth', `${baseUrl}/article`], 30), row(['single', `${baseUrl}/`], 90), row(['single', `${baseUrl}/article`], 10)]
+                    : searchRequests.filter(call => (call.dimensions as string[]).join(',') === 'page').length === 2
+                        ? [row([`${baseUrl}/`], 80), row([`${baseUrl}/article`], 25), row([`${baseUrl}/gone`], 30)]
+                        : [row([`${baseUrl}/`], 50), row([`${baseUrl}/article`], 0)];
+                await searchBoundary.afterRequest?.(input);
+                return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ rows })) };
+            }
+            expect(request.redirect).toBe('manual');
+            expect(request.headers).not.toHaveProperty('Authorization');
+            const url = new URL(request.url);
+            expect(url.origin).toBe(baseUrl);
+            url.hostname = '127.0.0.1';
+            const response = await fetch(url, { method: request.method, headers: request.headers, redirect: request.redirect, signal: options?.signal });
+            return { status: response.status, finalUrl: request.url, headers: Object.fromEntries(response.headers),
+                body: new Uint8Array(await response.arrayBuffer()) };
+        } },
+    };
+    return { services, sqlite, searchRequests, searchMaterializations, searchBoundary, receiptReads, notifications, siteWrites, triggers, fail, auditContributors, auditCalls };
+}
+
+async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number } = {}) {
+    const { services, ...state } = storageAndHttpFixture(baseUrl);
+    const fixture = services as unknown as PluginTestServicesFixture;
+    const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: options.request
+        ? { ...fixture, http: { ...fixture.http, request: options.request } } : fixture });
+    disposals.push(() => host.dispose());
+    const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
+    const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
+        gscConnectedAccountId: 'search', ...(options.sitemapPageLimit === undefined ? {} : { sitemapPageLimit: options.sitemapPageLimit }) }) as
+        { site: { id: string; noSitemapPageLimit: number } };
+    return { ...saved, action, ...state };
+}
+
+function webResponse(url: string, body: string, status = 200, headers: Record<string, string> = {}) {
+    return { status, finalUrl: url, headers, body: Buffer.from(body) };
+}
+
+describe('crawler network boundaries and sitemap limits', () => {
+    it.each(['http://127.0.0.1', 'http://169.254.169.254', 'http://[::ffff:5db8:d822]', 'http://LOCALHOST.', 'http://foo.local', 'http://foo.internal'])(
+        'refuses a disallowed site address before HTTP (%s)', async baseUrl => {
+            const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));
+            const { site, action } = await hostFixture(baseUrl, { request });
+            await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'site_address_disallowed' });
+            expect(request).not.toHaveBeenCalled();
+        },
+    );
+
+    it('refuses a hostname when any DNS result is private', async () => {
+        const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress, { address: '10.0.0.5', family: 4 }]);
+        const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));
+        const { site, action } = await hostFixture(fixtureOrigin, { request });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'site_address_disallowed' });
+        expect(lookup).toHaveBeenCalledWith('fathom.example', { all: true });
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    it('blocks a cross-origin robots redirect to a metadata address', async () => {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const request = vi.fn<HttpService['request']>(async ({ url }) => url.endsWith('/robots.txt')
+            ? webResponse(url, '', 302, { location: 'http://169.254.169.254/latest/meta-data/' })
+            : webResponse(url, '', 404));
+        const { site, action } = await hostFixture(fixtureOrigin, { request });
+        await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'site_address_disallowed' });
+        expect(request.mock.calls.map(([input]) => input.url)).toEqual([`${fixtureOrigin}/robots.txt`]);
+    });
+
+    function sitemapIndex(paths: string[]) {
+        return `<sitemapindex>${paths.map(path => `<sitemap><loc>${fixtureOrigin}${path}</loc></sitemap>`).join('')}</sitemapindex>`;
+    }
+
+    function urlset(paths: string[]) {
+        return `<urlset>${paths.map(path => `<url><loc>${fixtureOrigin}${path}</loc></url>`).join('')}</urlset>`;
+    }
+
+    it('reuses one status probe and its lookup for repeated llms and canonical references', async () => {
+        const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const documents: Record<string, string> = {
+            '/': '<html><link rel="canonical" href="/gone#home"></html>',
+            '/article': '<html><link rel="canonical" href="/gone#article"></html>',
+            '/sitemap.xml': urlset(['/', '/article']),
+            '/llms.txt': '# Docs\n- [A](/gone#top)\n- [B](/gone#bottom)\n- [Article](/article)',
+        };
+        const request = vi.fn<HttpService['request']>(async ({ url }) => {
+            const { pathname } = new URL(url);
+            return webResponse(url, documents[pathname] ?? '', pathname in documents ? 200 : 404);
+        });
+        const { site, action } = await hostFixture(fixtureOrigin, { request });
+        await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded', pagesTotal: 2 });
+        expect(request.mock.calls.map(([input]) => new URL(input.url).pathname)).toEqual([
+            '/robots.txt', '/', '/sitemap.xml', '/llms.txt', '/article', '/gone',
+        ]);
+        expect(request.mock.lastCall?.[0].responseBody).toBe('discard');
+        expect(lookup).toHaveBeenCalledTimes(6);
+        await expect(action('audit/run', { siteId: site.id })).resolves.toMatchObject({
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'broken_llms_link' }),
+                expect.objectContaining({ code: 'broken_canonical' })]),
+        });
+    });
+
+    async function crawlFixture(documents: Record<string, string>, sitemapPageLimit?: number) {
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
+        const paths: string[] = [];
+        const request: HttpService['request'] = async ({ url }) => {
+            const { pathname } = new URL(url);
+            paths.push(pathname);
+            if (pathname === '/llms.txt') return webResponse(url, '', 404);
+            return webResponse(url, documents[pathname] ?? '');
+        };
+        const { site, action } = await hostFixture(fixtureOrigin, { request, sitemapPageLimit });
+        const crawl = await action('crawls/run', { siteId: site.id }) as { crawlId: string; state: string; pagesTotal: number };
+        const diff = await action('crawls/diff', { siteId: site.id, crawlId: crawl.crawlId });
+        const history = await action('crawls/list', { siteId: site.id });
+        return { paths, crawl, diff, history };
+    }
+
+    it('keeps a robots-blocked sitemap inconclusive when it falls back to links', async () => {
+        const { paths, history } = await crawlFixture({ '/robots.txt': 'User-agent: *\nDisallow: /sitemap.xml' });
+        expect(paths).not.toContain('/sitemap.xml');
+        expect(history).toMatchObject({ items: [{ discovery: 'links', sitemapStatus: 'inconclusive', truncated: false }] });
+    });
+
+    it('records truncation when an index would exceed three levels below its root', async () => {
+        const { paths, crawl, diff } = await crawlFixture({
+            '/sitemap.xml': sitemapIndex(['/level-1.xml', '/pages.xml']),
+            '/level-1.xml': sitemapIndex(['/level-2.xml']),
+            '/level-2.xml': sitemapIndex(['/level-3.xml']),
+            '/level-3.xml': sitemapIndex(['/level-4.xml']),
+            '/level-4.xml': urlset(['/too-deep']),
+            '/pages.xml': urlset(['/', '/kept']),
+        });
+        expect(crawl).toMatchObject({ state: 'succeeded', pagesTotal: 2 });
+        expect(diff).toMatchObject({ banners: expect.arrayContaining(['truncated']) });
+        expect(paths).toContain('/level-3.xml');
+        expect(paths).not.toContain('/level-4.xml');
+        expect(paths).not.toContain('/too-deep');
+    });
+
+    it('bounds sitemap XML fetches to fifty including the root', async () => {
+        const children = Array.from({ length: 50 }, (_, index) => `/child-${index}.xml`);
+        const { paths, crawl, diff } = await crawlFixture({
+            ...Object.fromEntries(children.map(path => [path, urlset(['/'])])),
+            '/sitemap.xml': sitemapIndex(children),
+        });
+        expect(crawl).toMatchObject({ state: 'succeeded', pagesTotal: 1 });
+        expect(diff).toMatchObject({ banners: expect.arrayContaining(['truncated']) });
+        expect(paths.filter(path => path.endsWith('.xml'))).toEqual(['/sitemap.xml', ...children.slice(0, 49)]);
+    });
+
+    it.each([undefined, 3])('stops visiting sitemap URLs at the configured or default cap (%s)', async limit => {
+        const cap = limit ?? 5_000;
+        const pages = ['/', ...Array.from({ length: cap }, (_, index) => `/p-${index + 1}`)];
+        const { paths, crawl, diff } = await crawlFixture({ '/sitemap.xml': urlset(pages) }, limit);
+        expect(crawl).toMatchObject({ state: 'succeeded', pagesTotal: cap });
+        expect(diff).toMatchObject({ banners: expect.arrayContaining(['truncated']) });
+        expect(paths).toContain(pages[cap - 1]);
+        expect(paths).not.toContain(pages[cap]);
+    });
+});
+
+describe('SEO backend with SQLite and HTTP', () => {
+    it('records two crawls, classifies a deployment regression and serves Search Console history', async () => {
+        const web = await siteFixture();
+        const { services, sqlite, searchRequests, receiptReads } = storageAndHttpFixture(web.baseUrl);
+        const { signal } = new AbortController();
+        const context = { ...placement, services, signal } as unknown as PluginInvocationContext;
+        const { site } = await saveSite({ displayName: 'Docs', baseUrl: web.baseUrl, serverId: 'server',
+            homeMachineId: 'history', gscProperty: web.baseUrl, gscConnectedAccountId: 'search' }, context);
+        await expect(runCrawl({ siteId: site.id }, { ...context, chosenMachine: { ...placement.chosenMachine, machineId: 'elsewhere' } }, () => {}))
+            .rejects.toMatchObject({ code: 'seo_history_machine_unavailable' });
+        const invalidate = vi.fn();
+        const first = await runCrawl({ siteId: site.id, deploymentId: 'one', receiptRevision: 1 }, context, invalidate);
+        expect(first.commitSha).toBe('commit-sha');
+        expect(await listPages({ siteId: site.id, crawlId: first.crawlId }, sqlite.db, signal)).toMatchObject({
+            items: expect.arrayContaining([expect.objectContaining({ h1: 'Ready & searchable', ogTitle: 'Share this',
+                schemaTypes: ['FAQPage', 'SearchAction'] })]),
+        });
+        web.regress();
+        const second = await runCrawl({ siteId: site.id, deploymentId: 'two', receiptRevision: 1 }, context, invalidate);
+        const diffReads = sqlite.statements.length;
+        const diff = await diffCrawl(site.id, second.crawlId, sqlite.db, signal);
+        expect(diff.counts.critical).toBe(3);
+        expect(diff.changes).toEqual(expect.arrayContaining(['title_changed', 'h1_changed', 'meta_description_changed'].map(code =>
+            expect.objectContaining({ code, current: expect.objectContaining({ title: 'a'.repeat(200), metaDescription: 'a'.repeat(200), h1: 'a'.repeat(200) }) }))));
+        expect(diff.changes.filter(change => change.severity === 'Critical').map(change => change.code).sort()).toEqual([
+            'became_error', 'became_noindex', 'canonical_moved_away',
+        ]);
+        expect(sqlite.statements.length - diffReads).toBe(2);
+        expect(receiptReads).toHaveLength(2);
+        const snapshot = await readAuditSnapshot(site.id, sqlite.db, signal);
+        expect(snapshot && auditCrawl(snapshot).findings.map(finding => finding.code)).toEqual(expect.arrayContaining([
+            'broken_canonical', 'broken_llms_link', 'ai_search_bot_blocked', 'retired_schema',
+        ]));
+        expect(snapshot && auditCrawl(snapshot).findings.map(finding => finding.code)).not.toContain('duplicate_title');
+        expect(snapshot && auditCrawl(snapshot).findings.map(finding => finding.code)).not.toContain('duplicate_meta_description');
+        const accountRef = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        await syncSearch(gscSyncInput.parse({ siteId: site.id, connectedAccount: accountRef }), context, invalidate);
+        expect(invalidate.mock.calls).toEqual([[site.id], [site.id], [site.id]]);
+        expect(searchRequests.map(input => [input.dataState, input.dimensions])).toEqual([
+            ['final', ['date']], ['final', ['query']], ['final', ['page']],
+        ]);
+        await seoDatabase.incumbentQueryFixture.run(sqlite.db);
+        const reportReads = sqlite.statements.length;
+        const report = await reportSearch(gscReportInput.parse({ siteId: site.id }), context, sqlite.db, site);
+        expect(report.opportunities.strikingDistance).toMatchObject([{ key: 'growth', position: 11 }]);
+        expect(sqlite.statements.length - reportReads).toBeLessThanOrEqual(7);
+        await sqlite.db.execute('UPDATE crawls SET started_at = ?, finished_at = ? WHERE id = ?',
+            [Date.now() - 15 * 86_400_000, Date.now() - 15 * 86_400_000, second.crawlId]);
+        const impact = await reportSearch(gscReportInput.parse({
+            siteId: site.id, compareDeployCrawlId: second.crawlId, connectedAccount: accountRef,
+        }), context, sqlite.db, site);
+        expect(impact.deployComparison).toMatchObject({ changes: [
+            { url: `${web.baseUrl}/`, impressionsDelta: -30 },
+            { url: `${web.baseUrl}/article`, impressionsDelta: -25 },
+            { url: `${web.baseUrl}/gone`, status: 'not_in_top_rows' },
+        ] });
+        expect(searchRequests.slice(3).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        await sqlite.db.execute('UPDATE crawls SET started_at = ? WHERE id = ?', [Date.now() + 1, second.crawlId]);
+        const now = Date.now();
+        await sqlite.db.execute('UPDATE crawl_pages SET fetched_at=? WHERE crawl_id=? AND url=?', [now - 2 * 86_400_000, second.crawlId, web.baseUrl + '/gone']);
+        const retained = vi.fn();
+        const { maximumAffectedRows, maximumResultRows } = limits;
+        expect(await runDatabaseRetention({ database: sqlite.db, retention: seoDatabase.retention, days: 1, nowMs: now,
+            maximumAffectedRows, maximumResultRows, operation: {}, onRetention: retained })).toMatchObject({ pruned: 1 });
+        expect(retained).toHaveBeenCalledWith({ table: 'crawl_pages', keys: [second.crawlId] });
+        await expect(diffCrawl(site.id, second.crawlId, sqlite.db, signal)).resolves.toMatchObject({
+            banners: ['detail_pruned'], counts: { critical: 0 }, changes: [],
+        });
+    });
+
+    it('shows sitemap interception and a capped fallback without reporting missing pages', async () => {
+        const web = await siteFixture({ interceptSitemap: true });
+        const { services, sqlite } = storageAndHttpFixture(web.baseUrl);
+        const { signal } = new AbortController();
+        const context = { ...placement, services, signal } as unknown as PluginInvocationContext;
+        const { site } = await saveSite({ displayName: 'Docs', baseUrl: web.baseUrl, serverId: 'server',
+            homeMachineId: 'history', noSitemapPageLimit: 1 }, context);
+        const { crawlId } = await runCrawl({ siteId: site.id }, context, () => {});
+        const snapshot = await readAuditSnapshot(site.id, sqlite.db, signal);
+        expect(snapshot?.crawl).toMatchObject({ sitemapStatus: 'inconclusive', discovery: 'links', truncated: true, pagesTotal: 1 });
+        expect(web.requests).not.toContain('/article');
+        await expect(diffCrawl(site.id, crawlId, sqlite.db, signal)).resolves.toMatchObject({
+            banners: ['first_crawl', 'truncated'], counts: { critical: 0 },
+        });
+    });
+
+    it('uses the longest robots match, combines exact groups, and distinguishes search bots from training bots', () => {
+        const robots = parseRobots(`User-agent: *
+            Disallow: /
+            User-agent: OAI-SearchBot
+            Disallow: /archive/*
+            User-agent: oai-searchbot
+            Allow: /archive/%61$
+            User-agent: GPTBot
+            Disallow: /`);
+        expect(robots.allows('OAI-SearchBot', new URL('https://site.test/archive/a'))).toBe(true);
+        expect(robots.allows('OAI-SearchBot', new URL('https://site.test/archive/a/'))).toBe(false);
+        expect(robots.matrix(new URL('https://site.test/'))).toEqual(expect.arrayContaining([
+            { agent: 'OAI-SearchBot', purpose: 'search', allowed: true },
+            { agent: 'GPTBot', purpose: 'training', allowed: false },
+        ]));
+    });
+});
+
+describe('SEO daemon Actions', () => {
+    it('reconciles site workflow triggers on save and remove without writes on refresh', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, siteWrites, triggers, fail } = await hostFixture(baseUrl);
+        const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/workspace' } };
+        expect(triggers.size).toBe(0);
+        fail.dailyTrigger = true;
+        await expect(action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true })).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+        expect(triggers.size).toBe(1);
+        const deployId = [...triggers.keys()][0];
+        fail.dailyTrigger = false;
+        await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
+        expect(triggers.size).toBe(2);
+        expect([...triggers.values()]).toEqual(expect.arrayContaining([
+            expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'pluginEvent' }) }),
+            expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'schedule' }) }),
+        ]));
+        const count = siteWrites.length;
+        await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
+        expect(siteWrites).toHaveLength(count);
+        await action('sites/save', { ...input, workspaceTarget: { ...input.workspaceTarget, directory: '/moved' }, crawlAfterDeploy: true, syncGscDaily: false });
+        expect(triggers.has(deployId)).toBe(false);
+        expect(triggers.size).toBe(1);
+        await action('sites/remove', { siteId: site.id });
+        expect(triggers.size).toBe(0);
+        expect(await action('sites/list')).toMatchObject({ items: [] });
+    });
+
+    it('retains the document around unmatched streaming markers and projects only HTTP images', () => {
+        const page = parsePage(`<!--$?--><template id="B:0"></template><p>Placeholder</p>
+            <h1>Real heading</h1><template id="arbitrary"></template>
+            <div hidden id="S:0"><h1>Unpaired segment</h1></div>
+            <meta property="og:image" content="javascript:alert(1)">
+            <script>$RC("B:0","S:0");$RS("S:0","arbitrary")</script>`, 'https://site.test/');
+        expect(page).toMatchObject({ h1: 'Real heading', ogImage: null });
+        expect(parsePage('<meta property="og:image" content="/cover.png">', 'https://site.test/').ogImage).toBe('https://site.test/cover.png');
+        const nested = `<body><!--$?--><template id="B:0"></template><h1>Loading</h1>
+            <!--$?--><template id="B:1"></template><h1>Nested fallback</h1><!--/$--><!--/$-->
+            <h2>Sibling</h2><div hidden id="S:0"><h1>Styled</h1></div>
+            <script>const text = ';$RC("B:1","S:0");';/* ;$RC("B:1","S:0"); */</script>`;
+        expect(parsePage(nested, 'https://site.test/').h1).toBe('Loading');
+        expect(parsePage(nested + '<script>$RR("B:0","S:0",[["/stylesheet.css","default"]])</script>', 'https://site.test/').h1).toBe('Styled');
+    });
+
+    it('returns local and working contributor findings when optional sources fail', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, fail, auditContributors } = await hostFixture(baseUrl);
+        auditContributors.push('happier.test-seo-broken', 'happier.test-seo-working');
+        await action('crawls/run', { siteId: site.id });
+        fail.search = true;
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        expect(await action('audit/run', { siteId: site.id, connectedAccount })).toMatchObject({
+            findings: expect.arrayContaining([expect.objectContaining({ code: 'ai_search_bot_blocked' }),
+                expect.objectContaining({ code: 'healthy_extension' })]),
+            sourceErrors: expect.arrayContaining([
+                expect.objectContaining({ source: 'gsc', code: 'gsc_unavailable' }),
+                expect.objectContaining({ source: 'happier.test-seo-broken', code: 'check_unavailable' }),
+            ]),
+        });
+    });
+
+    it('starts contributed SEO checks while Search Console is still responding', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, searchBoundary, auditContributors, auditCalls } = await hostFixture(baseUrl);
+        const contributor = 'happier.test-seo-working';
+        auditContributors.push(contributor);
+        await action('crawls/run', { siteId: site.id });
+        const { promise: requested, resolve: started } = Promise.withResolvers<void>();
+        const { promise: release, resolve } = Promise.withResolvers<void>();
+        searchBoundary.afterRequest = async () => {
+            started();
+            await release;
+        };
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const audit = action('audit/run', { siteId: site.id, connectedAccount });
+        try {
+            await requested;
+            await vi.waitFor(() => expect(auditCalls).toEqual([contributor]));
+        } finally {
+            resolve();
+            await audit;
+        }
+        expect(await audit).toMatchObject({ extensions: [{ source: contributor }], sourceErrors: [] });
+    });
+
+    it('persists deploy provenance, resolves streamed evidence, and diffs and audits the regression and sends one category notification', async () => {
+        const web = await siteFixture();
+        const { site, action, sqlite, receiptReads, notifications } = await hostFixture(web.baseUrl);
+        expect(site.noSitemapPageLimit).toBe(500);
+        expect(await action('sites/list')).toMatchObject({ items: [site] });
+        const deploy = (deploymentId: string) => action('crawls/run', { siteId: site.id, deploymentId, receiptRevision: 1 }) as Promise<{ crawlId: string }>;
+        const clean = await deploy('first');
+        expect(await action('crawls/diff', { siteId: site.id, crawlId: clean.crawlId })).toMatchObject({ banners: ['first_crawl'] });
+        expect(await action('pages/list', { siteId: site.id, crawlId: clean.crawlId })).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ h1: 'Ready & searchable', ogTitle: 'Share this', schemaTypes: ['FAQPage', 'SearchAction'] })]) });
+        web.regress();
+        const regressed = await deploy('second');
+        const before = sqlite.statements.length;
+        expect(await action('crawls/diff', { siteId: site.id, crawlId: regressed.crawlId })).toMatchObject({ counts: { critical: 3 }, changes: expect.arrayContaining([
+            expect.objectContaining({ code: 'became_noindex' }), expect.objectContaining({ code: 'became_error' }), expect.objectContaining({ code: 'canonical_moved_away' }),
+        ]) });
+        expect(sqlite.statements.length - before).toBe(2);
+        expect(receiptReads).toHaveLength(2);
+        expect(notifications).toEqual([expect.objectContaining({ categoryId: 'critical-regression', data: expect.objectContaining({ crawlId: regressed.crawlId }) })]);
+        expect(await action('crawls/list', { siteId: site.id })).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ deploymentId: 'second', commitSha: 'commit-sha' })]) });
+        const audit = await action('audit/run', { siteId: site.id });
+        expect(audit).toMatchObject({ findings: expect.arrayContaining([
+            expect.objectContaining({ kind: 'fix', code: 'broken_canonical' }), expect.objectContaining({ kind: 'fix', code: 'broken_llms_link' }),
+            expect.objectContaining({ kind: 'fix', code: 'ai_search_bot_blocked' }), expect.objectContaining({ kind: 'review', code: 'retired_schema', severity: 'Info' }),
+        ]) });
+        expect(web.requests.filter(path => path === '/robots.txt')).toHaveLength(2);
+    });
+
+    it('syncs final search totals and reports persisted totals and reads filtered dates, query-page rows, and deploy windows on demand', async () => {
+        const web = await siteFixture();
+        const { site, action, sqlite, searchRequests } = await hostFixture(web.baseUrl);
+        const deploymentObservedAt = Date.parse('2025-11-20T12:00:00Z');
+        const { crawlId } = await action('crawls/run', { siteId: site.id, deploymentId: 'deploy', receiptRevision: 1, deploymentObservedAt }) as { crawlId: string };
+        await action('gsc/sync', { siteId: site.id, connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } });
+        expect(searchRequests.map(input => input.dimensions)).toEqual([['date'], ['query'], ['page']]);
+        expect(searchRequests.every(input => input.dataState === 'final')).toBe(true);
+        const before = sqlite.statements.length;
+        expect(await action('gsc/report', { siteId: site.id })).toMatchObject({ daily: [expect.objectContaining({ impressions: 50 })], opportunities: { strikingDistance: [expect.objectContaining({ key: 'growth' })] } });
+        expect(sqlite.statements.length - before).toBeLessThanOrEqual(7);
+        expect(searchRequests).toHaveLength(3);
+        expect(await action('gsc/report', { siteId: site.id, compareDeployCrawlId: crawlId, connectedAccount: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' } })).toMatchObject({
+            opportunities: { zeroImpressions: [web.baseUrl + '/article'], notInTopRows: [web.baseUrl + '/gone'] },
+            deployComparison: { after: { startDate: '2025-11-20' }, changes: expect.arrayContaining([
+                expect.objectContaining({ url: web.baseUrl + '/gone', status: 'not_in_top_rows' }),
+            ]) },
+        });
+        expect(searchRequests.slice(3).map(input => input.dimensions)).toEqual([['page'], ['page']]);
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        expect(await action('gsc/report', { siteId: site.id, device: 'mobile', country: 'USA', connectedAccount })).toMatchObject({
+            daily: [expect.objectContaining({ impressions: 12 })],
+        });
+        expect(searchRequests.at(-1)?.dimensionFilterGroups).toEqual([{ groupType: 'and', filters: [
+            { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+            { dimension: 'country', operator: 'equals', expression: 'usa' },
+        ] }]);
+        const audit = await action('audit/run', { siteId: site.id, connectedAccount }) as { findings: { code: string }[] };
+        expect(audit.findings.filter(finding => finding.code === 'gsc_keyword_cannibalization')).toEqual([
+            expect.objectContaining({ message: expect.stringContaining('growth'), urls: [`${web.baseUrl}/`, `${web.baseUrl}/article`] }),
+        ]);
+        expect(searchRequests.at(-1)?.dimensions).toEqual(['query', 'page']);
+        expect(await action('gsc/report', { siteId: site.id })).toMatchObject({ daily: [expect.objectContaining({ impressions: 50 })] });
+    });
+
+    it('starts both dimension requests once the final daily window is known', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, searchRequests, searchBoundary } = await hostFixture(baseUrl);
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const { promise: query, resolve: queryStarted } = Promise.withResolvers<void>();
+        const { promise: release, resolve } = Promise.withResolvers<void>();
+        searchBoundary.afterRequest = async input => {
+            if (JSON.stringify(input.dimensions) === '["query"]') {
+                queryStarted();
+                await release;
+            }
+        };
+        const sync = action('gsc/sync', { siteId: site.id, connectedAccount });
+        try {
+            await query;
+            await vi.waitFor(() => {
+                expect(searchRequests.map(input => input.dimensions)).toEqual([['date'], ['query'], ['page']]);
+            });
+        } finally {
+            resolve();
+            await sync;
+        }
+        expect(await sync).toMatchObject({ dailyRows: 1, queries: 1, pages: 2 });
+    });
+
+    it('starts both deploy windows before either responds and materializes one credential', async () => {
+        const web = await siteFixture();
+        const { site, action, searchRequests, searchMaterializations, searchBoundary } = await hostFixture(web.baseUrl);
+        const deploymentObservedAt = Date.parse('2025-11-20T12:00:00Z');
+        const { crawlId } = await action('crawls/run', { siteId: site.id, deploymentId: 'deploy', receiptRevision: 1, deploymentObservedAt }) as { crawlId: string };
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        await action('gsc/sync', { siteId: site.id, connectedAccount });
+        const { promise: before, resolve: beforeStarted } = Promise.withResolvers<void>();
+        const { promise: release, resolve } = Promise.withResolvers<void>();
+        searchBoundary.afterRequest = async input => {
+            if (input.startDate === '2025-11-13') {
+                beforeStarted();
+                await release;
+            }
+        };
+        const report = action('gsc/report', { siteId: site.id, compareDeployCrawlId: crawlId, connectedAccount });
+        try {
+            await before;
+            await vi.waitFor(() => {
+                expect(searchRequests.slice(3).map(input => input.startDate)).toEqual(['2025-11-13', '2025-11-20']);
+            });
+        } finally {
+            resolve();
+            await report;
+        }
+        expect(searchMaterializations).toHaveLength(2); // One sync and one comparison.
+        expect(await report).toMatchObject({ deployComparison: { status: 'comparable' } });
+    });
+
+    it('persists crawl pages and large Search Console projections in bounded batches', async () => {
+        const { baseUrl } = await siteFixture();
+        const { action, site, sqlite, searchBoundary } = await hostFixture(baseUrl);
+        const { crawlId } = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        expect(await sqlite.db.query('SELECT count(*) AS total FROM crawl_pages WHERE crawl_id = ?', [crawlId]))
+            .toEqual([{ total: 3 }]);
+        const crawlWrites = sqlite.statements.filter(sql => /INSERT INTO crawl_pages/i.test(sql));
+        expect.soft(crawlWrites).toHaveLength(1);
+
+        const longQuery = '\\"'.repeat(6500);
+        searchBoundary.queries = [...Array.from({ length: limits.maximumAffectedRows + 1 }, (_, index) => `query-${index}`), longQuery];
+        const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        await action('gsc/sync', { siteId: site.id, connectedAccount });
+        expect(await sqlite.db.query("SELECT count(*) AS total FROM gsc_dimensions WHERE site_id = ? AND dimension = 'query'", [site.id]))
+            .toEqual([{ total: searchBoundary.queries.length }]);
+        expect(await sqlite.db.query('SELECT key FROM gsc_dimensions WHERE site_id = ? AND key = ?', [site.id, longQuery]))
+            .toEqual([{ key: longQuery }]);
+        const dimensionWrites = sqlite.statements.filter(sql => /INSERT INTO gsc_dimensions/i.test(sql));
+        expect(dimensionWrites).toHaveLength(10);
+    });
+
+    it('returns all retained details across host-sized pages and the full sixteen-month report', async () => {
+        const web = await siteFixture();
+        const { site, action, sqlite } = await hostFixture(web.baseUrl);
+        const first = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const second = await action('crawls/run', { siteId: site.id }) as { crawlId: string };
+        const firstStart = Date.now() - 10_000;
+        await sqlite.db.execute('UPDATE crawls SET started_at = ? WHERE id = ?', [firstStart, first.crawlId]);
+        for (const id of [first.crawlId, second.crawlId]) {
+            await sqlite.db.execute(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<497)
+                INSERT INTO crawl_pages (crawl_id,url,status_code,title,in_sitemap,schema_types,json_ld,fetched_at)
+                SELECT ?, ? || printf('/page-%03d',i), 200, ?, 1, '[]', 'absent', ? FROM n`,
+            [id, web.baseUrl, (id === first.crawlId ? 'a' : 'b').repeat(200), firstStart]);
+            await sqlite.db.execute('UPDATE crawls SET pages_total=500 WHERE id=?', [id]);
+        }
+        for (const [id, key, field] of [[second.crawlId, 'items', 'pages/list'], [second.crawlId, 'changes', 'crawls/diff']] as const) {
+            let cursor: string | null = null;
+            const urls = new Set<string>();
+            do {
+                const result = await action(field, { siteId: site.id, crawlId: id, ...(cursor ? { after: cursor } : {}) }) as {
+                    nextCursor: string | null; items?: { url: string }[]; changes?: { url: string }[];
+                };
+                for (const row of result[key] ?? []) urls.add(row.url);
+                cursor = result.nextCursor;
+            } while (cursor);
+            expect(urls.size).toBe(key === 'items' ? 500 : 497);
+        }
+        expect(await action('audit/run', { siteId: site.id })).toMatchObject({
+            detailPruned: false, findings: expect.arrayContaining([expect.objectContaining({ code: 'duplicate_title', urls: expect.arrayContaining([web.baseUrl + '/page-497']) })]),
+        });
+        await sqlite.db.execute(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<486)
+            INSERT INTO gsc_daily SELECT ?, date('2025-01-01', '+' || i || ' days'), 1, 10, 0.1, 4, ? FROM n`, [site.id, firstStart]);
+        const report = await action('gsc/report', { siteId: site.id }) as { daily: { date: string }[] };
+        expect(report.daily).toHaveLength(487);
+        expect(report.daily[0]?.date).toBe('2025-01-01');
+    });
+
+    it('activates without timers or background services and preserves unattended approval policy', async () => {
+        vi.useFakeTimers();
+        try {
+            const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+            disposals.push(() => host.dispose());
+            expect(vi.getTimerCount()).toBe(0);
+            expect(plugin.manifest.contributes.backgroundServices ?? []).toHaveLength(0);
+            expect(plugin.manifest.contributes.actions.map(action => action.id).sort()).toEqual([
+                'audit/run', 'crawls/diff', 'crawls/list', 'crawls/run', 'gsc/report', 'gsc/sync', 'pages/list', 'sites/list', 'sites/remove', 'sites/save',
+            ]);
+            for (const id of ['crawls/run', 'gsc/sync']) {
+                const declaration = plugin.manifest.contributes.actions.find(action => action.id === id)!;
+                const input = { siteId: 'site' };
+                expect(declaration.dangerLevel).toBe('writesLocal');
+                expect(pluginActionRequiresPresentUserIntent(declaration, 'agent', input)).toBe(false);
+                expect(pluginActionRequiresPresentUserIntent({ ...declaration, approvalRequiredByActionSettings: true }, 'agent', input)).toBe(true);
+            }
+        } finally { vi.useRealTimers(); }
+    });
+});

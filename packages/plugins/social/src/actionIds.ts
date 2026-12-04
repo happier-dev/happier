@@ -1,0 +1,18 @@
+export const SOCIAL_PLUGIN_ID = 'happier.social';
+export const SOCIAL_PURPOSE = 'social';
+export const SOCIAL_SETTINGS_PAGE = 'social';
+export const SOCIAL_POSTS_PAGE = 'posts';
+export const SOCIAL_ACTIONS = {
+    accountInfo: 'account-info',
+    publish: 'post-publish',
+    schedule: 'post-schedule',
+    scheduledPublish: 'post-scheduled-publish',
+    repliesList: 'post-replies-list',
+    reply: 'post-reply',
+    scheduledList: 'scheduled-list',
+    scheduledCancel: 'scheduled-cancel',
+} as const;
+
+export function socialActionId(localId: typeof SOCIAL_ACTIONS[keyof typeof SOCIAL_ACTIONS]) {
+    return `${SOCIAL_PLUGIN_ID}/actions/${localId}` as const;
+}

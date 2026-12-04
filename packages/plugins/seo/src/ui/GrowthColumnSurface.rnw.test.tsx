@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { renderSurface } from './GrowthColumnSurface.js';
+import { SITES } from './fixtures.testSupport.js';
+import { mountSeoSurface, type MountedSeo } from './mount.testSupport.js';
+
+let mounted: MountedSeo | undefined;
+afterEach(async () => {
+  await mounted?.dispose();
+  mounted = undefined;
+});
+
+it('opens Sites and Posts using the Site and Social Action results', async () => {
+  const openSurface = vi.fn();
+  const socialInputs: (JsonValue | undefined)[] = [];
+  mounted = await mountSeoSurface(renderSurface, {
+    executeAction: ({ action, input }) => {
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID && action.localId === SEO_ACTION_IDS.sitesList) {
+        return input && typeof input === 'object' && 'cursor' in input
+          ? { items: [SITES[1]], nextCursor: null }
+          : { items: [SITES[0]], nextCursor: 'next-site' };
+      }
+      expect(action).toEqual({ pluginId: 'happier.social', localId: 'scheduled-list' });
+      socialInputs.push(input);
+      if (input && typeof input === 'object' && 'cursor' in input) return {
+        items: [
+          { outcome: null, automation: { enabled: true, missedSchedules: [{ triggerId: 'missed' }] } },
+          { outcome: null, automation: { enabled: false, missedSchedules: [{ triggerId: 'cancelled' }] } },
+        ], nextCursor: null,
+      };
+      return { items: [
+        { outcome: { status: 'failed' }, automation: null },
+        { outcome: { status: 'published' }, automation: null },
+        { outcome: null, automation: { enabled: true } },
+      ], nextCursor: 'next-post' };
+    },
+    openSurface,
+  }, { siteId: SITES[0].id });
+  expect(mounted.text()).toContain('Social');
+  await mounted.pressByName('docs.fathom.dev, Weekly crawl');
+  await mounted.pressByName('Posts, 2 need you');
+  expect(openSurface.mock.calls.map(([request]) => ({ view: request.view, input: request.input }))).toEqual([
+    { view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } },
+    { view: { pluginId: 'happier.social', localId: 'posts' }, input: undefined },
+  ]);
+  expect(socialInputs).toEqual([{}, { cursor: 'next-post' }]);
+});
+
+it('keeps Site navigation available when the Social Action is unavailable', async () => {
+  const openSurface = vi.fn();
+  mounted = await mountSeoSurface(renderSurface, {
+    executeAction: ({ action }) => {
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID) return { items: SITES, nextCursor: null };
+      throw new PluginError({ code: 'plugin_action_unavailable' });
+    },
+    openSurface,
+  });
+  expect(mounted.text()).not.toContain('Posts');
+  expect(mounted.text()).not.toContain('Social');
+  await mounted.pressByName('docs.fathom.dev, Weekly crawl');
+  expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { siteId: SITES[1].id } }));
+});
+
+it('retries the site read without fetching Social history again', async () => {
+  let siteReads = 0;
+  let socialReads = 0;
+  mounted = await mountSeoSurface(renderSurface, {
+    executeAction: ({ action }) => {
+      if (typeof action === 'object' && action.pluginId === SEO_PLUGIN_ID) {
+        if (++siteReads === 1) throw new PluginError({ code: 'plugin_action_unavailable' });
+        return { items: SITES, nextCursor: null };
+      }
+      socialReads++;
+      return { items: [], nextCursor: null };
+    },
+  });
+  await mounted.pressByName('Retry');
+  expect(mounted.text()).toContain('docs.fathom.dev');
+  expect(mounted.text()).toContain('Posts');
+  expect(siteReads).toBe(2);
+  expect(socialReads).toBe(1);
+});

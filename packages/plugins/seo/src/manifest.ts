@@ -1,0 +1,191 @@
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { seoDatabase, openSeoDatabase } from './database.js';
+import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { listSites, listSitesInput, readSite, removeSite, saveSite, saveSiteInput, siteInput, sites } from './sites.js';
+import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
+import { seoChecksProtocol, type Finding } from './checks.js';
+import { crawlInput, crawlSelection, diffCrawl, listCrawls, listPages, pagesInput, readAuditSnapshot, runCrawl, CRITICAL_NOTIFICATION } from './history.js';
+import { auditSearch, gscAuditInput, gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
+import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccount } from './gscAccount.js';
+import { CRAWL_AFTER_DEPLOY, crawlAfterDeploy } from './workflow.js';
+
+const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
+const global = { surfaces, scopes: ['global'] as const, placementBindings: [] };
+const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true };
+// Site IDs are required strings, so unattended work proceeds unless a saved Ask policy applies.
+const writesLocal = { ...global, dangerLevel: 'writesLocal' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null } };
+const gscBindings = [{ path: 'connectedAccount', purpose: GSC_PURPOSE }];
+const gscNetwork = 'gsc-api';
+const SEO_RESOURCE_ID = 'history';
+const listeners = new Map<string, Set<() => void>>();
+
+function publish(siteId: string) {
+    for (const invalidate of listeners.get(siteId) ?? []) invalidate();
+}
+async function history(siteId: string, context: PluginInvocationContext) {
+    const { value: site } = await readSite(siteId, context, true);
+    return { db: await openSeoDatabase(context), site };
+}
+function unavailableResource(): never {
+    throw new PluginError({ code: 'plugin_resource_producer_placement_unavailable' });
+}
+type AuditExtension = Finding & { source: string };
+type AuditResult = ((ReturnType<typeof auditCrawl> & { extensions: AuditExtension[] })
+    | { crawl: null; findings: []; extensions: [] }) & { sourceErrors: AuditSourceError[] };
+
+const actions = {
+    [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput, run: listSites },
+    [ids.siteSave]: { ...global, title: 'Save an SEO site', dangerLevel: 'writesRemote' as const, confirmationWhen: { presentUserUi: false as const },
+        confirmation: { title: 'Save SEO site', body: 'Save this site configuration to your Happier Account.' },
+        inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
+    [ids.siteRemove]: { ...global, title: 'Remove an SEO site', dangerLevel: 'destructive' as const, irreversible: true as const,
+        confirmation: { title: 'Remove SEO site', body: 'Remove this site configuration from your Happier Account.' },
+        inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeSite(siteId, context) },
+    [ids.crawlRun]: { ...writesLocal, title: 'Crawl a site', inputSchema: crawlInput,
+        confirmation: { title: 'Crawl site', body: 'Read the site and record a new crawl on the home machine.' },
+        operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
+        run: (value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish) },
+    [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput,
+        async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
+            const { db, site } = await history(siteId, context);
+            return listCrawls(site, db, context.signal);
+        } },
+    [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection,
+        async run({ siteId, crawlId, after }: ReturnType<typeof crawlSelection.parse>, context: PluginInvocationContext) {
+            const { db } = await history(siteId, context);
+            return diffCrawl(siteId, crawlId, db, context.signal, after);
+        } },
+    [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
+        async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginInvocationContext): Promise<AuditResult> {
+            const { siteId } = value;
+            const { db, site } = await history(siteId, context);
+            const snapshot = await readAuditSnapshot(siteId, db, context.signal);
+            if (!snapshot) return { crawl: null, findings: [], extensions: [], sourceErrors: [] };
+            const audit = auditCrawl(snapshot);
+            const { signal, services } = context;
+            const searchErrors: AuditSourceError[] = [];
+            const search = value.connectedAccount
+                ? collectAuditSource('gsc', searchErrors, signal, () => auditSearch(value, context, db, site))
+                : undefined;
+            const sourceErrors: AuditSourceError[] = [];
+            const fromSource = <T>(source: string, read: () => T | Promise<T>) => collectAuditSource(source, sourceErrors, signal, read);
+            const readExtensions = async (): Promise<AuditExtension[]> => {
+                const extensions: AuditExtension[] = [];
+                if (services.availability('targetedContributions').status !== 'available') return extensions;
+                const catalogSource = 'happier.seo/checks';
+                const catalog = await fromSource(catalogSource, () =>
+                    services.targetedContributions.observeForSelf(plugin.contributionPoints.checks, { onInvalidated() {} }));
+                if (catalog) {
+                    try {
+                        const current = await fromSource(catalogSource, () => catalog.readCurrent({ signal }));
+                        for (const entry of current?.contributions ?? []) {
+                            const source = entry.contributor.pluginId;
+                            const result = await fromSource(source, () => services.actions.executeAdmittedTargetedOperation(entry.operations.audit,
+                                { siteId, baseUrl: site.baseUrl, crawlId: snapshot.crawl.crawlId }, { signal }));
+                            if (result) extensions.push(...result.findings.map(finding => ({ ...finding, source })));
+                        }
+                    } finally {
+                        try { catalog.dispose(); } catch (error) {
+                            await fromSource(catalogSource, () => { throw error; });
+                        }
+                    }
+                }
+                return extensions;
+            };
+            const [searchFindings, extensions] = await Promise.all([search, readExtensions()]);
+            return { ...audit, findings: [...audit.findings, ...(searchFindings ?? []), ...extensions], extensions,
+                sourceErrors: [...searchErrors, ...sourceErrors] };
+        } },
+    [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput,
+        async run(value: ReturnType<typeof pagesInput.parse>, context: PluginInvocationContext) {
+            const { db } = await history(value.siteId, context);
+            return listPages(value, db, context.signal);
+        } },
+    [ids.gscSync]: { ...writesLocal, title: 'Sync Search Console', inputSchema: gscSyncInput,
+        confirmation: { title: 'Sync Search Console', body: 'Read Search Console data and update the site’s local history.' },
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
+        run: (value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish) },
+    [ids.gscReport]: { ...safe, title: 'Read Search Console report', inputSchema: gscReportInput,
+        hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
+        async run(value: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext) {
+            const { db, site } = await history(value.siteId, context);
+            return reportSearch(value, context, db, site);
+        } },
+};
+
+export const plugin = definePlugin({
+    id: SEO_PLUGIN_ID, version: '0.0.0', displayName: 'SEO & Growth',
+    description: 'Crawl sites, audit technical SEO and measure Search Console performance.',
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    activation: { events: [] },
+    accountCollections: { sites },
+    daemonDatabases: { seo: seoDatabase },
+    connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount },
+    hostAccess: { required: [{
+        id: 'sites-storage', capability: 'storage.account', reason: 'Keep site settings with their Account.', scope: { enabled: true },
+    }, {
+        id: gscNetwork, capability: 'network', reason: 'Read Search Console and exchange its service account assertion.',
+        scope: { targets: [GSC_API_ORIGIN, GSC_TOKEN_ORIGIN].map(origin => ({ kind: 'fixedOrigin' as const, origin })), methods: ['POST'] },
+    }], optional: [{
+        id: GSC_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Search Console service account.',
+        scope: { serviceRefs: [GSC_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
+    }] },
+    actions,
+    contributionPoints: { checks: seoChecksProtocol.point() },
+    workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy },
+    ui: {
+        views: [{
+            id: 'growth', container: 'appPage', target: { kind: 'app' },
+            title: { key: 'plugins.seo.growth.title', fallback: 'Growth' }, icon: 'chart',
+            placement: { kind: 'rail' }, renderer: 'seo-site-page', column: { renderer: 'seo-growth-column' },
+        }],
+        renderers: [
+            { id: 'seo-site-page', kind: 'reactNative', artifact: 'seo-site-page-native', requiredHostMethods: ['executeAction', 'openNewSession'] },
+            { id: 'seo-growth-column', kind: 'reactNative', artifact: 'seo-growth-column-native', requiredHostMethods: ['executeAction', 'openSurface'] },
+        ],
+    },
+    notifications: { [CRITICAL_NOTIFICATION]: { kind: 'plugin', title: 'Critical search regressions', eventIds: [] } },
+    skills: {
+        'seo-growth': { directory: 'skills/seo-growth' },
+        'seo-regressions': { directory: 'skills/seo-regressions' },
+        'product-marketing': { directory: 'skills/product-marketing' },
+    },
+    registrySources: {
+        'marketing-playbooks': { title: 'Marketing playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/coreyhaines31/marketingskills', path: 'skills' },
+        'site-audit-playbooks': { title: 'Site audit playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
+        'search-playbooks': { title: 'Search playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
+    },
+    resources: { [SEO_RESOURCE_ID]: {
+        source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
+        runtime: {
+            read: unavailableResource,
+            observe: unavailableResource,
+            createProducer(context) {
+                if (context.context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+                const demand = siteInput.parse(context.context.launchInput);
+                return {
+                    async read(invocation) {
+                        const outcome = await context.readAction({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsList }, demand, { signal: invocation.signal });
+                        if (!outcome.ok) throw new PluginError({ code: outcome.errorCode, message: outcome.error, failureCause: outcome.failureCause });
+                        return JSON.stringify(outcome.result);
+                    },
+                    observe(invalidate) {
+                        let set = listeners.get(demand.siteId);
+                        if (!set) { set = new Set(); listeners.set(demand.siteId, set); }
+                        set.add(invalidate);
+                        return { dispose() {
+                            set.delete(invalidate);
+                            if (set.size === 0) listeners.delete(demand.siteId);
+                        } };
+                    },
+                    dispose() {},
+                };
+            },
+        },
+    } },
+});
+
+export const PLUGIN_MANIFEST = plugin.manifest;
+export const activate = plugin.activate;
+export const { daemonDatabases, collectionMigrations } = plugin;

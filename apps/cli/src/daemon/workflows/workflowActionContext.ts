@@ -61,6 +61,9 @@ export function buildWorkflowActionContext(execution: Readonly<{
     actionCaller: {
       kind: 'workflowRun' as const,
       runId: execution.runId,
+      ...(execution.source?.kind === 'automation' && execution.automationCause ? {
+        automation: { automationId: execution.source.automationId, cause: execution.automationCause },
+      } : {}),
       ...(execution.source && 'definitionId' in execution.source && execution.source.definitionId
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,

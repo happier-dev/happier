@@ -209,11 +209,16 @@ export function resolveHappierSeriesAreaWash(colorScheme: 'light' | 'dark'): num
 
 /** `id` is a semantic bucket identity shared across series, not a series-local point index. */
 export type HappierSeriesPoint = Readonly<{ id: string; x: string | number; y: number | null; label?: string; annotation?: string; color?: string; opacity?: number }>;
+export type HappierSeriesAxis = 'left' | 'right';
 /**
  * `fillOpacity` washes an area ribbon in its colour at that opacity and draws the ribbon's upper edge as a
  * line, so a single history reads as a line over its own light fill rather than a solid block.
  */
 export type HappierSeries = Readonly<{ id: string; label: string; color?: string; detail?: string; lineStyle?: 'solid' | 'dashed' | 'dotted'; fillPattern?: 'hatch'; fillOpacity?: number;
+  /** A wash fades down to the baseline instead of a flat tint, so two washed histories on one plot stay legible. */
+  fillFade?: boolean;
+  /** Series on each axis share a scale and stack only with others on that axis. */
+  axis?: HappierSeriesAxis;
   /** An observed comparison line in line/area charts, excluded from stacked totals/fills. */
   overlay?: boolean;
   /** Members combined into this mark. Values reads the member amounts instead of the combined mark. */
@@ -224,18 +229,21 @@ export type HappierSeriesBucket = Readonly<{
   values: readonly Readonly<{ seriesId: string; label: string; value: number | null; lower: number; upper: number; color?: string; opacity?: number }>[];
 }>;
 
-/** One semantic bucket alignment and scale for bars, ribbons, lines and their exact-value alternatives. */
-export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], options: Readonly<{
+type HappierSeriesGeometryOptions = Readonly<{
   width: number; height: number; variant: 'bar' | 'line' | 'area'; normalized?: boolean; fitLine?: boolean; minimumMaximum?: number;
   /** A fixed value scale (a zoomed line with a labelled floor, a mirrored rate scale); it must hold every value. */
   domain?: Readonly<{ min: number; max: number }>;
-}>) {
-  const points = new Map<string, HappierSeriesPoint>();
-  for (const entry of series) for (const point of entry.points) if (!points.has(point.id)) points.set(point.id, point);
+}>;
+
+function resolveHappierSeriesScale(
+  series: readonly HappierSeries[],
+  points: readonly HappierSeriesPoint[],
+  options: HappierSeriesGeometryOptions,
+) {
   const lookup = series.map((entry) => new Map(entry.points.map((point) => [point.id, point])));
   let largest = 0;
   let overflowingStack = false;
-  for (const point of points.values()) {
+  for (const point of points) {
     let positive = 0;
     let negative = 0;
     for (const [index, entry] of lookup.entries()) {
@@ -250,7 +258,7 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   const coordinateUnit = options.variant !== 'line' && !options.normalized && overflowingStack ? largest : 1;
   let min = 0;
   let max = options.normalized ? 1 : 0;
-  const buckets: HappierSeriesBucket[] = [...points.values()].map((point) => {
+  const valuesByBucket = points.map((point) => {
     const raw = lookup.map((entry) => { const y = entry.get(point.id)?.y; return typeof y === 'number' && Number.isFinite(y) ? y : null; });
     const normalizationUnit = options.normalized ? raw.reduce<number>((maxValue, value, index) =>
       series[index]!.overlay ? maxValue : Math.max(maxValue, value ?? 0), 0) : 1;
@@ -269,10 +277,10 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
       return { seriesId: entry.id, label: entry.label, value, lower, upper,
         ...(ink?.color ? { color: ink.color } : {}), ...(ink?.opacity === undefined ? {} : { opacity: ink.opacity }) };
     });
-    return { id: point.id, x: point.x, label: point.label ?? String(point.x), ...(point.annotation ? { annotation: point.annotation } : {}), values };
+    return values;
   });
   if (options.variant === 'line' && options.fitLine) {
-    const values = buckets.flatMap((bucket) => bucket.values.flatMap((entry) => entry.value === null ? [] : [entry.value]));
+    const values = valuesByBucket.flatMap((values) => values.flatMap((entry) => entry.value === null ? [] : [entry.value]));
     if (values.length) { min = Math.min(...values); max = Math.max(...values); }
   }
   if (!options.normalized && options.minimumMaximum !== undefined && Number.isFinite(options.minimumMaximum)) {
@@ -285,6 +293,32 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   // An empty/zero bar rests at the baseline; flat lines still retain their centered fallback.
   if (options.variant === 'bar' && min === 0 && max === 0) max = 1 / coordinateUnit;
   const yAt = (value: number) => options.height * (1 - (resolveHappierDataDomainFraction(value, min, max) ?? 0.5));
+  return { valuesByBucket, min, max, yAt };
+}
+
+/** One bucket alignment, with independent value scales when a series opts into the right axis. */
+export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], options: HappierSeriesGeometryOptions) {
+  const pointsById = new Map<string, HappierSeriesPoint>();
+  for (const entry of series) for (const point of entry.points) if (!pointsById.has(point.id)) pointsById.set(point.id, point);
+  const points = [...pointsById.values()];
+  const rightSeries = series.filter(entry => entry.axis === 'right');
+  const left = resolveHappierSeriesScale(rightSeries.length ? series.filter(entry => entry.axis !== 'right') : series, points, options);
+  // A fixed domain and minimum maximum label the primary axis.
+  const right = rightSeries.length ? resolveHappierSeriesScale(rightSeries, points, {
+    width: options.width, height: options.height, variant: options.variant, normalized: options.normalized, fitLine: options.fitLine,
+  }) : undefined;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  const axisIndexes = right ? series.map(entry => entry.axis === 'right'
+    ? { scale: right, index: rightIndex++ }
+    : { scale: left, index: leftIndex++ }) : undefined;
+  const buckets: HappierSeriesBucket[] = points.map((point, index) => ({
+    id: point.id, x: point.x, label: point.label ?? String(point.x),
+    ...(point.annotation ? { annotation: point.annotation } : {}),
+    values: axisIndexes ? axisIndexes.map(entry => entry.scale.valuesByBucket[index]![entry.index]!) : left.valuesByBucket[index]!,
+  }));
+  const { min, max } = left;
+  const yAt = (value: number, axis: HappierSeriesAxis = 'left') => (axis === 'right' && right ? right : left).yAt(value);
   const numericX = buckets.flatMap((bucket) => typeof bucket.x === 'number' && Number.isFinite(bucket.x) ? [bucket.x] : []);
   const allNumeric = numericX.length === buckets.length;
   const minX = allNumeric ? Math.min(...numericX) : 0;
@@ -311,7 +345,7 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
     }
     return orderedX[left]!.index;
   };
-  return { buckets, min, max, yAt, xAt, hitRangeAt, indexAt };
+  return { buckets, min, max, rightScale: right && { min: right.min, max: right.max }, yAt, xAt, hitRangeAt, indexAt };
 }
 
 /**

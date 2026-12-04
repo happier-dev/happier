@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest';
+import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
+import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+import {
+  HappierSocialCardPreview,
+  HappierSocialThreadPreview,
+} from '@happier-dev/plugin-ui/presentation';
+
+// The publisher's own X count (the protocol owner); the preview only draws it.
+const weighted = (text: string) => measureApprovalPostLength(text, 'weighted');
+const find = (root: HTMLElement, id: string) =>
+  root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+const card = {
+  domain: 'fathom.dev',
+  title: 'Linear integration · Fathom',
+  description: 'Jump from any issue to the code it touches',
+};
+
+describe('a shared link', () => {
+  it('reads as a bare summary without a card and as the network card with one', () => {
+    const bare = mountThroughReactNativeWeb(
+      <HappierSocialCardPreview
+        theme={theme}
+        card={card}
+        form="bare"
+        testID="share"
+      />,
+    );
+    const x = mountThroughReactNativeWeb(
+      <HappierSocialCardPreview
+        theme={theme}
+        card={card}
+        form="rich"
+        network="x"
+        testID="share"
+      />,
+    );
+    const bluesky = mountThroughReactNativeWeb(
+      <HappierSocialCardPreview
+        theme={theme}
+        card={card}
+        form="rich"
+        network="bluesky"
+        testID="share"
+      />,
+    );
+    try {
+      expect(find(bare.container, 'share-bare')?.textContent).toBe(
+        'fathom.devLinear integration · Fathom',
+      );
+      expect(find(bare.container, 'share-image')).toBeNull();
+      expect(find(x.container, 'share-image')).not.toBeNull();
+      expect(x.container.textContent).toContain('From fathom.dev');
+      // X names only the domain under its card; Bluesky carries the page's description.
+      expect(x.container.textContent).not.toContain(card.description);
+      expect(bluesky.container.textContent).toContain(card.description);
+    } finally {
+      bare.unmount();
+      x.unmount();
+      bluesky.unmount();
+    }
+  });
+});
+
+describe('a thread as it goes out', () => {
+  const parts = [
+    {
+      text: 'Fathom 1.42 is out. Search that understands your codebase.',
+      media: [
+        {
+          name: 'demo-1.42.mp4',
+          kind: 'video' as const,
+          duration: '0:24',
+          altText: 'Screen recording of a search',
+        },
+      ],
+    },
+    {
+      text: 'x'.repeat(260),
+      media: [{ name: 'hero-1.42.png', kind: 'image' as const }],
+    },
+    {
+      text: 'Read the notes: https://fathom.dev/changelog/1-42',
+      card: (
+        <HappierSocialCardPreview
+          theme={theme}
+          card={card}
+          form="rich"
+          testID="link"
+        />
+      ),
+    },
+  ];
+
+  it('joins parts on one spine and counts each in the network unit', () => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom', handle: '@fathomdev' }}
+        parts={parts}
+        length={{ max: 280, measure: weighted }}
+        testID="thread"
+      />,
+    );
+    try {
+      expect(find(mount.container, 'thread-part-0-spine')).not.toBeNull();
+      expect(find(mount.container, 'thread-part-1-spine')).not.toBeNull();
+      expect(find(mount.container, 'thread-part-2-spine')).toBeNull();
+      expect(
+        find(mount.container, 'thread-part-0-count')?.getAttribute(
+          'aria-label',
+        ),
+      ).toBe('58 of 280');
+      // A link counts 23 weighted characters whatever its length.
+      expect(find(mount.container, 'thread-part-2-count')?.textContent).toBe(
+        '39/280',
+      );
+      expect(mount.container.textContent).toContain('3/3');
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it('turns a counter amber near the limit and rose past it', () => {
+    const near = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom' }}
+        parts={[{ text: 'x'.repeat(260) }]}
+        length={{ max: 280, measure: (text: string) => text.length }}
+        testID="near"
+      />,
+    );
+    const over = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom' }}
+        parts={[{ text: 'x'.repeat(290) }]}
+        length={{ max: 280, measure: (text: string) => text.length }}
+        testID="over"
+      />,
+    );
+    try {
+      const ink = (root: HTMLElement, id: string) =>
+        find(root, id)!.querySelector<HTMLElement>('[dir], div:last-child')!
+          .style.color ||
+        getComputedStyle(find(root, id)!.lastElementChild!).color;
+      expect(ink(near.container, 'near-part-0-count')).toBe('rgb(148, 82, 0)');
+      expect(ink(over.container, 'over-part-0-count')).toBe('rgb(255, 59, 48)');
+      // One post is not a thread: no "1/1".
+      expect(near.container.textContent).not.toContain('1/1');
+    } finally {
+      near.unmount();
+      over.unmount();
+    }
+  });
+
+  it('marks alt text present or missing and gives a video its duration', () => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom' }}
+        parts={parts}
+        testID="thread"
+      />,
+    );
+    try {
+      expect(
+        find(mount.container, 'thread-part-0-alt-0-described'),
+      ).not.toBeNull();
+      expect(
+        find(mount.container, 'thread-part-1-alt-0-missing'),
+      ).not.toBeNull();
+      expect(
+        find(mount.container, 'thread-part-1-alt-0')?.textContent,
+      ).toContain('No alt text');
+      expect(
+        find(mount.container, 'thread-part-0-media-0-duration')?.textContent,
+      ).toBe('0:24');
+      expect(
+        find(mount.container, 'thread-part-1-media-0-duration'),
+      ).toBeNull();
+      expect(find(mount.container, 'link-image')).not.toBeNull();
+      // Without a length contract, no counter is invented.
+      expect(find(mount.container, 'thread-part-0-count')).toBeNull();
+    } finally {
+      mount.unmount();
+    }
+  });
+});

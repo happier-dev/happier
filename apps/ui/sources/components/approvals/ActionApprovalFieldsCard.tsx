@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ApprovalPostThreads } from './ApprovalPostThreads';
 import { View, useWindowDimensions, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -23,9 +24,9 @@ import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/compone
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
-import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { resolveViewportClass } from '@/utils/platform/viewportClass';
 import { getTranslationValue, t, tLoose } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import {
     readPluginEventTriggerApprovalEnvironmentId,
     readPluginEventTriggerApprovalSummary,
@@ -45,6 +46,9 @@ import { useDestinationRouter } from '@/components/appShell/workspace/Destinatio
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
+import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
+import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { isSessionAccessActionId, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -57,9 +61,6 @@ import { homeSettingTitle } from '@/components/settings/home/governance/homeServ
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/store/home/governance/homeSettingsSnapshots';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
-import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
-import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
-import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 
 /** Presentation needs the carried review, not an Artifact or an approval decision record. */
 export type ApprovalFieldsRequest = Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview'> & Partial<Pick<ApprovalRequest, 'status'>>
@@ -149,6 +150,8 @@ type ApprovalFieldRow = ApprovalActionFieldsPresentation['rows'][number] & Appro
 /** A request's arguments as the protocol reads them, or a domain review's facts with their extras. */
 export type ApprovalFieldsPresentation = Readonly<{
     rows: readonly ApprovalFieldRow[];
+    /** A post or thread operand read as it goes out; its exact value moves to Technical details. */
+    postThreads?: ApprovalActionFieldsPresentation['postThreads'];
     unrepresentable: ApprovalActionFieldsPresentation['unrepresentable'];
 }>;
 type ApprovalValueRow = Extract<ApprovalFieldRow, { kind: 'value' }>;
@@ -271,7 +274,14 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const look = useApprovalFieldsLook();
     const disclosure = useCoreDisclosureToggleBinding();
     // A kind with its own human presentation reads through it; its raw structure stays in Technical details.
-    const allRows = React.useMemo((): readonly ApprovalFieldRow[] => presentPluginInstallApprovalRows(props.presentation.rows), [props.presentation.rows]);
+    const postThreads = props.presentation.postThreads;
+    const allRows = React.useMemo((): readonly ApprovalFieldRow[] => {
+        const rows = presentPluginInstallApprovalRows(props.presentation.rows);
+        // The thread reads the operand; a second reading of the same parts as a fact would say it twice.
+        const threadPaths = new Set(postThreads?.map(thread => thread.path));
+        return threadPaths.size ? rows.map(row => row.kind === 'value' && threadPaths.has(row.path) ? { ...row, technical: true as const } : row) : rows;
+    }, [postThreads, props.presentation.rows]);
+    const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} /> : null;
     // People read names, choices and values; opaque ids stay present, one disclosure away.
     const rows = React.useMemo(() => allRows.filter((row) => !(row.kind === 'value' && row.technical)), [allRows]);
     const technical = React.useMemo(
@@ -303,7 +313,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     const foldedRows = React.useMemo(() => summary ? cardRows.filter((row, index) => !isNamedBySummary(summary, row, rows[index]!,
         subject && subjectReading.named && !subjectReading.resolving ? { reference: subject, name: subjectReading.text } : null)) : cardRows,
     [cardRows, rows, subject, subjectReading.named, subjectReading.resolving, subjectReading.text, summary]);
-    if (allRows.length === 0 && technical.length === 0) return null;
+    if (allRows.length === 0 && technical.length === 0 && !threads) return null;
     const technicalDetails = technical.length > 0 ? <ApprovalTechnicalDetails lines={technical} /> : null;
 
     if (props.anatomy === 'page') {
@@ -311,6 +321,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
             // With no readable facts, the Technical details disclosure stands alone: no "Details" heading over nothing.
             <ItemGroup title={fieldRows.length > 0 ? props.title ?? t('approvals.details') : undefined}
                 description={fieldRows.length > 0 ? props.description : undefined} testID={props.testID}>
+                {threads ? <SectionContentRow>{threads}</SectionContentRow> : null}
                 {fieldRows.map((row, index) => row.kind === 'value' ? (
                     <ApprovalValueItem key={row.key} row={row} columns={columns} extras={rows[index]!}
                         presetSubject={props.presetSubject} homeAccountSubject={props.homeAccountSubject}
@@ -345,6 +356,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         const [firstRow, ...remainingRows] = foldedRows;
         return (
             <View style={styles.foldedFacts}>
+                {threads}
                 {firstRow ? <HappierApprovalFields {...look} testID="approvals.first-fact" anatomy="stack" rows={[firstRow]} /> : null}
                 {/* "Details" names facts: with none left after the first, the codes fold behind Technical details itself. */}
                 {remainingRows.length === 0 ? technicalDetails : <ExpandableItem
@@ -373,9 +385,8 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     }
     // An open card reads its arguments as one inset table, label beside value (lab `b-ask C`): the card
     // already says what is asked, so the table carries no heading or border of its own.
-    return (
-        <HappierApprovalFields {...look} testID="approvals.fields-table" rows={cardRows} footer={technicalDetails} />
-    );
+    const table = <HappierApprovalFields {...look} testID="approvals.fields-table" rows={cardRows} footer={technicalDetails} />;
+    return threads ? <View style={styles.foldedFacts}>{threads}{table}</View> : table;
 });
 
 /**
@@ -408,7 +419,7 @@ export function useApprovalFieldsLook(): HappierApprovalFieldsLook<ApprovalValue
             inset: theme.colors.surface.inset,
         },
         space: theme.space,
-        typography: readPluginUiHostTypography(),
+        typography: readPluginUiHostTypography(theme),
         renderText: renderApprovalFieldText,
         radius: theme.borderRadius.md,
     }), [theme]);

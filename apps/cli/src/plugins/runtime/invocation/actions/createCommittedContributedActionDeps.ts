@@ -14,7 +14,7 @@ import { projectActionAutomationChoices } from '@happier-dev/protocol/actions/ac
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { inputTypeResourceReference } from '@happier-dev/protocol/inputs/runtime';
-import { PluginActionExecutionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionExecutionV2Schema, resolvePluginActionExecutionPlacementV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { toActionDefinition } from '@/plugins/projection/registry/normalize/registry';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -68,7 +68,7 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.toolExposure === undefined ? {} : { toolExposure: definition.toolExposure }),
     ...(definition.outputSchema === undefined ? {} : { outputSchema: definition.outputSchema }),
     ...(definition.execution === undefined ? {} : { execution: definition.execution }),
-    ...(execution.success ? { executionPlacement: execution.data.target === 'daemon' ? 'machine' as const : execution.data.target } : {}),
+    ...(execution.success ? { executionPlacement: resolvePluginActionExecutionPlacementV2(execution.data) } : {}),
     ...(definition.sideEffectClass === undefined ? {} : { sideEffectClass: definition.sideEffectClass }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   } satisfies ActionDefinitionV1;
@@ -157,6 +157,14 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   const acquire = input.acquireRuntimeRegistryLease ?? acquireExecutableAuthoritativePluginRuntimeRegistryLease;
   return async ({ action, input: actionInput, clientId, messageActionReference, context, approvalExecutionOrigin, requiredDangerLevel, resolveEnvironmentApprovalScope, signal }) => {
     const { mountedSelectedActionInput, ...approvalContext } = context;
+    const initiatingCaller = context.actionCaller;
+    const automationCaller = initiatingCaller?.kind === 'workflowRun' ? initiatingCaller.automation : undefined;
+    // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
+    const caller = input.inheritedInvocation?.caller
+      ?? (initiatingCaller?.kind === 'automationRun' ? initiatingCaller
+        : initiatingCaller?.kind === 'workflowRun' && automationCaller
+          ? { kind: 'automationRun' as const, runId: initiatingCaller.runId, ...automationCaller }
+          : undefined);
     const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
     // Default-only markers select native confirmation policy; only a bound
     // digest carries Account relay consent for this exact invocation.
@@ -292,8 +300,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
             selectedActionInputCarrier: mountedSelectedActionInput.carrier,
             isMountedCallerCurrent: mountedSelectedActionInput.isMountedCallerCurrent,
           } : {}),
-          initiatingActionCaller: context.actionCaller ?? { kind: 'host' },
-          ...(input.inheritedInvocation?.caller ? { caller: input.inheritedInvocation.caller } : {}),
+          initiatingActionCaller: initiatingCaller ?? { kind: 'host' },
+          ...(caller ? { caller } : {}),
           ...(externalActionContext ? { externalActionContext } : {}),
           ...(typeof context.defaultSessionId === 'string' ? { defaultSessionId: context.defaultSessionId } : {}),
           signal: invocationSignal,

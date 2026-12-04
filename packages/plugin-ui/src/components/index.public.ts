@@ -88,6 +88,7 @@ export {
   type CollectionFilterViews,
 } from './CollectionConditionEditor.js';
 export { CollectionConditionTokens, type CollectionConditionTokensProps } from './CollectionConditionTokens.js';
+export { HappierFilterChip, type HappierFilterChipProps } from '../presentation/collection/FilterChip.js';
 export {
   buildCollectionConditionMenu,
   buildCollectionWhoseField,
@@ -106,6 +107,11 @@ export {
 export { CollectionToolbar, type CollectionToolbarFreshness, type CollectionToolbarProps } from './CollectionToolbar.js';
 export type { CollectionVirtualizer, CollectionVirtualizerHandle, CollectionVirtualizerRequest } from '../presentation/collection/collectionVirtualizer.js';
 export * from './Content.js';
+export {
+  HappierSocialCardPreview, HappierSocialThreadPreview,
+  type HappierSocialCard, type HappierSocialCardPreviewProps, type HappierSocialNetwork,
+  type HappierSocialPostPart, type HappierSocialThreadPreviewProps,
+} from '../presentation/content/SocialPreview.js';
 export { useResizableSize, type ResizableSizeInput, type ResizableSizeResult, type DockedPaneResizeCommitMeta } from '../presentation/layout/resize/useResizableSize.js';
 export { HappierResizeHandle } from '../presentation/layout/resize/HappierResizeHandle.js';
 export {
@@ -365,7 +371,7 @@ export { HappierDisclosure } from '../presentation/collection/Disclosure.js';
 export { HAPPIER_INSTANT_DISCLOSURE_MOTION } from '../presentation/collection/collectionMotion.js';
 export { HappierPressable } from '../presentation/interaction/Pressable.js';
 export { HappierStateLine } from '../presentation/state/InfoState.js';
-export { StackedSeriesChart, type StackedSeriesBand } from '../presentation/data/StackedSeriesChart.js';
+export { StackedSeriesChart, type StackedSeriesBand, type StackedSeriesPlot } from '../presentation/data/StackedSeriesChart.js';
 export { Heatmap } from '../presentation/data/Heatmap.js';
 export { DotGrid } from '../presentation/data/DotGrid.js';
 export { IntervalTimeline } from '../presentation/data/IntervalTimeline.js';

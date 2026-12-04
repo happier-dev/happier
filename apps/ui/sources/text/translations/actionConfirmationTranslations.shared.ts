@@ -40,6 +40,10 @@ export type ActionConfirmationTranslations = Readonly<{
     turnedOffUnnamedMessage: string;
     turnedOffReadMessage: string;
     openActionSettings: string;
+    /** A post attachment the reviewer cannot hear described. */
+    postAltMissing: string;
+    postLengthOf: (params: Readonly<{ count: string; max: string }>) => string;
+    postLinkFrom: (params: Readonly<{ domain: string }>) => string;
 }>;
 
 
@@ -123,4 +127,7 @@ export const actionConfirmationTranslationsEnglish = { en: {
         turnedOffUnnamedMessage: 'This action is turned off. Turn it back on in Settings → Actions to use it here.',
         turnedOffReadMessage: 'This action is turned off, so nothing was loaded. You can turn it back on in Settings → Actions.',
         openActionSettings: 'Open setting',
+        postAltMissing: 'No alt text',
+        postLengthOf: ({ count, max }: Readonly<{ count: string; max: string }>) => `${count} of ${max}`,
+        postLinkFrom: ({ domain }: Readonly<{ domain: string }>) => `From ${domain}`,
     } } as const satisfies Pick<Record<string, ActionConfirmationTranslations>, "en">;

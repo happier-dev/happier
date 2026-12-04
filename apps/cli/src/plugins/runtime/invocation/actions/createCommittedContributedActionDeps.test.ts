@@ -6,6 +6,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { ActionSettlementV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -29,6 +31,48 @@ import { createCommittedContributedActionInvoker, createCommittedContributedActi
 // invocation, published error projection and public Action normalization stay real.
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(), readStoredCredentials: async () => null }));
 afterEach(() => vi.unstubAllEnvs());
+
+it('carries an admitted Automation Workflow through the committed plugin bridge', async () => {
+  const authored = definePlugin({ id: 'example.scheduled-publication', version: '1.0.0',
+    entrypoints: { daemon: './daemon.mjs' },
+    actions: { publish: {
+      title: 'Publish scheduled draft', dangerLevel: 'safe', readOnly: true, scopes: ['global'], surfaces: ['agent'],
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      run: (_input: unknown, context: PluginInvocationContext) => {
+        if (context.caller?.kind !== 'automationRun' || context.caller.automationId !== 'automation-1') {
+          throw new PluginError({ code: 'scheduled_automation_required' });
+        }
+        return { automationId: context.caller.automationId, cause: context.caller.cause };
+      },
+    } },
+  });
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+    plugins: [{ manifest: authored.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+      instantiateCommittedModule: () => ({ activate: authored.activate }) }],
+  });
+  const invoke = createCommittedContributedActionInvoker({
+    acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+  });
+  const run = { runId: 'workflow-run', authorization: {
+    admittedPermissionCeiling: 'default', principal: { kind: 'host' },
+  } } as const;
+  const cause = AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule', triggerRevision: 1,
+    occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 },
+  });
+  const target = { action: { pluginId: authored.manifest.id, localId: 'publish' }, input: {} };
+  try {
+    await expect(invoke({ ...target, context: { surface: 'agent' } })).resolves.toMatchObject({
+      ok: false, errorCode: 'scheduled_automation_required',
+    });
+    await expect(invoke({ ...target, context: buildWorkflowActionContext({
+      ...run, source: { kind: 'inline' }, automationCause: cause,
+    }) })).resolves.toMatchObject({ ok: false, errorCode: 'scheduled_automation_required' });
+    await expect(invoke({ ...target, context: buildWorkflowActionContext({
+      ...run, source: { kind: 'automation', automationId: 'automation-1' }, automationCause: cause,
+    }) })).resolves.toMatchObject({ ok: true, result: { automationId: 'automation-1', cause } });
+  } finally { await fixture.dispose(); }
+});
 
 it.each([false, true])('keeps input-sensitive plugin effects discoverable and settles only mutation inputs (Session bound: %s)', async sessionBound => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');

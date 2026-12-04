@@ -25,6 +25,10 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.approvalPending.open': t('settingsProvidersCollection.openApproval'),
         // The public `ApprovalFields`: its exact ids fold behind the same words as Happier's own approvals.
         'happier.plugin-ui.approvalFields.technicalDetails': t('approvals.technicalDetails'),
+        // The public social previews: an approval card and a plugin's post queue read one post the same way.
+        'happier.plugin-ui.social.altMissing': t('actionConfirmations.postAltMissing'),
+        'happier.plugin-ui.social.lengthOf': t('actionConfirmations.postLengthOf', { count: '{count}', max: '{max}' }),
+        'happier.plugin-ui.social.from': t('actionConfirmations.postLinkFrom', { domain: '{domain}' }),
         // What a refused Action means, for a page that shows `useExecutePluginAction`'s message.
         'happier.plugin-ui.action.error.failed': t('ui.pluginUi.actionFailed'),
         'happier.plugin-ui.action.error.unavailable': t('ui.pluginUi.actionUnavailable'),
@@ -90,8 +94,21 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.sessionCard.reading': t('common.loading'),
         'happier.plugin-ui.sessionCard.missing': t('errors.sessionNotFound'),
         'happier.plugin-ui.sessionCard.unavailable': t('common.unavailable'),
+        // A hosted Review uses the same copy as the app's Review, including its count grammar.
+        'happier.plugin-ui.review.heading': t('detailsSurface.review.title'),
         'happier.plugin-ui.review.suggestedFix': t('reviewWalkthrough.detail.suggestedFix'),
         'happier.plugin-ui.review.at': t('reviewWalkthrough.detail.revisionAt'),
+        'happier.plugin-ui.review.open': t('reviewWalkthrough.detail.openReview'),
+        'happier.plugin-ui.review.unavailable': t('reviewWalkthrough.detail.failedTitle'),
+        'happier.plugin-ui.review.glance.running': t('reviewWalkthrough.detail.glanceRunning'),
+        'happier.plugin-ui.review.glance.failed': t('reviewWalkthrough.detail.glanceFailed'),
+        'happier.plugin-ui.review.glance.noFindings': t('reviewWalkthrough.detail.glanceNoFindings'),
+        'happier.plugin-ui.review.glance.allDecided': t('reviewWalkthrough.detail.glanceAllDecided'),
+        'happier.plugin-ui.review.glance.toDecide.one': t('reviewWalkthrough.detail.glanceToDecide', { count: 1 }),
+        // Current Review locales either special-case 1 or interpolate; preserve their other-count template.
+        'happier.plugin-ui.review.glance.toDecide.other': t('reviewWalkthrough.detail.glanceToDecide', { count: '{count}' as unknown as number }),
+        'happier.plugin-ui.review.glance.findingsCount.one': t('reviewWalkthrough.detail.findingsCount', { count: 1 }),
+        'happier.plugin-ui.review.glance.findingsCount.other': t('reviewWalkthrough.detail.findingsCount', { count: '{count}' as unknown as number }),
         'happier.plugin-ui.modalHeader.close': t('common.close'),
         // A segmented choice whose value follows a default announces it ("Ask, default").
         'happier.plugin-ui.segmented.inherited': t('capabilities.detail.inheritedValue'),

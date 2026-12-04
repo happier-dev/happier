@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+import {
+  auditIssues,
+  chartDays,
+  crawlRows,
+  deployMarkers,
+  diffBanners,
+  fixIssueIntent,
+  formatCompact,
+  growthView,
+  overviewKpis,
+  shareTags,
+  siteHealth,
+  siteRows,
+} from './model.js';
+import {
+  AUDIT,
+  CARD_PAGES,
+  CRAWLS,
+  DEPLOY_CRITICAL,
+  DEPLOY_LABELS,
+  FATHOM,
+  NOW,
+  REPORT,
+  SITES,
+} from './fixtures.testSupport.js';
+
+describe('the Overview numbers', () => {
+  it('totals the last 28 final days against the 28 before', () => {
+    const kpis = overviewKpis(REPORT.daily, '28d');
+    expect(
+      kpis.map((kpi) => [kpi.id, kpi.value, kpi.change, kpi.improved]),
+    ).toEqual([
+      ['clicks', '11.7k', '18%', true],
+      ['impressions', '462k', '9%', true],
+      ['ctr', '2.5%', '0.2 pt', true],
+      ['position', '14.3', '1.8', true],
+    ]);
+    expect(kpis[0]!.spark).toHaveLength(28);
+  });
+
+  it('places each deploy on the Search Console day it falls on, inside the plotted days only', () => {
+    const days = chartDays(REPORT.daily, '28d');
+    const markers = deployMarkers(REPORT, days, {
+      labels: DEPLOY_LABELS,
+      critical: DEPLOY_CRITICAL,
+      now: NOW,
+    });
+    expect(
+      markers.map((marker) => [
+        marker.version,
+        days[marker.day]!.id,
+        marker.critical,
+      ]),
+    ).toEqual([
+      ['v1.40', '2026-11-05', 0],
+      ['v1.41', '2026-11-12', 3],
+      ['v1.42', '2026-11-26', 3],
+    ]);
+    expect(markers[1]).toMatchObject({
+      title: 'Pricing redesign',
+      commit: '9c1e07b',
+    });
+    // v1.42's after-window runs past the last final day: no comparison rather than a partial one.
+    expect(markers[2]!.impressionsChange).toBeNull();
+    expect(
+      deployMarkers(REPORT, chartDays(REPORT.daily, '7d'), { now: NOW }).map(
+        (marker) => marker.version,
+      ),
+    ).toEqual(['4f2a91c']);
+  });
+});
+
+describe('audit issues', () => {
+  const issues = auditIssues(AUDIT);
+
+  it('merges per-page findings into one issue per check, most severe first, extension checks carrying their source', () => {
+    expect(
+      issues
+        .slice(0, 3)
+        .map((issue) => [issue.severity, issue.title, issue.pages.length]),
+    ).toEqual([
+      ['Critical', 'Broken pages', 2],
+      ['Critical', 'Hidden from search', 1],
+      ['Warning', 'No social card', 6],
+    ]);
+    expect(
+      issues.find((issue) => issue.code === 'gsc_keyword_cannibalization'),
+    ).toMatchObject({ source: 'DataForSEO', severity: 'Warning' });
+    expect(issues.filter((issue) => issue.severity === 'Info')).toHaveLength(2);
+  });
+
+  it('says site health from the latest crawl without counting a page twice', () => {
+    const health = siteHealth(AUDIT, issues)!;
+    expect(health).toMatchObject({
+      total: 412,
+      indexable: 398,
+      critical: 3,
+      criticalIssues: 2,
+    });
+    expect(
+      health.fine + health.warnings + health.critical + health.excluded,
+    ).toBe(412);
+    expect(health.top.map((issue) => issue.code)).toEqual([
+      'http_error',
+      'noindex',
+    ]);
+    expect(
+      siteHealth({ crawl: null, findings: [], extensions: [] }, []),
+    ).toBeNull();
+  });
+
+  it('reads which card tags the affected pages send', () => {
+    expect(
+      shareTags(CARD_PAGES).map((row) => [row.tag, row.reading, row.count]),
+    ).toEqual([
+      ['og:image', 'Missing', '6 of 6'],
+      ['og:description', 'Missing', '4 of 6'],
+      ['twitter:card', 'Falls back to summary', '6 of 6'],
+      ['og:title', 'Present', '6 of 6'],
+    ]);
+  });
+
+  it('asks the agent through the seo-growth skill with the issue and its pages', () => {
+    const intent = fixIssueIntent({ name: 'fathom.dev' }, issues[2]!);
+    expect(intent.skill).toBe('seo-growth');
+    expect(intent.prompt).toContain('https://fathom.dev/integrations/linear');
+  });
+});
+
+describe('sites, crawls and banners', () => {
+  it('gives each column row its one quiet fact', () => {
+    expect(
+      siteRows(SITES, { [FATHOM.id]: 3 }).map((row) => [
+        row.name,
+        row.mark,
+        row.state?.text,
+        row.state?.tone,
+      ]),
+    ).toEqual([
+      ['fathom.dev', 'F', '3 critical', 'danger'],
+      ['docs.fathom.dev', 'D', 'Weekly crawl', 'secondary'],
+      ['adalin.dev', 'A', 'No Search Console', 'secondary'],
+    ]);
+  });
+
+  it('names deploy crawls by their version and says failures in words', () => {
+    const rows = crawlRows(
+      [
+        ...CRAWLS,
+        {
+          ...CRAWLS[0]!,
+          crawlId: 'crawl-failed',
+          state: 'failed',
+          failureCode: 'site_unreachable',
+        },
+      ],
+      { labels: DEPLOY_LABELS, critical: DEPLOY_CRITICAL, now: NOW },
+    );
+    expect(rows[0]).toMatchObject({
+      title: 'After v1.42 deploy',
+      subtitle: 'Today, 11:40 · 412 pages · 4f2a91c',
+      state: { text: '3 critical' },
+    });
+    expect(rows[1]!.title).toBe('Scheduled crawl');
+    expect(rows[3]!.state).toEqual({ text: 'No changes', tone: 'secondary' });
+    expect(rows[4]!.state).toEqual({
+      text: 'Site did not answer',
+      tone: 'danger',
+    });
+  });
+
+  it('says a pruned crawl as kept-no-longer, never as zero changes', () => {
+    expect(
+      diffBanners(['detail_pruned', 'unknown']).map((banner) => banner.title),
+    ).toEqual(['Page detail for this older crawl is no longer kept']);
+  });
+});
+
+describe('Growth', () => {
+  it('applies the impressions and difficulty filters, difficulty only when keyword metrics are present', () => {
+    const all = growthView(REPORT, {
+      filters: { minImpressions: null, maxDifficulty: null },
+    });
+    expect(all.closeToPageOneTotal).toBe(7);
+    expect(all.keywordMetrics).toBe(false);
+    const filtered = growthView(REPORT, {
+      filters: { minImpressions: 1_000, maxDifficulty: 40 },
+      keywordMetrics: {
+        'codebase search tool': { volume: 2_900, difficulty: 41 },
+        'search github repos by meaning': { volume: 720, difficulty: 33 },
+      },
+    });
+    expect(
+      filtered.closeToPageOne.map((row) => [
+        row.query,
+        row.volume,
+        row.difficulty,
+      ]),
+    ).toEqual([['search github repos by meaning', '720/mo', 33]]);
+    expect(all.lowCtr[0]).toMatchObject({
+      path: '/blog/grep-is-not-enough',
+      fact: '0.4% CTR',
+    });
+  });
+
+  it('formats counts compactly', () => {
+    expect([
+      formatCompact(11_700),
+      formatCompact(462_000),
+      formatCompact(948),
+      formatCompact(1_250_000),
+    ]).toEqual(['11.7k', '462k', '948', '1.3M']);
+  });
+});

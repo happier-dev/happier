@@ -235,6 +235,13 @@ export const PluginActionConfirmationInputFieldV2Schema = lazyZodSchema(() => z.
   title: PluginActionConfirmationTitleV2Schema,
   /** An authored reading of exact string values. The admitted operand remains unchanged. */
   valueLabels: z.optional(z.record(z.string(), PluginActionConfirmationTitleV2Schema)),
+  preview: z.optional(z.strictObject({
+    kind: z.literal('postThread'),
+    length: z.optional(z.strictObject({
+      max: z.int().check(z.positive()),
+      unit: z.enum(['chars', 'graphemes', 'weighted']),
+    })),
+  })),
 }));
 export type PluginActionConfirmationInputFieldV2 = z.infer<typeof PluginActionConfirmationInputFieldV2Schema>;
 

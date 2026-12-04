@@ -1,0 +1,340 @@
+import { describe, expect, it, vi } from 'vitest';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import * as social from './manifest.js';
+import { scheduledPosts } from './postRecords.js';
+
+const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' };
+const project = { machineId: 'machine-1', directory: '/repo' };
+const scheduledCause = { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 1,
+    occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 } } as const;
+
+function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } })) {
+    const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
+    const put = vi.fn(store.put);
+    let exists = true;
+    let requester = 'owner';
+    const materialize = vi.fn(async () => ({
+        kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+            token: 'test-token', scopes: [], identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://x.com/alice' },
+        }) },
+    }));
+    const calls: HttpRequest[] = [];
+    const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown }>();
+    const workflows = new Map<string, string>();
+    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update', raw: unknown): Promise<unknown> => {
+        if (id === 'workflow.trigger.list') {
+            const input = getActionSpec(id).inputSchema.parse(raw);
+            return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
+        }
+        if (id === 'workflow.trigger.update') {
+            const input = getActionSpec(id).inputSchema.parse(raw);
+            const current = automations.get(input.automationId);
+            if (!current || current.revision !== input.expectedRevision) throw new PluginError({ code: 'automation_revision_conflict' });
+            const set = { ...current, revision: current.revision + 1, enabled: input.patch.enabled ?? current.enabled };
+            automations.set(set.automationId, set);
+            return { set };
+        }
+        const input = getActionSpec(id).inputSchema.parse(raw);
+        const workflow = input.workflow ?? (input.target?.kind === 'workflow' ? input.target.ref : undefined);
+        const automationId = (workflow && workflows.get(workflow)) || 'automation-' + (automations.size + 1);
+        if (workflow) workflows.set(workflow, automationId);
+        const set = { automationId, revision: 1, enabled: true, inputs: 'inputs' in input ? input.inputs : undefined };
+        automations.set(automationId, set);
+        return { set };
+    });
+    const getBinding = vi.fn(async () => {
+        if (requester !== 'owner') throw new PluginError({ code: 'connected_account_not_authorized' });
+        return { purpose: 'social', service: account.service, account, target: { kind: 'account', displayName: 'Alice' } };
+    });
+    const collection = { ...store, put };
+    const services = {
+        storage: { account: { collection: () => collection } },
+        actions: { execute: trigger },
+        connectedAccounts: { getBinding, materialize },
+        fs: {
+            async stat() {
+                if (!exists) throw new PluginError({ code: 'plugin_fs_not_found' });
+                return { kind: 'file', size: 3 };
+            },
+            async readFile() { return Uint8Array.of(1, 2, 3); },
+        },
+        http: { async request(request: HttpRequest) {
+            calls.push(request);
+            return { status: 201, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(respond(request))) };
+        } },
+    };
+    function context(at: number, automated = false) {
+        return {
+            services, surface: 'agent', agentCaller: true, chosenMachine: { machineId: project.machineId, installationId: 'installation' },
+            requesterAccount: { accountId: requester }, invokedAtMs: at, signal: new AbortController().signal,
+            ...(automated ? { caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: scheduledCause } } : {}),
+        } as unknown as PluginInvocationContext;
+    }
+    async function actionHost() {
+        return createPluginTestkit({ manifest: social.manifest, module: social.plugin,
+            services: context(1000).services });
+    }
+    return { collection, store, trigger, calls, context, actionHost, getBinding, materialize, automations,
+        removeFile: () => { exists = false; }, changePerson: () => { requester = 'other'; } };
+}
+
+describe('Social scheduled publication', () => {
+    it('schedules the exact account through the workflow, refuses early fire, then publishes once', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
+        const output = await schedule.run({ account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 }, fixture.context(1000));
+        expect(output).toHaveProperty('scheduledPostId');
+        if (!('scheduledPostId' in output)) throw new Error('Missing scheduled post ID');
+        const scheduledPostId = output.scheduledPostId;
+        expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.add', expect.objectContaining({
+            target: { kind: 'inline', definition: social.manifest.contributes.workflows[0]?.definition },
+            inputs: { scheduledPostId, account },
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 2000 } },
+        }), expect.anything());
+        expect(fixture.calls).toHaveLength(0);
+        const input = { scheduledPostId, account };
+        await expect(fire.run(input, fixture.context(2000))).rejects.toMatchObject({ code: 'scheduled_automation_required' });
+        const due = fixture.context(2000, true);
+        const caller = { kind: 'automationRun', automationId: 'other-automation', runId: 'run-1',
+            cause: scheduledCause } as const;
+        await expect(fire.run(input, { ...due, caller })).rejects.toMatchObject({ code: 'scheduled_automation_required' });
+        await expect(fire.run(input, { ...due, caller: { ...caller, automationId: 'automation-1',
+            cause: { kind: 'manual', invokedAt: 2000 } } })).rejects.toMatchObject({ code: 'scheduled_automation_required' });
+        await expect(fire.run(input, fixture.context(1999, true))).rejects.toMatchObject({ code: 'not_due' });
+        await expect(fire.run(input, fixture.context(2000, true))).resolves.toMatchObject({ status: 'published' });
+        await expect(fire.run(input, fixture.context(2001, true))).rejects.toMatchObject({ code: 'already_settled' });
+        expect(fixture.calls.filter(request => request.url.endsWith('/tweets'))).toHaveLength(1);
+        expect((await fixture.collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+    });
+
+    it('sends only once when two due fires read the same scheduled row revision', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
+        const output = await schedule.run({ account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 }, fixture.context(1000));
+        const { scheduledPostId } = output;
+        fixture.materialize.mockClear();
+        const results = await Promise.allSettled([
+            fire.run({ scheduledPostId, account }, fixture.context(2000, true)),
+            fire.run({ scheduledPostId, account }, fixture.context(2000, true)),
+        ]);
+        expect(fixture.calls.filter(request => request.url.endsWith('/tweets'))).toHaveLength(1);
+        expect(fixture.materialize).toHaveBeenCalledTimes(1);
+        expect(results).toEqual(expect.arrayContaining([
+            expect.objectContaining({ status: 'fulfilled', value: expect.objectContaining({ status: 'published' }) }),
+            expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ code: 'already_settled' }) }),
+        ]));
+        expect((await fixture.collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+    });
+
+    it('records a typed provider refusal in scheduled history and does not retry it', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire, 'scheduled-list': list } = social.actions;
+        const { scheduledPostId } = await schedule.run({ account, project, parts: [{ text: 'Ready' }], scheduledAt: 2000 }, fixture.context(1000));
+        fixture.materialize.mockRejectedValueOnce(new PluginError({ code: 'reconnect_required' }));
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2000, true))).rejects.toMatchObject({ code: 'reconnect_required' });
+        await expect(list.run({}, fixture.context(2001))).resolves.toMatchObject({
+            items: [{ id: scheduledPostId, outcome: { status: 'failed', code: 'reconnect_required' } }],
+        });
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2001, true))).rejects.toMatchObject({ code: 'already_settled' });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('keeps the original provider refusal and the claim when writing failure history fails', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
+        const { scheduledPostId } = await schedule.run({ account, project, parts: [{ text: 'Ready' }], scheduledAt: 2000 }, fixture.context(1000));
+        fixture.materialize.mockImplementationOnce(async () => {
+            fixture.collection.put.mockRejectedValueOnce(new PluginError({ code: 'collection_unavailable' }));
+            throw new PluginError({ code: 'rate_limited', details: { resetAt: 3000 } });
+        });
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2000, true))).rejects.toMatchObject({
+            code: 'rate_limited', details: { resetAt: 3000 },
+            diagnostics: [{ code: 'social_history_write_failed', details: { code: 'collection_unavailable' } }],
+        });
+        expect((await fixture.collection.get(scheduledPostId))?.value.outcome).toEqual({ status: 'outcome_unknown', code: 'publish_in_progress' });
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(3000, true))).rejects.toMatchObject({ code: 'already_settled' });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('reads and reversibly disables an Automation through its owner', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'scheduled-list': list, 'scheduled-cancel': cancel } = social.actions;
+        const output = await schedule.run({ account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 }, fixture.context(1000));
+        if (!('scheduledPostId' in output)) throw new Error('Missing scheduled post ID');
+        const { scheduledPostId } = output;
+        await expect(list.run({}, fixture.context(1001))).resolves.toMatchObject({
+            items: [{ id: scheduledPostId, automation: { automationId: 'automation-1', enabled: true } }],
+        });
+        await expect(cancel.run({ scheduledPostId }, fixture.context(1001))).resolves.toEqual({ scheduledPostId, cancelled: true });
+        await expect(list.run({}, fixture.context(1002))).resolves.toMatchObject({
+            items: [{ id: scheduledPostId, automation: { automationId: 'automation-1', enabled: false } }],
+        });
+        expect((await fixture.collection.get(scheduledPostId))?.value).toMatchObject({ outcome: null });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('keeps independently scheduled posts and their frozen inputs separate', async () => {
+        const fixture = harness();
+        const schedule = social.actions['post-schedule'];
+        const first = await schedule.run({ account, project, parts: [{ text: 'First' }], scheduledAt: 2000 }, fixture.context(1000));
+        const second = await schedule.run({ account, project, parts: [{ text: 'Second' }], scheduledAt: 3000 }, fixture.context(1000));
+        if (!('scheduledPostId' in first) || !('scheduledPostId' in second)) throw new Error('Missing scheduled post ID');
+        expect(first.automationId).not.toBe(second.automationId);
+        expect(fixture.automations.get(first.automationId)?.inputs).toEqual({ scheduledPostId: first.scheduledPostId, account });
+        expect(fixture.automations.get(second.automationId)?.inputs).toEqual({ scheduledPostId: second.scheduledPostId, account });
+        fixture.trigger.mockClear();
+        await expect(social.actions['scheduled-list'].run({}, fixture.context(1001))).resolves.toMatchObject({
+            items: [
+                { id: second.scheduledPostId, automation: { automationId: second.automationId } },
+                { id: first.scheduledPostId, automation: { automationId: first.automationId } },
+            ],
+        });
+        expect(fixture.trigger.mock.calls.map(([id, input]) => [id, input])).toEqual([['workflow.trigger.list', { scope: 'account_inline' }]]);
+    });
+
+    it('surfaces disappeared scheduled files before provider mutations', async () => {
+        const fixture = harness();
+        const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;
+        const output = await schedule.run({
+            account, project, parts: [{ text: 'Video', media: [{ path: 'media/video.mp4' }] }], scheduledAt: 2000,
+        }, fixture.context(1000));
+        if (!('scheduledPostId' in output)) throw new Error('Missing scheduled post ID');
+        const { scheduledPostId } = output;
+        fixture.removeFile();
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2000, true))).rejects.toMatchObject({ code: 'media_file_missing' });
+        await expect(social.actions['scheduled-list'].run({}, fixture.context(2001))).resolves.toMatchObject({
+            items: [{ id: scheduledPostId, outcome: { status: 'failed', code: 'media_file_missing', mediaPath: 'media/video.mp4' } }],
+        });
+        await expect(fire.run({ scheduledPostId, account }, fixture.context(2001, true))).rejects.toMatchObject({ code: 'already_settled' });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('deletes the unpublished draft when the trigger owner refuses creation', async () => {
+        const fixture = harness();
+        const refusal = new PluginError({ code: 'permission_revoked' });
+        fixture.trigger.mockRejectedValueOnce(refusal);
+        await expect(social.actions['post-schedule'].run({
+            account, project, parts: [{ text: 'Not scheduled' }], scheduledAt: 2000,
+        }, fixture.context(1000))).rejects.toBe(refusal);
+        await expect(social.actions['scheduled-list'].run({}, fixture.context(1001))).resolves.toMatchObject({ items: [] });
+    });
+
+    it('deletes the unpublished draft when trigger creation requires approval', async () => {
+        const fixture = harness();
+        fixture.trigger.mockResolvedValueOnce({
+            kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'workflow.trigger.add',
+        });
+        await expect(social.actions['post-schedule'].run({
+            account, project, parts: [{ text: 'Needs approval' }], scheduledAt: 2000,
+        }, fixture.context(1000))).rejects.toMatchObject({ code: 'approval_required' });
+        await expect(social.actions['scheduled-list'].run({}, fixture.context(1001))).resolves.toMatchObject({ items: [] });
+    });
+
+    it('disables the created Automation when linking it to the draft fails', async () => {
+        const fixture = harness();
+        const failure = new PluginError({ code: 'collection_unavailable' });
+        fixture.collection.put.mockImplementationOnce(fixture.store.put).mockRejectedValueOnce(failure);
+        await expect(social.actions['post-schedule'].run({
+            account, project, parts: [{ text: 'Cannot link' }], scheduledAt: 2000,
+        }, fixture.context(1000))).rejects.toBe(failure);
+        expect(fixture.automations.get('automation-1')).toMatchObject({ enabled: false });
+    });
+
+    it('preserves the link error when disabling the orphan Automation requires approval', async () => {
+        const fixture = harness();
+        fixture.collection.put.mockImplementationOnce(fixture.store.put)
+            .mockRejectedValueOnce(new PluginError({ code: 'collection_unavailable' }));
+        const createTrigger = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementationOnce(createTrigger).mockResolvedValueOnce({
+            kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'workflow.trigger.update',
+        });
+        await expect(social.actions['post-schedule'].run({
+            account, project, parts: [{ text: 'Cannot link' }], scheduledAt: 2000,
+        }, fixture.context(1000))).rejects.toMatchObject({
+            code: 'collection_unavailable',
+            diagnostics: [{ code: 'social_automation_cleanup_failed', details: { code: 'approval_required' } }],
+        });
+    });
+
+    it('lists immediate and scheduled receipts through the same Action', async () => {
+        let id = 0;
+        const fixture = harness(() => ({ data: { id: String(++id) } }));
+        const host = await fixture.actionHost();
+        try {
+            await host.invokeAction('post-publish', { account, parts: [{ text: 'Immediate' }] }, fixture.context(1000));
+            const scheduled = await social.actions['post-schedule'].run({
+                account, project, parts: [{ text: 'Scheduled' }], scheduledAt: 2000,
+            }, fixture.context(1000));
+            if (!('scheduledPostId' in scheduled)) throw new Error('Missing scheduled post ID');
+            await social.actions['post-scheduled-publish'].run({ scheduledPostId: scheduled.scheduledPostId, account }, fixture.context(2010, true));
+            await expect(social.actions['scheduled-list'].run({}, fixture.context(2011))).resolves.toMatchObject({
+                items: [
+                    { account, id: scheduled.scheduledPostId, parts: [{ text: 'Scheduled' }],
+                        outcome: { status: 'published', publishedAt: 2010, posts: [{ id: '2' }] } },
+                    { account, automation: null, parts: [{ text: 'Immediate' }],
+                        outcome: { status: 'published', publishedAt: expect.any(Number), posts: [{ id: '1' }] } },
+                ],
+            });
+        } finally { await host.dispose(); }
+    });
+
+    it('returns the provider receipt if saving immediate history fails', async () => {
+        const fixture = harness();
+        fixture.collection.put.mockRejectedValueOnce(new PluginError({ code: 'collection_unavailable' }));
+        await expect(social.actions['post-publish'].run({ account, parts: [{ text: 'Sent' }] }, fixture.context(1000)))
+            .resolves.toMatchObject({ status: 'published', posts: [{ id: '1' }], historyError: { code: 'collection_unavailable' } });
+        expect(fixture.calls).toHaveLength(1);
+    });
+
+    it('propagates the credential host refusal for an agent acting for another person', async () => {
+        const fixture = harness();
+        fixture.changePerson();
+        const host = await fixture.actionHost();
+        try {
+            await expect(host.invokeAction('post-publish', { account, parts: [{ text: 'No' }] }, fixture.context(1000)))
+                .rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+        } finally { await host.dispose(); }
+        expect(fixture.calls).toHaveLength(0);
+        expect(fixture.materialize).not.toHaveBeenCalled();
+    });
+
+    it('acquires the selected credential once and sends the whole thread in order', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        try {
+            await expect(host.invokeAction('post-publish', {
+                account, parts: [{ text: 'First' }, { text: 'Second' }],
+            }, fixture.context(1000))).resolves.toMatchObject({ status: 'published' });
+        } finally { await host.dispose(); }
+        expect(fixture.getBinding).toHaveBeenCalledTimes(1);
+        expect(fixture.materialize).toHaveBeenCalledTimes(1);
+        expect(fixture.materialize).toHaveBeenCalledWith('social',
+            { kind: 'environment', keys: ['HAPPIER_SOCIAL_GRANT'] }, expect.objectContaining({ expectedAccount: account }));
+        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+            { text: 'First' }, { text: 'Second', reply: { in_reply_to_tweet_id: '1' } },
+        ]);
+    });
+
+    it('passes a reply cursor through the registered read and publishes the selected reply once', async () => {
+        const fixture = harness(request => request.method === 'POST'
+            ? { data: { id: '3' } }
+            : { data: [{ id: '2', author_id: 'reader', text: 'Does this support video?' }], meta: { next_token: 'more' } });
+        const host = await fixture.actionHost();
+        try {
+            await expect(host.invokeAction('post-replies-list', { account, postId: '1', cursor: 'page-1' }, fixture.context(1000)))
+                .resolves.toMatchObject({ items: [{ id: '2', author: 'reader', text: 'Does this support video?' }], nextCursor: 'more' });
+            await expect(host.invokeAction('post-reply', { account, postId: '2', part: { text: 'Yes, MP4.' } }, fixture.context(1000)))
+                .resolves.toMatchObject({ id: '3' });
+        } finally { await host.dispose(); }
+        const [read, reply] = fixture.calls;
+        expect(fixture.calls).toHaveLength(2);
+        expect(new URL(read!.url).searchParams.get('next_token')).toBe('page-1');
+        expect(JSON.parse(Buffer.from(reply!.body!).toString())).toEqual({
+            text: 'Yes, MP4.', reply: { in_reply_to_tweet_id: '2' },
+        });
+    });
+});

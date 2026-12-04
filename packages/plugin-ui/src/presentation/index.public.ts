@@ -1770,6 +1770,16 @@ export {
   type HappierCollectionSpaceMark,
 } from './collection/CollectionSpaceIcon.js';
 export { HappierAvatarStack, type HappierAvatarStackEntry, type HappierAvatarStackProps } from './content/AvatarStack.js';
+export {
+  HappierSocialCardPreview,
+  HappierSocialThreadPreview,
+  type HappierSocialCard,
+  type HappierSocialCardPreviewProps,
+  type HappierSocialNetwork,
+  type HappierSocialPostMedia,
+  type HappierSocialPostPart,
+  type HappierSocialThreadPreviewProps,
+} from './content/SocialPreview.js';
 export { HappierPageLoadingRows, type HappierPageLoadingRowsProps } from './layout/PageLoadingRows.js';
 export { HappierPageHeaderPlaceholder, type HappierPageHeaderPlaceholderProps } from './layout/PageHeaderPlaceholder.js';
 export {

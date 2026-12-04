@@ -528,6 +528,8 @@ export type ActionAutomationRunCaller = Readonly<{
 export type ActionWorkflowRunCaller = Readonly<{
   kind: 'workflowRun';
   runId: string;
+  /** Automation identity and occurrence cause from the accepted Run, when it has Automation provenance. */
+  automation?: Readonly<Pick<ActionAutomationRunCaller, 'automationId' | 'cause'>>;
   /** Saved definition identity frozen by Run admission; absent for unsaved sources. */
   workflowId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;

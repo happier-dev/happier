@@ -1,0 +1,785 @@
+/**
+ * The site's Overview: what search did over the period (four measures and their chart, deploys marked on it), how
+ * healthy the pages are, and the crawls behind both. Every value comes from the view model; this file only lays it out
+ * through the shared owners (Select, ItemGroup, StackedSeriesChart, CompositionStrip, Popover, states).
+ */
+import * as React from 'react';
+import {
+  Button,
+  CompositionStrip,
+  EmptyState,
+  ErrorState,
+  HappierPressable,
+  Icon,
+  IconButton,
+  Item,
+  ItemGroup,
+  LoadingState,
+  Popover,
+  Row,
+  Select,
+  StackedSeriesChart,
+  Stack,
+  Text,
+  usePluginTheme,
+  useSeriesAreaWash,
+  type HappierSeries,
+  type StackedSeriesPlot,
+} from '@happier-dev/plugin-ui';
+import type {
+  SeoChartDay,
+  SeoCrawlRow,
+  SeoDeployMarker,
+  SeoHealth,
+  SeoKpi,
+  SeoKpiId,
+  SeoPeriod,
+} from './model.js';
+import { pagePath } from './model.js';
+import { SeoStateText, SeverityDot } from './parts.js';
+
+export type SeoDevice = 'all' | 'desktop' | 'mobile';
+export type SeoOverviewHistory =
+  | Readonly<{ kind: 'loading' }>
+  | Readonly<{ kind: 'offline'; machine: string; lastSeen: string | null }>
+  | Readonly<{
+      kind: 'failed';
+      title: string;
+      details?: string;
+      onRetry: () => unknown;
+    }>
+  | Readonly<{
+      kind: 'ready';
+      kpis: readonly SeoKpi[];
+      days: readonly SeoChartDay[];
+      markers: readonly SeoDeployMarker[];
+      finalThrough: string | null;
+      /** Null until the first crawl finishes. */
+      health: SeoHealth | null;
+      healthLine: string;
+      crawls: readonly SeoCrawlRow[];
+    }>;
+
+export type SeoOverviewProps = Readonly<{
+  period: SeoPeriod;
+  onPeriodChange: (period: SeoPeriod) => void;
+  device: SeoDevice;
+  onDeviceChange: (device: SeoDevice) => void;
+  country: string | null;
+  onCountryChange: (country: string | null) => void;
+  countries: readonly Readonly<{ value: string; label: string }>[];
+  comparedWith?: string;
+  history: SeoOverviewHistory;
+  /** A crawl in progress: said on one live line above the last finished crawl's numbers. */
+  running: Readonly<{
+    label: string;
+    done: number | null;
+    total: number | null;
+  }> | null;
+  onOpenDeployDiff: (crawlId: string) => void;
+  onOpenAudit: () => void;
+  onOpenIssue: (issueId: string) => void;
+  onOpenCrawl: (crawlId: string) => void;
+  onFixCritical: () => void;
+  onRecrawl: () => void;
+}>;
+
+const PERIODS = [
+  { value: '7d', label: '7d' },
+  { value: '28d', label: '28d' },
+  { value: '3m', label: '3m' },
+  { value: '16m', label: '16m' },
+] as const;
+const DEVICES = [
+  { value: 'all', label: 'All' },
+  { value: 'desktop', label: 'Desktop' },
+  { value: 'mobile', label: 'Mobile' },
+] as const;
+const ALL_COUNTRIES = 'all';
+const DEFAULT_PLOTTED: readonly SeoKpiId[] = ['clicks', 'impressions'];
+const CHART_HEIGHT = 220;
+const SPARK_HEIGHT = 24;
+/** The room a version chip is centred in over its deploy's hairline. */
+const MARKER_SLOT = 72;
+/** The band above the plot the version chips sit in, so a chip never covers the lines it annotates (lab R3). */
+const MARKER_BAND = 28;
+
+function FilterBar(props: SeoOverviewProps) {
+  const offline = props.history.kind === 'offline';
+  return (
+    <Row gap="small" align="center" wrap>
+      <Select
+        label="Period"
+        presentation="segmented"
+        options={PERIODS}
+        value={props.period}
+        disabled={offline}
+        onChange={(value) => props.onPeriodChange(value as SeoPeriod)}
+      />
+      <Select
+        label="Device"
+        presentation="segmented"
+        options={DEVICES}
+        value={props.device}
+        disabled={offline}
+        onChange={(value) => props.onDeviceChange(value as SeoDevice)}
+      />
+      <Select
+        label="Country"
+        presentation="menu"
+        disabled={offline}
+        options={[
+          { value: ALL_COUNTRIES, label: 'All countries' },
+          ...props.countries,
+        ]}
+        value={props.country ?? ALL_COUNTRIES}
+        onChange={(value) =>
+          props.onCountryChange(value === ALL_COUNTRIES ? null : String(value))
+        }
+      />
+      <Stack grow />
+      {props.comparedWith ? (
+        <Text
+          variant="meta"
+          tone="muted"
+          value={`Compared with ${props.comparedWith}`}
+        />
+      ) : null}
+    </Row>
+  );
+}
+
+/** A hairline line of the measure's last 28 days, drawn by the shared chart owner. */
+function Sparkline(
+  props: Readonly<{
+    id: string;
+    values: readonly (number | null)[];
+    plotted: boolean;
+  }>,
+) {
+  const theme = usePluginTheme();
+  const series = React.useMemo<HappierSeries[]>(
+    () => [
+      {
+        id: props.id,
+        label: props.id,
+        color: props.plotted ? theme.colors.text : theme.colors.mutedText,
+        points: props.values.map((y, index) => ({
+          id: String(index),
+          x: index,
+          y,
+        })),
+      },
+    ],
+    [
+      props.id,
+      props.plotted,
+      props.values,
+      theme.colors.mutedText,
+      theme.colors.text,
+    ],
+  );
+  return (
+    <Stack gap="none" style={{ height: SPARK_HEIGHT, alignSelf: 'stretch' }}>
+      <StackedSeriesChart
+        theme={theme}
+        label=""
+        series={series}
+        variant="line"
+        size="inline"
+        viewportHeight={SPARK_HEIGHT}
+        strokeWidth={1}
+        showAxis={false}
+        showLegend={false}
+        showGrid={false}
+        showReadout={false}
+        decorative
+      />
+    </Stack>
+  );
+}
+
+/** One measure: its number, its change, its sparkline; pressing it plots or unplots it on the chart below. */
+/** One measure's figure: its name, its number and change, and its 28-day hairline. Shared by the tiles and the Environment card. */
+export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string; plotted: boolean }>) {
+  const { kpi } = props;
+  return (
+    <>
+      <Text variant="meta" tone="secondary" value={props.label} />
+      <Row gap="xsmall" align="baseline">
+        <Text
+          variant="title"
+          tone={props.plotted ? 'neutral' : 'secondary'}
+          value={kpi?.value ?? '—'}
+        />
+        {kpi?.change ? (
+          <Text
+            variant="meta"
+            tone={kpi.improved === false ? 'danger' : 'secondary'}
+            value={`${kpi.improved === false ? '↓' : '↑'} ${kpi.change}`}
+          />
+        ) : null}
+      </Row>
+      {kpi ? (
+        <Sparkline id={kpi.id} values={kpi.spark} plotted={props.plotted} />
+      ) : (
+        <Stack style={{ height: SPARK_HEIGHT }} />
+      )}
+    </>
+  );
+}
+
+function KpiTile(
+  props: Readonly<{
+    kpi: SeoKpi | null;
+    label: string;
+    plotted: boolean;
+    onToggle: () => void;
+  }>,
+) {
+  const theme = usePluginTheme();
+  const { kpi } = props;
+  return (
+    <HappierPressable
+      onPress={props.onToggle}
+      accessibilityRole="switch"
+      checked={props.plotted}
+      disabled={!kpi}
+      accessibilityLabel={`${props.label}${kpi ? ` ${kpi.value}` : ''}, plotted`}
+      testID={`seo-kpi-${kpi?.id ?? props.label}`}
+      style={{
+        flexGrow: 1,
+        flexBasis: 0,
+        minWidth: 140,
+        padding: theme.spacing.medium,
+        gap: theme.spacing.xsmall,
+      }}
+    >
+      {/* The plotted mark spans this tile's content only, so two plotted neighbours read as two tiles (lab R3). */}
+      <Stack
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: theme.spacing.medium,
+          right: theme.spacing.medium,
+          height: 2,
+          backgroundColor: props.plotted ? theme.colors.text : 'transparent',
+        }}
+      />
+      <SeoKpiFigure kpi={kpi} label={props.label} plotted={props.plotted} />
+    </HappierPressable>
+  );
+}
+
+const KPI_LABELS: Readonly<Record<SeoKpiId, string>> = {
+  clicks: 'Clicks',
+  impressions: 'Impressions',
+  ctr: 'Avg. CTR',
+  position: 'Avg. position',
+};
+
+/** The deploy popover's three lines: version and title with ↗, commit and time, then what the deploy did. */
+export function SeoDeployPopoverBody(
+  props: Readonly<{ marker: SeoDeployMarker; onOpen: () => void }>,
+) {
+  const { marker } = props;
+  return (
+    <Stack
+      gap="small"
+      style={{ minWidth: 240 }}
+      testID={`seo-deploy-popover-${marker.id}`}
+    >
+      <Row gap="small" align="center">
+        <Text variant="label" emphasis="semiBold" value={marker.version} />
+        {marker.title ? <Text variant="label" value={marker.title} /> : null}
+        <Stack grow />
+        <IconButton
+          accessibilityLabel="Open deploy diff"
+          icon={<Icon name="external" size="small" />}
+          onPress={props.onOpen}
+        />
+      </Row>
+      <Text
+        variant="meta"
+        tone="secondary"
+        value={[marker.commit, marker.when].filter(Boolean).join(' · ')}
+      />
+      <Row gap="large">
+        {marker.critical !== null ? (
+          <Stack gap="none">
+            <Text
+              variant="label"
+              tone={marker.critical > 0 ? 'danger' : 'neutral'}
+              value={String(marker.critical)}
+            />
+            <Text variant="meta" tone="secondary" value="critical issues" />
+          </Stack>
+        ) : null}
+        {marker.impressionsChange ? (
+          <Stack gap="none">
+            <Text variant="label" value={marker.impressionsChange} />
+            <Text
+              variant="meta"
+              tone="secondary"
+              value="impressions, next 7 days"
+            />
+          </Stack>
+        ) : null}
+      </Row>
+    </Stack>
+  );
+}
+
+/** Deploys drawn on the plot the chart hands over: a hairline per deploy, its version chip, rose when it broke pages. */
+function DeployMarkers(
+  props: Readonly<{
+    plot: StackedSeriesPlot;
+    markers: readonly SeoDeployMarker[];
+    openId: string | null;
+    onOpenChange: (id: string | null) => void;
+    onOpenDiff: (id: string) => void;
+  }>,
+) {
+  const theme = usePluginTheme();
+  return (
+    <>
+      {props.markers.map((marker) => {
+        const x = props.plot.centers[marker.day];
+        if (x === undefined) return null;
+        const open = props.openId === marker.id;
+        return (
+          <React.Fragment key={marker.id}>
+            <Stack
+              style={{
+                position: 'absolute',
+                left: x,
+                top: 0,
+                width: 1,
+                height: props.plot.height,
+                backgroundColor: open
+                  ? theme.colors.text
+                  : theme.colors.divider,
+              }}
+            />
+            <Stack
+              align="center"
+              style={{
+                position: 'absolute',
+                left: x - MARKER_SLOT / 2,
+                width: MARKER_SLOT,
+                top: -MARKER_BAND,
+              }}
+            >
+              <Popover
+                open={open}
+                onOpenChange={(next) =>
+                  props.onOpenChange(next ? marker.id : null)
+                }
+                trigger={marker.version}
+                triggerAppearance="status"
+                triggerSize="small"
+                {...(marker.critical
+                  ? { triggerMarks: ['danger' as const] }
+                  : {})}
+                triggerAccessibilityLabel={[marker.version, marker.title]
+                  .filter(Boolean)
+                  .join(' ')}
+                placement="bottom"
+                testID={`seo-deploy-${marker.id}`}
+              >
+                <SeoDeployPopoverBody
+                  marker={marker}
+                  onOpen={() => props.onOpenDiff(marker.id)}
+                />
+              </Popover>
+            </Stack>
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+function SearchChart(
+  props: Readonly<{
+    days: readonly SeoChartDay[];
+    plotted: readonly SeoKpiId[];
+    markers: readonly SeoDeployMarker[];
+    onOpenDiff: (id: string) => void;
+  }>,
+) {
+  const theme = usePluginTheme();
+  const wash = useSeriesAreaWash();
+  const [openId, setOpenId] = React.useState<string | null>(null);
+  const series = React.useMemo<HappierSeries[]>(
+    () => [
+      ...(props.plotted.includes('clicks')
+        ? [
+            {
+              id: 'clicks',
+              label: 'Clicks',
+              color: theme.colors.text,
+              fillOpacity: wash,
+              fillFade: true,
+              axis: 'left' as const,
+              points: props.days.map((day) => ({
+                id: day.id,
+                x: day.id,
+                y: day.clicks,
+                label: day.label,
+              })),
+            },
+          ]
+        : []),
+      ...(props.plotted.includes('impressions')
+        ? [
+            {
+              id: 'impressions',
+              label: 'Impressions',
+              color: theme.colors.secondaryText,
+              fillOpacity: wash,
+              fillFade: true,
+              axis: 'right' as const,
+              points: props.days.map((day) => ({
+                id: day.id,
+                x: day.id,
+                y: day.impressions,
+                label: day.label,
+              })),
+            },
+          ]
+        : []),
+    ],
+    [
+      props.days,
+      props.plotted,
+      theme.colors.secondaryText,
+      theme.colors.text,
+      wash,
+    ],
+  );
+  // Four evenly spaced dates, first and last included (lab R3): weekly dates plus the last day collide on a phone.
+  const ticks = React.useMemo(() => {
+    const last = props.days.length - 1;
+    const buckets = [...new Set([0, 1, 2, 3].map((step) => Math.round((step * last) / 3)))];
+    return buckets.flatMap((bucket) => {
+      const day = props.days[bucket];
+      return day ? [{ label: day.label, bucket }] : [];
+    });
+  }, [props.days]);
+  if (series.length === 0) return <Stack style={{ height: CHART_HEIGHT + MARKER_BAND }} />;
+  return (
+    <Stack style={{ paddingTop: props.markers.length > 0 ? MARKER_BAND : 0 }}>
+    <StackedSeriesChart
+      theme={theme}
+      label="Clicks and impressions"
+      series={series}
+      variant="area"
+      size="full"
+      viewportHeight={CHART_HEIGHT}
+      showScaleValues
+      scaleGutter={40}
+      showLegend={false}
+      showGrid
+      axisTicks={ticks}
+      valueFormatter={(value) =>
+        value >= 1000
+          ? `${Math.round(value / 1000)}k`
+          : String(Math.round(value))
+      }
+      testID="seo-overview-chart"
+      renderPlotOverlay={(plot) => (
+        <DeployMarkers
+          plot={plot}
+          markers={props.markers}
+          openId={openId}
+          onOpenChange={setOpenId}
+          onOpenDiff={props.onOpenDiff}
+        />
+      )}
+    />
+    </Stack>
+  );
+}
+
+function SearchCard(props: SeoOverviewProps) {
+  const theme = usePluginTheme();
+  const [plotted, setPlotted] =
+    React.useState<readonly SeoKpiId[]>(DEFAULT_PLOTTED);
+  const { history } = props;
+  const ready = history.kind === 'ready' ? history : null;
+  const toggle = (id: SeoKpiId) =>
+    setPlotted((current) =>
+      current.includes(id)
+        ? current.filter((entry) => entry !== id)
+        : [...current, id],
+    );
+  return (
+    <ItemGroup testID="seo-search-card">
+      <Row gap="none" wrap>
+        {(Object.keys(KPI_LABELS) as SeoKpiId[]).map((id) => (
+          <KpiTile
+            key={id}
+            label={KPI_LABELS[id]}
+            kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null}
+            plotted={ready !== null && plotted.includes(id)}
+            onToggle={() => toggle(id)}
+          />
+        ))}
+      </Row>
+      <Stack gap="small" style={{ padding: theme.spacing.medium }}>
+        {history.kind === 'ready' ? (
+          <>
+            <SearchChart
+              days={history.days}
+              plotted={plotted}
+              markers={history.markers}
+              onOpenDiff={props.onOpenDeployDiff}
+            />
+            <Row gap="medium" align="center" wrap>
+              {history.finalThrough ? (
+                <Text
+                  variant="meta"
+                  tone="secondary"
+                  value={`Final data through ${history.finalThrough}`}
+                />
+              ) : null}
+              <Stack grow />
+              <Text variant="meta" tone="secondary" value="│ Deploy" />
+              <Row gap="xsmall" align="center">
+                <SeverityDot severity="Critical" />
+                <Text
+                  variant="meta"
+                  tone="secondary"
+                  value="Deploy with critical issues"
+                />
+              </Row>
+            </Row>
+          </>
+        ) : history.kind === 'offline' ? (
+          <EmptyState
+            size="pane"
+            icon="desktop"
+            title={`History lives on ${history.machine}, currently offline.`}
+            description={`Crawls and Search Console history are kept on ${history.machine}${history.lastSeen ? `, last online ${history.lastSeen}` : ''}. Everything shows again when it is back.`}
+          />
+        ) : history.kind === 'failed' ? (
+          <ErrorState
+            title={history.title}
+            {...(history.details ? { details: history.details } : {})}
+            onRetry={history.onRetry}
+          />
+        ) : (
+          <LoadingState title="Reading search history" rows={6} />
+        )}
+      </Stack>
+    </ItemGroup>
+  );
+}
+
+function HealthSection(
+  props: SeoOverviewProps &
+    Readonly<{ ready: Extract<SeoOverviewHistory, { kind: 'ready' }> }>,
+) {
+  const theme = usePluginTheme();
+  const { health } = props.ready;
+  const running = props.running;
+  return (
+    <ItemGroup
+      title="Site health"
+      description={
+        running
+          ? 'From the last finished crawl. A new one is running.'
+          : props.ready.healthLine
+      }
+      action={
+        <Button
+          title="Re-crawl"
+          variant="plain"
+          size="small"
+          icon={<Icon name="refresh" size="small" />}
+          disabled={running !== null}
+          onPress={props.onRecrawl}
+        />
+      }
+      testID="seo-site-health"
+    >
+      {running ? (
+        <Item
+          title={
+            running.done !== null && running.total !== null
+              ? `${running.label} · ${running.done} of ${running.total} pages`
+              : `${running.label}…`
+          }
+          busy
+          testID="seo-crawl-running"
+        />
+      ) : null}
+      {health ? (
+        <Stack gap="small" style={{ padding: theme.spacing.medium }}>
+          <Row gap="xsmall" align="baseline">
+            <Text
+              variant="title"
+              value={health.indexable.toLocaleString('en-US')}
+            />
+            <Text
+              variant="body"
+              tone="secondary"
+              value={`/ ${health.total.toLocaleString('en-US')} indexable`}
+            />
+            <Stack grow />
+            <Text
+              variant="body"
+              tone="secondary"
+              value={`${((health.indexable / Math.max(1, health.total)) * 100).toFixed(1)}%`}
+            />
+          </Row>
+          <CompositionStrip
+            theme={theme}
+            label="Pages by health"
+            total={health.total}
+            variant="strip"
+            segments={[
+              {
+                id: 'fine',
+                label: 'fine',
+                value: health.fine,
+                color: theme.colors.text,
+              },
+              {
+                id: 'warnings',
+                label: 'with warnings',
+                value: health.warnings,
+                color: theme.colors.warning,
+              },
+              {
+                id: 'critical',
+                label: 'critical',
+                value: health.critical,
+                color: theme.colors.danger,
+              },
+              {
+                id: 'excluded',
+                label: 'excluded',
+                value: health.excluded,
+                pattern: 'hatched',
+                color: theme.colors.mutedText,
+              },
+            ]}
+          />
+        </Stack>
+      ) : (
+        <Item
+          title="No finished crawl yet"
+          subtitle="Health shows after the first crawl."
+        />
+      )}
+      {health?.top.map((issue) => (
+        <Item
+          key={issue.id}
+          title={
+            issue.pages.length === 1
+              ? `${pagePath(issue.pages[0]!)} · ${issue.title}`
+              : issue.title
+          }
+          subtitle={issue.reason ?? undefined}
+          icon={<SeverityDot severity={issue.severity} />}
+          showChevron
+          onPress={() => props.onOpenIssue(issue.id)}
+        />
+      ))}
+      {health && health.criticalIssues > 0 ? (
+        <Row
+          gap="small"
+          align="center"
+          wrap
+          style={{ padding: theme.spacing.medium }}
+        >
+          <Button
+            title={`Fix ${health.critical} critical with agent`}
+            icon={<Icon name="generate" size="small" />}
+            onPress={props.onFixCritical}
+          />
+          <Button
+            title="Open audit"
+            variant="plain"
+            onPress={props.onOpenAudit}
+          />
+        </Row>
+      ) : null}
+    </ItemGroup>
+  );
+}
+
+function CrawlsSection(
+  props: SeoOverviewProps &
+    Readonly<{ ready: Extract<SeoOverviewHistory, { kind: 'ready' }> }>,
+) {
+  return (
+    <ItemGroup
+      title="Crawls and deploys"
+      description="Each deploy starts a crawl."
+      testID="seo-crawls"
+    >
+      {props.ready.crawls.map((crawl) => (
+        <Item
+          key={crawl.id}
+          title={crawl.title}
+          subtitle={crawl.subtitle}
+          icon={
+            <Icon
+              name={
+                crawl.kind === 'deploy'
+                  ? 'rocket'
+                  : crawl.kind === 'schedule'
+                    ? 'waiting'
+                    : 'refresh'
+              }
+              tone="secondary"
+            />
+          }
+          accessory={
+            crawl.state ? <SeoStateText state={crawl.state} /> : undefined
+          }
+          showChevron
+          onPress={() => props.onOpenCrawl(crawl.id)}
+        />
+      ))}
+    </ItemGroup>
+  );
+}
+
+export function SeoOverview(props: SeoOverviewProps) {
+  const { history } = props;
+  return (
+    <Stack gap="large" testID="seo-overview">
+      <FilterBar {...props} />
+      <SearchCard {...props} />
+      {history.kind === 'ready' ? (
+        <Row gap="large" align="flex-start" wrap>
+          <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
+            <HealthSection {...props} ready={history} />
+          </Stack>
+          <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
+            <CrawlsSection {...props} ready={history} />
+          </Stack>
+        </Row>
+      ) : history.kind === 'offline' ? (
+        <Row gap="large" align="flex-start" wrap>
+          <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
+            <ItemGroup
+              title="Site health"
+              description={`Shown when ${history.machine} is online.`}
+            />
+          </Stack>
+          <Stack grow style={{ minWidth: 320, flexBasis: 0 }}>
+            <ItemGroup
+              title="Crawls and deploys"
+              description={`Crawls run on ${history.machine}; a deploy while it is offline is crawled when it is back.`}
+            />
+          </Stack>
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}

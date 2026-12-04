@@ -9,6 +9,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -33,7 +34,8 @@ afterEach(() => vi.restoreAllMocks());
 
 async function pausedWorkflow(encrypted = false, dispatch = false, originalAuthorization?: ExternalActionExecutionAuthorizationV1,
   preparedContent?: Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>,
-  origin: WorkflowAcceptedOriginV1 = { kind: 'direct' }) {
+  origin: WorkflowAcceptedOriginV1 = { kind: 'direct' },
+  runOrigin?: Parameters<typeof createWorkflowRunStorageTestkit>[0]['origin']) {
   const runId = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
   const accountId = 'owner';
   const invocationId = 'exact-child';
@@ -50,7 +52,7 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
       actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
     frozenChildren: {}, workDepth: dispatch ? 3 : 0, metadata: null, inputs: {}, machineId: 'host', executionTarget: { kind: 'session' },
     workspaceTarget: { project: { machineId: 'host', directory: '/repo', checkoutRootPath: '/repo' } },
-    source: { kind: 'inline' }, origin,
+    source: runOrigin?.kind === 'automation' ? { kind: 'automation', automationId: runOrigin.automationId } : { kind: 'inline' }, origin,
     authorization: { admittedPermissionCeiling: 'default', principal: originalAuthorization && 'credentialId' in originalAuthorization.binding
       ? { kind: 'api', accountId, principalId: originalAuthorization.binding.principalId,
         credentialId: originalAuthorization.binding.credentialId } : { kind: 'host' },
@@ -69,7 +71,7 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
     ...mode,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted }));
   const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'host', accountId,
-    state: 'running', origin: { kind: 'direct' }, acceptedEnvelope,
+    state: 'running', origin: runOrigin ?? { kind: 'direct' }, acceptedEnvelope,
     keyCensus: encrypted ? { ...keyCensus, encryptionMode: 'e2ee', ownerAccountCurrentness: accountEncryption.witness,
       dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } : keyCensus });
   if (dispatch) {
@@ -240,6 +242,24 @@ describe('accepted Workflow Action approval replay', () => {
       invocationRecordId: 'exact-child', workDepth: 3 });
     expect(await readWorkflowActionPolicyContext({ admission, actionId: h.actionId,
       input: { ...h.actionInput, environmentId: 'other' }, context: h.context })).toBeNull();
+  });
+
+  it('restores Automation provenance only from the authenticated Workflow Run', async () => {
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 1,
+      occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 },
+    });
+    const h = await pausedWorkflow(false, true, undefined, undefined, undefined,
+      { kind: 'automation', automationId: 'schedule-1', cause });
+    const admission = await h.readAdmission({ runId: h.runId, context: h.context });
+    if (!admission) throw new Error('Expected admitted Workflow invocation');
+    const policy = await readWorkflowActionPolicyContext({ admission, actionId: h.actionId,
+      input: h.actionInput, context: h.context });
+    expect(policy?.actionCaller).toMatchObject({
+      kind: 'workflowRun', runId: h.runId, automation: { automationId: 'schedule-1', cause },
+    });
+    expect(await readWorkflowActionPolicyContext({ admission, actionId: h.actionId, context: h.context,
+      input: { ...h.actionInput, automationId: 'forged' } })).toBeNull();
   });
 
   it('retains the admitted agent requester when restoring a Machine-only Workflow Ask', async () => {

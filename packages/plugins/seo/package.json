@@ -1,0 +1,42 @@
+{
+  "name": "@happier-dev/plugins-seo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
+    "./checks": { "happier-source": "./src/checks.ts", "types": "./dist/checks.d.ts", "default": "./dist/checks.js" },
+    "./happier-plugin-ui/seo-site-page-native": "./src/ui/SeoSurface.tsx",
+    "./happier-plugin-ui/seo-growth-column-native": "./src/ui/GrowthColumnSurface.tsx",
+    "./environment-search-card": {
+      "happier-source": "./src/ui/EnvironmentSearchCard.tsx",
+      "types": "./dist/ui/EnvironmentSearchCard.d.ts",
+      "default": "./dist/ui/EnvironmentSearchCard.js"
+    }
+  },
+  "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "skills", "package.json"],
+  "scripts": {
+    "tsc": "node ../../../scripts/workspaces/runTypeScriptCli.mjs",
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "vitest run",
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugin-ui": "0.0.0",
+    "cheerio": "^1.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.3",
+    "@types/react": "19.2.0",
+    "react": "19.2.0",
+    "react-native": "0.83.5",
+    "typescript": "^5.9.2",
+    "vitest": "3.2.4"
+  }
+}

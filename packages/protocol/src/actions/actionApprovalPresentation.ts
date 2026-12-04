@@ -513,8 +513,45 @@ function describeMcpReviewConfiguration(value: unknown): readonly ApprovalStruct
   return entries;
 }
 
+const ApprovalPostPartsSchema = lazyZodSchema(() => z.array(z.object({
+  text: z.string(),
+  media: z.optional(z.array(z.object({ path: z.string(), altText: z.optional(z.string()) }))),
+})).check(z.minLength(1)));
+
+export type ApprovalPostThreadPreview = Readonly<{
+  path: string;
+  parts: z.infer<typeof ApprovalPostPartsSchema>;
+  length?: NonNullable<TargetActionApprovalInputField['preview']>['length'];
+}>;
+
+export type ApprovalPostLengthUnit = NonNullable<NonNullable<TargetActionApprovalInputField['preview']>['length']>['unit'];
+
+let postGraphemes: Intl.Segmenter | undefined;
+/**
+ * A post's length in the network's own unit: UTF-16 `chars`, user-perceived `graphemes`, or X's `weighted` count
+ * (a link counts 23, emoji and wide scripts 2). The reviewer's counter and the publisher's `too_long` refusal read
+ * this one count.
+ */
+export function measureApprovalPostLength(text: string, unit: ApprovalPostLengthUnit): number {
+  if (unit === 'chars') return text.length;
+  postGraphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  if (unit === 'graphemes') return [...postGraphemes.segment(text)].length;
+  const withoutUrls = text.normalize('NFC').replace(/(?:https?:\/\/|www\.)[^\s<]+/giu, 'x'.repeat(23));
+  let length = 0;
+  for (const { segment } of postGraphemes.segment(withoutUrls)) {
+    if (/\p{Extended_Pictographic}|\p{Regional_Indicator}|⃣/u.test(segment)) { length += 2; continue; }
+    for (const char of segment) {
+      const point = char.codePointAt(0)!;
+      length += point <= 0x10ff || (point >= 0x2000 && point <= 0x200d)
+        || (point >= 0x2010 && point <= 0x201f) || (point >= 0x2032 && point <= 0x2037) ? 1 : 2;
+    }
+  }
+  return length;
+}
+
 export type ApprovalActionFieldsPresentation = Readonly<{
   rows: readonly ApprovalActionFieldRow[];
+  postThreads?: readonly ApprovalPostThreadPreview[];
   unrepresentable: Readonly<{ path: string; reason: ApprovalUnrepresentableReason }> | null;
 }>;
 
@@ -1805,6 +1842,21 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     ? Object.entries(redacted).map(([key, value]) => ({ key, value }))
     : [{ key: '', value: redacted }];
   try {
+    const postThreads = request.inputFields?.flatMap((field): ApprovalPostThreadPreview[] => {
+      if (field.preview?.kind !== 'postThread') return [];
+      const segments = field.path.split('.');
+      if (confidentialPaths.some(path => {
+        const concealed = path ? path.split('.') : [];
+        const sharedDepth = Math.min(segments.length, concealed.length);
+        return matchesConfidentialInputPath(segments.slice(0, sharedDepth), concealed.slice(0, sharedDepth));
+      })) return [];
+      const values: unknown[] = [];
+      visitSegments(redacted, segments, 0, values);
+      if (values.length !== 1) return [];
+      const parts = ApprovalPostPartsSchema.safeParse(values[0]);
+      return parts.success ? [{ path: `input.${field.path}`, parts: parts.data,
+        ...(field.preview.length ? { length: field.preview.length } : {}) }] : [];
+    });
     const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
     const rows = confidentialRows.concat(projectTargetActionApprovalOperandRows(projection,
       fallback?.fields ?? request.inputFields ?? [], context?.resolvePluginConfirmationText, fallback?.formatValue));
@@ -1825,7 +1877,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
         ...(hasDeclaredFacts || structured ? { technical: true as const } : {}) });
     }
     // Only the original admitted invocation can supply the hidden operands.
-    return { rows, unrepresentable: confidentialPaths.length && request.approvalInputCustody !== 'live_only'
+    return { rows, ...(postThreads?.length ? { postThreads } : {}), unrepresentable: confidentialPaths.length && request.approvalInputCustody !== 'live_only'
       ? { path: 'input', reason: 'missing_required_context' } : null };
   } catch {
     // JSON admission has no depth quota. If this platform cannot serialize the
