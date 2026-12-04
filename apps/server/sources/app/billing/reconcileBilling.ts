@@ -33,7 +33,9 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
 /** Orders whose money remains paid (a partial refund changes nothing). */
 const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
 const SUPPORTER_PRODUCT_KIND = "supporter";
+const RECONCILE_WATERMARK_PREFIX = "billing.reconcile-watermark.v1:";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
+let lastLocalReadTimestampMs = 0;
 
 type ReconcileBillingDeps = Readonly<{
     polar?: PolarClient | null;
@@ -227,16 +229,35 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     // Never call Polar while holding the Always-On capacity DB lock.
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
 
-    const RECONCILE_WATERMARK_PREFIX = "billing.reconcile-watermark.v1:";
+    const readStartedAtMs = deps.now ? now.getTime() : Math.max(now.getTime(), ++lastLocalReadTimestampMs);
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
-        const readStartedAtMs = now.getTime();
         const result = await inTx(async (tx) => {
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
+            // Cross-replica freshness guard BEFORE any mutation (including Supporter transfer):
+            // reject stale or tied provider snapshots (`previousMs >= readStartedAtMs`).
+            const entries = [destination, ...sources];
+            const freshEntries: typeof entries = [];
+            const freshIds = new Set<string>();
+            for (const entry of entries) {
+                const watermarkKey = `${RECONCILE_WATERMARK_PREFIX}${entry.id}`;
+                const previousWatermark = await tx.simpleCache.findUnique({ where: { key: watermarkKey }, select: { value: true } });
+                const previousMs = previousWatermark ? Number(previousWatermark.value) : NaN;
+                if (Number.isFinite(previousMs) && previousMs >= readStartedAtMs) continue;
+                await tx.simpleCache.upsert({
+                    where: { key: watermarkKey },
+                    create: { key: watermarkKey, value: String(readStartedAtMs) },
+                    update: { value: String(readStartedAtMs) },
+                });
+                freshEntries.push(entry);
+                freshIds.add(entry.id);
+            }
+            if (freshEntries.length === 0) return { changed: false };
+
             let movedFrom: string | null = null;
-            if (destination.revenueCat.supporter.earned) {
+            if (freshIds.has(destination.id) && destination.revenueCat.supporter.earned) {
                 for (const source of sources) {
-                    if (!source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
+                    if (freshIds.has(source.id) && !source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
                         movedFrom = source.id;
                         break;
                     }
@@ -244,17 +265,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
-            for (const { id, facts, addOns, backupVault, voicePackOrders } of [destination, ...sources]) {
-                // Cross-replica freshness guard: reject stale provider snapshots older than the persisted watermark.
-                const watermarkKey = `${RECONCILE_WATERMARK_PREFIX}${id}`;
-                const previousWatermark = await tx.simpleCache.findUnique({ where: { key: watermarkKey }, select: { value: true } });
-                const previousMs = previousWatermark ? Number(previousWatermark.value) : NaN;
-                if (Number.isFinite(previousMs) && previousMs > readStartedAtMs) continue;
-                await tx.simpleCache.upsert({
-                    where: { key: watermarkKey },
-                    create: { key: watermarkKey, value: String(readStartedAtMs) },
-                    update: { value: String(readStartedAtMs) },
-                });
+            for (const { id, facts, addOns, backupVault, voicePackOrders } of freshEntries) {
                 const account = ACCOUNT_ID_PATTERN.test(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;

@@ -133,9 +133,9 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(hosted.ok && hosted.limits.voiceMinutesPerMonth).not.toBe(PRO.limits.voiceMinutesPerMonth);
         const team = await db.team.create({ data: { name: "Paid independent Team", paidSeats: 2 } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member", status: "active" } });
-        // The existing highest-plan selector owns the winner, including equal-rank personal precedence.
+        // An expired personal plan in 90-day retention grace must not shadow an active paid Team.
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
-            .toMatchObject({ ok: true, team: null, voiceBillingBlocked: false });
+            .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });
         await db.account.update({ where: { id: account.id }, data: { plan: LITE.id } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });

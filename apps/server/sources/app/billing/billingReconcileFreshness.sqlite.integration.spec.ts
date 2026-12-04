@@ -88,6 +88,8 @@ describe("Billing & entitlement follow-ups (grace vs Team precedence, cross-repl
 
         const staleResult = await reconcileBillingForRef(account.id, { env, polar: stalePolar, now: () => t1 });
         expect(staleResult).toEqual({ changed: false });
+        const tiedResult = await reconcileBillingForRef(account.id, { env, polar: stalePolar, now: () => t2 });
+        expect(tiedResult).toEqual({ changed: false });
         expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { plan: true } })).toEqual({ plan: "pro" });
     });
 });
