@@ -10,8 +10,9 @@ import { PluginIdSchema } from '../pluginId.js';
 import { PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import { PluginWebhookEndpointIdV1Schema } from './endpointV1.js';
 import { PluginWebhookAutomationAdmissionUnresolvedV1Schema } from './statusV1.js';
-import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
-import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
+import { asProtocolZod, projectZodProtocolSchema } from "../actions/internalProtocolZodAdapter.js";
+import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
 
 export const PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 = 26_214_400;
 export const PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1 = 34_952_536;
@@ -20,6 +21,13 @@ export const PLUGIN_WEBHOOK_MAX_ENCRYPTED_BUNDLE_BYTES_V1 = 36_700_232;
 export const PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1 = 51_380_224;
 
 const ASCII_TOKEN_128_SCHEMA = z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u));
+
+/** Opaque webhook custody carried by a retained Conversation observation. */
+export const PluginWebhookConversationOriginV1Schema = projectZodProtocolSchema(lazyZodSchema(() => z.strictObject({
+  deliveryId: ASCII_TOKEN_128_SCHEMA,
+  endpointId: PluginWebhookEndpointIdV1Schema,
+})));
+export type PluginWebhookConversationOriginV1 = ReturnType<typeof PluginWebhookConversationOriginV1Schema.parse>;
 const WEBHOOK_EVENT_SCHEMA = z.string().check(z.regex(/^[A-Za-z0-9._-]{1,128}$/u));
 const BITBUCKET_WEBHOOK_EVENT_SCHEMA = z.string().check(z.regex(/^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$/u), z.maxLength(128));
 // GitLab names events such as "Push Hook"; preserve the existing envelope bound.
@@ -33,7 +41,10 @@ const SELECTED_EVENT_HEADER_BY_VERIFIER_V1 = {
   sentry_hmac_sha256_v1: 'sentry-hook-resource',
   gitlab_token_v1: 'x-gitlab-event',
   bitbucket_hmac_sha256_v1: 'x-event-key',
-} as const satisfies Record<z.infer<typeof SIGNED_WEBHOOK_VERIFIER_SCHEMA>, string>;
+  telegram_secret_token_v1: undefined,
+  slack_events_hmac_v1: undefined,
+  inbound_email_webhook_v1: undefined,
+} as const satisfies Record<z.infer<typeof SIGNED_WEBHOOK_VERIFIER_SCHEMA>, string | undefined>;
 const CONTENT_TYPE_SCHEMA = z.string().check(z.maxLength(128), z.regex(/^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u));
 const DIAGNOSTIC_CODE_SCHEMA = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));
 const ENDPOINT_REVISION_SCHEMA = z.number().check(z.int(), z.positive(), z.int());
@@ -67,9 +78,11 @@ export const PluginWebhookSelectedHeaderV1Schema = lazyZodSchema(() => z.readonl
 
 function checkSelectedEventHeaderV1(
   selected: Readonly<{ name: string; value: string }> | undefined,
-  verified: Readonly<{ verifier: keyof typeof SELECTED_EVENT_HEADER_BY_VERIFIER_V1 | 'capabilityUrl_v1'; eventType?: string | undefined }>,
+  verified: Readonly<{ verifier: keyof typeof SELECTED_EVENT_HEADER_BY_VERIFIER_V1 | 'capabilityUrl_v1' | typeof DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1; eventType?: string | undefined }>,
 ): string | null {
-  if (verified.verifier === 'capabilityUrl_v1') return selected || verified.eventType ? 'Capability URL deliveries have no provider event header' : null;
+  if (verified.verifier === 'capabilityUrl_v1' || verified.verifier === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
+    return selected || verified.eventType ? 'This delivery has no provider event header' : null;
+  }
   if (selected?.value !== verified.eventType) return 'Verified event type must match the selected event header';
   if (selected && selected.name !== SELECTED_EVENT_HEADER_BY_VERIFIER_V1[verified.verifier]) {
     return 'Selected event header must belong to the verifier';
@@ -83,7 +96,7 @@ const PluginWebhookVerifiedContentV1Schema = lazyZodSchema(() => z.readonly(z.un
   eventType: z.optional(VERIFIED_EVENT_SCHEMA),
   credentialVersionId: ASCII_TOKEN_128_SCHEMA,
 }), z.strictObject({
-  verifier: z.literal('capabilityUrl_v1'),
+  verifier: z.enum(['capabilityUrl_v1', DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1]),
   providerDeliveryId: ASCII_TOKEN_128_SCHEMA,
 })])));
 
@@ -144,7 +157,7 @@ export const PluginWebhookActionInputV1Schema = lazyZodSchema(() => z.readonly(z
     rawBodyBase64: z.string().check(z.maxLength(PLUGIN_WEBHOOK_MAX_ENCODED_RAW_BODY_CHARS_V1)),
   }),
   verified: z.strictObject({
-    verifier: z.union([SIGNED_WEBHOOK_VERIFIER_SCHEMA, z.literal('capabilityUrl_v1')]),
+    verifier: z.union([SIGNED_WEBHOOK_VERIFIER_SCHEMA, z.enum(['capabilityUrl_v1', DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1])]),
     eventType: z.optional(VERIFIED_EVENT_SCHEMA),
   }),
 }).check(z.superRefine((value, context) => {
@@ -307,6 +320,15 @@ export const PluginWebhookSettleResultV1Schema = lazyZodSchema(() => z.readonly(
   z.strictObject({ kind: z.literal('leaseLost') }),
   z.strictObject({ kind: z.literal('unavailable'), code: DIAGNOSTIC_CODE_SCHEMA }),
 ])));
+
+export const PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1 = '/v1/daemon/plugins/webhooks/automation-reply-receipt';
+
+/** Daemon-reported provider confirmation. Agent and provider content stays local. */
+export const PluginWebhookAutomationReplyReceiptRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  runId: asProtocolZod(AutomationIdV1Schema),
+  handoffId: asProtocolZod(AutomationIdV1Schema),
+}));
 
 export type PluginWebhookDeliveryContentV1 = z.infer<typeof PluginWebhookDeliveryContentV1Schema>;
 export type StoredPluginWebhookDeliveryContentV1 = z.infer<typeof StoredPluginWebhookDeliveryContentV1Schema>;

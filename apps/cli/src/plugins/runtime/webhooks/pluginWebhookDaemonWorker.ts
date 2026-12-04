@@ -1,19 +1,13 @@
-import axios from '@/api/client/credentialAxios';
-
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1, PluginWebhookClaimRequestV1, PluginWebhookClaimResultV1 } from '@happier-dev/protocol';
 
-import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { configuration } from '@/configuration';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import type { StoredCredentials } from '@/persistence';
-import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+import { createPluginWebhookDaemonPost } from './daemonHttp';
 
 import {
   processClaimedPluginWebhookDeliveryV1,
@@ -33,27 +27,7 @@ export type PluginWebhookDaemonWorkerHandleV1 = Omit<SingleFlightIntervalLoopHan
 export function createPluginWebhookDaemonHttpTransportV1(credentials: StoredCredentials): PluginWebhookDeliveryWorkerTransportV1 & Readonly<{
   claim(machine: PluginWebhookMachineInstallationV1, signal?: AbortSignal): Promise<ReturnType<typeof PluginWebhookClaimResultV1Schema.parse>>;
 }> {
-  const post = async (path: string, body: unknown, signal?: AbortSignal) => {
-    const publisherHeader = await createDefaultPluginInstallationPublisherHeader({
-      method: 'POST',
-      path,
-      body,
-    });
-    if (!publisherHeader) {
-      throw new Error('plugin_webhook_machine_proof_unavailable');
-    }
-    const response = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, body, {
-      headers: {
-        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        Authorization: `Bearer ${credentials.token}`,
-        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
-      },
-      timeout: configuration.sessionControlHttpTimeoutMs,
-      validateStatus: (status) => status >= 200 && status < 300,
-      ...(signal ? { signal } : {}),
-    });
-    return response.data;
-  };
+  const post = createPluginWebhookDaemonPost(credentials);
   return Object.freeze({
     async claim(machine, signal) {
       const body = PluginWebhookClaimRequestV1Schema.parse({ v: 1, policyVersion: 1, machine });

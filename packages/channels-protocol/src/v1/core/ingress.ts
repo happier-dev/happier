@@ -13,6 +13,7 @@ import {
     defineProtocolUtf8String,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginWebhookConversationOriginV1Schema } from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     CONVERSATION_MESSAGE_CONTENT_PROVENANCE_V1,
@@ -97,6 +98,7 @@ const conversationObservationTransportV1 = defineProtocolObject({
         defineProtocolLiteral(CONVERSATION_OBSERVATION_TRANSPORT_KINDS_V1[2]),
     ]),
     providerDeliveryId: conversationProviderMessageIdV1.optional(),
+    durableWebhook: PluginWebhookConversationOriginV1Schema.optional(),
 }, { policy: 'closed' });
 
 const conversationObservationActorV1 = defineProtocolObject({

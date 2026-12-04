@@ -120,7 +120,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     encryptionMode: "plain",
                     revision: 2,
                     storedContent: encodePlainV1(plainId, "Bot Token", "super-secret-bot-token", {
-                        hostedWorkerConsents: [{ service: "always_on", purpose: "webhook_ingress" }],
+                        hostedWorkerConsents: [{ service: "always_on", purpose: "channel_status_notice" }],
                     }),
                 },
                 {
@@ -163,7 +163,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 opaqueRouteId: randomUUID(),
                 routingKind: "accountEndpoint",
-                verifierKind: "github_hmac_sha256_v1",
+                verifierKind: "telegram_secret_token_v1",
             },
             select: { id: true },
         });
@@ -171,10 +171,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 id: `ep-${randomUUID().slice(0, 8)}`,
                 accountId: owner.id,
-                pluginId: "happier.scm.github",
+                pluginId: "happier.channel.telegram",
                 routeId: route.id,
                 routingKind: "accountEndpoint",
                 enabled: true,
+                telegramStatusNoticeBinding: { resourceId: plainId, resourceRevision: 2, botId: "12345" },
             },
             select: { id: true },
         });
@@ -182,7 +183,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 opaqueRouteId: randomUUID(),
                 routingKind: "accountEndpoint",
-                verifierKind: "github_hmac_sha256_v1",
+                verifierKind: "telegram_secret_token_v1",
             },
             select: { id: true },
         });
@@ -190,10 +191,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 id: `ep-m-${randomUUID().slice(0, 8)}`,
                 accountId: member.id,
-                pluginId: "happier.scm.github",
+                pluginId: "happier.channel.telegram",
                 routeId: memberRoute.id,
                 routingKind: "accountEndpoint",
                 enabled: true,
+                telegramStatusNoticeBinding: { resourceId: plainId, resourceRevision: 2, botId: "12345" },
             },
             select: { id: true },
         });
@@ -222,7 +224,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             resourceId: plainId,
             expectedRevision: 2,
             service: "always_on",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             jobId: "job-forged",
             bindingId: endpoint.id,
             workerIdentity: "connection-worker-1",
@@ -234,11 +236,9 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         // 2. Domain-row minting succeeds for owner + scoped consent matches
         const ownerMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: endpoint.id,
-            resourceId: plainId,
-            expectedRevision: 2,
             requesterAccountId: owner.id,
             jobId: "job-owner-1",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,
@@ -264,14 +264,14 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }));
         expect(expiredRead).toEqual({ ok: false, error: "admission_expired" });
 
-        // 4. Scoped consent blocks cross-purpose use (secret consented for webhook_ingress ONLY, not cloud_machine_wake)
+        // 4. Scoped consent blocks cross-purpose use (secret consented for channel_status_notice ONLY, not cloud_machine_wake)
         const wakeMinted = await inTx((tx) => mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: managedMachine.id,
             requesterAccountId: owner.id,
             resourceId: plainId,
             expectedRevision: 2,
             jobId: "job-wake-1",
-            workerIdentity: "runtime_worker-1",
+            workerIdentity: "runtime-controller-1",
             expiresAt: future,
             now,
         }));
@@ -285,20 +285,19 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 id: `ep-leg-${randomUUID().slice(0, 8)}`,
                 accountId: owner.id,
-                pluginId: "happier.scm.github",
+                pluginId: "happier.channel.telegram",
                 routeId: route.id,
                 routingKind: "accountEndpoint",
                 enabled: true,
+                telegramStatusNoticeBinding: { resourceId: legacyBoolOnlyId, resourceRevision: 1, botId: "12345" },
             },
             select: { id: true },
         });
         const legacyMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: legacyEndpoint.id,
-            resourceId: legacyBoolOnlyId,
-            expectedRevision: 1,
             requesterAccountId: owner.id,
             jobId: "job-legacy",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,
@@ -313,11 +312,9 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         // 6. Team member with active membership can read; after removal fails closed
         const memberMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: memberEndpoint.id,
-            resourceId: plainId,
-            expectedRevision: 2,
             requesterAccountId: member.id,
             jobId: "job-member-1",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,
@@ -332,11 +329,9 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         // Outsider cannot mint against owner's endpoint
         const outsiderMint = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: endpoint.id,
-            resourceId: plainId,
-            expectedRevision: 2,
             requesterAccountId: outsider.id,
             jobId: "job-outsider",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,
@@ -357,20 +352,19 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 id: `ep-e2ee-${randomUUID().slice(0, 8)}`,
                 accountId: owner.id,
-                pluginId: "happier.scm.github",
+                pluginId: "happier.channel.telegram",
                 routeId: route.id,
                 routingKind: "accountEndpoint",
                 enabled: true,
+                telegramStatusNoticeBinding: { resourceId: e2eeId, resourceRevision: 1, botId: "12345" },
             },
             select: { id: true },
         });
         const e2eeMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: e2eeEndpoint.id,
-            resourceId: e2eeId,
-            expectedRevision: 1,
             requesterAccountId: owner.id,
             jobId: "job-e2ee",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,
@@ -385,20 +379,19 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             data: {
                 id: `ep-ext-${randomUUID().slice(0, 8)}`,
                 accountId: owner.id,
-                pluginId: "happier.scm.github",
+                pluginId: "happier.channel.telegram",
                 routeId: route.id,
                 routingKind: "accountEndpoint",
                 enabled: true,
+                telegramStatusNoticeBinding: { resourceId: externalId, resourceRevision: 1, botId: "12345" },
             },
             select: { id: true },
         });
         const extMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
             endpointId: extEndpoint.id,
-            resourceId: externalId,
-            expectedRevision: 1,
             requesterAccountId: owner.id,
             jobId: "job-ext",
-            purpose: "webhook_ingress",
+            purpose: "channel_status_notice",
             workerIdentity: "connection-worker-1",
             expiresAt: future,
             now,

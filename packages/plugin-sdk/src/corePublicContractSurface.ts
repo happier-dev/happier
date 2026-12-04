@@ -115,6 +115,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'resources'
     | 'mcp'
     | 'notifications'
+    | 'reportAutomationReplyDelivered'
     | 'connectedAccounts'
     | 'actions'
     | 'targetedContributions'

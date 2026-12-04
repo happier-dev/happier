@@ -1,5 +1,6 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import {
+    ExecutionTargetV1Schema,
     ManagedPresetAcquisitionWakeV1Schema,
     ManagedWakeTargetV1Schema,
     type ManagedPresetAcquisitionWakeV1,
@@ -27,6 +28,8 @@ import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPr
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from '@/app/plugins/availability/operations';
+import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -34,7 +37,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
-import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
 import { readMachineDaemonSocketIdentity } from '@/app/machines/machineDaemonPresence';
@@ -368,7 +371,7 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     if (guestAccess.kind !== 'admitted' || guestAccess.installationId !== guest.installationId) {
         throw new ManagedMachineError('permission_denied');
     }
-    return { guest, guestAccess };
+    return { guest, guestAccess, managed };
 }
 
 /**
@@ -484,15 +487,24 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
             accountId: true,
             state: true,
             revision: true,
+            metadataDeleteAt: true,
             claimedByMachineId: true,
             targetMachineId: true,
             targetMachineInstallationId: true,
+            executionTarget: true,
+            targetPluginId: true,
+            targetPluginVersion: true,
+            endpoint: { select: { enabled: true, revokedAt: true, releasedAt: true,
+                route: { select: { enabled: true, revokedAt: true } } } },
         },
     });
-    if (!delivery) {
+    const target = ExecutionTargetV1Schema.safeParse(delivery?.executionTarget);
+    if (!delivery || !target.success || target.data.kind !== 'managedPreset'
+        || target.data.homeId !== input.homeId || target.data.presetId !== input.presetId
+        || target.data.controllerMachineId !== input.controller?.machineId) {
         throw new ManagedMachineError('admission_unavailable');
     }
-    const { guest, guestAccess } = await requireManagedPresetBindAuthorityInTx(tx, {
+    const { guest, guestAccess, managed } = await requireManagedPresetBindAuthorityInTx(tx, {
         custodianAccountId: input.custodianAccountId,
         homeId: input.homeId,
         controller: input.controller,
@@ -508,27 +520,52 @@ export async function bindPresetAcquiredMachineToWebhookDeliveryInTx(tx: Tx, inp
     ) {
         return { bound: true, alreadyBound: true };
     }
-    if (delivery.state !== 'queued' || delivery.claimedByMachineId !== null) {
+    if (delivery.state !== 'queued' || delivery.claimedByMachineId !== null || delivery.targetMachineId !== null
+        || delivery.metadataDeleteAt <= new Date() || !delivery.endpoint.enabled || delivery.endpoint.revokedAt !== null
+        || delivery.endpoint.releasedAt !== null || !delivery.endpoint.route.enabled || delivery.endpoint.route.revokedAt !== null) {
         return { bound: false };
     }
+    if (managed.machineSetup !== null && readManagedCreationSetup(managed).runnable) {
+        return { bound: false };
+    }
+    const materializations = await tx.pluginMachineMaterialization.findMany({
+        where: { accountId: delivery.accountId, serverIdentityId: input.homeId, machineId: guest.id,
+            pluginId: delivery.targetPluginId, version: delivery.targetPluginVersion, enabled: true },
+        select: { materializationId: true },
+        orderBy: { materializationId: 'asc' },
+    });
+    let materializationId: string | undefined;
+    for (const candidate of materializations) {
+        const current = await resolveCurrentClaimablePluginMachineMaterializationTx({
+            tx, accountId: delivery.accountId, serverIdentityId: input.homeId,
+            machineId: guest.id, machineInstallationId: guestAccess.installationId,
+            materializationId: candidate.materializationId, pluginId: delivery.targetPluginId,
+            version: delivery.targetPluginVersion, requiredMachineOperationCapability: 'pluginWebhookClaim',
+        });
+        if (current.kind !== 'current') continue;
+        materializationId = candidate.materializationId;
+        break;
+    }
+    if (!materializationId) return { bound: false };
     const updated = await tx.pluginWebhookDelivery.updateMany({
         where: {
             id: delivery.id,
             state: 'queued',
             claimedByMachineId: null,
+            targetMachineId: null,
             revision: delivery.revision,
         },
         data: {
             targetMachineId: input.enrolledMachineId,
             targetMachineInstallationId: guestAccess.installationId,
+            targetMaterializationId: materializationId,
             revision: { increment: 1 },
         },
     });
     if (updated.count !== 1) return { bound: false };
-    await markAccountChanged(tx, {
-        accountId: guest.accountId,
-        kind: 'account',
-        entityId: delivery.id,
+    await markPluginWebhookAccountChangedInTxV1(tx, {
+        accountId: delivery.accountId,
+        pluginId: delivery.targetPluginId,
     });
     return { bound: true };
 }
@@ -908,6 +945,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                 select: { id: true, accountId: true, endpointId: true, targetMachineId: true },
             });
             for (const delivery of queuedDeliveries) {
+                if (!delivery.targetMachineId) continue;
                 webhookInputs.push({
                     actorAccountId: delivery.accountId,
                     machineId: delivery.targetMachineId,
@@ -947,7 +985,18 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const presetAcquisitions: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
         const controllerManageByAccountId = new Map<string, boolean>();
-        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const requesterMayManageController = async (accountId: string) => {
+            const resolved = controllerManageByAccountId.get(accountId);
+            if (resolved !== undefined) return resolved;
+            const admitted = await resolveMachineAdmissionInTx(tx, {
+                actorAccountId: accountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
+            });
+            const allowed = admitted.kind === 'admitted' && admitted.installationId === request.controller.installationId;
+            controllerManageByAccountId.set(accountId, allowed);
+            return allowed;
+        };
+        const now = new Date();
+        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1, fixedBindings: 16 })) {
             const queuedPresetRuns = await tx.automationRun.findMany({
                 where: {
                     accountId: { in: [...accountIds] },
@@ -973,18 +1022,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     presetTarget.homeId !== request.homeId
                     || presetTarget.controllerMachineId !== request.controller.machineId
                 ) continue;
-                let allowed = controllerManageByAccountId.get(run.accountId);
-                if (allowed === undefined) {
-                    const admitted = await resolveMachineAdmissionInTx(tx, {
-                        actorAccountId: run.accountId,
-                        machineId: request.controller.machineId,
-                        requiredRole: 'manage',
-                        requireOnline: false,
-                    });
-                    allowed = admitted.kind === 'admitted' && admitted.installationId === request.controller.installationId;
-                    controllerManageByAccountId.set(run.accountId, allowed);
-                }
-                if (!allowed) continue;
+                if (!await requesterMayManageController(run.accountId)) continue;
                 presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
                     homeId: request.homeId,
                     presetId: presetTarget.presetId,
@@ -993,6 +1031,29 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     revision: run.revision,
                     controller: request.controller,
                     reason: 'admitted-work',
+                }));
+            }
+            const deliveries = await tx.pluginWebhookDelivery.findMany({
+                where: {
+                    accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: null,
+                    metadataDeleteAt: { gt: now },
+                    AND: [
+                        { executionTarget: jsonPathEquals(['homeId'], request.homeId) },
+                        { executionTarget: jsonPathEquals(['controllerMachineId'], request.controller.machineId) },
+                    ],
+                    endpoint: { enabled: true, revokedAt: null, releasedAt: null, route: { enabled: true, revokedAt: null } },
+                },
+                select: { id: true, accountId: true, endpointId: true, revision: true, executionTarget: true },
+            });
+            for (const delivery of deliveries) {
+                const target = ExecutionTargetV1Schema.safeParse(delivery.executionTarget);
+                if (!target.success || target.data.kind !== 'managedPreset'
+                    || !await requesterMayManageController(delivery.accountId)) continue;
+                presetAcquisitions.push(ManagedPresetAcquisitionWakeV1Schema.parse({
+                    homeId: request.homeId, presetId: target.data.presetId,
+                    requestId: delivery.id, accountId: delivery.accountId, revision: delivery.revision,
+                    origin: { kind: 'webhook-delivery', deliveryId: delivery.id, endpointId: delivery.endpointId },
+                    controller: request.controller, reason: 'admitted-work',
                 }));
             }
         }

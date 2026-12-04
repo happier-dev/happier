@@ -1,4 +1,5 @@
 import { connect as netConnect, type Socket } from "node:net";
+import { request as httpRequest } from 'node:http';
 
 import Fastify, { type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -10,6 +11,7 @@ import {
     type PluginWebhookDistributedScopeV1,
 } from "@/app/plugins/webhooks/admission";
 import { registerPluginWebhookIngressRoute } from "./registerPluginWebhookIngressRoute";
+import { readPluginWebhookSignedVerifierV1 } from '@/app/plugins/webhooks/verifiers/catalog';
 
 // Spy on the route store: the sole route lookup must live inside signature
 // verifier preparation, so admission-order tests observe it without touching a
@@ -38,6 +40,35 @@ const ENABLED_ENV = {
 const TEST_PROCESS_WORKING_BYTES = chargePluginWebhookWorkingBytesV1(1_024);
 
 describe("public plugin webhook ingress route", () => {
+    it('rejects duplicate token headers even when their joined value is a valid configured GitLab token', async () => {
+        const app = await createApp({
+            env: ENABLED_ENV,
+            ingest: async ({ headers }) => {
+                const verifier = readPluginWebhookSignedVerifierV1('gitlab_token_v1')!.createVerifier('first, second');
+                return verifier.verify(headers['x-gitlab-token'])
+                    ? { kind: 'accepted', deliveryId: 'delivery', duplicate: false }
+                    : { kind: 'rejected', statusCode: 401, code: 'unauthorized' };
+            },
+            processAdmission: createPluginWebhookProcessAdmissionV1({ maxRequests: 2, maxWorkingBytes: TEST_PROCESS_WORKING_BYTES }),
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const address = app.server.address();
+        if (!address || typeof address === 'string') throw new Error('expected a listening TCP address');
+        for (const [token, status] of [['first, second', 202], [['first', 'second'], 401]] as const) {
+            const statusCode = await new Promise<number | undefined>((resolve, reject) => {
+                const request = httpRequest({ hostname: '127.0.0.1', port: address.port, method: 'POST',
+                    path: '/v1/plugins/webhooks/opaque-gitlab', headers: { 'content-type': 'application/json',
+                        'content-length': '2', 'x-gitlab-token': typeof token === 'string' ? token : [...token] } }, (response) => {
+                    response.resume();
+                    response.on('end', () => resolve(response.statusCode));
+                });
+                request.on('error', reject);
+                request.end('{}');
+            });
+            expect(statusCode).toBe(status);
+        }
+    });
     const apps: Array<ReturnType<typeof Fastify>> = [];
 
     afterEach(async () => {
@@ -170,12 +201,7 @@ describe("public plugin webhook ingress route", () => {
         expect(order.filter((step) => step === "distributed")).toHaveLength(1);
     });
 
-    it("acquires distributed public-route pressure from the opaque route identity before any route lookup", async () => {
-        // r0.20 admits the shared public route by its opaque URL identity before
-        // any database or credential work. The route resolution belongs solely
-        // to signature verifier preparation, so a matching identity performs
-        // exactly one lookup after admission and an unknown identity still pays
-        // the shared pressure scope instead of a cheaper database probe.
+    it("applies distributed client pressure before any route lookup", async () => {
         routeStoreState.findActivePluginWebhookRouteV1.mockReset();
         const order: string[] = [];
         routeStoreState.findActivePluginWebhookRouteV1.mockImplementation(async (opaqueRouteId: string) => {
@@ -307,13 +333,11 @@ describe("public plugin webhook ingress route", () => {
             payload: Buffer.from("{}"),
         })).resolves.toMatchObject({ statusCode: 202 });
 
-        // Anyone who learns the public URL can reach the unauthenticated hop, so
-        // it charges the shared route only. The endpoint and Account budgets
-        // belong to one tenant and are charged after the request authenticated.
+        // The pre-verification hop charges the client budget. A verified
+        // delivery also charges the resolved endpoint and Account budgets.
         expect(distributedAcquire).toHaveBeenCalledTimes(2);
         expect(distributedAcquire.mock.calls[0]?.[0]).toEqual([
-            expect.objectContaining({ key: expect.stringMatching(/^public-ingress:/u), ratePerMinute: 5, concurrency: 2 }),
-            expect.objectContaining({ key: expect.stringMatching(/^route:/u), ratePerMinute: 5, concurrency: 2 }),
+            expect.objectContaining({ key: expect.stringMatching(/^client-ip:/u), ratePerMinute: 5, concurrency: 2 }),
         ]);
         expect(distributedAcquire.mock.calls[1]?.[0]).toEqual([
             expect.objectContaining({ ratePerMinute: 3, concurrency: 1 }),
@@ -371,11 +395,7 @@ describe("public plugin webhook ingress route", () => {
             })).resolves.toMatchObject({ statusCode: 202 });
         }
 
-        const routeScopes = acquiredScopes.filter((scopes) => scopes.length === 2 && scopes.some((scope) => scope.key.startsWith('public-ingress:')) && scopes.some((scope) => scope.key.startsWith('route:')));
         const tenantScopes = acquiredScopes.filter((scopes) => scopes.length === 2 && scopes.some((scope) => scope.key.startsWith('endpoint:')));
-        expect(routeScopes).toHaveLength(2);
-        expect(routeScopes[0]?.[0]?.key).toBe(routeScopes[1]?.[0]?.key);
-        expect(routeScopes[0]?.[1]?.key).not.toBe(routeScopes[1]?.[1]?.key);
         expect(tenantScopes).toHaveLength(2);
         expect(tenantScopes[0]?.[0]?.key).not.toBe(tenantScopes[1]?.[0]?.key);
         expect(tenantScopes[0]?.[1]?.key).toBe(tenantScopes[1]?.[1]?.key);
@@ -411,57 +431,31 @@ describe("public plugin webhook ingress route", () => {
 
         expect(distributedAcquire).toHaveBeenCalledTimes(1);
         expect(distributedAcquire.mock.calls[0]?.[0]).toEqual([
-            expect.objectContaining({ key: expect.stringMatching(/^public-ingress:/u) }),
-            expect.objectContaining({ key: expect.stringMatching(/^route:/u) }),
+            expect.objectContaining({ key: expect.stringMatching(/^client-ip:/u) }),
         ]);
     });
 
-    it("applies aggregate public-ingress pressure together with the per-route scope", async () => {
-        // A stateful stand-in for the Redis admission owner: every request pays
-        // both the aggregate public-ingress scope and its route-specific scope.
-        // Unknown or rotating route IDs therefore cannot sidestep the shared
-        // public-ingress pressure by minting ever-new per-route buckets.
-        const acquisitionsByKey = new Map<string, number>();
-        const distributedAdmission = {
-            acquire: async (scopes: readonly PluginWebhookDistributedScopeV1[]) => {
-                for (const scope of scopes) {
-                    if ((acquisitionsByKey.get(scope.key) ?? 0) >= 1) {
-                        return { ok: false as const, code: "rate" as const, retryAfterMs: 60_000 };
-                    }
-                }
-                for (const scope of scopes) acquisitionsByKey.set(scope.key, (acquisitionsByKey.get(scope.key) ?? 0) + 1);
-                return { ok: true as const, release: vi.fn(async () => {}) };
-            },
-        };
+    it.each([
+        ["single-process", {}, 202],
+        ["split API", { SERVER_ROLE: "api" }, 503],
+        ["clustered API", { HAPPIER_SOCKET_ADAPTER: "redis-streams" }, 503],
+    ] as const)("returns %s ingress availability when Redis is unconfigured", async (_topology, topologyEnv, statusCode) => {
         const app = await createApp({
-            env: {
-                ...ENABLED_ENV,
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_RATE_PER_MINUTE: "1",
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ROUTE_CONCURRENCY: "1",
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENDPOINT_RATE_PER_MINUTE: "100",
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENDPOINT_CONCURRENCY: "10",
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ACCOUNT_RATE_PER_MINUTE: "100",
-                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ACCOUNT_CONCURRENCY: "10",
-            },
-            ingest: vi.fn(async () => ({ kind: "accepted" as const, deliveryId: "delivery-route-pressure", duplicate: false })),
-            processAdmission: createPluginWebhookProcessAdmissionV1({ maxRequests: 4, maxWorkingBytes: chargePluginWebhookWorkingBytesV1(4_096) }),
-            distributedAdmission,
-        });
-        const post = (opaqueRouteId: string) => app.inject({
-            method: "POST" as const,
-            url: `/v1/plugins/webhooks/${opaqueRouteId}`,
-            headers: { "content-type": "application/octet-stream" },
-            payload: Buffer.from("{}"),
+            env: { ...ENABLED_ENV, ...topologyEnv },
+            ingest: async () => ({ kind: "accepted", deliveryId: "delivery-without-redis", duplicate: false }),
         });
 
-        await expect(post("opaque-route-pressure-one")).resolves.toMatchObject({ statusCode: 202 });
-        await expect(post("opaque-route-pressure-one")).resolves.toMatchObject({ statusCode: 429 });
-        await expect(post("opaque-route-pressure-two")).resolves.toMatchObject({ statusCode: 429 });
+        await expect(app.inject({
+            method: "POST",
+            url: "/v1/plugins/webhooks/opaque-no-redis",
+            headers: { "content-type": "application/octet-stream" },
+            payload: Buffer.from("{}"),
+        })).resolves.toMatchObject({ statusCode, body: "" });
     });
 
     it("maps authenticated tenant-admission refusal to its typed public response and releases the route reservation", async () => {
-        // The route pre-authorizes only the shared route scope; the tenant
-        // scopes are acquired at the verified routing point. When that
+        // The route first reserves only the client scope. It acquires tenant
+        // scopes at the verified routing point. When that
         // acquisition refuses, the public answer must keep the rate/concurrency
         // distinction and its Retry-After — a bare 503 would collapse the two
         // failure modes the policy owner distinguishes.
@@ -615,10 +609,11 @@ describe("public plugin webhook ingress route", () => {
 
         let resolveNext!: (value: IteratorResult<Uint8Array>) => void;
         const request = {
+            ip: "192.0.2.1",
             query: {},
             headers: { "content-length": "1", "content-type": "application/octet-stream" },
             params: { opaqueRouteId: "opaque-client-abort" },
-            raw: { complete: false, destroy: vi.fn() },
+            raw: { complete: false, destroy: vi.fn(), rawHeaders: ['content-length', '1', 'content-type', 'application/octet-stream'] },
             body: {
                 [Symbol.asyncIterator]() {
                     return {
@@ -694,10 +689,11 @@ describe("public plugin webhook ingress route", () => {
         await registration;
 
         const request = {
+            ip: "192.0.2.1",
             query: {},
             headers: { "content-length": "1", "content-type": "application/octet-stream" },
             params: { opaqueRouteId: "opaque-client-abort-during-admission" },
-            raw: { complete: false, destroy: vi.fn() },
+            raw: { complete: false, destroy: vi.fn(), rawHeaders: ['content-length', '1', 'content-type', 'application/octet-stream'] },
         };
         const reply: any = {
             sent: false,

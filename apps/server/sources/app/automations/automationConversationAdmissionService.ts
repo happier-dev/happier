@@ -5,9 +5,12 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { isAutomationReplyHandoffIdForRunV1 } from '@happier-dev/protocol/automations/automationReplyHandoffIdentityV1';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { openAutomationConversationReplyContextStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
+import type { PluginWebhookConversationOriginV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { Prisma } from "@prisma/client";
 
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
+import { linkPluginWebhookAutomationRunInTx, readPluginWebhookConversationOriginInTx, type PluginWebhookAutomationOrigin } from "@/app/plugins/webhooks/automationCustody";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -480,11 +483,17 @@ type ConversationRunAdmissionPlanV1 = Readonly<{
     reconcileExistingRow: (row: ExistingConversationOccurrenceRow) => "match" | "mismatch" | "unavailable";
 }>;
 
+type ConversationWebhookAdmissionEvidence = Readonly<{
+    webhookInvocationReference?: PluginWebhookInvocationReferenceV1;
+    durableWebhook?: PluginWebhookConversationOriginV1;
+}>;
+
 async function createConversationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     caller: AutomationConversationAdmissionCallerV1;
     plan: ConversationRunAdmissionPlanV1;
+    webhookOrigin: PluginWebhookAutomationOrigin | null;
 }>): Promise<AutomationConversationAdmitResultV1> {
     const { tx, plan } = params;
     const automation = await tx.automation.findFirst({
@@ -569,6 +578,13 @@ async function createConversationRunTx(params: Readonly<{
     }
     if (result.kind === "rejoined") return rejoined(result.run);
     if (result.run.errorCode === "bot_paused") return refused("bot_paused");
+    if (params.webhookOrigin && plan.replyHandoff !== null) {
+        await linkPluginWebhookAutomationRunInTx(tx, {
+            ...params.webhookOrigin,
+            accountId: params.accountId,
+            runId: result.run.id,
+        });
+    }
     return admitted(result.run.id);
 }
 
@@ -577,7 +593,7 @@ async function assertCurrentAdmissionCallerTx(params: Readonly<{
     accountId: string;
     serverIdentityId: string;
     caller: AutomationConversationAdmissionCallerV1;
-}>): Promise<void> {
+}> & ConversationWebhookAdmissionEvidence): Promise<PluginWebhookAutomationOrigin | null> {
     try {
         await assertCurrentAutomationEventCallerMaterializationTx(params);
     } catch (error) {
@@ -586,6 +602,34 @@ async function assertCurrentAdmissionCallerTx(params: Readonly<{
         }
         throw error;
     }
+    const { durableWebhook, webhookInvocationReference: reference } = params;
+    if (reference === undefined) {
+        if (durableWebhook === undefined) return null;
+        const origin = await readPluginWebhookConversationOriginInTx(params.tx, {
+            origin: durableWebhook,
+            accountId: params.accountId,
+            machineId: params.caller.machineId,
+            machineInstallationId: params.caller.machineInstallationId,
+        });
+        if (origin === null) throw new AutomationConversationAdmissionCallerError();
+        return origin;
+    }
+    if (
+        reference.target.materialization.machineId !== params.caller.machineId
+        || reference.target.machineInstallationId !== params.caller.machineInstallationId
+        || (durableWebhook !== undefined && (
+            durableWebhook.deliveryId !== reference.deliveryId
+            || durableWebhook.endpointId !== reference.endpoint.webhookEndpointId
+        ))
+    ) {
+        throw new AutomationConversationAdmissionCallerError();
+    }
+    const custody = await validateCurrentPluginWebhookInvocationReferenceTxV1({
+        ...params,
+        reference,
+    });
+    if (custody.kind !== "ready") throw new AutomationConversationAdmissionCallerError();
+    return { deliveryId: reference.deliveryId, pluginId: custody.webhookContribution.pluginId };
 }
 
 /**
@@ -599,7 +643,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
     accountId: string;
     caller: AutomationConversationAdmissionCallerV1;
     hostEvidence: unknown;
-}>): Promise<AutomationConversationAdmitResultV1> {
+}> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const hostEvidence = AutomationConversationAdmitEncryptedHostEvidenceV1Schema.parse(
         params.hostEvidence,
     );
@@ -612,12 +656,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
-        await assertCurrentAdmissionCallerTx({
-            tx,
-            accountId: params.accountId,
-            serverIdentityId,
-            caller: params.caller,
-        });
+        const webhookOrigin = await assertCurrentAdmissionCallerTx({ ...params, tx, serverIdentityId });
 
         const replyHandoff = resolveEncryptedReplyHandoffAdmissionPlan(hostEvidence.replyHandoff);
         if (replyHandoff === "invalid") return blocked("temporarilyUnavailable");
@@ -649,6 +688,7 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
             tx,
             accountId: params.accountId,
             caller: params.caller,
+            webhookOrigin,
             plan: {
                 automationId: hostEvidence.automationId,
                 occurrenceKey: hostEvidence.occurrenceKey,
@@ -681,7 +721,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
     caller: AutomationConversationAdmissionCallerV1;
     input: unknown;
     replyHandoff?: unknown;
-}>): Promise<AutomationConversationAdmitResultV1> {
+}> & ConversationWebhookAdmissionEvidence): Promise<AutomationConversationAdmitResultV1> {
     const input = AutomationConversationAdmitInputV1Schema.parse(params.input);
     // This writer is the one place the caller-stamped machine/installation/
     // materialization is frozen next to the payload-named delivery Action. Any
@@ -696,12 +736,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
-        await assertCurrentAdmissionCallerTx({
-            tx,
-            accountId: params.accountId,
-            serverIdentityId,
-            caller: params.caller,
-        });
+        const webhookOrigin = await assertCurrentAdmissionCallerTx({ ...params, tx, serverIdentityId });
 
         const evidence = buildConversationEvidence({
             input,
@@ -746,6 +781,7 @@ export async function admitAutomationConversationV1(params: Readonly<{
             tx,
             accountId: params.accountId,
             caller: params.caller,
+            webhookOrigin,
             plan: {
                 automationId: input.automationId,
                 occurrenceKey,

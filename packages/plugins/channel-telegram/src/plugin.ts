@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/channels-protocol/v1';
 import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import { telegramConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
@@ -19,7 +19,10 @@ import {
   TELEGRAM_CHANNEL_ACTION_IDS,
   TELEGRAM_CHANNEL_PLUGIN_ID,
   TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID,
+  TELEGRAM_UPDATES_WEBHOOK_ID,
+  TELEGRAM_UPDATES_WEBHOOK_VERIFIER,
 } from './constants.js';
+import { receiveTelegramWebhook } from './telegramWebhook.js';
 import {
   admitTelegramAutomationEvent,
   TELEGRAM_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
@@ -33,24 +36,16 @@ import {
   fetchTelegramAttachments,
   createTelegramObservationPoller,
   setupTelegramChatEventSource,
+  registerTelegramWebhook,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
+  TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA,
   TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA,
   TELEGRAM_SETUP_GUIDANCE,
 } from './channelActions.js';
 
 
 const providers = ConversationProvidersContributionProtocolV1;
-
-/**
- * The Channels provider protocol leaves `setup` and `setupRemediation` input
- * contributor-defined, so this plugin declares the shape. Both roles need
- * exactly the selected bot account and both handlers read the same
- * declaration, so the manifest the host enforces and the value the handler
- * receives cannot drift apart.
- */
-const TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA: PluginJsonSchema =
-  TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema;
 
 function createTelegramPluginDefinition() {
   const poller = createTelegramObservationPoller();
@@ -158,7 +153,34 @@ function createTelegramPluginDefinition() {
     },
   },
   notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendTelegramNotification } },
+  webhooks: {
+    [TELEGRAM_UPDATES_WEBHOOK_ID]: {
+      title: 'Telegram updates',
+      verifier: { kind: TELEGRAM_UPDATES_WEBHOOK_VERIFIER, routing: 'accountEndpoint' },
+      handlerAction: { localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
+    },
+  },
   actions: {
+    [TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister]: {
+      title: 'Register Telegram webhook',
+      inputSchema: providers.operations.webhookRegistration.declaration.input.schema.jsonSchema,
+      resultSchema: providers.operations.webhookRegistration.declaration.resultSchema.jsonSchema,
+      surfaces: providers.operations.webhookRegistration.declaration.surfaces,
+      dangerLevel: providers.operations.webhookRegistration.declaration.dangerLevel,
+      secretInputPaths: ['secretToken'],
+      approvalInputCustody: 'live_only',
+      hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE }],
+      run: registerTelegramWebhook,
+    },
+    [TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive]: {
+      title: 'Receive a verified Telegram update',
+      execution: { target: 'daemon' },
+      surfaces: ['plugin'],
+      inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      run: receiveTelegramWebhook,
+    },
     [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
       title: 'Choose Telegram notification destination',
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
@@ -175,7 +197,7 @@ function createTelegramPluginDefinition() {
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
       title: 'Set up Telegram Channels',
       description: 'Verifies the selected Telegram bot for Channels setup.',
-      inputSchema: TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA,
+      inputSchema: TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
       // Core owns the present-user setup flow and persistence. This provider
       // returns only setup facts, so direct UI invocation would strand them.
@@ -205,6 +227,24 @@ function createTelegramPluginDefinition() {
             connectedAccountOptions: true,
             required: true,
           },
+          {
+            path: 'transport',
+            title: 'Receive messages',
+            widget: 'select',
+            defaultValue: 'checkpointedPull',
+            options: [
+              { value: 'checkpointedPull', label: 'Poll Telegram' },
+              { value: 'durablePush', label: 'Receive webhooks' },
+            ],
+          },
+          {
+            path: 'directChatId',
+            title: 'Private Telegram chat ID',
+            description: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            widget: 'text',
+            visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+            requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+          },
         ],
       },
       run: poller.setup,
@@ -212,7 +252,7 @@ function createTelegramPluginDefinition() {
     [TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation]: {
       title: 'Remove Telegram webhook',
       description: 'Remove the selected bot’s webhook so Happier can use checkpointed polling.',
-      inputSchema: TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA,
+      inputSchema: TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setupRemediation.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.setupRemediation.declaration.surfaces,
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
@@ -372,6 +412,7 @@ function createTelegramPluginDefinition() {
           descriptor: { v: 1, displayName: 'Telegram', setupGuidance: TELEGRAM_SETUP_GUIDANCE },
           operations: {
             setup: providers.operations.setup.bind(TELEGRAM_CHANNEL_ACTION_IDS.setup),
+            webhookRegistration: providers.operations.webhookRegistration.bind(TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister),
             setupRemediation: providers.operations.setupRemediation.bind(
               TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
             ),

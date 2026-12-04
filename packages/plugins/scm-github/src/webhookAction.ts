@@ -8,6 +8,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isAutomationEventSourcesListPageProgressingV1, projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 import {
   normalizeGithubWebhookDelivery,
@@ -60,8 +61,10 @@ function isMatchingWebhookContributionCaller(
   input: PluginWebhookActionInput,
   context: PluginInvocationContext,
 ): boolean {
-  return input.endpoint.webhookContribution.pluginId === GITHUB_PLUGIN_ID
-    && input.endpoint.webhookContribution.localId === GITHUB_WEBHOOK_CONTRIBUTION_ID
+  const { webhookContribution, webhookEndpointId } = input.endpoint;
+  return webhookContribution.pluginId === GITHUB_PLUGIN_ID
+    && (webhookContribution.localId === GITHUB_WEBHOOK_CONTRIBUTION_ID
+      || (webhookContribution.localId === GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.localId && webhookEndpointId !== undefined))
     && context.caller?.kind === 'host'
     && context.caller.contribution.id === input.endpoint.webhookContribution.localId
     && context.caller.contribution.qualifiedId
@@ -78,12 +81,14 @@ function invalidWebhookCallerResult(): PluginWebhookActionResult {
 function isGithubAutomationDefinitionForSource(
   definition: GithubAutomationWebhookSourceDefinitionV1,
   sourceInstanceId: string,
+  webhookEndpointId: PluginWebhookActionInput['endpoint']['webhookEndpointId'],
 ): boolean {
   return definition.eventRef.pluginId === GITHUB_PLUGIN_ID
     && isGithubAutomationEventLocalId(definition.eventRef.localId)
     && definition.sourceContractVersion === GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION
     && definition.sourceInstanceId === sourceInstanceId
-    && definition.observationTransport.kind === 'durablePush';
+    && definition.observationTransport.kind === 'durablePush'
+    && (webhookEndpointId === undefined || definition.observationTransport.webhookEndpointId === webhookEndpointId);
 }
 
 function isCheckpointSafeAdmissionResult(
@@ -228,7 +233,7 @@ async function admitAutomationWebhookEvent(params: Readonly<{
 }>): Promise<PluginWebhookActionResult> {
   const currentSources = params.currentSources;
   const providerDefinitions = currentSources.definitions.filter((definition) => (
-    isGithubAutomationDefinitionForSource(definition, params.normalized.sourceInstanceId)
+    isGithubAutomationDefinitionForSource(definition, params.normalized.sourceInstanceId, params.input.endpoint.webhookEndpointId)
   ));
   const catalogReports = catalogStatusReports({
     definitions: providerDefinitions,

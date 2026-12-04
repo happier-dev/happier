@@ -25,6 +25,7 @@ vi.mock('@/plugins/installations/publisherProof', () => ({
 }));
 
 import { createAutomationConversationActionExecutor } from './automationConversationActionExecutor';
+import { runWithPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
 
 const credentials = {
   token: 'token_test',
@@ -119,6 +120,66 @@ function e2eeAccountFixture() {
 describe('createAutomationConversationActionExecutor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each(['claimed', 'retained'] as const)('signs %s webhook custody alongside sealed Conversation evidence', async (custody) => {
+    transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
+    transportMocks.post.mockResolvedValueOnce({
+      data: { kind: 'admitted', runId: 'run-1', checkpointSafe: true },
+    });
+    const executor = createAutomationConversationActionExecutor({
+      credentials, ...currentCaller, ...e2eeAccountFixture().deps,
+    });
+    const referenceWithoutLease = {
+      v: 1 as const,
+      deliveryId: 'delivery-1',
+      endpoint: {
+        webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', revision: 1,
+        webhookContribution: { pluginId: 'happier.channel-telegram', localId: 'telegram-updates' },
+        handlerActionLocalId: 'receive-webhook', sourceInstanceId: 'source-1',
+      },
+      target: {
+        materialization: {
+          pluginId: 'happier.channel-telegram',
+          machineId: callerMaterialization.machineId,
+          materializationId: 'materialization-telegram',
+        },
+        machineInstallationId: 'installation-1',
+      },
+    };
+    const lease = { leaseId: 'lease-1', revision: 2 };
+    const durableWebhook = {
+      deliveryId: referenceWithoutLease.deliveryId,
+      endpointId: referenceWithoutLease.endpoint.webhookEndpointId,
+    };
+    const admit = () => executor({
+      actionId: 'automation.conversation.admit',
+      input: { ...input, durableWebhook },
+      caller: {
+        kind: 'plugin', pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1',
+        occurrenceId: callerOccurrenceId, sourceCustody: callerSourceCustody, materialization: callerMaterialization,
+      },
+    });
+    const admission = custody === 'claimed'
+      ? runWithPluginWebhookInvocationReferenceV1({
+        referenceWithoutLease,
+        readLease: () => lease,
+        signal: new AbortController().signal,
+      }, admit)
+      : admit();
+    await expect(admission).resolves.toMatchObject({ kind: 'admitted', runId: 'run-1' });
+    const body = transportMocks.post.mock.calls[0]?.[1];
+    expect(body).toMatchObject({ durableWebhook, hostEvidence: { t: 'encrypted' } });
+    if (custody === 'claimed') {
+      expect(body).toHaveProperty('webhookInvocationReference', { ...referenceWithoutLease, lease });
+    } else {
+      expect(body).not.toHaveProperty('webhookInvocationReference');
+    }
+    expect(body).not.toHaveProperty('input');
+    expect(JSON.stringify(body)).not.toContain(input.text);
+    expect(transportMocks.createPublisherHeader).toHaveBeenCalledWith({
+      method: 'POST', path: '/v1/automations/conversation/admit', body,
+    });
   });
 
   it.each(['plain', 'e2ee'] as const)('refuses scoped evidence for another binding before %s admission', async (mode) => {

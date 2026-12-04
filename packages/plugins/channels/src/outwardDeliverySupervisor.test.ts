@@ -544,6 +544,7 @@ function backgroundContext(input: Readonly<{
   logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'> & Partial<Pick<PluginInvocationContext['services']['logger'], 'info'>>;
   collection?: (definition: Readonly<{ id: string }>) => MemoryCollection | undefined;
   targetedContributions?: TargetedContributionsService;
+  reportAutomationReplyDelivered?: (input: Readonly<{ runId: string; handoffId: string }>) => Promise<void>;
   watchSession?: (listener: (event?: SessionEvent) => void, sessionId: string) => { dispose(): void };
   executionRouting?: PluginMachineExecutionRoutingV1 | null;
 }>): BackgroundServiceContext {
@@ -580,6 +581,7 @@ function backgroundContext(input: Readonly<{
         executeAdmittedTargetedOperationWithExecutionOrigin: input.executeAdmittedTargetedOperationWithExecutionOrigin,
       },
       targetedContributions: input.targetedContributions ?? targetedProviderDeliveryContributions(),
+      reportAutomationReplyDelivered: input.reportAutomationReplyDelivered,
       logger: { info: vi.fn(), ...input.logger, warn: input.logger?.warn ?? vi.fn() },
     } as unknown as PluginInvocationContext['services'],
   };
@@ -6187,7 +6189,10 @@ describe('Channels outward-delivery supervisor', () => {
     expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private');
   });
 
-  it('redrives retained Automation result custody through the same generic provider path', async () => {
+  it.each([
+    { kind: 'delivered', providerMessageIds: ['provider-message-1'] },
+    { kind: 'outcomeUnknown', providerMessageIds: ['provider-message-1'] },
+  ])('reports only confirmed outward Automation replies ($kind)', async (result) => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await seedProjectionState(state);
@@ -6214,10 +6219,13 @@ describe('Channels outward-delivery supervisor', () => {
       items: [],
     }));
     const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async () => ({
-      result: { kind: 'delivered', providerMessageIds: ['provider-message-1'] },
+      result,
       executionOrigin: providerTransportOrigin,
     }));
-    const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin });
+    const reportAutomationReplyDelivered = vi.fn(async () => {});
+    const context = backgroundContext({
+      state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin, reportAutomationReplyDelivered,
+    });
     const store = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,
@@ -6239,10 +6247,13 @@ describe('Channels outward-delivery supervisor', () => {
       expect.objectContaining({ expectedExecutionRouting: getPluginMachineExecutionRouting(providerTransportOrigin) }),
     );
     expect([...deliveries.rows.values()][0]?.value.payload).toMatchObject({
-      state: 'delivered',
+      state: result.kind,
       attemptCount: 1,
       providerMessageIds: ['provider-message-1'],
     });
+    expect(reportAutomationReplyDelivered.mock.calls).toEqual(result.kind === 'delivered'
+      ? [[{ runId: 'run-1', handoffId: 'handoff-1' }]]
+      : []);
   });
 
   it('permits exactly one generation runner and fully retires it before a later restart', async () => {

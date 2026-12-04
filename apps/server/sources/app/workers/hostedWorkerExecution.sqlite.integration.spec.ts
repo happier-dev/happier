@@ -8,7 +8,7 @@ import {
 import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
 import { runRailwayHostedDeployment } from "@happier-dev/plugins-deploy-railway/hosted";
 import { runCloudflareWorkersHostedDeployment } from "@happier-dev/plugins-deploy-cloudflare/hosted";
-import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { formatPluginWebhookEndpointIdV1, type PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -24,6 +24,7 @@ import { inReadSnapshot } from "@/storage/inTx";
 import {
     readConnectionWorkerSecretInTx,
     readRuntimeWorkerWakeSecretInTx,
+    runHostedTelegramStatusNotice,
 } from "./hostedWorkerExecution";
 
 type HostedWorkerSecretConsentV1 = NonNullable<Extract<SavedSecretResourceContentV1, { v: 1 }>["hostedWorkerConsents"]>[number];
@@ -51,13 +52,13 @@ function encodePlainV1(
     });
 }
 
-async function seedWebhookEndpoint(accountId: string) {
+async function seedWebhookEndpoint(accountId: string, binding?: PluginWebhookTelegramStatusNoticeBindingV1) {
     const route = await db.pluginWebhookRoute.create({
-        data: { opaqueRouteId: randomUUID(), verifierKind: "github_hmac_sha256_v1", routingKind: "accountEndpoint" },
+        data: { opaqueRouteId: randomUUID(), verifierKind: "telegram_secret_token_v1", routingKind: "accountEndpoint" },
     });
     return await db.pluginWebhookEndpoint.create({ data: {
-        id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId, pluginId: "happier.scm.github",
-        routeId: route.id, routingKind: route.routingKind,
+        id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId, pluginId: "happier.channel.telegram",
+        routeId: route.id, routingKind: route.routingKind, ...(binding ? { telegramStatusNoticeBinding: binding } : {}),
     } });
 }
 
@@ -85,6 +86,38 @@ describe("hostedWorkerExecution (narrow-privilege worker classes + domain-minted
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("only sends a Home-authored notice using the durable endpoint binding and preserves transport uncertainty", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const resourceId = randomUUID();
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: account.id, displayName: "Telegram", kind: "token", revision: 1,
+            encryptionMode: "plain",
+            storedContent: encodePlainV1(resourceId, "Telegram", "123456:hosted-test", [
+                { service: "always_on", purpose: "channel_status_notice" },
+            ]),
+        } });
+        const binding = { resourceId, resourceRevision: 1, botId: "123456" };
+        const endpoint = await seedWebhookEndpoint(account.id, binding);
+        const send = vi.fn<typeof fetch>(async (url, init) => {
+            expect(String(url)).toBe("https://api.telegram.org/bot123456:hosted-test/sendMessage");
+            expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({
+                chat_id: "77", text: "Waking your machine…",
+            });
+            return Response.json({ ok: true, result: { message_id: 7 } });
+        });
+        const job = {
+            requesterAccountId: account.id, jobId: "delivery-1", bindingId: endpoint.id,
+            binding, chatId: "77", expiresAt: new Date(Date.now() + 60_000),
+            signal: new AbortController().signal,
+        };
+        await expect(runHostedTelegramStatusNotice(job, send)).resolves.toEqual({ kind: "delivered" });
+        send.mockRejectedValueOnce(new Error("acknowledgement lost"));
+        await expect(runHostedTelegramStatusNotice(job, send)).resolves.toEqual({ kind: "outcomeUnknown" });
+        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2 } });
+        await expect(runHostedTelegramStatusNotice(job, send)).resolves.toEqual({ kind: "refused", error: "resource_changed" });
+        expect(send).toHaveBeenCalledTimes(2);
     });
 
     it("isolates secret access by worker class, propagates Lane 4 typed refusals, and never leaks plaintext into audit logs", async () => {

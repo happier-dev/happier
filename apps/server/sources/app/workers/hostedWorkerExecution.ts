@@ -6,11 +6,17 @@ import {
     type HostedWorkerSavedSecretError,
     type HostedWorkerSavedSecretValue,
     type HostedWorkerSecretUsageContext,
+    readTelegramStatusNoticeSetupSecretInTx,
     type HostedWorkerSavedSecretResult,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
-import type { AdmittedSecretUse } from "@/app/account/savedSecrets/admittedSecretUse";
+import {
+    mintPluginWebhookSecretUseInTx,
+    type AdmittedSecretUse,
+} from "@/app/account/savedSecrets/admittedSecretUse";
 import { PluginError } from "@happier-dev/cli-common/plugins/errors";
 import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
+import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
+import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 type ConnectionWorkerSecretPurpose = "webhook_ingress" | "channel_status_notice";
@@ -73,6 +79,76 @@ export function createConnectionWorker() {
 export async function runHostedMonitorProbe(...args: Parameters<typeof import('./homeMonitorProbe').probeHomeMonitor>) {
     const { probeHomeMonitor } = await import('./homeMonitorProbe');
     return probeHomeMonitor(...args);
+}
+
+type HostedTelegramStatusNoticeGrant = Readonly<{
+    requesterAccountId: string;
+    jobId: string;
+    bindingId: string;
+    binding: PluginWebhookTelegramStatusNoticeBindingV1;
+    expiresAt: Date;
+    signal?: AbortSignal;
+}>;
+
+async function readHostedTelegramStatusNoticeGrant(input: HostedTelegramStatusNoticeGrant) {
+    const { resourceId, resourceRevision } = input.binding;
+    const now = new Date();
+    return await inReadSnapshot(async (tx) => {
+        const minted = await mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: input.bindingId,
+            requesterAccountId: input.requesterAccountId,
+            jobId: input.jobId,
+            purpose: "channel_status_notice",
+            workerIdentity: "connection_worker",
+            expiresAt: input.expiresAt,
+            now,
+            resourceId,
+            expectedRevision: resourceRevision,
+        });
+        if (!minted.ok) return minted;
+        return await readConnectionWorkerSecretInTx(tx, minted.value);
+    });
+}
+
+/** Prove the consented Saved Secret authenticates the same bot as connection setup. */
+export async function validateHostedTelegramStatusNoticeBinding(input: Readonly<{
+    requesterAccountId: string;
+    binding: PluginWebhookTelegramStatusNoticeBindingV1;
+    signal?: AbortSignal;
+}>) {
+    const grant = await inReadSnapshot(tx => readTelegramStatusNoticeSetupSecretInTx(tx, {
+        requesterAccountId: input.requesterAccountId,
+        resourceId: input.binding.resourceId,
+        expectedRevision: input.binding.resourceRevision,
+    }));
+    if (!grant.ok) return grant;
+    const { createTelegramBotApi } = await import('@happier-dev/plugins-channel-telegram/hosted');
+    const bot = await createTelegramBotApi({
+        token: grant.value.secretValue, http: createFetchPluginHttpRuntime(globalThis.fetch),
+    }).getMe({ signal: input.signal });
+    if (!('id' in bot)) return { ok: false as const, error: 'bot_unavailable' as const };
+    if (bot.id !== input.binding.botId) return { ok: false as const, error: 'bot_mismatch' as const };
+    return { ok: true as const };
+}
+
+/** The Home worker can send just the enumerated notice using the setup-pinned bot grant. */
+export async function runHostedTelegramStatusNotice(
+    input: HostedTelegramStatusNoticeGrant & Readonly<{
+        chatId: string;
+        messageThreadId?: string;
+        status?: TelegramHostedStatusNotice;
+    }>,
+    fetchProvider: typeof fetch = globalThis.fetch,
+) {
+    const grant = await readHostedTelegramStatusNoticeGrant(input);
+    if (!grant.ok) return { kind: 'refused' as const, error: grant.error };
+    const { sendTelegramHostedStatusNotice } = await import('@happier-dev/plugins-channel-telegram/hosted');
+    const result = await sendTelegramHostedStatusNotice({
+        ...(input.status ?? { notice: 'wakingMachine' }), chatId: input.chatId, messageThreadId: input.messageThreadId,
+        signal: input.signal ?? new AbortController().signal,
+        token: grant.value.secretValue, http: createFetchPluginHttpRuntime(fetchProvider),
+    });
+    return { kind: result.kind };
 }
 
 /** deployment_worker executes an admitted Git API operation from the deployment environment owner. */

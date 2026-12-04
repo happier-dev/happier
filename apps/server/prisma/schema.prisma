@@ -4451,6 +4451,10 @@ model PluginWebhookEndpoint {
     ensureIdempotencyKey              String?
     ensureRequestFingerprint          String?
     setupKind                         String?
+    telegramStatusNoticeBinding       Json?
+    /// Closed ExecutionTargetV1. NULL preserves an endpoint's legacy materialized Machine target.
+    executionTarget                   Json?
+    routingPolicy                     Json?
     routeId                           String
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)
     accountRoute                      PluginWebhookRoute? @relation("PluginWebhookRouteAccountEndpoint")
@@ -4551,9 +4555,11 @@ model PluginWebhookDelivery {
     route                       PluginWebhookRoute @relation(fields: [routeId], references: [id], onDelete: Restrict)
     deliveryIdentityDigest      String   @unique
     verifierKind                String
-    targetMachineId             String
-    targetMachineInstallationId String
-    targetMaterializationId     String
+    /// Frozen ExecutionTargetV1. Preset deliveries leave the Machine binding empty until enrollment.
+    executionTarget             Json?
+    targetMachineId             String?
+    targetMachineInstallationId String?
+    targetMaterializationId     String?
     targetPluginId              String
     targetPluginVersion         String
     endpointRevision            Int
@@ -4579,6 +4585,10 @@ model PluginWebhookDelivery {
     revision                    Int      @default(0)
     lastErrorCode               String?
     automationAdmissionUnresolved Json?
+    statusNoticeSentAt          DateTime?
+    statusNoticeOutcome         String?
+    automationRunId             String?
+    repliedAt                   DateTime?
     terminalDisposition         String?
     succeededAt                 DateTime?
     deadLetteredAt              DateTime?
@@ -4592,6 +4602,7 @@ model PluginWebhookDelivery {
     updatedAt                   DateTime @updatedAt
 
     @@index([targetMachineId, targetMachineInstallationId, targetMaterializationId, state, nextAttemptAt], map: "plugin_webhook_delivery_target_claim_idx")
+    @@index([accountId, automationRunId], map: "plugin_webhook_delivery_account_run_idx")
     @@index([state, leaseExpiresAt])
     @@index([endpointId, state])
     @@index([accountId, state])

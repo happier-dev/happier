@@ -63,7 +63,7 @@ describe("plugin webhook present-user endpoint routes", () => {
         );
     });
 
-    it("refuses terminal authority before a credential secret can be generated", async () => {
+    it("refuses Directory credential provenance before a credential secret can be generated", async () => {
         const app = createFakeRouteApp();
         const configureCredential = vi.fn(async () => ({
             kind: "configured" as const,
@@ -90,7 +90,8 @@ describe("plugin webhook present-user endpoint routes", () => {
             PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.credential.configure"],
         )({
             userId: "account-authenticated",
-            authAuthority: "account_automation",
+            authAuthority: "present_user",
+            authTokenKind: "account_directory",
             body: {
                 webhookEndpointId: "wh_ep_AAECAwQFBgcICQoLDA0ODw",
                 expectedRevision: 1,

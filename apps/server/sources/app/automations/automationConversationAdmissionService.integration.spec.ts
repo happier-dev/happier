@@ -48,6 +48,7 @@ import {
 import {
     admitAutomationConversationV1 as admitPlainAutomationConversationV1,
     admitEncryptedAutomationConversationV1,
+    AutomationConversationAdmissionCallerError,
 } from "./automationConversationAdmissionService";
 import {
     listAutomationConversationTargetsV1,
@@ -723,6 +724,9 @@ describe("Automation Conversation admission database boundary", () => {
     afterEach(async () => {
         harness?.resetEnv();
         await harness?.resetDbTables([
+            () => db.pluginWebhookDelivery.deleteMany(),
+            () => db.pluginWebhookEndpoint.deleteMany(),
+            () => db.pluginWebhookRoute.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
@@ -819,6 +823,63 @@ describe("Automation Conversation admission database boundary", () => {
             },
         });
     }
+
+    it("refuses retained webhook custody outside the exact endpoint and frozen enrollment", async () => {
+        await configurePlainExistingSessionTarget();
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId: "retained-telegram-route",
+                verifierKind: "telegram_secret_token_v1",
+                routingKind: "accountEndpoint",
+            },
+        });
+        const endpointId = "wh_ep_AAECAwQFBgcICQoLDA0ODw";
+        await db.pluginWebhookEndpoint.create({
+            data: { id: endpointId, accountId: ACCOUNT_ID, routeId: route.id, routingKind: route.routingKind },
+        });
+        const delivery = await db.pluginWebhookDelivery.create({
+            data: {
+                accountId: ACCOUNT_ID,
+                endpointId,
+                routeId: route.id,
+                deliveryIdentityDigest: "retained-telegram-delivery",
+                verifierKind: route.verifierKind,
+                targetMachineId: MACHINE_ID,
+                targetMachineInstallationId: MACHINE_INSTALLATION_ID,
+                targetMaterializationId: "retained-telegram-materialization",
+                targetPluginId: "happier.channel.telegram",
+                targetPluginVersion: "1.0.0",
+                endpointRevision: 1,
+                endpointWebhookContributionId: "telegram-updates-v1",
+                endpointHandlerActionId: "telegram/receive-update",
+                endpointSourceInstanceId: "retained-telegram-source",
+                payloadKind: "plain",
+                wireVersion: 1,
+                payloadVersion: 1,
+                state: "succeeded",
+                terminalDisposition: "accepted",
+                nextAttemptAt: new Date(),
+                metadataDeleteAt: new Date(),
+                receivedAt: new Date(),
+            },
+        });
+        const admit = (claimedEndpointId: string) => admitAutomationConversationV1({
+            accountId: ACCOUNT_ID,
+            caller,
+            input: conversationInput(),
+            durableWebhook: { deliveryId: delivery.id, endpointId: claimedEndpointId },
+        });
+
+        await expect(admit("wh_ep_AAAAAAAAAAAAAAAAAAAAAA")).rejects.toBeInstanceOf(AutomationConversationAdmissionCallerError);
+        await db.pluginWebhookDelivery.update({
+            where: { id: delivery.id },
+            data: { targetMachineInstallationId: "replaced-installation" },
+        });
+        await expect(admit(endpointId)).rejects.toBeInstanceOf(AutomationConversationAdmissionCallerError);
+        await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
+        await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
+            .resolves.toMatchObject({ automationRunId: null, repliedAt: null });
+    });
 
     it("persists resultDelivery:none without handoff facts, a wake, or a claim", async () => {
         const input = conversationInput({ resultDelivery: { kind: "none" } });

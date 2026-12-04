@@ -2,15 +2,19 @@ import { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_
 export { PLUGIN_WEBHOOK_ACTION_IDS_V1, PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1 } from './endpointActionIdsV1.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
+import { SavedSecretResourceIdV1Schema } from '../../account/settings/savedSecretReferenceV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
+import { ExecutionTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { isLoopbackHostname } from '../../server/urls/loopbackHostname.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { PluginMachineMaterializationMachineIdV1Schema, PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import type { PluginJsonSchemaV2 } from '../contributions/publicTypes.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
-import { asProtocolZod, projectZodProtocolSchema } from "../actions/internalProtocolZodAdapter.js";
+import { asProtocolZod, projectZodProtocolSchema } from '../actions/internalProtocolZodAdapter.js';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../actions/protocolComposableSchema.js';
+import type { ProtocolComposableSchema } from '../actions/protocolComposableSchema.js';
 
 export const PLUGIN_WEBHOOK_ENDPOINT_ID_V1_PREFIX = 'wh_ep_' as const;
 
@@ -77,19 +81,93 @@ export const PluginWebhookEndpointReadinessV1Schema = lazyZodSchema(() => z.enum
   'routeUnavailable',
 ]));
 
-const PluginWebhookCapabilityUrlSetupV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('capabilityUrlV1'),
-    checkId: DeploymentIdentifierV1Schema,
+const capabilityUrlKindV1 = lazyDefinition(() => defineProtocolLiteral('capabilityUrlV1'));
+const capabilityUrlCheckIdV1: ProtocolComposableSchema<string, string> = lazyDefinition(() =>
+  projectZodProtocolSchema(DeploymentIdentifierV1Schema));
+const capabilityUrlSetupV1 = lazyDefinition(() => defineProtocolObject({
+  kind: capabilityUrlKindV1,
+  checkId: capabilityUrlCheckIdV1,
+}, { policy: 'closed' }));
+const accountEndpointSetupFieldsV1 = lazyDefinition(() => ({
+  kind: defineProtocolLiteral('accountEndpointV1'),
+  credential: defineProtocolLiteral('serverGenerated'),
 }));
-const PluginWebhookAccountEndpointSetupV1Schema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('accountEndpointV1'),
-    credential: z.literal('serverGenerated'),
+const eventAccountEndpointSetupV1 = lazyDefinition(() => defineProtocolObject(accountEndpointSetupFieldsV1, { policy: 'closed' }));
+
+const providerNumericIdV1 = lazyDefinition(() => defineProtocolString({ pattern: '^[1-9][0-9]{0,19}$' }));
+const telegramStatusNoticeResourceIdV1: ProtocolComposableSchema<string, string> = lazyDefinition(() =>
+  projectZodProtocolSchema(SavedSecretResourceIdV1Schema));
+const telegramStatusNoticeSecretFieldsV1 = lazyDefinition(() => ({
+  resourceId: telegramStatusNoticeResourceIdV1,
+  resourceRevision: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 }));
+export const PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema = lazyDefinition(() => defineProtocolObject(
+  telegramStatusNoticeSecretFieldsV1,
+  { policy: 'closed' },
+));
+const telegramStatusNoticeBindingV1 = lazyDefinition(() => defineProtocolObject({
+  ...telegramStatusNoticeSecretFieldsV1,
+  botId: providerNumericIdV1,
+}, { policy: 'closed' }));
+export const PluginWebhookTelegramStatusNoticeBindingV1Schema = lazyZodSchema(() => asProtocolZod(telegramStatusNoticeBindingV1));
+export type PluginWebhookTelegramStatusNoticeBindingV1 = z.infer<typeof PluginWebhookTelegramStatusNoticeBindingV1Schema>;
+
+const telegramRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: defineProtocolLiteral('telegramSenderAllowListV1'),
+  chatId: defineProtocolString({ pattern: '^-?[1-9][0-9]*$(?![\\s\\S])' }),
+  messageThreadId: defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }).nullable(),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }), { minItems: 1 }),
+}, { policy: 'closed' }));
+const slackRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: defineProtocolLiteral('slackSenderAllowListV1'),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[UW][A-Z0-9]+$(?![\\s\\S])' }), { minItems: 1 }),
+}, { policy: 'closed' }));
+const discordRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: defineProtocolLiteral('discordSenderAllowListV1'),
+  allowedSenderIds: defineProtocolArray(providerNumericIdV1, { minItems: 1 }),
+}, { policy: 'closed' }));
+const emailRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
+  kind: defineProtocolLiteral('emailSenderAllowListV1'),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[^\\s<>@]+@[^\\s<>@]+$(?![\\s\\S])' }), { minItems: 1 }),
+}, { policy: 'closed' }));
+export const PluginWebhookRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
+  telegramRoutingPolicyV1, slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1,
+])));
+export type PluginWebhookRoutingPolicyV1 = z.infer<typeof PluginWebhookRoutingPolicyV1Schema>;
+
+const accountEndpointBindingFieldsV1 = lazyDefinition(() => ({
+  ...accountEndpointSetupFieldsV1,
+  telegramStatusNoticeBinding: telegramStatusNoticeBindingV1.optional(),
+  routingPolicy: defineProtocolUnion([telegramRoutingPolicyV1, emailRoutingPolicyV1]).optional(),
+}));
+const accountEndpointBindingV1 = lazyDefinition(() => defineProtocolObject(accountEndpointBindingFieldsV1, { policy: 'closed' }));
+
+const discordGuildChannelTargetFieldsV1 = lazyDefinition(() => ({
+  kind: defineProtocolLiteral('guildChannel'),
+  guildId: providerNumericIdV1,
+  channelId: providerNumericIdV1,
+}));
+const discordGuildChannelTargetV1 = lazyDefinition(() => defineProtocolObject(discordGuildChannelTargetFieldsV1, { policy: 'closed' }));
+const discordGuildChannelScopeV1 = lazyDefinition(() => defineProtocolObject({
+  ...discordGuildChannelTargetFieldsV1,
+  guildJoinedAtMs: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+}, { policy: 'closed' }));
+const discordInstallationScopeV1 = lazyDefinition(() => defineProtocolUnion([
+  discordGuildChannelScopeV1,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('directMessage'),
+    userId: providerNumericIdV1,
+  }, { policy: 'closed' }),
+]));
+export const PluginWebhookDiscordGuildChannelScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelScopeV1));
+export const PluginWebhookDiscordGuildChannelTargetV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelTargetV1));
+export const PluginWebhookDiscordInstallationScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordInstallationScopeV1));
+export type PluginWebhookDiscordInstallationScopeV1 = z.infer<typeof PluginWebhookDiscordInstallationScopeV1Schema>;
 
 /** Setup the generic Event author can complete without installation authorization. */
-export const PluginWebhookEndpointAuthoringSetupV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.omit(PluginWebhookCapabilityUrlSetupV1Schema, { checkId: true }),
-  PluginWebhookAccountEndpointSetupV1Schema,
+export const PluginWebhookEndpointAuthoringSetupV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: asProtocolZod(capabilityUrlKindV1) }),
+  asProtocolZod(eventAccountEndpointSetupV1),
 ]));
 export type PluginWebhookEndpointAuthoringSetupV1 = z.infer<typeof PluginWebhookEndpointAuthoringSetupV1Schema>;
 
@@ -102,19 +180,63 @@ export function resolvePluginWebhookEndpointAuthoringSetupV1(
   return setup.kind === 'capabilityUrlV1' ? { ...setup, checkId: sourceInstanceId } : setup;
 }
 
-export const PluginWebhookEndpointSetupV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  PluginWebhookCapabilityUrlSetupV1Schema,
-  PluginWebhookAccountEndpointSetupV1Schema,
-  z.strictObject({
-    kind: z.literal('githubSharedInstallationV1'),
-    installationId: z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)),
-    installationAuthorizationRef: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
-  }),
+const githubInstallationBindingV1 = lazyDefinition(() => ({
+  kind: defineProtocolLiteral('githubSharedInstallationV1'),
+  installationId: providerNumericIdV1,
+}));
+const slackInstallationBindingV1 = lazyDefinition(() => ({
+  kind: defineProtocolLiteral('slackSharedInstallationV1'),
+  teamId: defineProtocolString({ pattern: '^T[A-Z0-9]+$' }),
+  appId: defineProtocolString({ pattern: '^A[A-Z0-9]+$' }),
+  routingPolicy: slackRoutingPolicyV1.optional(),
+}));
+const discordInstallationBindingV1 = lazyDefinition(() => ({
+  kind: defineProtocolLiteral('discordSharedInstallationV1'),
+  applicationId: providerNumericIdV1,
+  scope: discordInstallationScopeV1,
+  routingPolicy: discordRoutingPolicyV1.optional(),
+}));
+export const PluginWebhookInstallationAuthorizationRefV1ProtocolSchema: ProtocolComposableSchema<string, string> = lazyDefinition(() => projectZodProtocolSchema(
+  z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+));
+
+export const PluginWebhookEndpointBindingV1ProtocolSchema = lazyDefinition(() => defineProtocolUnion([
+  capabilityUrlSetupV1,
+  accountEndpointBindingV1,
+  defineProtocolObject(githubInstallationBindingV1, { policy: 'closed' }),
+  defineProtocolObject(slackInstallationBindingV1, { policy: 'closed' }),
+  defineProtocolObject(discordInstallationBindingV1, { policy: 'closed' }),
 ]));
+
+const installationAuthorizedEndpointSetupsV1 = lazyDefinition(() => {
+  const authorization = { installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema };
+  return [
+    defineProtocolObject({ ...githubInstallationBindingV1, ...authorization }, { policy: 'closed' }),
+    defineProtocolObject({ ...slackInstallationBindingV1, ...authorization }, { policy: 'closed' }),
+    defineProtocolObject({ ...discordInstallationBindingV1, ...authorization }, { policy: 'closed' }),
+  ] as const;
+});
+
+export const PluginWebhookEndpointSetupV1ProtocolSchema = lazyDefinition(() => defineProtocolUnion([
+  capabilityUrlSetupV1,
+  accountEndpointBindingV1,
+  ...installationAuthorizedEndpointSetupsV1,
+]));
+
+/** An Event observation carries the endpoint routing and installation fields. */
+export const PluginWebhookEventEndpointSetupV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
+  capabilityUrlSetupV1,
+  eventAccountEndpointSetupV1,
+  ...installationAuthorizedEndpointSetupsV1,
+])));
+
+export const PluginWebhookEndpointBindingV1Schema = lazyZodSchema(() => asProtocolZod(PluginWebhookEndpointBindingV1ProtocolSchema));
+export const PluginWebhookEndpointSetupV1Schema = lazyZodSchema(() => asProtocolZod(PluginWebhookEndpointSetupV1ProtocolSchema));
 
 export const PluginWebhookEndpointEnsureInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookContribution: asProtocolZod(PluginContributionIdentityV1Schema),
   targetMaterialization: PluginMachineMaterializationRefV1Schema,
+  executionTarget: z.optional(ExecutionTargetV1Schema),
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   setup: PluginWebhookEndpointSetupV1Schema,
   idempotencyKey: PluginWebhookIdempotencyKeyV1Schema,
@@ -229,7 +351,8 @@ export const PluginWebhookEndpointCheckCorrespondenceInputV1Schema = lazyZodSche
   webhookContribution: asProtocolZod(PluginContributionIdentityV1Schema),
   targetMaterialization: PluginMachineMaterializationRefV1Schema,
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
-  setup: PluginWebhookEndpointSetupV1Schema,
+  setup: PluginWebhookEndpointBindingV1Schema,
+  includePublicUrl: z.optional(z.literal(true)),
 }));
 
 export const PluginWebhookEndpointCheckCorrespondenceResultV1Schema = lazyZodSchema(() => z.union([
@@ -244,6 +367,7 @@ export const PluginWebhookEndpointCheckCorrespondenceResultV1Schema = lazyZodSch
     targetMaterialization: z.optional(PluginMachineMaterializationRefV1Schema),
     sourceInstanceId: z.optional(PluginWebhookSourceInstanceIdV1Schema),
     revokedAt: z.optional(PluginWebhookTimestampMsV1Schema),
+    publicUrl: z.optional(PluginWebhookPublicUrlV1Schema),
   }),
   z.strictObject({
     kind: z.literal('unavailable'),
@@ -272,7 +396,7 @@ export const PluginWebhookEndpointConvergeTargetInputV1Schema = lazyZodSchema(()
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
     webhookContribution: asProtocolZod(PluginContributionIdentityV1Schema),
     sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
-    setup: PluginWebhookEndpointSetupV1Schema,
+    setup: z.optional(PluginWebhookEndpointBindingV1Schema),
     targetIntentEpoch: PluginWebhookTargetIntentEpochV1Schema,
   };
   return z.union([
@@ -339,6 +463,7 @@ export const PluginWebhookDeliveryMovePendingResultV1Schema = lazyZodSchema(() =
 export const PluginWebhookEndpointCredentialConfigureInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   expectedRevision: PluginWebhookRevisionV1Schema,
+  providerSigningSecret: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
 }));
 
 export const PluginWebhookEndpointCredentialConfigureResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -352,6 +477,7 @@ export const PluginWebhookEndpointCredentialConfigureResultV1Schema = lazyZodSch
 export const PluginWebhookEndpointCredentialRotateInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
   expectedRevision: PluginWebhookRevisionV1Schema,
+  providerSigningSecret: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
 }));
 
 export const PluginWebhookEndpointCredentialRotateResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -467,6 +593,7 @@ export const PluginWebhookActionOutputSchemasV1 = Object.freeze({
 } as const satisfies Readonly<Record<PluginWebhookActionIdV1, z.ZodMiniType>>);
 
 export type PluginWebhookEndpointReadinessV1 = z.infer<typeof PluginWebhookEndpointReadinessV1Schema>;
+export type PluginWebhookEndpointBindingV1 = z.infer<typeof PluginWebhookEndpointBindingV1Schema>;
 export type PluginWebhookEndpointSetupV1 = z.infer<typeof PluginWebhookEndpointSetupV1Schema>;
 export type PluginWebhookEndpointEnsureInputV1 = z.infer<typeof PluginWebhookEndpointEnsureInputV1Schema>;
 export type PluginWebhookEndpointEnsureResultV1 = z.infer<typeof PluginWebhookEndpointEnsureResultV1Schema>;

@@ -465,14 +465,14 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         },
         api,
         webSockets: context.services.http,
-        admitObservation: async (admission, admissionOptions) => {
+        admitObservation: async (admission, { signal }) => {
           try { await context.services.actions.execute(
             {
               pluginId: CHANNELS_CORE_PLUGIN_ID,
               localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
             },
             admission,
-            admissionOptions,
+            { signal },
           ); } catch (error) {
             stopOnCollectionUpdateRequired(error, context);
             throw error;

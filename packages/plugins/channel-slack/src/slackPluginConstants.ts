@@ -1,7 +1,8 @@
 import type { ConversationEndpointIdentityV1 } from '@happier-dev/channels-protocol/v1';
+import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/plugin-sdk/webhooks';
 import type { SlackChannel, SlackIdentity } from './slackApi.js';
 
-export const SLACK_PLUGIN_ID = 'happier.channel.slack';
+export const SLACK_PLUGIN_ID = SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId;
 export const SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'slack-provider';
 export const SLACK_CONNECTED_ACCOUNT_ID = 'slack-bot';
 export const SLACK_CREDENTIAL_PURPOSE = 'slack-credentials';
@@ -9,6 +10,10 @@ export const SLACK_BOT_TOKEN_ENVIRONMENT_KEY = 'SLACK_BOT_TOKEN';
 export const SLACK_APP_TOKEN_ENVIRONMENT_KEY = 'SLACK_APP_TOKEN';
 export const SLACK_SOCKET_BACKGROUND_SERVICE_ID = 'socket-supervisor';
 export const SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID = 'slack/socket-worker-attempt';
+export const SLACK_EVENTS_WEBHOOK_ID = SLACK_APP_WEBHOOK_CONTRIBUTION_V1.localId;
+export const SLACK_EVENTS_WEBHOOK_ACTION_ID = 'slack/receive-event';
+export const SLACK_EVENTS_OBSERVE_ACTION_ID = 'slack/observe-event';
+export const SLACK_EVENTS_WEBHOOK_VERIFIER = 'slack_events_hmac_v1';
 export const SLACK_AUTOMATION_MESSAGE_EVENT_ID = 'automation/channel-message-observed-v1';
 export const SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID = 'automation/setup-channel-message-source-v1';
 export const SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID = 'slack/admit-automation-event';

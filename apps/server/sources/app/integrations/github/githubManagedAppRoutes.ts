@@ -24,6 +24,9 @@ import {
     type GitHubAppRegistrationView,
 } from "./githubManagedAppLifecycle";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
+import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { oauthExternalRateLimitConnectParamsPerUser } from "@/app/api/routes/connect/oauthExternal/oauthExternalRateLimits";
 
 /**
  * GitHub App administration is Team identity administration when the App is
@@ -103,6 +106,28 @@ function errorStatus(code: ManagedGitHubAppRouteErrorCode): 403 | 404 | 409 | 50
 }
 
 export function registerManagedGitHubAppRoutes(app: Fastify): void {
+    app.post("/v1/plugins/webhooks/github/install", {
+        preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler("plugins.webhooks", process.env)],
+        config: { rateLimit: oauthExternalRateLimitConnectParamsPerUser() },
+        schema: { body: z.strictObject({
+            installationId: z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)),
+            organizationId: z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)),
+        }) },
+    }, async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const env = await readRequestHomeEnv(request);
+        const registrationId = env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID?.trim();
+        if (!registrationId) return reply.code(404).send({ error: "route_unavailable" });
+        const result = await beginGitHubAppInstallationVerification({
+            actorAccountId: request.userId, owner: { kind: "home" }, env, registrationId,
+            githubInstallationId: BigInt(request.body.installationId),
+            githubOrganizationId: BigInt(request.body.organizationId),
+            expectedInstallationRevision: 0,
+            forSharedWebhook: true,
+        });
+        if (result.status !== "ready") return reply.code(404).send({ error: result.status });
+        return reply.send({ authorizeUrl: result.authorizeUrl });
+    });
     app.get(
         "/v1/identity/github-apps/manifest-setup/submit",
         { schema: { querystring: z.strictObject({ handle: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)) }) } },

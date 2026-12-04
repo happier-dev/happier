@@ -24,6 +24,7 @@ import { SessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
+import { PluginWebhookConversationOriginV1Schema } from '../plugins/webhooks/deliveryV1.js';
 
 export { AutomationIdV1Schema };
 export type { AutomationIdV1 } from './automationIdV1.js';
@@ -164,6 +165,7 @@ export const AutomationConversationAdmitInputV1Schema = lazyZodSchema(() => z.st
   prUpdate: z.optional(asProtocolZod(defineProtocolJsonValue<JsonValue>())),
   resultDelivery: AutomationConversationResultDeliveryV1Schema,
   hostEvidence: z.optional(AutomationConversationScopedTriggerEvidenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
 }));
 export type AutomationConversationAdmitInputV1 = z.infer<typeof AutomationConversationAdmitInputV1Schema>;
 

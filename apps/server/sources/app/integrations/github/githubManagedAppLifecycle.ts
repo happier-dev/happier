@@ -1,6 +1,7 @@
 import { z } from "zod/mini";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
 import type { ManagedGitHubAppTeamConsumerV1 } from '@happier-dev/protocol/identity/githubApps';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { randomUUID } from "node:crypto";
 
 import {
@@ -49,6 +50,8 @@ import {
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
 import { createExternalAuthorizeAttempt } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { issueSharedInstallationAuthorizationV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
+import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { isManagedGitHubHostApprovedByHome } from "./githubAppInstallationEligibility";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -817,10 +820,14 @@ export type GitHubAppInstallationVerificationBinding = Readonly<{
     networkPolicyFingerprint: string;
     githubInstallationId: string;
     githubOrganizationId: string;
+    sharedWebhookRouteId?: string;
 }>;
 
 export type ResolveGitHubAppInstallationVerificationOAuthResult =
-    | Readonly<{ status: "ready"; provider: OAuthFlowProvider }>
+    | Readonly<{ status: "ready"; provider: OAuthFlowProvider;
+        authorizeSharedWebhook?: (administrator: GitHubAdministratorProfile, expiresAt: Date) => Promise<
+            Readonly<{ ok: true; authorizationRef: string }> | Readonly<{ ok: false; code: string }>
+        > }>
     | Readonly<{
         status: GitHubAppManagementRefusal | "not_found" | "registration_revision_conflict" | "github_enterprise_origin_not_approved";
     }>
@@ -828,6 +835,22 @@ export type ResolveGitHubAppInstallationVerificationOAuthResult =
 
 function parsePositiveDecimalBigInt(value: string): bigint | null {
     return /^[1-9][0-9]*$/.test(value) ? BigInt(value) : null;
+}
+
+/** Shared webhook authorization uses the explicitly selected Home app only. */
+async function resolveGitHubSharedWebhookRouteInTx(tx: Tx, input: Readonly<{
+    owner: ProviderCatalogContext;
+    registrationId: string;
+    env: NodeJS.ProcessEnv;
+    initialSecret?: string;
+}>) {
+    const opaqueRouteId = input.env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID?.trim();
+    if (input.owner.kind !== "home" || !opaqueRouteId
+        || input.registrationId !== input.env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID?.trim()) return null;
+    return await resolveSignedSharedWebhookRouteInTxV1(tx, {
+        opaqueRouteId, verifierKind: "github_hmac_sha256_v1", contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+        ...(input.initialSecret ? { initialSecret: input.initialSecret } : {}),
+    });
 }
 
 export async function resolveGitHubAppInstallationVerificationOAuth(
@@ -840,9 +863,12 @@ export async function resolveGitHubAppInstallationVerificationOAuth(
     const publicServerUrl = resolveConfiguredPublicServerUrl(params.env);
     if (!publicServerUrl) return { status: "github_app_not_configured" };
     const prepared = await inTx(async (tx) => {
-        const authority = await authorizeGitHubAppManagementInTx(tx, { ...params, owner: params.binding.owner });
-        if (authority.status !== "authorized") {
-            return { status: authority.status };
+        if (params.binding.sharedWebhookRouteId) {
+            const route = await resolveGitHubSharedWebhookRouteInTx(tx, { env: params.env, ...params.binding });
+            if (route?.id !== params.binding.sharedWebhookRouteId) return { status: "forbidden" as const };
+        } else {
+            const authority = await authorizeGitHubAppManagementInTx(tx, { ...params, owner: params.binding.owner });
+            if (authority.status !== "authorized") return { status: authority.status };
         }
         const registration = await tx.gitHubAppRegistration.findUnique({
             where: { id: params.binding.registrationId },
@@ -867,29 +893,51 @@ export async function resolveGitHubAppInstallationVerificationOAuth(
         if (!secrets.clientSecret || !secrets.privateKey) {
             return { status: "github_app_not_configured" as const };
         }
-        return { status: "ready" as const, registration, secrets, network };
+        return { status: "ready" as const, registration, clientSecret: secrets.clientSecret, privateKey: secrets.privateKey, network };
     });
     if (prepared.status !== "ready") return prepared;
+    const sharedRouteId = params.binding.sharedWebhookRouteId;
     return {
         status: "ready",
         provider: createManagedGitHubUserOAuthProvider({
             providerId: MANAGED_GITHUB_APP_CALLBACK_PROVIDER_ID,
             githubHost: prepared.registration.githubHost,
             clientId: prepared.registration.githubClientId,
-            clientSecret: prepared.secrets.clientSecret!,
+            clientSecret: prepared.clientSecret,
             redirectUrl: managedGitHubAppUserAuthorizationCallbackUrl(publicServerUrl),
             networkPolicy: prepared.network.policy,
         }),
+        ...(sharedRouteId ? {
+            async authorizeSharedWebhook(administrator: GitHubAdministratorProfile, expiresAt: Date) {
+                const proved = await proveGitHubInstallationAdministrator({
+                    githubHost: prepared.registration.githubHost,
+                    githubAppId: prepared.registration.githubAppId,
+                    privateKey: prepared.privateKey,
+                    githubInstallationId: BigInt(params.binding.githubInstallationId),
+                    githubOrganizationId: BigInt(params.binding.githubOrganizationId),
+                    administrator,
+                    networkPolicy: prepared.network.policy,
+                });
+                if (!proved.ok) return proved;
+                const authorizationRef = await issueSharedInstallationAuthorizationV1({
+                    accountId: params.actorAccountId,
+                    routeId: sharedRouteId,
+                    providerInstallationId: params.binding.githubInstallationId,
+                }, expiresAt);
+                return { ok: true, authorizationRef } as const;
+            },
+        } : {}),
     };
 }
 
 export async function beginGitHubAppInstallationVerification(params: GitHubAppManagementAuthorizationInput & Readonly<{
     registrationId: string;
-    expectedRegistrationRevision: number;
+    expectedRegistrationRevision?: number;
     expectedInstallationRevision: number;
     githubInstallationId: bigint;
     githubOrganizationId: bigint;
     env: NodeJS.ProcessEnv;
+    forSharedWebhook?: true;
 }>): Promise<BeginGitHubAppInstallationVerificationResult> {
     if (params.githubInstallationId <= 0n || params.githubOrganizationId <= 0n) {
         throw new RangeError("GitHub identifiers must be positive");
@@ -897,9 +945,9 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
     const publicServerUrl = resolveConfiguredPublicServerUrl(params.env);
     if (!publicServerUrl) return { status: "github_app_not_configured" };
     const prepared = await inTx(async (tx) => {
-        const authority = await authorizeGitHubAppManagementInTx(tx, params);
-        if (authority.status !== "authorized") {
-            return { status: authority.status };
+        if (!params.forSharedWebhook) {
+            const authority = await authorizeGitHubAppManagementInTx(tx, params);
+            if (authority.status !== "authorized") return { status: authority.status };
         }
         const registration = await tx.gitHubAppRegistration.findUnique({
             where: { id: params.registrationId },
@@ -909,18 +957,22 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
         if (!isManagedGitHubHostApprovedByHome(await readHomeGovernancePolicyInTx(tx), registration.githubHost)) {
             return { status: "github_enterprise_origin_not_approved" as const };
         }
-        if (registration.revision !== params.expectedRegistrationRevision) {
+        if (!params.forSharedWebhook && registration.revision !== params.expectedRegistrationRevision) {
             return { status: "registration_revision_conflict" as const };
         }
         const secrets = decryptRegistrationSecrets(registration);
         if (!secrets.clientSecret || !secrets.privateKey) {
             return { status: "github_app_not_configured" as const };
         }
+        const sharedWebhookRoute = params.forSharedWebhook ? await resolveGitHubSharedWebhookRouteInTx(tx, {
+            ...params, initialSecret: secrets.webhookSecret,
+        }) : null;
+        if (params.forSharedWebhook && !sharedWebhookRoute) return { status: "not_found" as const };
         const network = await resolveManagedIdentityNetworkPolicyInTx(tx, {
             env: params.env,
             timeoutSeconds: 30,
         });
-        return { status: "ready" as const, registration, secrets, network };
+        return { status: "ready" as const, registration, secrets, network, sharedWebhookRoute };
     });
     if (prepared.status !== "ready") return prepared;
 
@@ -951,6 +1003,7 @@ export async function beginGitHubAppInstallationVerification(params: GitHubAppMa
             networkPolicyFingerprint: prepared.network.fingerprint,
             githubInstallationId: params.githubInstallationId.toString(),
             githubOrganizationId: params.githubOrganizationId.toString(),
+            ...(prepared.sharedWebhookRoute ? { sharedWebhookRouteId: prepared.sharedWebhookRoute.id } : {}),
             ...(authentication ? { authentication } : {}),
         },
     });
@@ -963,6 +1016,34 @@ type GitHubAdministratorProfile = Readonly<{
     githubUserId: bigint;
     githubUserLogin: string;
 }>;
+
+async function proveGitHubInstallationAdministrator(params: Parameters<typeof readGitHubAppInstallationEvidence>[0] & Readonly<{
+    githubOrganizationId: bigint;
+    administrator: GitHubAdministratorProfile;
+}>) {
+    let observed: Awaited<ReturnType<typeof readGitHubAppInstallationEvidence>>;
+    try {
+        observed = await readGitHubAppInstallationEvidence(params);
+    } catch {
+        return { ok: false, code: "github_installation_evidence_invalid" } as const;
+    }
+    const evidence = validateGitHubAppInstallationEvidenceV1({
+        expected: {
+            githubAppId: params.githubAppId,
+            githubInstallationId: params.githubInstallationId,
+            githubOrganizationId: params.githubOrganizationId,
+            requiredPermissions: { members: "read" },
+        },
+        observed,
+    });
+    if (!evidence.ok) return evidence;
+    const administrator = await verifyGitHubOrganizationAdministrator({
+        ...params,
+        ...params.administrator,
+        githubOrganizationLogin: evidence.value.githubOrganizationLogin,
+    });
+    return administrator.ok ? evidence : administrator;
+}
 
 async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppManagementAuthorizationInput & Readonly<{
     registrationId: string;
@@ -1051,42 +1132,17 @@ async function verifyGitHubAppInstallationWithAdministrator(params: GitHubAppMan
     });
     if (prepared.status !== "ready") return prepared;
 
-    let observed: Awaited<ReturnType<typeof readGitHubAppInstallationEvidence>>;
-    try {
-        observed = await readGitHubAppInstallationEvidence({
-            githubHost: prepared.registration.githubHost,
-            githubAppId: prepared.registration.githubAppId,
-            privateKey: prepared.privateKey,
-            githubInstallationId: params.githubInstallationId,
-            networkPolicy: prepared.network.policy,
-            signal: params.signal,
-        });
-    } catch {
-        return { status: "github_installation_evidence_invalid" };
-    }
-    const evidence = validateGitHubAppInstallationEvidenceV1({
-        expected: {
-            githubAppId: prepared.registration.githubAppId,
-            githubInstallationId: params.githubInstallationId,
-            githubOrganizationId: params.githubOrganizationId,
-            requiredPermissions: { members: "read" },
-        },
-        observed,
-    });
-    if (!evidence.ok) return { status: evidence.code };
-
-    const administrator = await verifyGitHubOrganizationAdministrator({
+    const evidence = await proveGitHubInstallationAdministrator({
         githubHost: prepared.registration.githubHost,
         githubAppId: prepared.registration.githubAppId,
         privateKey: prepared.privateKey,
         githubInstallationId: params.githubInstallationId,
-        githubOrganizationLogin: evidence.value.githubOrganizationLogin,
-        githubUserId: prepared.githubIdentity.githubUserId,
-        githubUserLogin: prepared.githubIdentity.githubUserLogin,
+        githubOrganizationId: params.githubOrganizationId,
+        administrator: prepared.githubIdentity,
         networkPolicy: prepared.network.policy,
         signal: params.signal,
     });
-    if (!administrator.ok) return { status: administrator.code };
+    if (!evidence.ok) return { status: evidence.code };
 
     return await inTx(async (tx): Promise<VerifyHomeGitHubAppInstallationResult> => {
         const recheckAdmission = await acquireGitHubAppMutationAdmissionInTx(tx, params);

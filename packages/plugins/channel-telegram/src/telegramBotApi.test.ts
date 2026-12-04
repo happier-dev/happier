@@ -5,6 +5,7 @@ import {
   createTelegramBotApi,
   TELEGRAM_MAX_DOWNLOAD_FILE_BYTES,
 } from './telegramBotApi.js';
+import { sendTelegramHostedStatusNotice } from './telegramDelivery.js';
 
 type RecordedRequest = Readonly<{
   url: string;
@@ -28,6 +29,34 @@ function jsonResponse(value: unknown, status = 200): Readonly<{
 }
 
 describe('Telegram Bot API adapter', () => {
+  it('sends an enumerated hosted notice once and preserves uncertain delivery', async () => {
+    const request = vi.fn(async (_input: RecordedRequest) => jsonResponse({ ok: true, result: { message_id: 7 } }));
+    const input = { token: 'fixture-token', http: { request }, chatId: '42', notice: 'wakingMachine',
+      signal: new AbortController().signal } as const;
+    await expect(sendTelegramHostedStatusNotice(input)).resolves.toEqual({ kind: 'delivered', providerMessageIds: ['7'] });
+    expect(request.mock.calls[0]?.[0].url).toMatch(/\/sendMessage$/u);
+    expect(JSON.parse(new TextDecoder().decode(request.mock.calls[0]?.[0].body))).toMatchObject({ chat_id: '42' });
+    request.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(sendTelegramHostedStatusNotice(input)).resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+  it('switches between webhook and pull without dropping pending updates', async () => {
+    const request = vi.fn(async (_input: RecordedRequest) => jsonResponse({ ok: true, result: true }));
+    const api = createTelegramBotApi({ token: 'fixture-token', http: { request } });
+    await expect(api.setWebhook({ url: 'https://home.example/hook', secretToken: 'hook_secret-1' }))
+      .resolves.toEqual({ kind: 'configured' });
+    await expect(api.deleteWebhook()).resolves.toEqual({ kind: 'deleted' });
+    expect(request.mock.calls.map(([call]) => new URL(call.url).pathname.split('/').at(-1)))
+      .toEqual(['setWebhook', 'deleteWebhook']);
+    expect(JSON.parse(new TextDecoder().decode(request.mock.calls[0]?.[0].body))).toEqual({
+      url: 'https://home.example/hook', secret_token: 'hook_secret-1', allowed_updates: ['message', 'edited_message'],
+    });
+    expect(request.mock.calls[1]?.[0].body).toBeUndefined();
+    request.mockRejectedValueOnce(new Error('connection lost'));
+    await expect(api.setWebhook({ url: 'https://home.example/hook', secretToken: 'hook_secret-1' }))
+      .resolves.toEqual({ kind: 'outcomeUnknown' });
+    expect(request).toHaveBeenCalledTimes(3);
+  });
   it('retains a safe send failure cause without replaying an uncertain effect', async () => {
     const privateDetails = 'private-token-and-message';
     const warn = vi.fn();

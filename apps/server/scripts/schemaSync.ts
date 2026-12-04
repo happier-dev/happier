@@ -692,7 +692,7 @@ function annotateMySqlPluginWebhookIngressFields(schemaBody: string): string {
                 .replace(/^(\s*setupKind\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*routingKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*routeId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
-                .replace(/^(\s*providerInstallationId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(20)")
+                .replace(/^(\s*providerInstallationId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
                 .replace(/^(\s*(?:target|previousTarget).*\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)"),
         )
         .replace(
@@ -724,7 +724,7 @@ function annotateMySqlPluginWebhookIngressFields(schemaBody: string): string {
                 .replace(/^(\s*routeId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(25)")
                 .replace(/^(\s*deliveryIdentityDigest\s+String)(?![^\n]*@db\.)/m, "$1 @db.Char(64)")
                 .replace(/^(\s*verifierKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(64)")
-                .replace(/^(\s*target.*\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
+                .replace(/^(\s*target.*\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")
                 .replace(/^(\s*payloadKind\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(16)")
                 .replace(/^(\s*state\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(32)")
                 .replace(/^(\s*(?:leaseId|claimedByMachineId|claimedByMachineInstallationId)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(256)")

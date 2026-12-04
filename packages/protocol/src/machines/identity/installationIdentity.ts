@@ -106,6 +106,7 @@ export interface MachineInstallationProofPayloadV1 {
         resourceDigest: string; purposeDigest: string; method: 'POST'; path: string; bodyDigest: string;
     };
     managedPolicyCensus?: { homeId: string };
+    managedPresetAcquisitionFailure?: { requestBodyDigest: string };
 }
 
 export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInstallationProofPayloadV1> = lazyZodSchema(() => z.strictObject({
@@ -237,6 +238,9 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
         method: z.literal('POST'), path: z.string().check(z.minLength(1)), bodyDigest: z.string().check(z.minLength(1)),
     })),
     managedPolicyCensus: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)) })),
+    managedPresetAcquisitionFailure: z.optional(z.strictObject({
+        requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    })),
 }).check(z.superRefine((value, ctx) => {
     if (value.liveStreamSourceAdmission && (!value.accountId || value.nativeCredentialBindingRead || value.deploymentSecretLaunch
         || value.deploymentTransition || value.deploymentDomainTransition || value.sessionCreation || value.externalActionOrigin
@@ -398,6 +402,9 @@ export function buildMachineInstallationProofPayloadBytes(
             method: normalized.managedPolicy.method, path: normalized.managedPolicy.path, bodyDigest: normalized.managedPolicy.bodyDigest,
         } } : {}),
         ...(normalized.managedPolicyCensus ? { managedPolicyCensus: { homeId: normalized.managedPolicyCensus.homeId } } : {}),
+        ...(normalized.managedPresetAcquisitionFailure ? {
+            managedPresetAcquisitionFailure: { requestBodyDigest: normalized.managedPresetAcquisitionFailure.requestBodyDigest },
+        } : {}),
     }));
 }
 

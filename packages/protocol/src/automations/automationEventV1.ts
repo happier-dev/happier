@@ -77,6 +77,7 @@ import {
   type PluginWebhookEndpointIdV1,
 } from '../plugins/webhooks/endpointV1.js';
 import {
+  PluginWebhookConversationOriginV1Schema,
   PluginWebhookInvocationReferenceV1Schema,
 } from '../plugins/webhooks/deliveryV1.js';
 
@@ -1436,6 +1437,8 @@ export const AutomationConversationAdmitPlainHttpRequestV1Schema = lazyZodSchema
   caller: AutomationConversationActionHttpCallerV1Schema,
   input: AutomationConversationAdmitInputV1Schema,
   replyHandoff: z.optional(AutomationConversationAdmitReplyHandoffV1Schema),
+  webhookInvocationReference: z.optional(PluginWebhookInvocationReferenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
 }).check(z.superRefine((request, context) => {
   // Any plugin may admit a Conversation and receive its own reply. The frozen
   // delivery target must stay inside the admitting plugin: naming another
@@ -1491,6 +1494,8 @@ export type AutomationConversationAdmitPlainHttpRequestV1 = z.infer<
 export const AutomationConversationAdmitEncryptedHttpRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   caller: AutomationConversationActionHttpCallerV1Schema,
+  webhookInvocationReference: z.optional(PluginWebhookInvocationReferenceV1Schema),
+  durableWebhook: z.optional(asProtocolZod(PluginWebhookConversationOriginV1Schema)),
   hostEvidence: AutomationConversationAdmitEncryptedHostEvidenceV1Schema,
 }).check(z.superRefine((request, context) => {
   const handoff = request.hostEvidence.replyHandoff;

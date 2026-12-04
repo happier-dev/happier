@@ -4,6 +4,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 
 const TELEGRAM_BOT_API_BASE_URL = 'https://api.telegram.org';
+const TELEGRAM_CHANNEL_UPDATE_TYPES = ['message', 'edited_message'] as const;
 // Cloud Bot API getFile boundary: https://core.telegram.org/bots/api#getfile
 // Exact bytes: telegram-bot-api/Client.h MAX_DOWNLOAD_FILE_SIZE = 20 << 20.
 export const TELEGRAM_MAX_DOWNLOAD_FILE_BYTES = 20 * 1024 * 1024;
@@ -136,6 +137,10 @@ export type TelegramDeleteWebhookResult =
   | TelegramReadFailureResult
   | Readonly<{ kind: 'outcomeUnknown' }>;
 
+export type TelegramSetWebhookResult =
+  | Readonly<{ kind: 'configured' }>
+  | Exclude<TelegramDeleteWebhookResult, { kind: 'deleted' }>;
+
 export type TelegramBotApi = Readonly<{
   createForumTopic(input: Readonly<{ chatId: string; name: string }>, options?: TelegramRequestOptions): Promise<TelegramCreateForumTopicResult>;
   downloadFile(input: Readonly<{ fileId: string; byteLength?: number }>, options?: TelegramRequestOptions): Promise<
@@ -143,6 +148,7 @@ export type TelegramBotApi = Readonly<{
   >;
   getMe(options?: TelegramRequestOptions): Promise<TelegramBotIdentity | TelegramGetUpdatesResult>;
   getWebhookInfo(options?: TelegramRequestOptions): Promise<TelegramWebhookInfo | TelegramGetUpdatesResult>;
+  setWebhook(input: Readonly<{ url: string; secretToken: string }>, options?: TelegramRequestOptions): Promise<TelegramSetWebhookResult>;
   deleteWebhook(options?: TelegramRequestOptions): Promise<TelegramDeleteWebhookResult>;
   getChat(input: Readonly<{ chatId: string }>, options?: TelegramRequestOptions): Promise<TelegramChat | TelegramGetUpdatesResult>;
   getUpdates(input: Readonly<{
@@ -328,11 +334,9 @@ function parseIncomingAttachments(message: JsonRecord, messageId: string): reado
   return attachments;
 }
 
-function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
-  if (!isRecord(value)) return null;
+function readIncomingMessageIdentity(value: JsonRecord) {
   const messageId = readSafeInteger(value.message_id);
   const dateSeconds = readSafeInteger(value.date);
-  const editDateSeconds = readSafeInteger(value.edit_date);
   const chat = isRecord(value.chat) ? value.chat : null;
   const chatId = chat ? readSafeInteger(chat.id) : null;
   const chatType = chat ? readString(chat.type) : null;
@@ -349,8 +353,54 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   // the synthetic user identity.
   const senderIsChat = Object.hasOwn(value, 'sender_chat');
   const sender = senderIsChat ? null : parseTelegramUser(value.from);
-  const senderId = sender?.id ?? null;
   const messageThreadId = readSafeInteger(value.message_thread_id);
+  return { messageId, dateSeconds, chatId, chatType, sender, messageThreadId };
+}
+
+function readIncomingMessageText(value: JsonRecord) {
+  const nativeText = readString(value.text);
+  const text = nativeText ?? readString(value.caption);
+  const textEntities = parseTextEntities(nativeText === null ? value.caption_entities : value.entities, text);
+  return textEntities === null ? null : { text, textEntities };
+}
+
+function readTelegramUpdateId(value: unknown): number | null {
+  const updateId = readSafeInteger(value);
+  return updateId !== null && updateId >= 0 && updateId <= TELEGRAM_MAX_UPDATE_ID ? updateId : null;
+}
+
+/** Project sender authorization and the notice address without retaining message content. */
+export function readTelegramWebhookRouting(value: unknown): Readonly<{
+  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string }>;
+  statusNoticeChatId?: string;
+}> | null {
+  if (!isRecord(value)) return null;
+  const message = value.message ?? value.edited_message;
+  if (!isRecord(message)) return null;
+  const identity = readIncomingMessageIdentity(message);
+  if (!identity || !identity.sender || identity.sender.isBot) return null;
+  if (Object.hasOwn(message, 'message_thread_id') && identity.messageThreadId === null) return null;
+  const chatId = String(identity.chatId);
+  const newDirectMessage = value.message === message && identity.chatType === 'private'
+    && identity.sender.id === identity.chatId && readTelegramUpdateId(value.update_id) !== null
+    && readIncomingMessageText(message) !== null;
+  return {
+    sender: {
+      chatId,
+      messageThreadId: identity.messageThreadId === null ? null : String(identity.messageThreadId),
+      senderId: String(identity.sender.id),
+    },
+    ...(newDirectMessage ? { statusNoticeChatId: chatId } : {}),
+  };
+}
+
+function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
+  if (!isRecord(value)) return null;
+  const identity = readIncomingMessageIdentity(value);
+  if (!identity) return null;
+  const { messageId, dateSeconds, chatId, chatType, sender, messageThreadId } = identity;
+  const senderId = sender?.id ?? null;
+  const editDateSeconds = readSafeInteger(value.edit_date);
   const reply = isRecord(value.reply_to_message) ? value.reply_to_message : null;
   const replyToMessageId = reply ? readSafeInteger(reply.message_id) : null;
   // Telegram attaches the creation service message as the implicit reply to
@@ -371,10 +421,8 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   const replyToSenderId = replySender?.isBot === true ? replySender.id : null;
   const viaBot = isRecord(value.via_bot) ? value.via_bot : null;
   const viaBotId = viaBot ? readSafeInteger(viaBot.id) : null;
-  const nativeText = readString(value.text);
-  const text = nativeText ?? readString(value.caption);
-  const textEntities = parseTextEntities(nativeText === null ? value.caption_entities : value.entities, text);
-  if (textEntities === null) return null;
+  const content = readIncomingMessageText(value);
+  if (content === null) return null;
   return {
     messageId: String(messageId),
     chatId: String(chatId),
@@ -385,8 +433,7 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
     senderId: senderId === null ? null : String(senderId),
     senderIsBot: sender?.isBot === true,
     ...(sender?.label === undefined ? {} : { senderLabel: sender.label }),
-    text,
-    textEntities,
+    ...content,
     attachments: parseIncomingAttachments(value, String(messageId)),
     replyToMessageId: replyToMessageId === null ? null : String(replyToMessageId),
     replyToSenderId: replyToSenderId === null ? null : String(replyToSenderId),
@@ -400,10 +447,10 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   };
 }
 
-function parseUpdate(value: unknown): TelegramUpdate | null {
+export function readTelegramUpdate(value: unknown): TelegramUpdate | null {
   if (!isRecord(value)) return null;
-  const updateId = readSafeInteger(value.update_id);
-  if (updateId === null || updateId < 0 || updateId > TELEGRAM_MAX_UPDATE_ID) return null;
+  const updateId = readTelegramUpdateId(value.update_id);
+  if (updateId === null) return null;
   const message = parseIncomingMessage(value.message);
   if (message) return { updateId: String(updateId), kind: 'message', message };
   const editedMessage = parseIncomingMessage(value.edited_message);
@@ -444,6 +491,21 @@ export function createTelegramBotApi(input: Readonly<{
       rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
       return null;
     }
+  }
+
+  async function changeWebhook<TKind extends 'configured' | 'deleted'>(
+    method: 'setWebhook' | 'deleteWebhook',
+    kind: TKind,
+    body: unknown,
+    options?: TelegramRequestOptions,
+  ): Promise<{ kind: TKind } | Exclude<TelegramDeleteWebhookResult, { kind: 'deleted' }>> {
+    options?.signal?.throwIfAborted();
+    const envelope = await request(method, body, options);
+    if (!envelope || (!envelope.ok && envelope.errorCode !== null && envelope.errorCode >= 500)) {
+      return { kind: 'outcomeUnknown' };
+    }
+    if (!envelope.ok) return mapReadFailure(envelope);
+    return envelope.result === true ? { kind } : { kind: 'outcomeUnknown' };
   }
 
   return {
@@ -520,20 +582,22 @@ export function createTelegramBotApi(input: Readonly<{
       return { url, pendingUpdateCount };
     },
 
-    async deleteWebhook(options) {
+    async setWebhook({ url, secretToken }, options) {
+      const target = URL.parse(url);
+      if (target?.protocol !== 'https:' || target.username || target.password || !/^[A-Za-z0-9_-]{1,256}$/u.test(secretToken)) {
+        return { kind: 'notReady', reason: 'invalidConfiguration' };
+      }
+      // Telegram suspends getUpdates until the separately confirmed deleteWebhook.
+      return changeWebhook('setWebhook', 'configured', {
+        url: target.href, secret_token: secretToken, allowed_updates: TELEGRAM_CHANNEL_UPDATE_TYPES,
+      }, options);
+    },
+
+    deleteWebhook(options) {
       // Omit `drop_pending_updates` deliberately. Telegram documents that its
       // default is false, so a confirmed switch back to polling leaves queued
       // user updates available to the canonical checkpointed-pull owner.
-      const envelope = await request('deleteWebhook', undefined, options);
-      if (!envelope) return { kind: 'outcomeUnknown' };
-      if (!envelope.ok) {
-        return envelope.errorCode !== null && envelope.errorCode >= 500
-          ? { kind: 'outcomeUnknown' }
-          : mapReadFailure(envelope);
-      }
-      return envelope.result === true
-        ? { kind: 'deleted' }
-        : { kind: 'outcomeUnknown' };
+      return changeWebhook('deleteWebhook', 'deleted', undefined, options);
     },
 
     async getChat(chatInput, options) {
@@ -581,7 +645,7 @@ export function createTelegramBotApi(input: Readonly<{
         offset,
         limit: requestInput.limit,
         timeout: requestInput.timeoutSeconds,
-        allowed_updates: ['message', 'edited_message'],
+        allowed_updates: TELEGRAM_CHANNEL_UPDATE_TYPES,
       }, options);
       if (!envelope) return { kind: 'notReady', reason: 'network' };
       // Telegram serves one exclusive getUpdates consumer. A 409 here is the
@@ -601,7 +665,7 @@ export function createTelegramBotApi(input: Readonly<{
       if (!Array.isArray(envelope.result)) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned invalid updates.' };
       }
-      const updates = envelope.result.map(parseUpdate);
+      const updates = envelope.result.map(readTelegramUpdate);
       if (updates.some((update) => update === null)) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Telegram returned an invalid update.' };
       }

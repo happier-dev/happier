@@ -19,6 +19,8 @@ export const DISCORD_BRAND_RESOURCE_ID = 'brand-icon';
 export const DISCORD_GATEWAY_BACKGROUND_SERVICE_ID = 'gateway-supervisor';
 /** Host target-Action boundary for one current Discord Gateway worker. */
 export const DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID = 'discord/gateway-worker-attempt';
+export const DISCORD_HOME_GATEWAY_WEBHOOK_ID = 'discord/home-gateway';
+export const DISCORD_HOME_GATEWAY_ACTION_ID = 'discord/admit-home-gateway-delivery';
 
 export const DISCORD_CHANNEL_ACTION_IDS = Object.freeze({
   notificationSetup: 'notifications/setup',
@@ -44,6 +46,11 @@ export function createDiscordChannelEndpointId(channelId: string): string {
 
 export function createDiscordUserPrincipalId(userId: string): string {
   return `discord:user:${userId}`;
+}
+
+export function readDiscordUserPrincipalId(principalId: string): string | null {
+  const prefix = createDiscordUserPrincipalId('');
+  return principalId.startsWith(prefix) ? principalId.slice(prefix.length) || null : null;
 }
 
 export function readDiscordChannelEndpointId(endpointId: string): string | null {

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
 import { z } from "zod/mini";
 
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -28,6 +29,7 @@ import {
 } from "@/app/plugins/webhooks/rawBody";
 import type { ActivePluginWebhookEndpointV1 } from "@/app/plugins/webhooks/routeStore";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "@/app/plugins/webhooks/wake";
+import { getServerRoleFromEnv, getSocketAdapterFromEnv } from "@/config/backends";
 import { getRedisClient } from "@/storage/redis/redis";
 
 import type { Fastify } from "../../../types";
@@ -112,24 +114,13 @@ function readHeaderBoundsV1(headers: Readonly<Record<string, unknown>>): boolean
     return true;
 }
 
-function scopeIdentityV1(kind: "public-ingress" | "route" | "endpoint" | "account", value: string): string {
+function scopeIdentityV1(kind: "client-ip" | "endpoint" | "account", value: string): string {
     return `${kind}:${createHash("sha256").update(value, "utf8").digest("hex")}`;
 }
 
-function publicIngressScopeV1(policy: WebhookIngressPolicyV1): PluginWebhookDistributedScopeV1 {
+function clientIpScopeV1(clientIp: string, policy: WebhookIngressPolicyV1): PluginWebhookDistributedScopeV1 {
     return {
-        key: scopeIdentityV1("public-ingress", "public-ingress"),
-        ratePerMinute: policy.route.ratePerMinute,
-        concurrency: policy.route.concurrency,
-    };
-}
-
-function routeScopeV1(
-    opaqueRouteId: string,
-    policy: WebhookIngressPolicyV1,
-): PluginWebhookDistributedScopeV1 {
-    return {
-        key: scopeIdentityV1("route", opaqueRouteId),
+        key: scopeIdentityV1("client-ip", clientIp),
         ratePerMinute: policy.route.ratePerMinute,
         concurrency: policy.route.concurrency,
     };
@@ -174,7 +165,6 @@ function resolveDistributedAdmissionV1(
 async function releaseReservationV1(reservation: RequestReservationV1 | undefined): Promise<void> {
     if (!reservation || reservation.releasing) return;
     reservation.releasing = true;
-    clearTimeout(reservation.deadlineTimer);
     if (reservation.custody) {
         try {
             await reservation.custody;
@@ -182,6 +172,7 @@ async function releaseReservationV1(reservation: RequestReservationV1 | undefine
             // Custody ends when the operation settles, however it settles.
         }
     }
+    clearTimeout(reservation.deadlineTimer);
     reservation.localRelease();
     await Promise.all(reservation.distributedReleases.splice(0).map(async (release) => {
         try {
@@ -218,6 +209,10 @@ export function registerPluginWebhookIngressRoute(
         maxWorkingBytes: policy.process.maxWorkingBytes,
     });
     const distributedAdmission = resolveDistributedAdmissionV1(env, options.distributedAdmission);
+    const distributedAdmissionUnavailable = !distributedAdmission && (
+        getServerRoleFromEnv(env) !== "all"
+        || getSocketAdapterFromEnv(env, SERVER_CONFIG.HAPPIER_SOCKET_ADAPTER.default) === "redis-streams"
+    );
     const reservations = new WeakMap<object, RequestReservationV1>();
     const releaseTrackedReservation = async (request: object): Promise<void> => {
         const reservation = reservations.get(request);
@@ -264,6 +259,7 @@ export function registerPluginWebhookIngressRoute(
                 if (!declared.ok && declared.code !== "missing") {
                     return publicEmpty(reply, declared.code === "tooLarge" ? 413 : 411);
                 }
+                if (distributedAdmissionUnavailable) return publicEmpty(reply, 503, 5);
                 const declaredBytes = declared.ok ? declared.bytes : null;
                 const deadlineAtMs = Date.now() + PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1;
                 // Bodyless capabilities still pay request admission; signed handlers require a length below.
@@ -307,25 +303,12 @@ export function registerPluginWebhookIngressRoute(
                 reservation = requestReservation;
                 reservations.set(request, requestReservation);
 
-                const opaqueRouteId = (request.params as { opaqueRouteId: string }).opaqueRouteId;
                 if (distributedAdmission) {
-                    // The approved r0.20 order admits the public route by its
-                    // opaque URL identity before any database or credential
-                    // work: no route lookup may precede or gate this
-                    // acquisition, and an unknown route id pays the same shared
-                    // public-ingress plus per-route pressure scopes instead of a
-                    // cheaper database probe. These scopes protect the shared route
-                    // and this replica only —
-                    // charging an endpoint's or an Account's tenant budget here
-                    // would let anyone who learns a public URL exhaust that one
-                    // customer's admission budget without ever producing a
-                    // valid signature, so tenant sublimits are acquired at the
-                    // first authenticated routing point below, and signature
-                    // verifier preparation owns the sole route and credential
-                    // resolution.
+                    // Bound pre-verification work per Fastify client IP across every
+                    // opaque URL. Verifier preparation owns the route lookup, and
+                    // tenant budgets are charged only after authentication.
                     const acquireDistributed = distributedAdmission.acquire([
-                        publicIngressScopeV1(policy),
-                        routeScopeV1(opaqueRouteId, policy),
+                        clientIpScopeV1(request.ip, policy),
                     ], {
                         nowMs: Date.now(),
                         ttlMs: DISTRIBUTED_RESERVATION_TTL_MS_V1,
@@ -370,6 +353,16 @@ export function registerPluginWebhookIngressRoute(
             const reservation = reservations.get(request);
             if (!reservation) return publicEmpty(reply, 503, 5);
             try {
+                // Node joins repeated custom headers with commas, which can also
+                // occur in a valid token. Preserve ambiguity for single-header
+                // readers instead of authenticating that joined value.
+                const headers: Record<string, unknown> = { ...request.headers };
+                const seenHeaders = new Set<string>();
+                for (let index = 0; index < request.raw.rawHeaders.length; index += 2) {
+                    const name = request.raw.rawHeaders[index]!.toLowerCase();
+                    if (seenHeaders.has(name)) headers[name] = [];
+                    seenHeaders.add(name);
+                }
                 if (reservation.deadlineController.signal.aborted) {
                     return reply.sent ? reply : publicEmpty(reply, 503, 5);
                 }
@@ -408,7 +401,7 @@ export function registerPluginWebhookIngressRoute(
                         preparePluginWebhookSignatureVerifierV1({
                             opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,
                             method: request.method,
-                            headers: request.headers,
+                            headers,
                             signal: reservation.deadlineController.signal,
                         }),
                         reservation.deadlineController.signal,
@@ -465,12 +458,13 @@ export function registerPluginWebhookIngressRoute(
 
                 const ingestPromise = streamingVerifier
                     ? (() => {
-                        const verification = streamingVerifier.verify();
+                        const verification = streamingVerifier.verify(rawBody);
+                        if (verification && 'challenge' in verification) return Promise.resolve(verification);
                         return verification
                             ? admitVerifiedPluginWebhookV1({
                                 verification,
                                 rawBody,
-                                headers: request.headers,
+                                headers,
                                 signal: reservation.deadlineController.signal,
                                 deadlineAtMs: reservation.deadlineAtMs,
                                 ...(options.onCommittedWake ? { onCommittedWake: options.onCommittedWake } : {}),
@@ -481,14 +475,17 @@ export function registerPluginWebhookIngressRoute(
                     : suppliedIngest!({
                         opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,
                         rawBody,
-                        headers: request.headers,
+                        headers,
                         signal: reservation.deadlineController.signal,
                         deadlineAtMs: reservation.deadlineAtMs,
                         ...(options.onCommittedWake ? { onCommittedWake: options.onCommittedWake } : {}),
                         ...(reserveResolvedEndpoint ? { reserveResolvedEndpoint } : {}),
                     });
-                reservation.custody = ingestPromise;
+                reservation.custody = ingestPromise.then(result => result.kind === "accepted" ? result.hostedStatusNotice : undefined);
                 const result = await awaitUntilAbortedV1(ingestPromise, reservation.deadlineController.signal);
+                if (result.kind === "challenge") {
+                    return reply.header("Cache-Control", "no-store").code(200).send({ challenge: result.challenge });
+                }
                 if (result.kind === "accepted" || result.kind === "receiptAccepted") return publicEmpty(reply, 202);
                 if (resolvedAdmissionFailure.current) {
                     return publicEmpty(

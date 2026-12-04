@@ -2,6 +2,7 @@ import type {
     HostedWorkerSecretPurposeV1,
     HostedWorkerSecretServiceV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { PluginWebhookTelegramStatusNoticeBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { Tx } from '@/storage/inTx';
 
@@ -112,10 +113,10 @@ function createAdmittedSecretUse<
 
 /**
  * Mints an authoritative `AdmittedSecretUse` from a live, non-revoked `PluginWebhookEndpoint`
- * durable row.
+ * durable row (and verifies `telegramStatusNoticeBinding` for `channel_status_notice`).
  */
 export async function mintPluginWebhookSecretUseInTx<
-    P extends 'webhook_ingress',
+    P extends 'channel_status_notice' | 'webhook_ingress',
 >(
     tx: Tx,
     input: Readonly<{
@@ -126,8 +127,9 @@ export async function mintPluginWebhookSecretUseInTx<
         workerIdentity: string;
         expiresAt: Date;
         now?: Date;
-        resourceId: string;
-        expectedRevision: number;
+        /** For `webhook_ingress`, the secret resource pinned on the endpoint; for `channel_status_notice`, derived from durable `telegramStatusNoticeBinding`. */
+        resourceId?: string;
+        expectedRevision?: number;
     }>,
 ): Promise<AdmittedSecretUseMintResult<'always_on', P>> {
     const now = input.now ?? new Date();
@@ -141,15 +143,38 @@ export async function mintPluginWebhookSecretUseInTx<
         },
         select: {
             id: true,
+            accountId: true,
+            telegramStatusNoticeBinding: true,
         },
     });
     if (!endpoint) return { ok: false, error: 'binding_not_found' };
 
+    let resourceId: string;
+    let expectedRevision: number;
+    if (input.purpose === 'channel_status_notice') {
+        const parsed = PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(endpoint.telegramStatusNoticeBinding);
+        if (!parsed.success) return { ok: false, error: 'binding_secret_mismatch' };
+        resourceId = parsed.data.resourceId;
+        expectedRevision = parsed.data.resourceRevision;
+        if (
+            (input.resourceId !== undefined && input.resourceId !== resourceId)
+            || (input.expectedRevision !== undefined && input.expectedRevision !== expectedRevision)
+        ) {
+            return { ok: false, error: 'binding_secret_mismatch' };
+        }
+    } else {
+        if (!input.resourceId || input.expectedRevision === undefined) {
+            return { ok: false, error: 'invalid_usage_context' };
+        }
+        resourceId = input.resourceId;
+        expectedRevision = input.expectedRevision;
+    }
+
     return createAdmittedSecretUse({
         domainOwner: 'plugin_webhook_endpoint',
         requesterAccountId: input.requesterAccountId,
-        resourceId: input.resourceId,
-        expectedRevision: input.expectedRevision,
+        resourceId,
+        expectedRevision,
         service: 'always_on',
         purpose: input.purpose,
         jobId: input.jobId,

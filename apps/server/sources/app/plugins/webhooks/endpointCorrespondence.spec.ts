@@ -36,6 +36,7 @@ function endpointRow(overrides: Record<string, unknown> = {}) {
         enabled: true,
         revokedAt: null,
         providerConfirmedAt: new Date("2026-08-23T00:00:00.000Z"),
+        telegramStatusNoticeBinding: null,
         route: { enabled: true, revokedAt: null },
         ...overrides,
     };

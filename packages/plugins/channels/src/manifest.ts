@@ -747,6 +747,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionCreate,
+        secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Create conversation connection',
         description: 'Saves a conversation connection and its transport configuration to the Account.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -873,6 +874,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionTransfer,
+        secretInputPaths: ['endpointContinuation.registrationSecret'],
         title: 'Transfer conversation connection',
         description: 'Replaces a conversation connection’s provider setup and transport.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],

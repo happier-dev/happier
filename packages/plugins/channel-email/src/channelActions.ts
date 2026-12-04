@@ -3,7 +3,6 @@ import {
   ConversationNotificationDestinationV1Schema, ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
-import { createHash } from 'node:crypto';
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
@@ -11,13 +10,11 @@ import {
   assertConversationChannelsCoreCallerV1, rethrowConversationProviderLifecycleFailureV1,
   hasCurrentConversationProviderConnectionV1,
   CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-  MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
   ConversationConnectionTestInputV1Schema, ConversationDeliveryInputV1Schema,
   ConversationAttachmentFetchInputV1Schema,
   getConversationAttachmentIdRepresentationsV1, encodeConversationAttachmentBytesV1,
   ConversationDeliveryReconcileInputV1Schema, ConversationEndpointResolveInputV1Schema,
   ConversationPollInputV1Schema,
-  ConversationIngressObservedEntryV1Schema,
   ConversationPrincipalResolveInputV1Schema, ConversationProviderConnectionsSnapshotV1Schema,
   ConversationProviderSetupOutcomeV1Schema,
   type ConversationConnectionTestResultV1, type ConversationDeliveryResultV1,
@@ -33,6 +30,10 @@ import { emailThreadKey, parseEmail, prepareEmailForShaping, type ParsedEmail } 
 import { classifyEmailActor, evaluateEmailTrust } from './email/trust.js';
 import { composeEmail, emailDeliveryMessageId } from './email/compose.js';
 import { readEmailTransport, type EmailTransportContribution } from './transportInvocation.js';
+import { projectEmailObservation } from './email/observation.js';
+import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
+import { RESEND_RECEIPT_READ_RESULT } from './transports/resend/client.js';
+import { IMAP_SMTP_CONNECTED_ACCOUNT_ID } from './transports/imapSmtp/connectedAccount.js';
 
 export { EMAIL_SETUP_INPUT_SCHEMA } from './config.js';
 
@@ -40,7 +41,7 @@ function invalidConfiguration(diagnostic: string): ConversationProviderFailureV1
   return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic };
 }
 
-function readConfig(request: ConversationProviderConnectionInputV1): EmailConfig | ConversationProviderFailureV1 {
+export function readEmailConnectionConfig(request: ConversationProviderConnectionInputV1): EmailConfig | ConversationProviderFailureV1 {
   const config = EMAIL_STORED_CONFIG_SCHEMA.safeParse(request.providerConfig);
   if (!config.success || request.providerConfigVersion !== 1) return invalidConfiguration('Email connection configuration is unsupported.');
   const mailbox = normalizeEmailAddress(config.data.mailbox);
@@ -56,14 +57,14 @@ function transportOptions(request: Pick<ConversationProviderConnectionInputV1, '
   return { signal: context.signal, expectedSelectedConnectedAccountRef: request.credentialRef };
 }
 
-async function fetchMail(ref: string, config: EmailConfig, request: ConversationProviderConnectionInputV1,
+export async function fetchMail(ref: string, config: EmailConfig, request: ConversationProviderConnectionInputV1,
   transport: EmailTransportContribution, context: PluginInvocationContext) {
   const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     transport.operations.fetchRaw, { ...transportInput(config, request), ref }, transportOptions(request, context));
   return execution.result;
 }
 
-async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
+export async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
   context: PluginInvocationContext): Promise<ParsedEmail | PluginError> {
   return runEmailParser(() => parseEmail(raw, options), context);
 }
@@ -89,10 +90,17 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   const setup = EMAIL_SETUP_INPUT_SCHEMA.parse(input);
   const mailbox = normalizeEmailAddress(setup.mailbox);
   if (mailbox === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one mailbox address.' });
-  const { credentialRef, ...fields } = setup;
+  const { credentialRef, resendReceivingAddress: receivingAddressInput, ...fields } = setup;
+  const resendReceivingAddress = receivingAddressInput === undefined ? undefined : normalizeEmailAddress(receivingAddressInput);
+  if (resendReceivingAddress === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one Resend receiving address.' });
   const config = EMAIL_CONFIG_SCHEMA.parse({ ...fields, mailbox,
-    transport: setup.transport ?? { pluginId: 'happier.channel.email', contributionId: 'imap-smtp' },
+    ...(resendReceivingAddress === undefined ? {} : { resendReceivingAddress }),
+    transport: setup.transport ?? { pluginId: EMAIL_CHANNEL_PLUGIN_ID, contributionId: 'imap-smtp' },
     transportConfig: setup.transportConfig ?? {} });
+  if (config.resendInbound && (credentialRef.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID
+    || credentialRef.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID)) {
+    throw new PluginError({ code: 'email_configuration_invalid', message: 'Select the Email IMAP + SMTP Connected Account that holds the Resend API key.' });
+  }
   const transport = await readEmailTransport(config.transport, context);
   const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     transport.operations.connectionTest, transportInput(config, { credentialRef }), transportOptions({ credentialRef }, context));
@@ -103,39 +111,64 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   return ConversationProviderSetupOutcomeV1Schema.parse({
     v: 1, credentialRef, providerConnectionKey: `email:${mailbox}`, providerConfigVersion: 1,
     providerConfig: config, integrationPrincipal: { id: mailbox, label: mailbox },
-    supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
-    overlapSafety: 'safe', replayContinuity: 'checkpointed',
-    setupGuidance: {
-      externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
-      requiredPermissionsLabel: 'Authenticated IMAP and SMTP access, verified TLS, and receiving-server authentication markers for the selected trust strategy.',
-      steps: [
-        { title: 'Get your mailbox address and IMAP and SMTP host names from your mail administrator' },
-        { title: 'Use verified TLS: IMAP implicit TLS, and SMTP STARTTLS or implicit TLS as supported by your host',
-          externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
-          copyableValues: [
-            { label: 'IMAP TLS port', value: '993' },
-            { label: 'SMTP STARTTLS port', value: '587' },
-            { label: 'SMTP implicit TLS port', value: '465' },
-          ] },
-        { title: 'Save the hosts, ports, TLS mode and mailbox authentication in an Email IMAP + SMTP Connected Account; supply a custom CA certificate when your host requires it' },
-        { title: 'Choose a trust strategy supported and protected by your receiving mail server',
-          copyableValues: [
-            { label: 'Authentication-Results strategy', value: 'authenticationResults' },
-            { label: 'Exchange strategy', value: 'exchangeOrganization' },
-          ] },
-        { title: 'Copy the actual receiving server’s authserv-id into authservId, or its Exchange AuthSource into authSource; never guess these values',
-          externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
-      ],
-    },
+    ...(config.resendInbound ? {
+      supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
+      overlapSafety: 'safe', replayContinuity: 'none',
+      webhookContributionRef: { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_RESEND_WEBHOOK_ID },
+      setupGuidance: {
+        externalUrl: 'https://resend.com/docs/webhooks/emails/received',
+        requiredPermissionsLabel: 'A Resend key with access to received emails and a paired IMAP and SMTP mailbox.',
+        steps: [
+          { title: 'Keep original messages in the paired mailbox and forward a copy to Resend, preserving From and Message-ID.' },
+          { title: 'Save the Resend API key with your Email IMAP + SMTP Connected Account.' },
+          { title: 'Point the Resend email.received webhook to the connection endpoint and configure its provider-issued signing secret.' },
+        ],
+      },
+    } : {
+      supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
+      overlapSafety: 'safe', replayContinuity: 'checkpointed',
+      setupGuidance: {
+        externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
+        requiredPermissionsLabel: 'Authenticated IMAP and SMTP access, verified TLS, and receiving-server authentication markers for the selected trust strategy.',
+        steps: [
+          { title: 'Get your mailbox address and IMAP and SMTP host names from your mail administrator' },
+          { title: 'Use verified TLS: IMAP implicit TLS, and SMTP STARTTLS or implicit TLS as supported by your host',
+            externalUrl: 'https://www.rfc-editor.org/rfc/rfc8314.html',
+            copyableValues: [
+              { label: 'IMAP TLS port', value: '993' },
+              { label: 'SMTP STARTTLS port', value: '587' },
+              { label: 'SMTP implicit TLS port', value: '465' },
+            ] },
+          { title: 'Save the hosts, ports, TLS mode and mailbox authentication in an Email IMAP + SMTP Connected Account; supply a custom CA certificate when your host requires it' },
+          { title: 'Choose a trust strategy supported and protected by your receiving mail server',
+            copyableValues: [
+              { label: 'Authentication-Results strategy', value: 'authenticationResults' },
+              { label: 'Exchange strategy', value: 'exchangeOrganization' },
+            ] },
+          { title: 'Copy the actual receiving server’s authserv-id into authservId, or its Exchange AuthSource into authSource; never guess these values',
+            externalUrl: 'https://www.rfc-editor.org/rfc/rfc8601.html' },
+        ],
+      },
+    }),
   });
 }
 
 export async function testEmailConnection(input: unknown, context: PluginInvocationContext): Promise<ConversationConnectionTestResultV1> {
   assertConversationChannelsCoreCallerV1(context);
   const request = ConversationConnectionTestInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
-  if (request.selectedTransport !== 'checkpointedPull') return { kind: 'notReady', reason: 'unsupported' };
+  if (request.selectedTransport !== (config.resendInbound ? 'durablePush' : 'checkpointedPull')) {
+    return { kind: 'notReady', reason: 'unsupported' };
+  }
+  if (config.resendInbound) {
+    if (request.credentialRef === null) return { kind: 'notReady', reason: 'credentialInvalid' };
+    const result = RESEND_RECEIPT_READ_RESULT.parse(await context.services.actions.execute(
+      { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead },
+      { kind: 'probe', credentialRef: request.credentialRef, recipient: config.resendReceivingAddress ?? config.mailbox }, { signal: context.signal }));
+    if (result.kind === 'notReady') return result;
+    if (result.kind !== 'ready') return invalidConfiguration('The receiving API returned an incompatible readiness result.');
+  }
   const transport = await readEmailTransport(config.transport, context);
   const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
     transport.operations.connectionTest, transportInput(config, request), transportOptions(request, context));
@@ -152,7 +185,7 @@ export async function resolveEmailEndpoint(input: unknown, context: PluginInvoca
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
 export async function resolveEmailHostEndpoint(input: unknown, context: PluginInvocationContext): Promise<ConversationEndpointResolveResultV1> {
   const request = ConversationEndpointResolveInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   return { kind: 'resolved', candidates: normalizeEmailAddress(request.query) === config.mailbox
     && (request.kinds === undefined || request.kinds.includes('direct'))
@@ -164,7 +197,7 @@ export async function resolveEmailPrincipal(input: unknown, context: PluginInvoc
   assertConversationChannelsCoreCallerV1(context);
   context.signal.throwIfAborted();
   const request = ConversationPrincipalResolveInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   const address = normalizeEmailAddress(request.query);
   const domains = config.allowedDomains?.map(domain => domain.trim().toLowerCase()) ?? [];
@@ -185,7 +218,7 @@ async function reportMissingTrustMarkers(request: ConversationProviderConnection
     credentialRef: request.credentialRef,
   })) return;
   // A completed old poll cannot borrow a new configuration's authority epoch.
-  if (JSON.stringify(readConfig(current)) !== JSON.stringify(readConfig(request))) return;
+  if (JSON.stringify(readEmailConnectionConfig(current)) !== JSON.stringify(readEmailConnectionConfig(request))) return;
   await context.services.actions.execute(
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport },
     { connectionId: request.connectionId, authorityEpoch: current.authorityEpoch, senderEligibility,
@@ -197,7 +230,7 @@ async function reportMissingTrustMarkers(request: ConversationProviderConnection
 export async function pollEmailObservations(input: unknown, context: PluginInvocationContext): Promise<ConversationPollResultV1> {
   assertConversationChannelsCoreCallerV1(context);
   const request = ConversationPollInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   const transport = await readEmailTransport(config.transport, context);
   const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
@@ -216,34 +249,15 @@ export async function pollEmailObservations(input: unknown, context: PluginInvoc
       && (prepared.identity.messageId === null || !binding.excludedMessageIds?.includes(prepared.identity.messageId))) ?? false;
     const mail = await runEmailParser(() => prepared.shape({ ...config, knownThread: retainedThread }), context);
     if (isPluginError(mail)) throw mail;
-    const receivedAtMs = raw.receivedAtMs;
     const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
-    const actor = classifyEmailActor({ ...mail, mailbox: config.mailbox, trust });
-    const identity = mail.messageId ?? ref;
-    const idHash = createHash('sha256').update(identity).digest('hex');
-    const providerTimestamp = mail.authoredAtMs !== null && mail.authoredAtMs >= 0 ? mail.authoredAtMs : receivedAtMs;
-    const label = Array.from(mail.subject.trim()).slice(0, MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS).join('');
-    const envelope = {
-      // Admission/retention follows immutable transport receipt, never the sender's clock.
-      v: 1, occurrenceId: `email:${idHash}`, occurredAt: receivedAtMs, transport: { kind: 'poll' },
-      endpoint: { kind: 'thread', audience: 'direct', id: emailThreadKey(mail) ?? `email-invalid:${idHash}`, parentId: config.mailbox,
-        ...(label ? { label } : {}) }, actor,
-      message: { id: identity, providerTimestamp, contentProvenance: mail.forwarded ? 'forwarded' : 'original',
-        addressingEvidence: 'none', ...(mail.inReplyTo === null ? {} : { replyToMessageId: mail.inReplyTo }) },
-    };
-    const attachments = mail.attachments.map(attachment => ({ attachmentId: attachment.attachmentId,
-      name: attachment.name, mediaType: attachment.mediaType, byteLength: attachment.bytes.byteLength }));
+    const { entry, actor, endpointId } = projectEmailObservation({ mail, mailbox: config.mailbox, trust,
+      receivedAtMs: raw.receivedAtMs, fallbackMessageId: ref, transport: { kind: 'poll' } });
     const candidate = mail.from === null ? null : normalizeEmailAddress(mail.from);
     if (candidate !== null && actor.kind === 'unknown' && !actor.isIntegrationSelf && trust.markersMissing) {
-      missingMarkerSenders.push({ endpoint: { kind: 'thread', audience: 'direct', id: envelope.endpoint.id,
+      missingMarkerSenders.push({ endpoint: { kind: 'thread', audience: 'direct', id: endpointId,
         parentId: config.mailbox }, principalId: candidate });
     }
-    const text = mail.text;
-    observations.push(ConversationIngressObservedEntryV1Schema.parse({ eventCandidate: null,
-      observation: mail.messageId === null || (text.length === 0 && attachments.length === 0)
-        ? { kind: 'routableNonAdmission', shell: envelope, reason: 'unsupportedContent' }
-        : { kind: 'fullText', observation: { ...envelope, message: { ...envelope.message, text,
-          ...(attachments.length === 0 ? {} : { attachments }) } } } }));
+    observations.push(entry);
   }
   for (const sender of missingMarkerSenders) await reportMissingTrustMarkers(request, context, sender);
   return observations.length === 0 ? { kind: 'checkpointOnly', checkpointAfterBatch: result.checkpointAfterBatch }
@@ -258,7 +272,7 @@ export async function deliverEmailMessage(input: unknown, context: PluginInvocat
 /** Shared provider transport; the caller admits either a Channels operation or a host notification. */
 export async function deliverEmailHostMessage(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return { kind: 'notDelivered', retry: 'never' };
   let transport: EmailTransportContribution;
   let composed: Awaited<ReturnType<typeof composeEmail>>;
@@ -336,7 +350,7 @@ export async function deliverEmailHostMessage(input: unknown, context: PluginInv
 export async function reconcileEmailDelivery(input: unknown, context: PluginInvocationContext): Promise<ConversationDeliveryResultV1> {
   assertConversationChannelsCoreCallerV1(context);
   const request = ConversationDeliveryReconcileInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return { kind: 'outcomeUnknown' };
   const transport = await readEmailTransport(config.transport, context);
   if (transport.operations.findSent === undefined) return { kind: 'outcomeUnknown' };
@@ -354,7 +368,7 @@ export async function reconcileEmailDelivery(input: unknown, context: PluginInvo
 export async function fetchEmailAttachment(input: unknown, context: PluginInvocationContext): Promise<ConversationAttachmentFetchResultV1> {
   assertConversationChannelsCoreCallerV1(context);
   const request = ConversationAttachmentFetchInputV1Schema.parse(input);
-  const config = readConfig(request);
+  const config = readEmailConnectionConfig(request);
   if ('kind' in config) return config;
   const transport = await readEmailTransport(config.transport, context);
   const raw = await fetchMail(request.messageId, config, request, transport, context);
@@ -394,7 +408,7 @@ export async function setupEmailNotificationDestination(input: unknown, context:
   const request = ConversationNotificationDestinationSetupInputV1Schema.parse(input);
   const connection = await readEmailNotificationConnection('destination' in request ? request.destination.connectionId : request.connectionId, context);
   if (!connection) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
-  const config = readConfig(connection);
+  const config = readEmailConnectionConfig(connection);
   if ('kind' in config) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
   if ('destination' in request) {
     const selected = request.destination;

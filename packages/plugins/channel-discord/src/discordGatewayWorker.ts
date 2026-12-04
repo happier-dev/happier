@@ -14,6 +14,7 @@ import type {
   DiscordGatewayBotInfo,
   DiscordGuildMemberRoleEvidence,
 } from './discordApi.js';
+import { readDiscordGuildJoinedAtMs } from './discordApi.js';
 import {
   DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS,
   calculateDiscordReconnectDelayMs,
@@ -32,6 +33,7 @@ import type {
 } from './discordGatewayIdentifyConcurrency.js';
 import { parseDiscordMessageDispatch } from './discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from './discordObservation.js';
+import type { DiscordKnownChannel } from './discordEndpointResolution.js';
 import { createDiscordAutomationEventCandidate } from './discordAutomationEvent.js';
 import { createDiscordChannelEndpointId } from './discordPluginConstants.js';
 import { calculateDiscordGatewayIntents } from './discordSetup.js';
@@ -119,9 +121,14 @@ export type DiscordGatewayWorkerInput = Readonly<{
   connection: DiscordGatewayWorkerConnection;
   api: Pick<DiscordBotApi, 'getGatewayBot' | 'getChannel' | 'getGuildMember'>;
   webSockets: Pick<HttpService, 'openWebSocket'>;
+  durableDelivery?: true;
   admitObservation(
     input: ConversationProviderObservationIngestInputV1,
-    options: Readonly<{ signal: AbortSignal }>,
+    options: Readonly<{
+      signal: AbortSignal;
+      channel: Exclude<DiscordKnownChannel, { kind: 'permissionParent' }>;
+      guildJoinedAtMs?: number;
+    }>,
   ): Promise<void>;
   /** Supervisor-owned status queueing hook; it never persists provider state locally. */
   reportConnectionStatus?(status: 'ready' | 'reconnecting'): void | Promise<void>;
@@ -329,6 +336,9 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
     if (signal.aborted) return { kind: 'stopped' };
     const clock = input.clock ?? DEFAULT_CLOCK;
     const scheduler = createDiscordIngressScheduler();
+    // The Home route belongs to this bot membership occurrence. A new READY
+    // starts from an empty view; a resumed stream retains its ordered evidence.
+    const guildMemberships = input.durableDelivery ? new Map<string, number>() : null;
     const pendingAdmissions = new Set<Promise<void>>();
     const admissionsAtCancellation = new Set<Promise<void>>();
     const captureAdmissionsAtCancellation = (): void => {
@@ -403,6 +413,8 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
       });
       const channelId = extractionChannelId(effect.payload);
       if (!channelId) return;
+      const messageGuildId = guildId(effect.payload);
+      const guildJoinedAtMs = messageGuildId === null ? undefined : guildMemberships?.get(messageGuildId);
       if (!await drainIncumbentAdmissionsBeforeProductAdmission()) return;
       if (signal.aborted || admissionLost || providerFailure !== null) return;
       // The dispatch's content visibility belongs to the session that received
@@ -424,7 +436,6 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
             if (channel.reason === 'unsupported') return channel;
             throw new DiscordGatewayLookupFailure(channel);
           }
-          const messageGuildId = guildId(effect.payload);
           const roleMentionGuildId = messageGuildId && hasRoleMention(effect.payload)
             ? messageGuildId
             : null;
@@ -466,7 +477,7 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
               messageContentIntentEnabled,
             },
           });
-          const observation = mapDiscordMessageToSocketIngress({ parsed });
+          const observation = mapDiscordMessageToSocketIngress({ parsed, durableDelivery: input.durableDelivery });
           input.logger?.info('[Discord Gateway] Message classified', {
             phase: 'messageClassified', connectionId: input.connection.connectionId, event,
             resultKind: parsed.kind, hasObservation: observation !== null,
@@ -477,12 +488,18 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
             authorityEpoch: input.connection.authorityEpoch,
             entry: {
               observation,
-              eventCandidate: createDiscordAutomationEventCandidate({
+              eventCandidate: input.durableDelivery ? null : createDiscordAutomationEventCandidate({
                 applicationId: input.connection.applicationId,
                 observation,
               }),
             },
-          }, { signal: admissionSignal });
+          }, {
+            signal: admissionSignal,
+            channel,
+            ...(guildJoinedAtMs !== undefined && channel.kind !== 'direct' && channel.guildId === messageGuildId
+              ? { guildJoinedAtMs }
+              : {}),
+          });
         },
       });
       const tracked = task.then(
@@ -610,6 +627,19 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
                 break;
               }
               case 'dispatch':
+                if (guildMemberships) {
+                  if (effect.event === 'READY') guildMemberships.clear();
+                  if ((effect.event === 'GUILD_CREATE' || effect.event === 'GUILD_DELETE') && isRecord(effect.payload)) {
+                    const id = nonEmptyString(effect.payload.id);
+                    if (id !== null) {
+                      const joinedAt = effect.event === 'GUILD_CREATE'
+                        ? readDiscordGuildJoinedAtMs(effect.payload.joined_at)
+                        : undefined;
+                      if (joinedAt === undefined) guildMemberships.delete(id);
+                      else guildMemberships.set(id, joinedAt);
+                    }
+                  }
+                }
                 if (effect.event === 'READY' || effect.event === 'RESUMED') {
                   // Discord accepted this session. The next disconnect starts a
                   // fresh backoff ramp instead of inheriting the ramp that

@@ -250,14 +250,10 @@ describe('Telegram Automation Event source', () => {
       if (actionId === 'automation.event.sources.list') {
         return { kind: 'page', definitions: [], nextCursor: null, revision: '7' };
       }
-      if (actionId === 'automation.event.source.status.report') return {};
       throw new Error(`unexpected ${actionId}`);
     });
     const outcome = await admitTelegramAutomationEvent(admissionInput(), context(noHttp, execute));
-    expect(execute.mock.calls.map(([id]) => id)).toEqual([
-      'automation.event.sources.list',
-      'automation.event.source.status.report',
-    ]);
+    expect(execute.mock.calls.map(([id]) => id)).toEqual(['automation.event.sources.list']);
     expect(outcome).toEqual({ kind: 'checkpointSafe' });
   });
 

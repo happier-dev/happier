@@ -185,6 +185,7 @@ type PluginServiceDescriptorMap = {
 };
 
 export type PluginInvocationServicesFactoryParams = Readonly<{
+    reportAutomationReplyDelivered?: Readonly<{ bind(signal: AbortSignal): NonNullable<PluginServices['reportAutomationReplyDelivered']> }>;
     deploymentTelemetry?: Readonly<{ bind(signal: AbortSignal): PluginServices['deploymentTelemetry'] }>;
     loggerSink: PluginInvocationLogSink;
     resolveLogger?: (seed: PluginInvocationServicesSeed) => PluginLoggerService;
@@ -367,6 +368,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         id: 'deploymentDatabases', publicProperty: 'deploymentDatabases', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
         createUnavailable(): PluginServices['deploymentDatabases'] { return undefined; },
         createAvailable({ seed }): PluginServices['deploymentDatabases'] | null { return seed.deploymentDatabases ?? null; },
+    },
+    reportAutomationReplyDelivered: {
+        id: 'reportAutomationReplyDelivered', publicProperty: 'reportAutomationReplyDelivered', requiredInvocationPlacement: 'daemon',
+        unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable(): undefined { return undefined; },
+        createAvailable({ seed, params }): PluginServices['reportAutomationReplyDelivered'] | null {
+            return seed.surface === 'background' ? params.reportAutomationReplyDelivered?.bind(seed.signal) ?? null : null;
+        },
     },
     machineConnectorSecrets: {
         id: 'machineConnectorSecrets', publicProperty: 'machineConnectorSecrets', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,

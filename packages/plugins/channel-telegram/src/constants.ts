@@ -4,6 +4,8 @@ export const TELEGRAM_BOT_CREDENTIAL_PURPOSE = 'telegram-bot-credential';
 export const TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID = 'telegram-provider';
 export const TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY = 'TELEGRAM_BOT_TOKEN';
 export const TELEGRAM_BRAND_RESOURCE_ID = 'brand-icon';
+export const TELEGRAM_UPDATES_WEBHOOK_ID = 'telegram-updates-v1';
+export const TELEGRAM_UPDATES_WEBHOOK_VERIFIER = 'telegram_secret_token_v1';
 
 export const TELEGRAM_CHANNEL_ACTION_IDS = Object.freeze({
   notificationSetup: 'notifications/setup',
@@ -12,6 +14,8 @@ export const TELEGRAM_CHANNEL_ACTION_IDS = Object.freeze({
   connectionTest: 'telegram/inspect-connection',
   endpointResolve: 'telegram/choose-chat',
   observationsPoll: 'telegram/poll-updates',
+  webhookReceive: 'telegram/receive-update',
+  webhookRegister: 'telegram/register-webhook',
   messageDeliver: 'telegram/post-message',
   attachmentFetch: 'telegram/fetch-attachments',
 });

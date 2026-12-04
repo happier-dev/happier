@@ -1,18 +1,23 @@
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createPluginWebhookCheckIdDigestV1, createPluginWebhookIdentityFingerprintV1 as fingerprint } from './checkIdDigest';
 export { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
 
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import type { validateHostedTelegramStatusNoticeBinding } from "@/app/workers/hostedWorkerExecution";
+import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
 
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { isContributionSetupCompatibleWithRoutingKindV1 } from "./routingKind";
+import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
-import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
+import { isPluginWebhookSignedVerifierKindV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 const MANAGED_GITHUB_ENDPOINT_KEY_PREFIX = 'managed-github-repository:';
 
@@ -24,6 +29,8 @@ export function isManagedGithubEndpointKey(key: string | null): boolean {
     return key?.startsWith(MANAGED_GITHUB_ENDPOINT_KEY_PREFIX) ?? false;
 }
 
+type TelegramStatusNoticeBindingError = Extract<Awaited<ReturnType<typeof validateHostedTelegramStatusNoticeBinding>>, { ok: false }>["error"];
+
 export class PluginWebhookEndpointStoreError extends Error {
     constructor(readonly code:
         | "idempotency_conflict"
@@ -31,6 +38,7 @@ export class PluginWebhookEndpointStoreError extends Error {
         | "route_unavailable"
         | "source_conflict"
         | "installation_conflict"
+        | TelegramStatusNoticeBindingError
     ) {
         super(code);
         this.name = "PluginWebhookEndpointStoreError";
@@ -59,6 +67,14 @@ export type ResolvedPluginWebhookTargetV1 = Readonly<{
 
 type Awaitable<T> = T | Promise<T>;
 
+type AuthorizeSharedInstallationV1 = (params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    routeId: string;
+    installationId: string;
+    installationAuthorizationRef: string;
+}>) => Awaitable<boolean>;
+
 export type PluginWebhookEndpointStoreV1 = Readonly<{
     ensure(input: PluginWebhookEndpointEnsureInputV1 & Readonly<{ accountId: string }>): Promise<PluginWebhookEndpointEnsureResultV1>;
     read(input: Readonly<{ accountId: string; webhookEndpointId: string }>): Promise<PluginWebhookEndpointReadResultV1>;
@@ -85,6 +101,46 @@ export function formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl: string, op
     return PluginWebhookPublicUrlV1Schema.parse(base.toString());
 }
 
+export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonly<{
+    routeId: string;
+    providerInstallationId: string;
+    now: Date;
+    occurredAt?: Date;
+}>): Promise<void> {
+    await inTx(async (tx) => {
+        const binding = await tx.pluginWebhookEndpoint.findUnique({
+            where: { routeId_providerInstallationId: {
+                routeId: params.routeId,
+                providerInstallationId: params.providerInstallationId,
+            } },
+            select: { id: true, accountId: true, pluginId: true, createdAt: true },
+        });
+        // Slack reports uninstall time in whole seconds.
+        if (!binding || (params.occurredAt
+            && Math.floor(binding.createdAt.getTime() / 1000) > params.occurredAt.getTime() / 1000)) return;
+        if (binding.accountId === null) {
+            // Account deletion already removed the deliveries of this tombstone.
+            await tx.pluginWebhookEndpoint.delete({ where: { id: binding.id } });
+            return;
+        }
+        await tx.pluginWebhookEndpoint.update({
+            where: { id: binding.id },
+            data: {
+                providerInstallationId: null,
+                sourceInstanceId: null,
+                ensureIdempotencyKey: null,
+                ensureRequestFingerprint: null,
+                enabled: false,
+                releasedAt: params.now,
+                revision: { increment: 1 },
+            },
+        });
+        if (binding.pluginId !== null) {
+            await markPluginWebhookAccountChangedInTxV1(tx, { accountId: binding.accountId, pluginId: binding.pluginId });
+        }
+    }, { isolationLevel: "Serializable" });
+}
+
 const ENSURE_REJOIN_SELECT_V1 = {
     id: true,
     revision: true,
@@ -95,7 +151,7 @@ const ENSURE_REJOIN_SELECT_V1 = {
     handlerActionId: true,
     setupKind: true,
     ensureRequestFingerprint: true,
-    route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true } },
+    route: { select: { opaqueRouteId: true, enabled: true, revokedAt: true, verifierKind: true } },
 } as const;
 
 function projectEnsureRejoin(row: Readonly<{
@@ -108,7 +164,7 @@ function projectEnsureRejoin(row: Readonly<{
     handlerActionId: string | null;
     setupKind?: string | null;
     ensureRequestFingerprint: string | null;
-    route: Readonly<{ opaqueRouteId: string; enabled: boolean; revokedAt: Date | null }>;
+    route: Readonly<{ opaqueRouteId: string; enabled: boolean; revokedAt: Date | null; verifierKind: string }>;
 }>, requestFingerprint: string, publicBaseUrl: string): PluginWebhookEndpointEnsureResultV1 {
     if (row.ensureRequestFingerprint !== requestFingerprint) {
         throw new PluginWebhookEndpointStoreError("idempotency_conflict");
@@ -128,7 +184,8 @@ function projectEnsureRejoin(row: Readonly<{
             targetStatus: "current",
             providerConfirmedAt: row.providerConfirmedAt,
             // A rejoin never repeats the creating response's one-time secret.
-            oneTimeCredentialDisclosureLost: row.routingKind === "accountEndpoint" && row.setupKind !== "capabilityUrlV1",
+            oneTimeCredentialDisclosureLost: row.routingKind === "accountEndpoint" && row.setupKind !== "capabilityUrlV1"
+                && !usesProviderWebhookSigningSecretV1(row.route.verifierKind),
             receiptOnly: row.handlerActionId === null,
         }),
     });
@@ -138,6 +195,25 @@ async function readEnsureIdempotencyV1(accountId: string, idempotencyKey: string
     return await (tx ?? db).pluginWebhookEndpoint.findFirst({
         where: { accountId, ensureIdempotencyKey: idempotencyKey },
         select: ENSURE_REJOIN_SELECT_V1,
+    });
+}
+
+export async function findBoundProviderInstallationV1(
+    client: Pick<Tx, "pluginWebhookEndpoint">,
+    contribution: Pick<ResolvedPluginWebhookContributionV1, "pluginId" | "localId" | "verifierKind" | "routingKind">,
+    providerInstallationId: string,
+): Promise<Readonly<{ accountId: string | null }> | null> {
+    return await client.pluginWebhookEndpoint.findFirst({
+        where: {
+            providerInstallationId,
+            route: {
+                operatorPluginId: contribution.pluginId,
+                operatorWebhookContributionId: contribution.localId,
+                verifierKind: contribution.verifierKind,
+                routingKind: contribution.routingKind,
+            },
+        },
+        select: { accountId: true },
     });
 }
 
@@ -161,19 +237,9 @@ async function readEnsureDeterministicConflictV1(params: Readonly<{
     });
     if (source) return "source_conflict";
 
-    if (params.input.setup.kind !== "githubSharedInstallationV1") return null;
-    const installation = await client.pluginWebhookEndpoint.findFirst({
-        where: {
-            providerInstallationId: params.input.setup.installationId,
-            route: {
-                operatorPluginId: params.contribution.pluginId,
-                operatorWebhookContributionId: params.contribution.localId,
-                verifierKind: params.contribution.verifierKind,
-                routingKind: params.contribution.routingKind,
-            },
-        },
-        select: { id: true },
-    });
+    const shared = readProviderInstallationSetupV1(params.input.setup);
+    if (!shared) return null;
+    const installation = await findBoundProviderInstallationV1(client, params.contribution, shared.installationId);
     return installation ? "installation_conflict" : null;
 }
 
@@ -182,20 +248,32 @@ function ensureFingerprint(params: Readonly<{
     contribution: ResolvedPluginWebhookContributionV1;
     target: ResolvedPluginWebhookTargetV1;
 }>): string {
+    const routingPolicy = readPluginWebhookEndpointRoutingPolicyV1(params.input.setup);
     return fingerprint({
         webhookContribution: params.input.webhookContribution,
         targetMaterialization: params.input.targetMaterialization,
+        ...(params.input.executionTarget ? { executionTarget: params.input.executionTarget } : {}),
         sourceInstanceId: params.input.sourceInstanceId,
         setupKind: params.input.setup.kind,
         ...(params.input.setup.kind === "capabilityUrlV1" ? { checkId: params.input.setup.checkId } : {}),
-        providerInstallationId: params.input.setup.kind === "githubSharedInstallationV1"
-            ? params.input.setup.installationId
-            : null,
+        ...(params.input.setup.kind === "accountEndpointV1" && params.input.setup.telegramStatusNoticeBinding
+            ? { telegramStatusNoticeBinding: params.input.setup.telegramStatusNoticeBinding } : {}),
+        ...(routingPolicy ? { routingPolicy } : {}),
+        providerInstallationId: readProviderInstallationSetupV1(params.input.setup)?.installationId ?? null,
         handlerActionLocalId: params.contribution.handlerActionLocalId,
         targetMachineInstallationId: params.target.machineInstallationId,
         targetPluginVersion: params.target.pluginVersion,
     });
 }
+
+function isTelegramStatusNoticeContribution(contribution: ResolvedPluginWebhookContributionV1): boolean {
+    return contribution.pluginId === TELEGRAM_CHANNEL_PLUGIN_ID
+        && contribution.localId === TELEGRAM_UPDATES_WEBHOOK_ID
+        && contribution.routingKind === "accountEndpoint"
+        && contribution.verifierKind === TELEGRAM_UPDATES_WEBHOOK_VERIFIER;
+}
+
+const telegramStatusNoticeBindingValidated = Symbol("telegramStatusNoticeBindingValidated");
 
 export async function ensurePluginWebhookEndpointV1(params: Readonly<{
     tx?: Tx;
@@ -206,7 +284,14 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
     publicBaseUrl: string;
     randomBytes?: (length: number) => Uint8Array;
     managed?: true;
+    authorizeSharedInstallation?: AuthorizeSharedInstallationV1;
+    [telegramStatusNoticeBindingValidated]?: true;
 }>): Promise<PluginWebhookEndpointEnsureResultV1> {
+    const shared = readProviderInstallationSetupV1(params.input.setup);
+    const routingPolicy = readPluginWebhookEndpointRoutingPolicyV1(params.input.setup);
+    if (shared && !params.authorizeSharedInstallation) {
+        throw new PluginWebhookEndpointStoreError("installation_conflict");
+    }
     if (
         isManagedGithubEndpointKey(params.input.idempotencyKey) !== (params.managed === true)
         || params.input.webhookContribution.pluginId !== params.contribution.pluginId
@@ -215,9 +300,17 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
         || params.input.targetMaterialization.materializationId !== params.target.materialization.materializationId
         || params.input.targetMaterialization.pluginId !== params.target.materialization.pluginId
         || params.target.materialization.pluginId !== params.contribution.pluginId
+        || (params.input.executionTarget?.kind === "materializedMachine"
+            && params.input.executionTarget.machineId !== params.target.materialization.machineId)
+        || (params.input.executionTarget?.kind === "managedPreset" && !isTelegramStatusNoticeContribution(params.contribution))
         || (params.input.setup.kind === "capabilityUrlV1") !== (params.contribution.verifierKind === "capabilityUrl_v1")
+        || !isPluginWebhookRoutingPolicyCompatibleV1({
+            verifierKind: params.contribution.verifierKind,
+            routingPolicy,
+        })
         || !isContributionSetupCompatibleWithRoutingKindV1({
             contributionRoutingKind: params.contribution.routingKind,
+            verifierKind: params.contribution.verifierKind,
             setupKind: params.input.setup.kind,
         })
     ) {
@@ -263,24 +356,52 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
     const requestFingerprint = ensureFingerprint(params);
     const existing = await readEnsureIdempotencyV1(params.accountId, params.input.idempotencyKey, params.tx);
     if (existing) return projectEnsureRejoin(existing, requestFingerprint, params.publicBaseUrl);
-    const deterministicConflict = await readEnsureDeterministicConflictV1(params);
-    if (deterministicConflict) throw new PluginWebhookEndpointStoreError(deterministicConflict);
-
-    const randomBytes = params.randomBytes
-        ?? ((length: number) => Uint8Array.from(nodeRandomBytes(length)));
-    const endpointId = PluginWebhookEndpointIdV1Schema.parse(formatPluginWebhookEndpointIdV1(randomBytes(16)));
-    const opaqueRouteId = `wh_route_${Buffer.from(randomBytes(16)).toString("base64url")}`;
-    const credential = params.contribution.routingKind === "accountEndpoint" && params.contribution.verifierKind !== "capabilityUrl_v1"
-        ? createGeneratedPluginWebhookCredentialMaterialV1({ randomBytes })
-        : null;
+    const binding = params.input.setup.kind === "accountEndpointV1" ? params.input.setup.telegramStatusNoticeBinding : undefined;
+    if (binding && (!params[telegramStatusNoticeBindingValidated] || !isTelegramStatusNoticeContribution(params.contribution))) {
+        throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    }
     const persist = async (tx: Tx): Promise<PluginWebhookEndpointEnsureResultV1> => {
-            const raced = await tx.pluginWebhookEndpoint.findFirst({
+            const raced = params.tx ? null : await tx.pluginWebhookEndpoint.findFirst({
                 where: { accountId: params.accountId, ensureIdempotencyKey: params.input.idempotencyKey },
                 select: ENSURE_REJOIN_SELECT_V1,
             });
             if (raced) return projectEnsureRejoin(raced, requestFingerprint, params.publicBaseUrl);
 
-            const route = params.contribution.routingKind === "accountEndpoint"
+            const isDiscordGateway = params.contribution.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1;
+            const sharedRoute = shared ? await tx.pluginWebhookRoute.findFirst({
+                where: {
+                    operatorPluginId: params.contribution.pluginId,
+                    operatorWebhookContributionId: params.contribution.localId,
+                    verifierKind: params.contribution.verifierKind,
+                    routingKind: params.contribution.routingKind,
+                    enabled: true,
+                    revokedAt: null,
+                    currentCredentialId: isDiscordGateway ? null : { not: null },
+                },
+                select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true },
+            }) : null;
+            if (shared && (!sharedRoute || !await params.authorizeSharedInstallation?.({
+                tx,
+                accountId: params.accountId,
+                routeId: sharedRoute.id,
+                installationId: shared.installationId,
+                installationAuthorizationRef: shared.authorizationRef,
+            }))) {
+                throw new PluginWebhookEndpointStoreError("installation_conflict");
+            }
+            const conflict = await readEnsureDeterministicConflictV1({ ...params, tx });
+            if (conflict) throw new PluginWebhookEndpointStoreError(conflict);
+
+            const randomBytes = params.randomBytes ?? nodeRandomBytes;
+            const endpointId = PluginWebhookEndpointIdV1Schema.parse(formatPluginWebhookEndpointIdV1(randomBytes(16)));
+            const opaqueRouteId = params.contribution.routingKind === "accountEndpoint"
+                ? `wh_route_${Buffer.from(randomBytes(16)).toString("base64url")}`
+                : null;
+            const credential = opaqueRouteId && params.contribution.verifierKind !== "capabilityUrl_v1"
+                && !usesProviderWebhookSigningSecretV1(params.contribution.verifierKind)
+                ? createGeneratedPluginWebhookCredentialMaterialV1({ randomBytes })
+                : null;
+            const route = opaqueRouteId
                 ? await tx.pluginWebhookRoute.create({
                     data: {
                         opaqueRouteId,
@@ -289,18 +410,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     },
                     select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true },
                 })
-                : await tx.pluginWebhookRoute.findFirst({
-                    where: {
-                        operatorPluginId: params.contribution.pluginId,
-                        operatorWebhookContributionId: params.contribution.localId,
-                        verifierKind: params.contribution.verifierKind,
-                        routingKind: params.contribution.routingKind,
-                        enabled: true,
-                        revokedAt: null,
-                        currentCredentialId: { not: null },
-                    },
-                    select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true },
-                });
+                : sharedRoute;
             if (!route) throw new PluginWebhookEndpointStoreError("route_unavailable");
 
             const endpoint = await tx.pluginWebhookEndpoint.create({
@@ -316,11 +426,13 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     ensureIdempotencyKey: params.input.idempotencyKey,
                     ensureRequestFingerprint: requestFingerprint,
                     setupKind: params.input.setup.kind,
+                    ...(params.input.executionTarget ? { executionTarget: params.input.executionTarget } : {}),
                     routeId: route.id,
                     routingKind: params.contribution.routingKind,
-                    providerInstallationId: params.input.setup.kind === "githubSharedInstallationV1"
-                        ? params.input.setup.installationId
-                        : null,
+                    providerInstallationId: shared?.installationId ?? null,
+                    ...(binding ? { telegramStatusNoticeBinding: binding } : {}),
+                    ...(routingPolicy ? { routingPolicy } : {}),
+                    ...(isDiscordGateway ? { providerConfirmedAt: new Date() } : {}),
                     targetMachineId: params.target.materialization.machineId,
                     targetMachineInstallationId: params.target.machineInstallationId,
                     targetMaterializationId: params.target.materialization.materializationId,
@@ -329,10 +441,10 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 select: { id: true, revision: true, enabled: true, revokedAt: true, providerConfirmedAt: true },
             });
 
-            if (params.contribution.verifierKind === "capabilityUrl_v1") {
+            if (params.contribution.routingKind === "accountEndpoint" && !credential) {
                 await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpoint.id } });
             }
-            if (credential && params.contribution.verifierKind !== "capabilityUrl_v1") {
+            if (credential && isPluginWebhookSignedVerifierKindV1(params.contribution.verifierKind)) {
                 const encryptedSecret = encryptPluginWebhookCredentialSecretV1({
                     routeId: route.id,
                     verifierKind: params.contribution.verifierKind,
@@ -358,6 +470,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 accountId: params.accountId,
                 pluginId: params.contribution.pluginId,
             });
+            publishHomeDiscordBindingChangeAfterCommit(tx, [params.input.setup.kind]);
             return PluginWebhookEndpointEnsureResultV1Schema.parse({
                 webhookEndpointId: endpoint.id,
                 revision: endpoint.revision,
@@ -662,7 +775,7 @@ export async function revokePluginWebhookEndpointV1(params: Readonly<{
         const endpoint = await tx.pluginWebhookEndpoint.findFirst({
             where: { id: params.webhookEndpointId, accountId: params.accountId },
             select: { revision: true, enabled: true, revokedAt: true, routingKind: true, routeId: true, pluginId: true,
-                ensureIdempotencyKey: true },
+                ensureIdempotencyKey: true, setupKind: true },
         });
         if (!endpoint) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
         if (endpoint.revision !== params.expectedRevision) throw new PluginWebhookEndpointStoreError("idempotency_conflict");
@@ -680,6 +793,7 @@ export async function revokePluginWebhookEndpointV1(params: Readonly<{
             if (endpoint.routingKind === "accountEndpoint") {
                 await revokePluginWebhookAccountEndpointRouteV1(tx, endpoint.routeId, params.webhookEndpointId, now);
             }
+            publishHomeDiscordBindingChangeAfterCommit(tx, [endpoint.setupKind]);
         }
         const result = PluginWebhookEndpointRevokeResultV1Schema.parse({
             kind: revision === endpoint.revision ? "alreadyRevoked" : "revoked",
@@ -795,6 +909,7 @@ export async function retargetPluginWebhookEndpointV1(params: Readonly<{
                 targetMachineInstallationId: true,
                 targetMaterializationId: true,
                 targetPluginVersion: true,
+                executionTarget: true,
             },
         });
         if (!endpoint) return { kind: "revisionConflict" };
@@ -827,6 +942,8 @@ export async function retargetPluginWebhookEndpointV1(params: Readonly<{
                 targetMachineInstallationId: params.target.machineInstallationId,
                 targetMaterializationId: params.target.materialization.materializationId,
                 targetPluginVersion: params.target.pluginVersion,
+                ...(ExecutionTargetV1Schema.safeParse(endpoint.executionTarget).data?.kind === "materializedMachine"
+                    ? { executionTarget: { kind: "materializedMachine", machineId: params.target.materialization.machineId } } : {}),
                 revision: { increment: 1 },
             },
         });
@@ -887,13 +1004,8 @@ export function createPluginWebhookEndpointStoreV1(options: Readonly<{
         contribution: Readonly<{ pluginId: string; localId: string }>;
         target: ResolvedPluginWebhookTargetV1;
     }>): Awaitable<ResolvedPluginWebhookContributionV1 | null>;
-    authorizeSharedInstallation?(params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        installationId: string;
-        installationAuthorizationRef: string;
-        contribution: ResolvedPluginWebhookContributionV1;
-    }>): Awaitable<boolean>;
+    authorizeSharedInstallation?: AuthorizeSharedInstallationV1;
+    validateTelegramStatusNoticeBinding?: typeof validateHostedTelegramStatusNoticeBinding;
     resolvePublicBaseUrl(): string | null;
     randomBytes?: (length: number) => Uint8Array;
 }>): PluginWebhookEndpointStoreV1 {
@@ -913,46 +1025,45 @@ export function createPluginWebhookEndpointStoreV1(options: Readonly<{
                 }> | null;
             } = { value: null };
             const { accountId, ...actionInput } = input;
+            const resolveEnsureTarget = async (tx: Tx) => {
+                const target = await options.resolveTarget({
+                    tx, accountId, target: input.targetMaterialization,
+                });
+                if (!target) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+                const contribution = await options.resolveContribution({
+                    tx, accountId, contribution: input.webhookContribution, target,
+                });
+                if (!contribution) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+                return { target, contribution, publicBaseUrl: resolvePublicBaseUrl() };
+            };
+            const binding = input.setup.kind === "accountEndpointV1" ? input.setup.telegramStatusNoticeBinding : undefined;
             try {
+                if (binding) {
+                    const replay = await inReadSnapshot(async (tx) => {
+                        const { target, contribution, publicBaseUrl } = await resolveEnsureTarget(tx);
+                        if (!isTelegramStatusNoticeContribution(contribution)) {
+                            throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+                        }
+                        const existing = await readEnsureIdempotencyV1(accountId, input.idempotencyKey, tx);
+                        return existing ? projectEnsureRejoin(existing, ensureFingerprint({ input: actionInput, contribution, target }), publicBaseUrl) : null;
+                    });
+                    if (replay) return replay;
+                    if (!options.validateTelegramStatusNoticeBinding) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+                    // The provider probe belongs outside the endpoint write transaction. Replay
+                    // consumes the binding previously admitted under this exact ensure key.
+                    const validated = await options.validateTelegramStatusNoticeBinding({ requesterAccountId: accountId, binding });
+                    if (!validated.ok) throw new PluginWebhookEndpointStoreError(validated.error);
+                }
                 return await inTx(async (tx) => {
-                    const target = await options.resolveTarget({
-                        tx,
-                        accountId,
-                        target: input.targetMaterialization,
-                    });
-                    if (!target) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
-                    const contribution = await options.resolveContribution({
-                        tx,
-                        accountId,
-                        contribution: input.webhookContribution,
-                        target,
-                    });
-                    if (!contribution) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
-                    if (
-                        input.setup.kind === "githubSharedInstallationV1"
-                        && (
-                            !options.authorizeSharedInstallation
-                            || !await options.authorizeSharedInstallation({
-                                tx,
-                                accountId,
-                                installationId: input.setup.installationId,
-                                installationAuthorizationRef: input.setup.installationAuthorizationRef,
-                                contribution,
-                            })
-                        )
-                    ) {
-                        throw new PluginWebhookEndpointStoreError("installation_conflict");
-                    }
-                    const publicBaseUrl = resolvePublicBaseUrl();
-                    resolved.value = { target, contribution, publicBaseUrl };
+                    resolved.value = await resolveEnsureTarget(tx);
                     return await ensurePluginWebhookEndpointV1({
                         tx,
                         accountId,
                         input: actionInput,
-                        contribution,
-                        target,
-                        publicBaseUrl,
+                        ...resolved.value,
+                        ...(binding ? { [telegramStatusNoticeBindingValidated]: true } : {}),
                         randomBytes: options.randomBytes,
+                        authorizeSharedInstallation: options.authorizeSharedInstallation,
                     });
                 }, { /* Endpoint target/revision mutations participate with webhook authority-before-fence readers. */ isolationLevel: "Serializable" });
             } catch (error) {

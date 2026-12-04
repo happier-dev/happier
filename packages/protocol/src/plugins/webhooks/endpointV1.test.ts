@@ -247,7 +247,6 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
       setup: {
         kind: 'githubSharedInstallationV1',
         installationId: '123',
-        installationAuthorizationRef: 'authorization-ref',
       },
     } as const;
     expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.parse(input)).toEqual(input);
@@ -260,6 +259,10 @@ describe('plugin webhook endpoint lifecycle wire contracts', () => {
     expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.safeParse({
       ...input,
       accountId: 'account-1',
+    }).success).toBe(false);
+    expect(PluginWebhookEndpointCheckCorrespondenceInputV1Schema.safeParse({
+      ...input,
+      setup: { ...input.setup, installationAuthorizationRef: 'authorization-ref' },
     }).success).toBe(false);
   });
 });

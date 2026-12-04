@@ -1,3 +1,4 @@
+import { ExecutionTargetV1Schema } from "@happier-dev/protocol/machines/managed/managedIntentV1";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -86,6 +87,9 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
         }
         if (current.revision !== params.expectedRevision) return { kind: "revisionConflict" };
         if (current.replayCount >= MAX_REPLAY_COUNT_V1) return { kind: "replayLimit" };
+        if (!current.targetMachineId || !current.targetMachineInstallationId || !current.targetMaterializationId) {
+            return { kind: "unavailable" };
+        }
         const target = await resolveCurrentClaimablePluginMachineMaterializationTx({
             tx,
             accountId: params.accountId,
@@ -151,7 +155,10 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
 
         const current = await tx.pluginWebhookDelivery.findUnique({
             where: { id: params.deliveryId },
-            select: { accountId: true, revision: true, state: true, leaseExpiresAt: true, targetPluginId: true },
+            select: {
+                accountId: true, revision: true, state: true, leaseExpiresAt: true, targetPluginId: true,
+                executionTarget: true, targetMachineId: true,
+            },
         });
         if (!current || current.accountId !== params.accountId) return { kind: "unavailable" };
         if (current.revision !== params.expectedRevision) {
@@ -203,6 +210,17 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
             accountId: params.accountId,
             pluginId: current.targetPluginId,
         });
+        if (current.state === "queued" && current.targetMachineId === null && current.executionTarget !== null) {
+            const target = ExecutionTargetV1Schema.safeParse(current.executionTarget);
+            if (target.success && target.data.kind === "managedPreset") {
+                const { publishManagedPresetAcquisitionWakeInTx, resolveManagedPresetWakeControllerInTx } =
+                    await import("@/app/machines/managed/managedWake");
+                const controller = await resolveManagedPresetWakeControllerInTx(tx, {
+                    accountId: params.accountId, target: target.data,
+                });
+                if (controller) await publishManagedPresetAcquisitionWakeInTx(tx, { presetId: target.data.presetId, controller });
+            }
+        }
         return { kind: "discarded", revision: params.expectedRevision + 1 };
     });
 }

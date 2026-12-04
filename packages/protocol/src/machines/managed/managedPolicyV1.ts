@@ -33,6 +33,7 @@ export const ManagedControllerWorkspaceCliReportOutputV1Schema = lazyZodSchema((
 export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   managedMachinePolicy: z.literal(true),
   machineId: z.optional(z.string().check(z.minLength(1))),
+  presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
 /** Reserved Home-to-installed-controller preparation; it never carries Project input. */
@@ -109,6 +110,39 @@ export type ManagedPresetRunBindOutputV1 = z.infer<typeof ManagedPresetRunBindOu
 export function createManagedPolicyCensusProofV1(input: Readonly<{ homeId: string; controller: ManagedControllerV1; custodianAccountId: string; privateKey: string | Uint8Array }>) {
   return signMachineInstallationProof({ payload: { version: 1, machineId: input.controller.machineId, installationId: input.controller.installationId,
     accountId: input.custodianAccountId, managedPolicyCensus: { homeId: input.homeId } }, privateKey: input.privateKey });
+}
+export const MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1 = '/v1/machines/managed/controller/preset-acquisition-failed';
+const managedPresetAcquisitionFailureFieldsV1 = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  controller: ManagedControllerV1Schema,
+  deliveryId: z.string().check(z.minLength(1)),
+  endpointId: z.string().check(z.minLength(1)),
+  presetId: z.string().check(z.minLength(1)),
+  providerError: z.optional(z.literal('5xx')),
+}));
+export type ManagedPresetAcquisitionFailureV1 = z.infer<typeof managedPresetAcquisitionFailureFieldsV1>;
+export const ManagedPresetAcquisitionFailureRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...managedPresetAcquisitionFailureFieldsV1.shape,
+  proof: MachineInstallationProofV1Schema,
+}));
+export const ManagedPresetAcquisitionFailureResponseV1Schema = lazyZodSchema(() => z.strictObject({ reported: z.literal(true) }));
+
+export function managedPresetAcquisitionFailureProofPayloadV1(
+  report: ManagedPresetAcquisitionFailureV1,
+  accountId: string,
+): MachineInstallationProofPayloadV1 {
+  const { controller } = report;
+  return {
+    version: 1, accountId, machineId: controller.machineId, installationId: controller.installationId,
+    managedPresetAcquisitionFailure: { requestBodyDigest: managedPolicyDigestV1('body', report) },
+  };
+}
+export function createManagedPresetAcquisitionFailureProofV1(
+  report: ManagedPresetAcquisitionFailureV1,
+  accountId: string,
+  privateKey: string | Uint8Array,
+) {
+  return signMachineInstallationProof({ payload: managedPresetAcquisitionFailureProofPayloadV1(report, accountId), privateKey });
 }
 const ManagedPolicyProofPurposeV1Schema = lazyZodSchema(() => z.union([
   ManagedPolicyPurposeV1Schema,

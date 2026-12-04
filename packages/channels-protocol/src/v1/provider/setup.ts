@@ -11,6 +11,7 @@ import {
     defineProtocolUniqueArray,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginWebhookEndpointBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     CONVERSATION_OUTBOUND_TEXT_UNITS_V1,
@@ -130,6 +131,7 @@ export const ConversationProviderSetupResultV1ProtocolSchema = defineProtocolObj
     setupGuidance: ConversationProviderSetupGuidanceV1ProtocolSchema.optional(),
     pairingDeepLinkTemplate: pairingDeepLinkTemplateV1.optional(),
     webhookContributionRef: conversationPluginContributionRefV1.optional(),
+    webhookEndpointBinding: PluginWebhookEndpointBindingV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 
 /** Provider-authenticated setup facts; no endpoint setup object is a Channels value. */
@@ -188,6 +190,19 @@ export type ConversationProviderSetupRemediationResultV1 = ReturnType<
 >;
 export const ConversationProviderSetupRemediationResultV1JsonSchema: PluginJsonSchema =
     /* @__PURE__ */ (() => ConversationProviderSetupRemediationResultV1Schema.jsonSchema)();
+
+export const ConversationProviderWebhookRegistrationInputV1Schema = defineProtocolObject({
+    credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema,
+    providerConnectionKey: ConversationProviderConnectionKeyV1ProtocolSchema,
+    publicUrl: defineProtocolString({ minLength: 1 }),
+    secretToken: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
+export const ConversationProviderWebhookRegistrationResultV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('registered') }, { policy: 'closed' }),
+    conversationProviderSetupRemediationOutcomeUnknownV1,
+    ConversationProviderFailureV1ProtocolSchema,
+]);
 
 /** @internal Relative-only input for every valid setup role outcome. */
 export const ConversationProviderSetupOutcomeV1ProtocolSchema = defineProtocolUnion([

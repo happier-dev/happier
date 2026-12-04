@@ -411,7 +411,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1, max: 600 },
         ...AT_STARTUP,
         featureId: 'plugins.webhooks',
-        description: 'Webhook requests per minute on one route.',
+        description: 'Webhook requests per minute from one client IP, across routes.',
     },
     pluginsWebhooksRouteConcurrency: {
         type: 'int',
@@ -419,7 +419,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1, max: 16 },
         ...AT_STARTUP,
         featureId: 'plugins.webhooks',
-        description: 'Webhook requests in flight on one route.',
+        description: 'Webhook requests in flight from one client IP, across routes.',
     },
     pluginsWebhooksEndpointRatePerMinute: {
         type: 'int',

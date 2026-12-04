@@ -15,7 +15,11 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, managedPresetAcquisitionFailureProofPayloadV1,
+    ManagedPresetAcquisitionFailureRequestV1Schema, ManagedPolicyAdmissionInputV1Schema,
+    ManagedPolicyAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { configuration } from '@/configuration';
 import { updateSettings, writeStoredCredentialsForServerId, readStoredCredentialsForServerId, removeStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
@@ -37,7 +41,8 @@ import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/create
 import { dispatchManagedMachineSetup, dispatchManagedSessionStart, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { prepareManagedMachineSetupApplyInput, createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import nacl from 'tweetnacl';
@@ -75,7 +80,7 @@ import { AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/cat
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedAdmissionInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -1737,6 +1742,146 @@ describe('daemon managed Machine Action factory', () => {
     });
 
     it.each([
+        { status: 403, code: 'permission_denied', reportsFailure: true },
+        { status: 503, code: 'database_transaction_timeout', reportsFailure: false },
+    ])('reports only a known preset admission refusal ($code)', async ({ status, code, reportsFailure }) => {
+        vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
+            features: {},
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+                guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
+        })));
+        const accountId = 'account';
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+        const key = nacl.sign.keyPair();
+        const native = nativeFixture({ privateNative: true, credentialPurposes: [] });
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const target = { kind: 'machine' as const, machineId: controller.machineId };
+        const actionId = 'machines.managed.acquire';
+        const presetId = 'preset-1';
+        const deliveryId = 'delivery-1';
+        const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId: 'srv_home', revision: 3,
+            owner: { kind: 'account', accountId }, controller, contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Webhook sandbox', launch: {
+                provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Webhook sandbox', choices: {},
+            } } }, recipients: [] });
+        const operations = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => accountId });
+        const managed = adapter(true, undefined, undefined, key.secretKey, { token, encryption: null },
+            undefined, undefined, operations.observeExecution, native.runtimeRegistry);
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            expect(String(url)).toBe(`${serverUrl}/v1/account/encryption/currentness`);
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        });
+        const receipt = 'terminal-acquisition-root';
+        const admissions: { body: unknown; authorization: unknown; signature: unknown }[] = [];
+        const reports: { body: unknown; authorization: unknown }[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+            const path = new URL(String(url)).pathname;
+            if (path === MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1) {
+                reports.push({ body, authorization: config?.headers?.Authorization });
+                return { status: 503, data: {} };
+            }
+            if (path === '/v1/machines/managed/actions/get') {
+                expect(body).toEqual({ homeId: preset.homeId, creationRequestId: deliveryId });
+                return { status: 404, data: { code: 'managed_not_found' } };
+            }
+            if (path === '/v1/machines/presets/get') {
+                expect(body).toEqual({ homeId: preset.homeId, id: presetId });
+                return { status: 200, data: { kind: 'found', preset } };
+            }
+            if (path === bindExternalActionExecutionAuthorizationHttpPathV1(actionId)) {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+                expect(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                expect(request).toMatchObject({ machineId: controller.machineId,
+                    envelope: { v: 1, requestId: deliveryId, target,
+                        input: { selection: { kind: 'preset', homeId: preset.homeId, id: presetId, revision: preset.revision }, controller } },
+                });
+                return { status: 200, data: { v: 1, token: receipt, binding: { accountId, custodianAccountId: accountId,
+                    authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: preset.homeId,
+                    ...controller, actionId, requestId: deliveryId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                } } };
+            }
+            expect(path).toBe('/v1/machines/managed/controller/admit');
+            admissions.push({ body, authorization: config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER],
+                signature: config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
+            return { status, data: { code } };
+        });
+        await expect(managed.acquirePresetForRun({ homeId: preset.homeId, presetId, requestId: deliveryId, accountId,
+            revision: 1, reason: 'admitted-work', controller, origin: { kind: 'webhook-delivery', endpointId: 'endpoint', deliveryId },
+        }, new AbortController().signal)).rejects.toMatchObject({ code });
+        expect(admissions).toHaveLength(1);
+        const [admission] = admissions;
+        expect(ManagedAdmissionInputV1Schema.parse(admission.body)).toMatchObject({ requestId: deliveryId, continuationPresent: false,
+            originalActionEnvelope: { requestId: deliveryId, target } });
+        expect(admission.authorization).toBe(receipt);
+        expect(verifyExternalActionMachineRequestV1({ authorizationToken: receipt, effectActionId: actionId, target,
+            installationId: controller.installationId, requestId: deliveryId, method: 'POST',
+            path: '/v1/machines/managed/controller/admit', body: admission.body, signature: String(admission.signature),
+            publicKey: key.publicKey,
+        })).toBe(true);
+        expect(native.effects()).toBe(0);
+        expect(reports).toHaveLength(reportsFailure ? 1 : 0);
+        if (reportsFailure) {
+            expect(reports[0]?.authorization).toBe(`Bearer ${token}`);
+            const { proof, ...failure } = ManagedPresetAcquisitionFailureRequestV1Schema.parse(reports[0]?.body);
+            expect(failure).toEqual({ homeId: preset.homeId, controller, presetId, deliveryId, endpointId: 'endpoint' });
+            expect(verifyMachineInstallationProof({
+                payload: managedPresetAcquisitionFailureProofPayloadV1(failure, accountId), proof, publicKey: key.publicKey,
+            })).toBe(true);
+        }
+    });
+
+    it.each(['settled-sealed-setup', 'no-setup', 'unrecorded-setup', 'guest-not-claimable'] as const)(
+        'rejoins a retained webhook enrollment by the admitted request after daemon restart (%s)', async setup => {
+        const accountId = 'account';
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const homeId = 'srv_home';
+        const deliveryId = 'delivery-1';
+        const presetId = 'preset-1';
+        const provider = { pluginId: 'acme.compute', localId: 'vm' };
+        const contentEncryptionMode = setup === 'settled-sealed-setup' ? 'e2ee' : 'plain';
+        const row = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: accountId, controller,
+            preset: { id: presetId, revision: 3, contentEncryptionMode }, enrolledMachineId: 'guest',
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(contentEncryptionMode === 'e2ee' ? { machineSetup: { state: 'succeeded' } } : {}) });
+        const content = contentEncryptionMode === 'e2ee' ? { t: 'encrypted', c: Buffer.alloc(64).toString('base64') }
+            : { t: 'plain', v: { v: 1, name: 'Webhook sandbox', launch: {
+                provider, schemaVersion: 1, name: 'Webhook sandbox', choices: {},
+            }, nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: {} } },
+                ...(setup === 'unrecorded-setup' ? { setup: { scripts: [{ body: 'echo setup' }] } } : {}) } };
+        const operations = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => accountId });
+        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, { token, encryption: null },
+            undefined, undefined, operations.observeExecution);
+        const paths: string[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(String(url)).pathname;
+            paths.push(path);
+            if (path === '/v1/machines/managed/actions/get') {
+                expect(body).toEqual({ homeId, creationRequestId: deliveryId });
+                return { status: 200, data: { machine: row, presetContent: { content, recipientEnvelope: null } } };
+            }
+            expect(path).toBe('/v1/machines/managed/controller/bind-preset-target');
+            expect(body).toMatchObject({ homeId, controller, managedId: row.id, enrolledMachineId: row.enrolledMachineId,
+                target: { kind: 'webhook-delivery', deliveryId, presetId } });
+            return { status: 200, data: { bound: setup !== 'guest-not-claimable' } };
+        });
+        const acquisition = managed.acquirePresetForRun({ homeId, presetId, requestId: deliveryId, accountId,
+            revision: 1, reason: 'admitted-work', controller, origin: { kind: 'webhook-delivery', endpointId: 'endpoint', deliveryId },
+        }, new AbortController().signal);
+        if (setup === 'unrecorded-setup' || setup === 'guest-not-claimable') {
+            await expect(acquisition).rejects.toMatchObject({ code: 'admission_unavailable' });
+        } else {
+            await acquisition;
+        }
+        expect(paths).toEqual(setup === 'unrecorded-setup' ? ['/v1/machines/managed/actions/get']
+            : ['/v1/machines/managed/actions/get', '/v1/machines/managed/controller/bind-preset-target']);
+    });
+
+    it.each([
         ['turn-ended-during-mint', 'machines.managed.acquire'], ['natural-end', 'machines.managed.acquire'],
         ['source-replaced', 'machines.managed.acquire'], ['permission-withdrawn', 'machines.managed.acquire'],
         ['managed-retired', 'machines.managed.acquire'], ['operation-canceled', 'machines.managed.acquire'],
@@ -1879,6 +2024,7 @@ describe('daemon managed Machine Action factory', () => {
     });
 
     it.each(['reviewed-waiver', 'default-ask', 'foreign-controller', 'cancel-default-ask'] as const)('preserves original Session authority through the Home minter under %s policy', async policy => {
+        installAxiosRequestMethodAdapter();
         const actionId = policy === 'cancel-default-ask' ? 'machines.managed.cancel' as const : 'machines.managed.acquire' as const;
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;

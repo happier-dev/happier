@@ -9,7 +9,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 import {
   PluginWebhookEndpointIdV1Schema,
-  PluginWebhookEndpointSetupV1Schema,
+  PluginWebhookEventEndpointSetupV1Schema,
 } from '../plugins/webhooks/endpointV1.js';
 import {
   AutomationQualifiedPluginContributionRefV1Schema,
@@ -118,7 +118,7 @@ export const AutomationPluginEventObservationTransportInputSchema = lazyZodSchem
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
     endpointMaterializationRef: PluginMachineMaterializationRefV1Schema,
     webhookRoutingSourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
-    setup: PluginWebhookEndpointSetupV1Schema,
+    setup: PluginWebhookEventEndpointSetupV1Schema,
   }),
 ]));
 export type AutomationPluginEventObservationTransportInput = z.infer<

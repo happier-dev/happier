@@ -48,6 +48,7 @@ import { readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
 import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAccountIdsInTx } from '@/app/presence/sessionPublisherPresence';
+import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 
 /** Admission/control returns the exact retained opaque envelope, never a latest Preset read. */
 function projectManagedAdmissionCarrier(row: StoredManagedMachine, machine = projectManagedMachine(row)) {
@@ -568,6 +569,28 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
+        const publishAcceptedWakeFailure = (observation: ManagedControllerIntentReportV1['observation']): void => {
+            const current = admitted.currentAdmission;
+            const machineId = row.enrolledMachineId;
+            if (!admitted.submittedEffect || current?.kind !== 'policy' || current.wakeSettled
+                || current.request.requestId !== pending.requestId || row.intentRevision !== pending.expectedIntentRevision
+                || current.request.purpose.kind !== 'accepted-input-start' || !machineId
+                || observation?.power === 'running') return;
+            const { origin } = current.request.purpose.target;
+            if (origin.kind !== 'webhook-delivery') return;
+            const { result } = canonical;
+            const cause = 'nativeCause' in result ? result.nativeCause : undefined;
+            const providerError = cause && typeof cause === 'object' && 'httpStatusClass' in cause && cause.httpStatusClass === '5xx'
+                ? cause.httpStatusClass : undefined;
+            // A provider 5xx is user-visible even while the submitted effect awaits native reconciliation.
+            if (result.kind !== 'refused' && !(result.kind === 'unknown' && providerError)) return;
+            afterTx(tx, () => {
+                void publishHostedTelegramWakeFailure({
+                    deliveryId: origin.deliveryId, endpointId: origin.endpointId, machineId,
+                    status: { notice: 'wakeFailed', providerError },
+                });
+            });
+        };
         if (isStoredOpaquePresetMachine(row)) {
             if (!('presetContent' in canonical)) throw new ManagedMachineError('invalid_request');
             if (canonical.result.kind === 'pending' && pending.intent !== 'delete') throw new ManagedMachineError('resource_mismatch');
@@ -662,6 +685,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
             await publishManagedTerminalPresence(currentObservation);
+            publishAcceptedWakeFailure(currentObservation);
             return { machine: projectManagedMachine(current) };
         }
         if ('presetContent' in canonical) throw new ManagedMachineError('invalid_request');
@@ -687,6 +711,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
             await publishManagedTerminalPresence(currentObservation);
+            publishAcceptedWakeFailure(currentObservation);
             return { machine: projectManagedMachine(current) };
         };
         if (!admitted.submittedEffect) {

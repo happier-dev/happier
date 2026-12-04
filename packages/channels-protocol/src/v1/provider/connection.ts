@@ -7,6 +7,7 @@ import {
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
+    defineProtocolString,
     defineProtocolUnion,
     defineProtocolUniqueArray,
     defineProtocolUtf8String,
@@ -15,6 +16,7 @@ import {
     QualifiedConnectedAccountRefSchema,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginIdSchema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginWebhookEndpointIdV1JsonSchema } from '@happier-dev/plugin-sdk/webhooks';
 import type {
     PluginContributionIdentity,
 } from '@happier-dev/plugin-sdk/manifest';
@@ -227,6 +229,7 @@ export const ConversationProviderConnectionsListResultV1JsonSchema: PluginJsonSc
 
 export const ConversationProviderConnectionReadInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
+    webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema).optional(),
 }, { policy: 'closed' });
 export type ConversationProviderConnectionReadInputV1 = ReturnType<
     typeof ConversationProviderConnectionReadInputV1Schema.parse

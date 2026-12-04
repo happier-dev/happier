@@ -40,6 +40,7 @@ import {
   ConversationEndpointResolveResultV1Schema,
   ConversationProviderSetupOutcomeV1Schema,
   ConversationProviderSetupRemediationResultV1Schema,
+  ConversationProvidersContributionProtocolV1,
   ConversationPrincipalResolveInputV1Schema,
   ConversationPrincipalResolveResultV1Schema,
   SessionPullRequestBindingInputV1Schema,
@@ -116,6 +117,7 @@ import {
   mintConversationConnectionWebhookEndpointAttemptIdentity,
   readCanonicalConversationWebhookEndpointId,
   convergeConversationConnectionWebhookEndpointTarget,
+  resolveConversationConnectionWebhookSetup,
 } from './connectionWebhookEndpoint.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import { createConversationDiscussionProjectionFrontierRow } from './discussionProjection.js';
@@ -243,6 +245,7 @@ type CurrentProvider = Readonly<{
   pluginId: string;
   setup: AdmittedTargetedOperationExecutionHandle;
   setupRemediation: AdmittedTargetedOperationExecutionHandle | undefined;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   connectionTest: AdmittedTargetedOperationExecutionHandle;
   observationsPoll: AdmittedTargetedOperationExecutionHandle | undefined;
   endpointResolve: AdmittedTargetedOperationExecutionHandle | undefined;
@@ -2244,6 +2247,7 @@ function providerFromSelectedContribution(input: Awaited<
     pluginId: input.contributor.pluginId,
     setup: input.operations.setup,
     setupRemediation: input.operations.setupRemediation,
+    webhookRegistration: input.operations.webhookRegistration,
     connectionTest: input.operations.connectionTest,
     observationsPoll: input.operations.observationsPoll,
     endpointResolve: input.operations.endpointResolve,
@@ -2297,7 +2301,7 @@ function assertProviderSetupTransportFacts(
       'Durable-push setup requires safe overlap, no replay continuity, and a webhook contribution.',
     );
   }
-  if (!hasDurablePush && setup.webhookContributionRef !== undefined) {
+  if (!hasDurablePush && (setup.webhookContributionRef !== undefined || setup.webhookEndpointBinding !== undefined)) {
     throw pluginError(
       'channels_connection_setup_result_invalid',
       'Provider setup may declare a webhook contribution only for durable push.',
@@ -4968,6 +4972,7 @@ async function persistPreparedConversationConnection(
         connectionId,
         setup: prepared.setup,
         transportOrigin: prepared.transportOrigin,
+        installationAuthorizationRef: createInput.installationAuthorizationRef,
       });
     }
     return await continueDurablePushConnectionCreation({
@@ -4975,6 +4980,7 @@ async function persistPreparedConversationConnection(
       createInput,
       connectionId,
       providerPluginId: provider.pluginId,
+      webhookRegistration: provider.webhookRegistration,
       setup: prepared.setup,
       transportOrigin: prepared.transportOrigin,
       continuation: createInput.endpointContinuation,
@@ -5032,6 +5038,7 @@ async function prepareEndpointRequiredConnectionJourney(input: Readonly<{
   connectionId: string;
   setup: ConversationProviderSetupResultV1;
   transportOrigin: PluginMachineExecutionOriginV1;
+  installationAuthorizationRef: string | undefined;
 }>): Promise<ConversationConnectionEndpointRequiredResult> {
   const attempt = mintConversationConnectionWebhookEndpointAttemptIdentity({
     connectionId: input.connectionId,
@@ -5043,7 +5050,10 @@ async function prepareEndpointRequiredConnectionJourney(input: Readonly<{
       webhookContribution: readDurablePushWebhookContribution(input.setup),
       targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
     },
-    webhookEndpointSetup: CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+    webhookEndpointSetup: resolveConversationConnectionWebhookSetup(
+      input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
+      input.installationAuthorizationRef,
+    ),
   });
 }
 
@@ -5109,10 +5119,11 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
   createInput: ConversationConnectionCreateInputV1;
   connectionId: string;
   providerPluginId: string;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   setup: ConversationProviderSetupResultV1;
   transportOrigin: PluginMachineExecutionOriginV1;
   continuation: NonNullable<ConversationConnectionCreateInputV1['endpointContinuation']>;
-}>): Promise<PersistedConversationConnection> {
+}>): Promise<PreparedConversationConnectionResult> {
   const continuation = input.continuation;
   const webhookEndpointId = readCanonicalConversationWebhookEndpointId(
     continuation.webhookEndpointId,
@@ -5122,12 +5133,15 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
   // Correspondence is host-derived only. No UI- or provider-asserted
   // correspondence fact participates; only a current ready result admits a
   // rejoin or the connection batch below.
-  await assertConversationConnectionWebhookEndpointCorrespondence({
+  const registrationSecret = input.webhookRegistration === undefined ? undefined : continuation.registrationSecret;
+  const correspondence = await assertConversationConnectionWebhookEndpointCorrespondence({
     context: input.context,
     webhookEndpointId,
     webhookContribution: readDurablePushWebhookContribution(input.setup),
+    setup: input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
     targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
     sourceInstanceId,
+    ...(registrationSecret === undefined ? {} : { includePublicUrl: true }),
   });
   assertNotAborted(input.context.signal);
 
@@ -5151,6 +5165,11 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
     return { kind: 'rejoined', connectionId: existing.rowId, connectionRow: existing };
   }
 
+  const { publicUrl } = correspondence;
+  const { credentialRef } = input.setup;
+  const registration = input.webhookRegistration === undefined
+    ? undefined
+    : prepareWebhookRegistration({ operation: input.webhookRegistration, registrationSecret, publicUrl, credentialRef });
   const outcome = await createOrRejoinConnection({
     context: input.context,
     createInput: input.createInput,
@@ -5176,7 +5195,50 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
       webhookSourceInstanceId: sourceInstanceId,
     });
   }
+  if (outcome.kind === 'created' && registration !== undefined) {
+    const result = await registerConnectionWebhook({ ...input, registration });
+    if (result.kind === 'notReady') return result;
+  }
   return outcome;
+}
+
+function prepareWebhookRegistration(input: Readonly<{
+  operation: AdmittedTargetedOperationExecutionHandle;
+  registrationSecret: string | undefined;
+  publicUrl: string | undefined;
+  credentialRef: ConversationProviderSetupResultV1['credentialRef'];
+}>) {
+  const { operation, registrationSecret, publicUrl, credentialRef } = input;
+  if (registrationSecret === undefined || publicUrl === undefined || credentialRef === null) {
+    throw pluginError('channels_connection_webhook_registration_unavailable', 'Webhook registration needs the one-time token, the current public endpoint, and the selected credential.');
+  }
+  return { operation, secretToken: registrationSecret, publicUrl, credentialRef };
+}
+
+async function registerConnectionWebhook(input: Readonly<{
+  context: PluginInvocationContext;
+  setup: ConversationProviderSetupResultV1;
+  providerPluginId: string;
+  transportOrigin: PluginMachineExecutionOriginV1;
+  registration: ReturnType<typeof prepareWebhookRegistration>;
+}>) {
+  const { operation, publicUrl, secretToken, credentialRef } = input.registration;
+  const execution = await input.context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
+    operation,
+    { credentialRef, providerConnectionKey: input.setup.providerConnectionKey, publicUrl, secretToken },
+    {
+      signal: input.context.signal,
+      expectedSelectedConnectedAccountRef: credentialRef,
+      expectedExecutionRouting: getConversationConnectionExecutionRouting(
+        getConversationConnectionTransportOrigin(input.transportOrigin), input.providerPluginId,
+      ),
+    },
+  );
+  const result = ConversationProvidersContributionProtocolV1.operations.webhookRegistration.declaration.resultSchema.parse(execution.result);
+  if (result.kind === 'outcomeUnknown') {
+    throw pluginError('channels_connection_webhook_registration_outcome_unknown', 'The provider could have registered the webhook. Check for an incoming delivery before configuring it again.');
+  }
+  return result;
 }
 
 /**
@@ -5190,8 +5252,9 @@ async function admitDurablePushTransferEndpointContinuation(input: Readonly<{
   connectionId: string;
   setup: ConversationProviderSetupResultV1;
   transportOrigin: PluginMachineExecutionOriginV1;
+  webhookRegistration: AdmittedTargetedOperationExecutionHandle | undefined;
   continuation: NonNullable<ConversationConnectionTransferInputV1['endpointContinuation']>;
-}>): Promise<ConversationConnectionWebhookEndpoint> {
+}>) {
   if (input.continuation.connectionId !== input.connectionId) {
     throw pluginError(
       'channels_connection_transfer_endpoint_mismatch',
@@ -5202,18 +5265,25 @@ async function admitDurablePushTransferEndpointContinuation(input: Readonly<{
     input.continuation.webhookEndpointId,
   );
   const webhookContribution = readDurablePushWebhookContribution(input.setup);
-  await assertConversationConnectionWebhookEndpointCorrespondence({
+  const webhookSourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(input.connectionId);
+  const correspondence = await assertConversationConnectionWebhookEndpointCorrespondence({
     context: input.context,
     webhookEndpointId,
     webhookContribution,
+    setup: input.setup.webhookEndpointBinding ?? CONVERSATION_CONNECTION_WEBHOOK_ENDPOINT_ENSURE_SETUP_V1,
     targetMaterialization: readWebhookTargetMaterialization(input.transportOrigin),
-    sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(input.connectionId),
+    sourceInstanceId: webhookSourceInstanceId,
+    ...(input.webhookRegistration === undefined ? {} : { includePublicUrl: true }),
   });
   assertNotAborted(input.context.signal);
   return {
-    webhookContributionRef: webhookContribution,
-    webhookEndpointId,
-    webhookSourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(input.connectionId),
+    endpoint: { webhookContributionRef: webhookContribution, webhookEndpointId, webhookSourceInstanceId },
+    registration: input.webhookRegistration === undefined ? undefined : prepareWebhookRegistration({
+      operation: input.webhookRegistration,
+      registrationSecret: input.continuation.registrationSecret,
+      publicUrl: correspondence.publicUrl,
+      credentialRef: input.setup.credentialRef,
+    }),
   };
 }
 
@@ -5496,14 +5566,20 @@ export async function transferConversationConnectionForInvocation(
     replacement: { enabled: incumbent.lifecycle.enabled, overlapSafety: prepared.setup.overlapSafety, historyGap } })).connection;
   if (transferInput.selectedTransport === 'durablePush' && oldTransport !== 'durablePush' && transferInput.endpointContinuation === undefined) {
     return await prepareEndpointRequiredConnectionJourney({ connectionId: transferInput.connectionId,
-      setup: prepared.setup, transportOrigin: prepared.transportOrigin });
+      setup: prepared.setup, transportOrigin: prepared.transportOrigin, installationAuthorizationRef: transferInput.installationAuthorizationRef });
   }
   let webhookEndpoint: ConversationConnectionWebhookEndpoint | undefined;
+  let registration: ReturnType<typeof prepareWebhookRegistration> | undefined;
   if (transferInput.selectedTransport === 'durablePush') {
-    webhookEndpoint = oldTransport === 'durablePush'
-      ? readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId })
-      : await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
-        setup: prepared.setup, transportOrigin: prepared.transportOrigin, continuation: transferInput.endpointContinuation! });
+    if (oldTransport === 'durablePush') {
+      webhookEndpoint = readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId });
+    } else {
+      const continuation = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
+        setup: prepared.setup, transportOrigin: prepared.transportOrigin, continuation: transferInput.endpointContinuation!,
+        webhookRegistration: provider.webhookRegistration });
+      webhookEndpoint = continuation.endpoint;
+      registration = continuation.registration;
+    }
   }
   const providerForPersistence = await readCurrentSelectedProvider({ context, selection: transferInput.providerSelection });
   if (providerForPersistence.pluginId !== provider.pluginId) {
@@ -5522,6 +5598,11 @@ export async function transferConversationConnectionForInvocation(
     throw pluginError('channels_connection_transfer_result_invalid', 'Connection transfer did not return its retained connection result.', true);
   }
   if (transferInput.selectedTransport === 'durablePush') await convergeCommittedConversationConnectionEndpoint(transferInput.connectionId, context);
+  if (registration !== undefined) {
+    const registrationResult = await registerConnectionWebhook({ context, setup: prepared.setup,
+      transportOrigin: prepared.transportOrigin, providerPluginId: provider.pluginId, registration });
+    if (registrationResult.kind === 'notReady') return registrationResult;
+  }
   return { kind: 'transferred', connectionId: transferInput.connectionId,
     revision: value.payload.configurationRevision, authorityEpoch: lifecycle.authorityEpoch };
 }

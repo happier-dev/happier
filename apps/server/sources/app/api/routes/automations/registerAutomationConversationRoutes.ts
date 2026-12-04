@@ -185,6 +185,11 @@ export function registerAutomationConversationRoutes(
                     request.body.caller.materialization.materializationId,
                 sourceCustody: request.body.caller.sourceCustody,
             };
+            const { webhookInvocationReference, durableWebhook } = request.body;
+            const webhookEvidence = {
+                ...(webhookInvocationReference === undefined ? {} : { webhookInvocationReference }),
+                ...(durableWebhook === undefined ? {} : { durableWebhook }),
+            };
             // The wire arm names the Account mode the admitting host produced
             // for. An encrypted body carries no plugin input at all, so there
             // is nothing to route into the plain reader.
@@ -193,12 +198,14 @@ export function registerAutomationConversationRoutes(
                     accountId: request.userId,
                     caller: admissionCaller,
                     hostEvidence: request.body.hostEvidence,
+                    ...webhookEvidence,
                 })
                 : await resolvedDependencies.admit({
                     accountId: request.userId,
                     caller: admissionCaller,
                     input: request.body.input,
                     replyHandoff: request.body.replyHandoff,
+                    ...webhookEvidence,
                 }));
         } catch (error) {
             if (

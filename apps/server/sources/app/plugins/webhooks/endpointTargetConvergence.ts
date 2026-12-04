@@ -1,3 +1,4 @@
+import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookEndpointConvergeTargetResultV1Schema, type PluginWebhookEndpointConvergeTargetInputV1, type PluginWebhookEndpointConvergeTargetResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { Tx } from "@/storage/inTx";
@@ -5,7 +6,7 @@ import type { Tx } from "@/storage/inTx";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { resolveCurrentPluginWebhookContributionTxV1 } from "./currentContribution";
 import { resolveCurrentPluginWebhookRoutingTargetTxV1, resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
-import { pluginWebhookEndpointControllerCorrespondenceWhereV1 } from "./endpointCorrespondence";
+import { matchesPluginWebhookEndpointBindingV1, pluginWebhookEndpointControllerCorrespondenceWhereV1 } from "./endpointCorrespondence";
 import { projectPluginWebhookEndpointBindingAvailabilityV1 } from "./endpointReadiness";
 
 const UNAVAILABLE = {
@@ -101,10 +102,14 @@ export async function convergeCurrentPluginWebhookEndpointTargetTxV1(params: Rea
             targetMachineInstallationId: true,
             targetMaterializationId: true,
             targetPluginVersion: true,
+            executionTarget: true,
+            telegramStatusNoticeBinding: input.setup?.kind === "accountEndpointV1",
+            routingPolicy: input.setup !== undefined,
             route: { select: { enabled: true, revokedAt: true } },
         },
     });
-    if (!endpoint || endpoint.releasedAt !== null) return UNAVAILABLE;
+    if (!endpoint || endpoint.releasedAt !== null
+        || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint)) return UNAVAILABLE;
     // The desired target was just proved claimable, so the only availability
     // question left is whether the binding itself may still deliver at all.
     const availability = projectPluginWebhookEndpointBindingAvailabilityV1({
@@ -169,6 +174,8 @@ export async function convergeCurrentPluginWebhookEndpointTargetTxV1(params: Rea
             targetMachineInstallationId: target.machineInstallationId,
             targetMaterializationId: target.materialization.materializationId,
             targetPluginVersion: target.pluginVersion,
+            ...(ExecutionTargetV1Schema.safeParse(endpoint.executionTarget).data?.kind === "materializedMachine"
+                ? { executionTarget: { kind: "materializedMachine", machineId: target.materialization.machineId } } : {}),
             targetIntentEpoch: input.targetIntentEpoch,
             revision: { increment: 1 },
         },

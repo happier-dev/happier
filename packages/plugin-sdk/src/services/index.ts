@@ -365,6 +365,7 @@ export type PluginServiceId =
     | 'resources'
     | 'mcp'
     | 'notifications'
+    | 'reportAutomationReplyDelivered'
     | 'connectedAccounts'
     | 'actions'
     | 'targetedContributions'
@@ -395,6 +396,11 @@ export type DecideCanvasEditProposalService = (
     prepare: PrepareCanvasEditCandidateV1,
 ) => Promise<DocEditDecisionResultV1 | ActionExecuteFailure>;
 
+/** Reports provider-confirmed final-result delivery using the handoff's opaque identity. */
+export type ReportAutomationReplyDeliveredService = (
+    input: Readonly<{ runId: string; handoffId: string }>,
+) => Promise<void>;
+
 export interface PluginServices {
     availability(serviceId: PluginServiceId): PluginOperationAvailability;
     /** Present only for a controller invocation with its captured connector sink. @realm cli */
@@ -424,6 +430,8 @@ export interface PluginServices {
     readonly resources: ResourcesService;
     readonly mcp: McpService;
     readonly notifications: NotificationsService;
+    /** Present for daemon background work that can observe external delivery. */
+    readonly reportAutomationReplyDelivered?: ReportAutomationReplyDeliveredService;
     readonly connectedAccounts: ConnectedAccountsService;
     readonly actions: ActionsService;
     readonly targetedContributions: TargetedContributionsService;

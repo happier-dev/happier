@@ -27,13 +27,21 @@ export const PluginWebhookEndpointIdV1Schema: Readonly<{
     | Readonly<{ success: false; error: unknown }>;
 }> = canonicalPluginWebhookEndpointIdV1Schema;
 export { PluginWebhookEndpointIdV1JsonSchema };
+export { PluginWebhookConversationOriginV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
-export { PluginWebhookEndpointSetupV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+export {
+  PluginWebhookEndpointBindingV1ProtocolSchema,
+  PluginWebhookEndpointSetupV1ProtocolSchema,
+  PluginWebhookEndpointSetupV1Schema,
+  PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
+  PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema,
+} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 export type {
   PluginWebhookContributionV1 as PluginWebhookContribution,
   PluginWebhookVerifierV1 as PluginWebhookVerifier,
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+export { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 export type {
   PluginWebhookActionInputV1 as PluginWebhookActionInput,
@@ -42,6 +50,7 @@ export type {
 };
 
 export type {
+  PluginWebhookEndpointBindingV1,
   PluginWebhookEndpointSetupV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 

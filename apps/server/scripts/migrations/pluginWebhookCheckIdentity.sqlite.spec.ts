@@ -39,6 +39,20 @@ describe('heartbeat SQLite identity migration', () => {
             }
             expect(() => database.exec("UPDATE PluginWebhookEndpoint SET checkIdDigest=NULL WHERE id='0'")).toThrow(/NOT NULL constraint/);
             expect(() => database.prepare('INSERT INTO PluginWebhookEndpoint (id, accountId, pluginId, webhookContributionId, sourceInstanceId, routeId, routingKind, updatedAt) VALUES (\'ordinary-duplicate\', \'account\', \'plugin\', \'heartbeat\', \'same-source\', \'route\', \'accountEndpoint\', \'clock\')').run()).toThrow(/UNIQUE constraint/);
+
+            database.exec(`ALTER TABLE PluginWebhookEndpoint ADD COLUMN providerRepositoryHookId TEXT;
+                INSERT INTO PluginWebhookEndpoint (id, accountId, routeId, routingKind, providerInstallationId, updatedAt)
+                VALUES ('shared', 'account', 'route', 'providerInstallation', '123', 'clock');`);
+            const release = await readFile(new URL('../../prisma/sqlite/migrations/20261204000100_release_shared_webhook_installations/migration.sql', import.meta.url), 'utf8');
+            database.exec(release);
+            expect(() => database.exec("UPDATE PluginWebhookEndpoint SET providerInstallationId=NULL WHERE id='shared'"))
+                .toThrow(/CHECK constraint failed/);
+            database.exec(`UPDATE PluginWebhookEndpoint SET providerInstallationId=NULL, releasedAt='clock', enabled=0 WHERE id='shared';
+                INSERT INTO PluginWebhookEndpoint (id, accountId, routeId, routingKind, providerInstallationId, updatedAt)
+                VALUES ('reinstalled', 'account', 'route', 'providerInstallation', '123', 'clock');`);
+            expect(database.prepare("SELECT id FROM PluginWebhookEndpoint WHERE providerInstallationId='123'").all())
+                .toEqual([{ id: 'reinstalled' }]);
+            expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
         } finally { database.close(); }
     });
 });

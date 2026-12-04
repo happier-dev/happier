@@ -103,6 +103,7 @@ import {
   GITHUB_WEBHOOK_CONTRIBUTION_ID,
   GithubDeploymentMonitoringSelectionV1Schema,
 } from './observations/githubProviderContracts.js';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import {
   GITHUB_TRIAGE_ACTION_IDS_V1,
   GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1,
@@ -2555,6 +2556,12 @@ function createGithubPlugin(): GithubPlugin {
       title: 'GitHub webhook delivery',
       description: 'Receives verified GitHub webhook deliveries.',
       verifier: { kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' },
+      handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
+    },
+    [GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.localId]: {
+      title: 'Home GitHub App webhook delivery',
+      description: 'Receives verified deliveries for a Home GitHub App installation.',
+      verifier: { kind: 'github_hmac_sha256_v1', routing: 'providerInstallation' },
       handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
     },
   },

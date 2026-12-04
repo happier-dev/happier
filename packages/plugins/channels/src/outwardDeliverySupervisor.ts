@@ -203,6 +203,7 @@ type OutwardDeliveryWorkFailureBoundary =
   | 'delivery-scan'
   | 'delivery-retention'
   | 'delivery-operation'
+  | 'automation-reply-receipt'
   | 'binding-discovery'
   | 'permission-mediation'
   | 'transcript-projection';
@@ -277,6 +278,25 @@ function logOutwardDeliverySupervisorDeliveryOutcome(
     }),
   });
   return true;
+}
+
+async function reportConfirmedAutomationReply(
+  context: BackgroundServiceContext,
+  record: ConversationOutwardDeliveryRecord,
+  result: ConversationOutwardDeliveryResult | ConversationOutwardDeliveryRecoveryResult,
+): Promise<void> {
+  const { source } = record.obligation;
+  const report = context.services.reportAutomationReplyDelivered;
+  if (!report || source.kind !== 'automationResult' || result.kind !== 'settled'
+    || result.custody.state !== 'delivered' || result.attemptSettlement?.providerResult.kind !== 'delivered') return;
+  try {
+    await report({ runId: source.automationRunId, handoffId: source.resultId });
+  } catch (error) {
+    // The provider confirmation is already durable. A status write cannot reopen delivery custody.
+    logOutwardDeliverySupervisorWorkFailure(context, 'automation-reply-receipt', {
+      connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId, error,
+    });
+  }
 }
 
 function defaultAttemptId(): string {
@@ -499,6 +519,7 @@ export async function runConversationOutwardDeliveryCycle(
       logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
         connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
       }, result, retryable);
+      await reportConfirmedAutomationReply(context, record, result);
       return;
     }
     const result = await redriveConversationOutwardDeliveryThroughProviderAction({
@@ -515,6 +536,7 @@ export async function runConversationOutwardDeliveryCycle(
     logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
       connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,
     }, result, retryable);
+    await reportConfirmedAutomationReply(context, record, result);
   };
 
   let nextDeliveryCursor = input.deliveryCursor;

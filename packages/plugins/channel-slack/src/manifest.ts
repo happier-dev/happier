@@ -3,6 +3,7 @@ import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -22,10 +23,12 @@ import {
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA, SLACK_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
   SLACK_AUTOMATION_MESSAGE_SETUP_INPUT_HINTS, setupSlackAutomationMessageSource, admitSlackAutomationEvent,
 } from './automationEvents.js';
+import { observeSlackWebhook, receiveSlackWebhook, slackWebhookObservationInput } from './slackWebhook.js';
 import {
   SLACK_PLUGIN_ID, SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID, SLACK_CHANNEL_ACTION_IDS,
   SLACK_CONNECTED_ACCOUNT_ID, SLACK_CREDENTIAL_PURPOSE,
   SLACK_SOCKET_BACKGROUND_SERVICE_ID, SLACK_SOCKET_WORKER_ATTEMPT_ACTION_ID,
+  SLACK_EVENTS_OBSERVE_ACTION_ID, SLACK_EVENTS_WEBHOOK_ACTION_ID, SLACK_EVENTS_WEBHOOK_ID, SLACK_EVENTS_WEBHOOK_VERIFIER,
   SLACK_AUTOMATION_MESSAGE_EVENT_ID, SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
   SLACK_AUTOMATION_MESSAGE_ADMIT_ACTION_ID, SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
 } from './slackPluginConstants.js';
@@ -63,7 +66,7 @@ function createSlackPlugin() {
     connectedAccountDescriptors: {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
-          title: 'Slack bot', description: 'Bot and app-level credentials for one Slack workspace using Socket Mode.',
+          title: 'Slack bot', description: 'Credentials for a Slack bot using Socket Mode or the Events API.',
           authentication: { defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual',
             setup: {
               url: 'https://api.slack.com/apps',
@@ -79,12 +82,35 @@ function createSlackPlugin() {
               { id: 'appToken', title: 'App-level token', description: 'Generate an xapp- token with connections:write and enable Socket Mode for the same app.',
                 schema: { type: 'string', minLength: 1 }, secret: true },
             ],
+          }, {
+            id: 'events-api-bot-token', kind: 'manual', title: 'Events API bot token', outcomeReconciliation: 'none',
+            credentialOrigin: 'authentication',
+            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            fields: [{ id: 'botToken', title: 'Bot token', description: 'The bot token for the Slack app installed in this workspace.',
+              schema: { type: 'string', minLength: 1 }, secret: true }],
           }] },
         }, runtime: slackConnectedAccountRuntime,
       },
     },
     notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendSlackNotification } },
+    webhooks: {
+      [SLACK_EVENTS_WEBHOOK_ID]: {
+        title: 'Slack Events API', verifier: { kind: SLACK_EVENTS_WEBHOOK_VERIFIER, routing: 'providerInstallation' },
+        handlerAction: { localId: SLACK_EVENTS_WEBHOOK_ACTION_ID },
+      },
+    },
     actions: {
+      [SLACK_EVENTS_WEBHOOK_ACTION_ID]: {
+        title: 'Receive a verified Slack event', execution: { target: 'daemon' }, surfaces: ['plugin'],
+        inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        run: receiveSlackWebhook,
+      },
+      [SLACK_EVENTS_OBSERVE_ACTION_ID]: {
+        title: 'Admit a Slack Events API observation', execution: { target: 'daemon' }, surfaces: ['plugin'],
+        inputSchema: slackWebhookObservationInput, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+        hostAccess: webAccess, connectedAccountPurposeBindings: [{ path: 'connection.credentialRef', purpose: SLACK_CREDENTIAL_PURPOSE }],
+        run: observeSlackWebhook,
+      },
       [SLACK_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
         title: 'Watch a Slack conversation for Workflows', surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         dangerLevel: 'safe',
@@ -119,7 +145,7 @@ function createSlackPlugin() {
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: fetchSlackAttachments,
       },
       [SLACK_CHANNEL_ACTION_IDS.setup]: {
-        title: 'Set up Slack Channels', description: 'Verify the selected Slack bot and Socket Mode app before creating a connection.',
+        title: 'Set up Slack Channels', description: 'Verify the selected Slack bot for Socket Mode or the Events API.',
         surfaces: roles.setup.declaration.surfaces, dangerLevel: roles.setup.declaration.dangerLevel,
         inputSchema: SLACK_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema, resultSchema: roles.setup.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings,
@@ -129,7 +155,7 @@ function createSlackPlugin() {
         run: setupSlackChannels,
       },
       [SLACK_CHANNEL_ACTION_IDS.connectionTest]: {
-        title: 'Test Slack connection', description: 'Verify current bot identity and Socket Mode app correspondence.',
+        title: 'Test Slack connection', description: 'Verify the current Slack bot and its configured transport.',
         surfaces: roles.connectionTest.declaration.surfaces, dangerLevel: roles.connectionTest.declaration.dangerLevel,
         inputSchema: roles.connectionTest.declaration.input.schema.jsonSchema, resultSchema: roles.connectionTest.declaration.resultSchema.jsonSchema,
         hostAccess: socketAccess, connectedAccountPurposeBindings: credentialBindings, run: testSlackConnection,

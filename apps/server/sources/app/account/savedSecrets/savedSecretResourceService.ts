@@ -1324,6 +1324,19 @@ export async function readHostedWorkerSavedSecretInTx(
     return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, options?.authentication);
 }
 
+/** Prove a present user's prospective Telegram binding before the endpoint exists. */
+export async function readTelegramStatusNoticeSetupSecretInTx(tx: Tx, input: Readonly<{
+    requesterAccountId: string;
+    resourceId: string;
+    expectedRevision: number;
+}>): Promise<HostedWorkerSavedSecretResult> {
+    return await readConsentedHostedWorkerSavedSecretInTx(tx, {
+        ...input,
+        service: 'always_on',
+        purpose: 'channel_status_notice',
+    });
+}
+
 /** Legacy Telegram callers already bind a credential to their Home Channel. */
 export async function readLegacyConnectionWorkerSavedSecretInTx(
     tx: Tx,

@@ -162,7 +162,7 @@ export async function buildTelegramChatEventSourceSetupResult(input: Readonly<{
  * this provider's stateless admission Action can run.
  */
 export function createTelegramAutomationEventCandidate(input: Readonly<{
-  identity: TelegramBotIdentity;
+  identity: Pick<TelegramBotIdentity, 'id'>;
   update: TelegramUpdate;
   observation: ConversationNormalizedIngressV1;
 }>): ConversationIngressAutomationEventCandidateV1 | null {

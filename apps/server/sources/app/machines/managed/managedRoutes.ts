@@ -31,6 +31,9 @@ import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation
 import { resolveMachineSetup, reportMachineSetup, recordManagedBootstrapInstalledInTx, skipManagedMachineSetup } from './machineSetup';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportV1Schema,
     ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, ManagedPresetAcquisitionFailureRequestV1Schema,
+    ManagedPresetAcquisitionFailureResponseV1Schema, managedPresetAcquisitionFailureProofPayloadV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
@@ -394,6 +397,26 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                 enrolledMachineId,
             });
         });
+    }));
+    app.post(MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, { preHandler: app.authenticate, schema: {
+        body: ManagedPresetAcquisitionFailureRequestV1Schema, response: { 200: ManagedPresetAcquisitionFailureResponseV1Schema },
+    } }, async (request, reply) => respond(reply, async () => {
+        const { proof, ...report } = request.body;
+        await inReadSnapshot(async tx => {
+            const current = await requireManagedControllerInTx(tx, {
+                homeId: report.homeId, controller: report.controller, custodianAccountId: request.userId,
+            });
+            if (!current?.installationPublicKey || !verifyMachineInstallationProof({
+                payload: managedPresetAcquisitionFailureProofPayloadV1(report, request.userId), proof,
+                publicKey: current.installationPublicKey,
+            })) throw new ManagedMachineError('permission_denied');
+        });
+        void publishHostedTelegramWakeFailure({
+            deliveryId: report.deliveryId, endpointId: report.endpointId,
+            preset: { homeId: report.homeId, presetId: report.presetId, controller: report.controller, accountId: request.userId },
+            status: { notice: 'wakeFailed', ...(report.providerError ? { providerError: report.providerError } : {}) },
+        });
+        return { reported: true as const };
     }));
     app.post('/v1/machines/managed/controller/prepare-policy', { preHandler: app.authenticate, schema: { body: ManagedPolicyAdmissionInputV1Schema, response: { 200: ManagedPolicyAdmissionOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
         const verified = await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/prepare-policy', request.body, 'admit');

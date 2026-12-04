@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import {
     normalizePluginReleaseFactsV1,
+    PluginWebhookEndpointCredentialConfigureInputV1Schema,
     PluginWebhookEndpointConvergeTargetInputV1Schema,
     PluginWebhookEndpointEnsureInputV1Schema,
     type PluginWebhookEndpointEnsureInputV1,
@@ -18,10 +19,15 @@ import {
     revokePluginWebhookEndpointV1,
 } from "./endpointStore";
 import {
+    configurePluginWebhookEndpointCredentialV1,
     finishPluginWebhookEndpointCredentialRotationV1,
     rotatePluginWebhookEndpointCredentialV1,
 } from "./endpointActions";
 import { createPluginWebhookEndpointActionsV1 } from "./endpointActions";
+import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { ingestPluginWebhookV1, preparePluginWebhookSignatureVerifierV1 } from "./ingest";
+import { createHmac } from "node:crypto";
+import { authorizeSharedInstallationV1, issueSharedInstallationAuthorizationV1 } from "./sharedInstallationAuthorization";
 
 const ACCOUNT_ID = "account-webhook-endpoint";
 const TARGET = {
@@ -87,6 +93,10 @@ async function seedSharedInstallationRoute() {
     });
 }
 
+function authorizeFixtureInstallation(routeId: string): Promise<string> {
+    return issueSharedInstallationAuthorizationV1({ accountId: ACCOUNT_ID, routeId, providerInstallationId: "123" }, new Date(Date.now() + 60_000));
+}
+
 describe("plugin webhook endpoint lifecycle store", () => {
     let harness: LightSqliteHarness | undefined;
 
@@ -108,6 +118,7 @@ describe("plugin webhook endpoint lifecycle store", () => {
     afterEach(async () => {
         harness?.resetEnv();
         await harness?.resetDbTables([
+            () => db.repeatKey.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.pluginWebhookEndpointOperation.deleteMany(),
             () => db.pluginWebhookCredential.deleteMany(),
@@ -208,14 +219,14 @@ describe("plugin webhook endpoint lifecycle store", () => {
 
     it("classifies an authorized duplicate shared installation before generating endpoint identities", async () => {
         await seedAccount();
-        await seedSharedInstallationRoute();
+        const route = await seedSharedInstallationRoute();
+        const installationSetup = {
+            kind: "githubSharedInstallationV1", installationId: "123",
+            installationAuthorizationRef: await authorizeFixtureInstallation(route.id),
+        } as const;
         const first = ensureInput({
             sourceInstanceId: "source-shared-installation-1",
-            setup: {
-                kind: "githubSharedInstallationV1",
-                installationId: "123",
-                installationAuthorizationRef: "authorized-shared-installation",
-            },
+            setup: installationSetup,
             idempotencyKey: "ensure-shared-installation-0001",
         });
         await ensurePluginWebhookEndpointV1({
@@ -224,6 +235,7 @@ describe("plugin webhook endpoint lifecycle store", () => {
             contribution: SHARED_CONTRIBUTION,
             target: TARGET,
             publicBaseUrl: "https://happier.example",
+            authorizeSharedInstallation: authorizeSharedInstallationV1,
             randomBytes: deterministicRandomBytes(),
         });
         const randomBytes = vi.fn(deterministicRandomBytes());
@@ -232,17 +244,123 @@ describe("plugin webhook endpoint lifecycle store", () => {
             accountId: ACCOUNT_ID,
             input: ensureInput({
                 sourceInstanceId: "source-shared-installation-2",
-                setup: first.setup,
+                setup: { ...installationSetup, installationAuthorizationRef: await authorizeFixtureInstallation(route.id) },
                 idempotencyKey: "ensure-shared-installation-0002",
             }),
             contribution: SHARED_CONTRIBUTION,
             target: TARGET,
             publicBaseUrl: "https://happier.example",
+            authorizeSharedInstallation: authorizeSharedInstallationV1,
             randomBytes,
         })).rejects.toMatchObject({ code: "installation_conflict" } satisfies Partial<PluginWebhookEndpointStoreError>);
 
         expect(randomBytes).not.toHaveBeenCalled();
         await expect(db.pluginWebhookEndpoint.count()).resolves.toBe(1);
+    });
+
+    it("refuses an unproved shared installation at the persistence owner", async () => {
+        await seedAccount();
+        await seedSharedInstallationRoute();
+        await expect(ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID,
+            input: ensureInput({ setup: {
+                kind: "githubSharedInstallationV1",
+                installationId: "123",
+                installationAuthorizationRef: "unproved-installation",
+            } }),
+            contribution: SHARED_CONTRIBUTION,
+            target: TARGET,
+            publicBaseUrl: "https://happier.example",
+        })).rejects.toMatchObject({ code: "installation_conflict" });
+        await expect(db.pluginWebhookEndpoint.count()).resolves.toBe(0);
+    });
+
+    it("configures a Resend webhook with its issued signing secret without disclosing it", async () => {
+        await seedAccount();
+        const endpoint = await ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, input: ensureInput(), target: TARGET,
+            contribution: { ...CONTRIBUTION, verifierKind: "inbound_email_webhook_v1" },
+            publicBaseUrl: "https://happier.example",
+        });
+        expect(endpoint).not.toHaveProperty("oneTimeGeneratedSecret");
+        const secret = Buffer.from("resend-fixture-signing-key", "utf8");
+        const request = PluginWebhookEndpointCredentialConfigureInputV1Schema.parse({
+            webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision,
+            providerSigningSecret: `whsec_${secret.toString("base64")}`,
+        });
+        await expect(configurePluginWebhookEndpointCredentialV1({ accountId: "another-account", input: request }))
+            .rejects.toMatchObject({ code: "endpoint_unavailable" });
+        const configured = await configurePluginWebhookEndpointCredentialV1({ accountId: ACCOUNT_ID, input: request });
+        expect(configured.kind).toBe("configured");
+        expect(configured).not.toHaveProperty("oneTimeGeneratedSecret");
+        if (configured.kind !== "configured") throw new Error("Missing Resend signing credential");
+        const rawBody = Buffer.from(JSON.stringify({ type: "email.received", data: { message_id: "<resend-fixture@example.test>" } }));
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const svixId = "msg_resend_fixture";
+        const signature = createHmac("sha256", secret).update(`${svixId}.${timestamp}.`).update(rawBody).digest("base64");
+        const opaqueRouteId = new URL(endpoint.publicUrl).pathname.split("/").at(-1)!;
+        const prepare = (signature: string) => preparePluginWebhookSignatureVerifierV1({
+            opaqueRouteId,
+            headers: { "svix-id": svixId, "svix-timestamp": timestamp, "svix-signature": `v1,${signature}` },
+        });
+        const prepared = await prepare(signature);
+        expect(prepared.kind).toBe("ready");
+        if (prepared.kind !== "ready") throw new Error("Missing Resend verifier");
+        prepared.verifier.update(rawBody);
+        expect(prepared.verifier.verify(rawBody)).toMatchObject({
+            credentialVersionId: configured.credentialVersionId,
+            providerDeliveryId: expect.any(String),
+        });
+    });
+
+    it("releases a GitHub installation on a verified uninstall and permits a fresh binding", async () => {
+        await seedAccount();
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId: "wh_route_github_uninstall",
+                routingKind: "providerInstallation",
+                verifierKind: "github_hmac_sha256_v1",
+                operatorPluginId: SHARED_CONTRIBUTION.pluginId,
+                operatorWebhookContributionId: SHARED_CONTRIBUTION.localId,
+            },
+        });
+        const secret = "shared-github-installation-secret";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, secret, credentialVersionId: "github-uninstall-current" });
+        const input = ensureInput({ setup: {
+            kind: "githubSharedInstallationV1",
+            installationId: "123",
+            installationAuthorizationRef: await authorizeFixtureInstallation(route.id),
+        } });
+        const binding = {
+            accountId: ACCOUNT_ID,
+            contribution: SHARED_CONTRIBUTION,
+            target: TARGET,
+            publicBaseUrl: "https://happier.example",
+            authorizeSharedInstallation: authorizeSharedInstallationV1,
+        };
+        const first = await ensurePluginWebhookEndpointV1({ ...binding, input });
+        const rawBody = Buffer.from(JSON.stringify({ action: "deleted", installation: { id: 123 }, repositories: [], sender: { id: 9 } }));
+        const signature = createHmac("sha256", secret).update(rawBody).digest("hex");
+        const providerEvent = {
+            opaqueRouteId: route.opaqueRouteId,
+            rawBody,
+            headers: {
+                "x-github-event": "installation",
+                "x-github-delivery": "github-uninstall-123",
+                "x-hub-signature-256": `sha256=${signature}`,
+            },
+        };
+        await expect(ingestPluginWebhookV1(providerEvent)).resolves.toEqual({ kind: "receiptAccepted" });
+        await expect(db.pluginWebhookEndpoint.findFirst({ where: { providerInstallationId: "123" } })).resolves.toBeNull();
+        const second = await ensurePluginWebhookEndpointV1({
+            ...binding,
+            input: ensureInput({
+                idempotencyKey: "ensure-reinstall-0001",
+                setup: { kind: "githubSharedInstallationV1", installationId: "123", installationAuthorizationRef: await authorizeFixtureInstallation(route.id) },
+            }),
+        });
+        expect(second.webhookEndpointId).not.toBe(first.webhookEndpointId);
+        await expect(db.pluginWebhookDelivery.count()).resolves.toBe(0);
     });
 
     it("reads without secret custody, retargets under revision CAS, and idempotently revokes", async () => {
@@ -462,6 +580,11 @@ describe("plugin webhook endpoint lifecycle store", () => {
             input: { webhookEndpointId: created.webhookEndpointId, webhookContribution, targetMaterialization, sourceInstanceId, setup },
         }));
         expect(correspondence.result).toMatchObject({ kind: 'ready', revision: 1 });
+        expect(correspondence.result).not.toHaveProperty('publicUrl');
+        await expect(actions.checkCorrespondence({
+            accountId: ACCOUNT_ID, callerPluginId: CONTRIBUTION.pluginId,
+            input: { webhookEndpointId: created.webhookEndpointId, webhookContribution, targetMaterialization, sourceInstanceId, setup, includePublicUrl: true },
+        })).resolves.toMatchObject({ kind: 'ready', revision: 1, publicUrl: created.publicUrl });
         expect({ readSnapshots: read.readSnapshots, writeTransactions: read.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect({ readSnapshots: correspondence.readSnapshots, writeTransactions: correspondence.writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
 

@@ -18,14 +18,14 @@ function diagnostic(code: string, message: string) {
   return { code, severity: 'error' as const, message };
 }
 
-function validCredentials(credentials: SlackCredentials): boolean {
-  return /^xoxb-\S+$/.test(credentials.botToken) && /^xapp-\S+$/.test(credentials.appToken);
+function validCredentials(credentials: SlackCredentials, socket: boolean): boolean {
+  return /^xoxb-\S+$/.test(credentials.botToken) && (!socket || /^xapp-\S+$/.test(credentials.appToken ?? ''));
 }
 
 function probeFailure(failure: SlackApiFailure): ProbeFailure {
   return failure.reason === 'credentialInvalid'
     ? { status: 'rejected', diagnostic: diagnostic('slack_credentials_rejected', 'Slack rejected the credentials; reconnect the account.') }
-    : { status: 'unavailable', diagnostic: diagnostic('slack_identity_unavailable', 'Slack identity and Socket Mode access could not be confirmed.') };
+    : { status: 'unavailable', diagnostic: diagnostic('slack_identity_unavailable', 'Slack credentials could not be verified.') };
 }
 
 async function confirmCredentials(
@@ -37,28 +37,53 @@ async function confirmCredentials(
   const api = createSlackApi({ credentials, http: context.services.http });
   const identity = await api.getIdentity({ signal });
   if ('kind' in identity) return probeFailure(identity);
-  const connection = await api.openConnection({ signal });
-  if ('kind' in connection) return probeFailure(connection);
-  // This proves both credentials work. The shared Socket Mode hello verifier
-  // proves their app correspondence during provider setup and worker startup.
+  if (credentials.appToken !== undefined) {
+    const connection = await api.openConnection({ signal });
+    if ('kind' in connection) return probeFailure(connection);
+  }
+  // For Socket Mode, the hello verifier proves the tokens belong to the same
+  // app during provider setup and worker startup.
   return { status: 'confirmed', identity };
 }
 
-async function readCredentials(context: Pick<ReadContext, 'credentials'>, options?: Readonly<{ signal?: AbortSignal }>): Promise<SlackCredentials> {
+async function readCredentials(context: Pick<ReadContext, 'credentials'>, socket: boolean, options?: Readonly<{ signal?: AbortSignal }>): Promise<SlackCredentials> {
   const [botToken, appToken] = await Promise.all([
-    context.credentials.get(BOT_TOKEN_KEY, options), context.credentials.get(APP_TOKEN_KEY, options),
+    context.credentials.get(BOT_TOKEN_KEY, options), socket ? context.credentials.get(APP_TOKEN_KEY, options) : null,
   ]);
-  return { botToken: botToken?.trim() ?? '', appToken: appToken?.trim() ?? '' };
+  return { botToken: botToken?.trim() ?? '', ...(socket ? { appToken: appToken?.trim() ?? '' } : {}) };
 }
 
 async function health(context: ReadContext, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult> {
-  const credentials = await readCredentials(context, options);
-  if (!validCredentials(credentials)) {
+  const socket = context.configuration.target.modeId === 'bot-tokens';
+  const credentials = await readCredentials(context, socket, options);
+  if (!validCredentials(credentials, socket)) {
     return { status: 'unavailable', diagnostic: diagnostic('slack_credentials_unavailable', 'Slack credentials are unavailable; reconnect the account.') };
   }
   const result = await confirmCredentials(credentials, context, options);
   if (result.status === 'confirmed') return { status: 'connected', displayName: result.identity.label, scopes: [] };
   return { status: result.status === 'rejected' ? 'reconnectRequired' : 'unavailable', diagnostic: result.diagnostic };
+}
+
+async function completeCredentials(
+  credentials: SlackCredentials,
+  socket: boolean,
+  context: ConnectedAccountAuthenticationContext,
+  options?: Readonly<{ signal?: AbortSignal }>,
+): Promise<ConnectedAccountAuthCompletionResult> {
+  if (!validCredentials(credentials, socket)) {
+    const message = socket ? 'Slack requires an xoxb bot token and an xapp app-level token.' : 'Slack requires an xoxb bot token.';
+    return { status: 'rejected', diagnostic: diagnostic('slack_credentials_invalid', message) };
+  }
+  const result = await confirmCredentials(credentials, context, options);
+  if (result.status !== 'confirmed') return result;
+  await context.attemptCredentials.set(BOT_TOKEN_KEY, credentials.botToken, options);
+  if (credentials.appToken !== undefined) await context.attemptCredentials.set(APP_TOKEN_KEY, credentials.appToken, options);
+  const identity = result.identity;
+  return {
+    status: 'connected', accountId: `team:${identity.teamId}:app:${identity.appId}:bot:${identity.botUserId}`,
+    providerIdentity: { accountId: `${identity.teamId}:${identity.appId}:${identity.botUserId}` },
+    displayName: identity.label, scopes: [],
+  };
 }
 
 const runtime: ConnectedAccountRuntime = {
@@ -67,20 +92,13 @@ const runtime: ConnectedAccountRuntime = {
       'bot-tokens': {
         kind: 'manual',
         async complete(input, context, options) {
-          const credentials = { botToken: input.fields.botToken?.trim() ?? '', appToken: input.fields.appToken?.trim() ?? '' };
-          if (!validCredentials(credentials)) {
-            return { status: 'rejected', diagnostic: diagnostic('slack_credentials_invalid', 'Slack requires an xoxb bot token and an xapp app-level token.') };
-          }
-          const result = await confirmCredentials(credentials, context, options);
-          if (result.status !== 'confirmed') return result;
-          await context.attemptCredentials.set(BOT_TOKEN_KEY, credentials.botToken, options);
-          await context.attemptCredentials.set(APP_TOKEN_KEY, credentials.appToken, options);
-          const identity = result.identity;
-          return {
-            status: 'connected', accountId: `team:${identity.teamId}:app:${identity.appId}:bot:${identity.botUserId}`,
-            providerIdentity: { accountId: `${identity.teamId}:${identity.appId}:${identity.botUserId}` },
-            displayName: identity.label, scopes: [],
-          };
+          return await completeCredentials({ botToken: input.fields.botToken?.trim() ?? '', appToken: input.fields.appToken?.trim() ?? '' }, true, context, options);
+        },
+      },
+      'events-api-bot-token': {
+        kind: 'manual',
+        async complete(input, context, options) {
+          return await completeCredentials({ botToken: input.fields.botToken?.trim() ?? '' }, false, context, options);
         },
       },
     },
@@ -90,11 +108,12 @@ const runtime: ConnectedAccountRuntime = {
   async revoke() { return { status: 'remoteUnsupported' }; },
   async materialize(request, context, options) {
     if (request.kind !== 'environment') throw new Error('Slack credentials support only environment materialization.');
-    const credentials = await readCredentials(context, options);
-    if (!validCredentials(credentials)) throw new Error('Slack connected-account credentials are unavailable.');
+    const socket = request.keys.includes(SLACK_APP_TOKEN_ENVIRONMENT_KEY);
+    const credentials = await readCredentials(context, socket, options);
+    if (!validCredentials(credentials, socket)) throw new Error('Slack connected-account credentials are unavailable.');
     const env: Record<string, string> = {};
     if (request.keys.includes(SLACK_BOT_TOKEN_ENVIRONMENT_KEY)) env[SLACK_BOT_TOKEN_ENVIRONMENT_KEY] = credentials.botToken;
-    if (request.keys.includes(SLACK_APP_TOKEN_ENVIRONMENT_KEY)) env[SLACK_APP_TOKEN_ENVIRONMENT_KEY] = credentials.appToken;
+    if (socket && credentials.appToken !== undefined) env[SLACK_APP_TOKEN_ENVIRONMENT_KEY] = credentials.appToken;
     return { kind: 'environment', env };
   },
 };

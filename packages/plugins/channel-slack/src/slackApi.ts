@@ -5,7 +5,7 @@ import { parseRetryAfterHeader } from '@happier-dev/plugin-sdk/connected-account
 import type { ConversationDeliveryResultV1, ConversationProviderFailureV1 } from '@happier-dev/channels-protocol/v1';
 import type { SlackMessagePayload } from './slackDelivery.js';
 
-export type SlackCredentials = Readonly<{ botToken: string; appToken: string }>;
+export type SlackCredentials = Readonly<{ botToken: string; appToken?: string }>;
 export type SlackIdentity = Readonly<{ teamId: string; appId: string; botUserId: string; botId: string; label: string }>;
 export type SlackChannel = Readonly<{ id: string; isIm: boolean; isMpim: boolean; isPrivate: boolean; name?: string; isArchived: boolean }>;
 export type SlackApiFailure = ConversationProviderFailureV1;
@@ -159,6 +159,7 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       return { teamId, appId: bot.app_id, botUserId, botId, label: text(bot.name) ?? text(auth.body.user) ?? botUserId };
     },
     async openConnection(options?: RequestOptions): Promise<{ url: string } | SlackApiFailure> {
+      if (!input.credentials.appToken) return { kind: 'notReady', reason: 'credentialInvalid' };
       const result = await read('apps.connections.open', {}, options);
       if (!result.ok) return result.failure;
       const url = slackUrl(result.body.url, 'wss:');

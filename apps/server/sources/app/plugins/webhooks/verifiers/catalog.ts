@@ -1,11 +1,33 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { readTelegramWebhookRouting } from '@happier-dev/plugins-channel-telegram/hosted';
+import type { PluginWebhookSignedVerifierKindV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { z } from 'zod';
+import { slackProviderInstallationIdV1 } from "../routingKind";
 
-export type PluginWebhookSignedVerifierKindV1 = Exclude<PluginWebhookVerifierV1['kind'], 'capabilityUrl_v1'>;
+export type { PluginWebhookSignedVerifierKindV1 };
 
 export type PluginWebhookStreamingSignatureVerifierV1 = Readonly<{
     update(chunk: Uint8Array): void;
     verify(signatureHeader: unknown): boolean;
+}>;
+
+type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; now: Date }>;
+
+export type VerifiedPluginWebhookSenderV1 =
+    | (Readonly<{ kind: 'telegramSenderAllowListV1' }> & NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'])
+    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1'; senderId: string }>;
+export type VerifiedWebhookBody =
+    | Readonly<{
+        providerDeliveryId: string;
+        installation?: VerifiedBodyInstallationV1;
+        sender?: VerifiedPluginWebhookSenderV1;
+        telegramStatusNoticeChatId?: string;
+    }>
+    | Readonly<{ challenge: string }>;
+
+export type VerifiedBodyInstallationV1 = Readonly<{
+    installationId: string;
+    uninstallOccurredAt?: Date;
 }>;
 
 /**
@@ -16,10 +38,11 @@ export type PluginWebhookStreamingSignatureVerifierV1 = Readonly<{
 export type PluginWebhookSignedVerifierV1 = Readonly<{
     kind: PluginWebhookSignedVerifierKindV1;
     signatureHeader: string;
-    deliveryIdHeader: string;
-    eventHeader: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key";
-    createVerifier(secret: string): PluginWebhookStreamingSignatureVerifierV1;
-}>;
+    eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key";
+    createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
+}> & (Readonly<{ deliveryIdHeader: string }> | Readonly<{
+    readVerifiedBody(rawBody: Uint8Array): VerifiedWebhookBody | null;
+}>);
 
 /**
  * HMAC-SHA256 over the exact raw body, compared in constant time against the
@@ -53,8 +76,8 @@ const PREFIXED_SHA256_SIGNATURE_PATTERN = /^sha256=([0-9a-f]{64})$/u;
 // integration Client Secret (docs.sentry.io integration-platform webhooks).
 const SENTRY_SHA256_SIGNATURE_PATTERN = /^([0-9a-f]{64})$/u;
 
-/** GitLab sends the secret token verbatim; fixed-size digests avoid a length-dependent comparison. */
-function createGitlabTokenVerifierV1(secret: string): PluginWebhookStreamingSignatureVerifierV1 {
+/** Fixed-size digests avoid a length-dependent token comparison. */
+function createStaticTokenVerifierV1(secret: string): PluginWebhookStreamingSignatureVerifierV1 {
     const expected = createHash('sha256').update(secret, 'utf8').digest();
     let finalized = false;
     return {
@@ -69,6 +92,87 @@ function createGitlabTokenVerifierV1(secret: string): PluginWebhookStreamingSign
             return timingSafeEqual(expected, supplied) && valid && secret.length > 0;
         },
     };
+}
+
+function parseVerifiedJson(rawBody: Uint8Array): unknown {
+    try {
+        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBody));
+    } catch {
+        return null;
+    }
+}
+
+const SLACK_VERIFIED_BODY = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('url_verification'), challenge: z.string().min(1) }),
+    z.object({
+        type: z.literal('event_callback'),
+        event_id: z.string().min(1),
+        team_id: z.string().regex(/^T[A-Z0-9]+$/u),
+        api_app_id: z.string().regex(/^A[A-Z0-9]+$/u),
+        event_time: z.number().optional(),
+        event: z.object({
+            type: z.enum(['message', 'app_mention', 'app_uninstalled']),
+            user: z.string().optional(),
+            bot_id: z.string().optional(),
+            subtype: z.string().optional(),
+        }),
+    }),
+]);
+
+const INBOUND_EMAIL_BODY = z.object({
+    type: z.literal('email.received'),
+    data: z.object({ message_id: z.string().min(1) }),
+});
+
+function readSignedTimestamp(request: SignatureRequest | undefined, header: string): string | null {
+    const timestamp = request?.headers[header];
+    // Both Slack and the Resend/Svix signing contract specify five minutes.
+    return request && typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp)
+        && Math.abs(Math.floor(request.now.getTime() / 1_000) - Number(timestamp)) <= 300
+        ? timestamp : null;
+}
+
+function createSlackVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
+    const timestamp = readSignedTimestamp(request, 'x-slack-request-timestamp');
+    const verifier = createHmacSha256HexSignatureVerifierV1(secret, /^v0=([0-9a-f]{64})$/u);
+    verifier.update(Buffer.from(`v0:${timestamp}:`));
+    return { update: verifier.update, verify: (signature) => timestamp !== null && verifier.verify(signature) };
+}
+
+/** Resend signs the Svix message id, timestamp, and exact raw request bytes. */
+function createInboundEmailVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
+    const timestamp = readSignedTimestamp(request, 'svix-timestamp');
+    const id = request?.headers['svix-id'];
+    const key = readInboundEmailWebhookSigningKeyV1(secret);
+    if (!timestamp || typeof id !== 'string' || id.length === 0 || !key) {
+        return { update() {}, verify: () => false };
+    }
+    const hmac = createHmac('sha256', key).update(`${id}.${timestamp}.`);
+    let finalized = false;
+    return {
+        update(chunk) { hmac.update(chunk); },
+        verify(signatureHeader) {
+            if (finalized) return false;
+            finalized = true;
+            const expected = hmac.digest();
+            if (typeof signatureHeader !== 'string') return false;
+            return signatureHeader.split(' ').some((part) => {
+                const signature = /^v1,([A-Za-z0-9+/]{43}=)$/u.exec(part);
+                return signature !== null && timingSafeEqual(expected, Buffer.from(signature[1]!, 'base64'));
+            });
+        },
+    };
+}
+
+export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | null {
+    const encodedKey = /^whsec_([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1];
+    if (!encodedKey) return null;
+    const key = Buffer.from(encodedKey, 'base64');
+    return key.length > 0 && key.toString('base64').replace(/=+$/u, '') === encodedKey.replace(/=+$/u, '') ? key : null;
+}
+
+export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
+    return verifierKind === 'inbound_email_webhook_v1';
 }
 
 const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, PluginWebhookSignedVerifierV1>> = {
@@ -91,7 +195,61 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         signatureHeader: 'x-gitlab-token',
         deliveryIdHeader: 'x-gitlab-webhook-uuid',
         eventHeader: 'x-gitlab-event',
-        createVerifier: createGitlabTokenVerifierV1,
+        createVerifier: createStaticTokenVerifierV1,
+    },
+    telegram_secret_token_v1: {
+        kind: 'telegram_secret_token_v1',
+        signatureHeader: 'x-telegram-bot-api-secret-token',
+        readVerifiedBody(rawBody) {
+            const update = parseVerifiedJson(rawBody);
+            if (typeof update !== 'object' || update === null || !('update_id' in update)) return null;
+            const id = update.update_id;
+            if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return null;
+            const routing = readTelegramWebhookRouting(update);
+            return {
+                providerDeliveryId: String(id),
+                ...(routing ? { sender: { kind: 'telegramSenderAllowListV1', ...routing.sender } } : {}),
+                ...(routing?.statusNoticeChatId ? { telegramStatusNoticeChatId: routing.statusNoticeChatId } : {}),
+            };
+        },
+        createVerifier: createStaticTokenVerifierV1,
+    },
+    slack_events_hmac_v1: {
+        kind: 'slack_events_hmac_v1',
+        signatureHeader: 'x-slack-signature',
+        createVerifier: createSlackVerifier,
+        readVerifiedBody(rawBody) {
+            const parsed = SLACK_VERIFIED_BODY.safeParse(parseVerifiedJson(rawBody));
+            if (!parsed.success) return null;
+            const body = parsed.data;
+            if (body.type === 'url_verification') return { challenge: body.challenge };
+            const providerDeliveryId = body.event_id;
+            const installationId = slackProviderInstallationIdV1(body.team_id, body.api_app_id);
+            const event = body.event;
+            if (event.type !== 'app_uninstalled') {
+                const senderId = event.bot_id === undefined && event.subtype !== 'bot_message' ? event.user : undefined;
+                return { providerDeliveryId, installation: { installationId },
+                    ...(senderId ? { sender: { kind: 'slackSenderAllowListV1', senderId } } : {}) };
+            }
+            if (body.event_time === undefined || !Number.isSafeInteger(body.event_time)) return null;
+            const uninstallOccurredAt = new Date(body.event_time * 1000);
+            if (!Number.isFinite(uninstallOccurredAt.getTime())) return null;
+            return { providerDeliveryId, installation: { installationId, uninstallOccurredAt } };
+        },
+    },
+    inbound_email_webhook_v1: {
+        kind: 'inbound_email_webhook_v1',
+        signatureHeader: 'svix-signature',
+        createVerifier: createInboundEmailVerifier,
+        readVerifiedBody(rawBody) {
+            const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));
+            // Resend's signed receipt attests delivery, not the authenticity of its From address.
+            // Only the paired mailbox/receiving API provides the evidence needed to authorize that sender.
+            // Message-ID can contain arbitrary RFC 5322 address syntax. Keep it out of delivery metadata.
+            return parsed.success
+                ? { providerDeliveryId: createHash('sha256').update(parsed.data.data.message_id).digest('hex') }
+                : null;
+        },
     },
     bitbucket_hmac_sha256_v1: {
         kind: 'bitbucket_hmac_sha256_v1',

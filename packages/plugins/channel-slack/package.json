@@ -7,7 +7,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" }
+    "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
+    "./installation-oauth": { "happier-source": "./src/installationOAuth.ts", "types": "./dist/installationOAuth.d.ts", "default": "./dist/installationOAuth.js" }
   },
   "files": ["dist", ".happier-plugin", ".happier-plugin-build", "package.json", "README.md"],
   "scripts": {

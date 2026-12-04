@@ -91,6 +91,7 @@ type ExternalAuthorizeFlowParams =
               networkPolicyFingerprint: string;
               githubInstallationId: string;
               githubOrganizationId: string;
+              sharedWebhookRouteId?: string;
               authentication?: GitHubAppManagementAuthenticationV1;
           }>;
           webAppOAuthReturnUrl?: string | null;

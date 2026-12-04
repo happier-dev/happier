@@ -120,6 +120,11 @@ export function readManagedPresetAcquisitionRequestIdV1(wake: ManagedPresetAcqui
   return 'runId' in wake ? wake.runId : wake.requestId;
 }
 
+/** Unattended acquisition uses the controller's installed Account context. */
+export function canManagedControllerAcquirePresetForRequesterV1(requesterAccountId: string, custodianAccountId: string): boolean {
+  return requesterAccountId === custodianAccountId;
+}
+
 /** Existing accepted work is reread on reconnect; this is not a persisted wake queue. */
 export const ManagedWakeTargetsReadRequestV1Schema = lazyDefinition(() => z.strictObject({
   homeId: id(), controller: managedControllerSchema,

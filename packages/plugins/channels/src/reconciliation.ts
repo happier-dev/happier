@@ -83,6 +83,7 @@ export type ConversationReconciliationConnectionStateV1 =
 
 type PersistedReconciliationConnectionState = ConversationReconciliationConnectionStateV1 & Readonly<{
   providerContributionSelection: PersistedConversationProviderContributionSelection;
+  transport: Readonly<{ kind: ConversationTransportKindV1; webhookEndpointId?: string }>;
 }>;
 
 /**
@@ -453,7 +454,8 @@ export async function readConversationProviderConnectionForInvocation(
   const { connections, bindingPolicies } = await readCurrentReconciliationState(context, input.connectionId);
   const snapshots = readConversationProviderConnectionForCaller({
     caller: context.caller,
-    connections,
+    connections: input.webhookEndpointId === undefined ? connections : connections.filter(connection =>
+      connection.transport.kind === 'durablePush' && connection.transport.webhookEndpointId === input.webhookEndpointId),
     bindingPolicies,
     connectionId: input.connectionId,
     pairing,

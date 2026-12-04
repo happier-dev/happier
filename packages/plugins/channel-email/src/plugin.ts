@@ -4,12 +4,16 @@ import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProvidersContributionProtocolV1 as providers, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import { EmailTransportsContributionPointV1 } from './transports.js';
-import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
+import { EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID, EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
 import { setupEmailChannels, testEmailConnection, resolveEmailEndpoint, resolveEmailPrincipal, pollEmailObservations, deliverEmailMessage, reconcileEmailDelivery, fetchEmailAttachment, EMAIL_SETUP_INPUT_SCHEMA } from './channelActions.js';
 
 import { EMAIL_SETUP_INPUT_HINTS } from './ui/setupHints.js';
 import { IMAP_SMTP_CONNECTED_ACCOUNT_ID, IMAP_SMTP_CREDENTIAL_PURPOSE,
   imapSmtpActions, imapSmtpConnectedAccountDescriptor, imapSmtpTransportContribution } from './transports/imapSmtp/index.js';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
+import { receiveResendEmail } from './resendWebhook.js';
+import { RESEND_API_ACCESS_ID, RESEND_API_ORIGIN, RESEND_RECEIPT_READ_INPUT, RESEND_RECEIPT_READ_RESULT,
+  verifyResendReceipt } from './transports/resend/client.js';
 
 function providerAction(
   title: string,
@@ -26,11 +30,13 @@ export const emailPlugin = definePlugin({
   description: 'Connects authenticated mailbox conversations to Happier Channels.', entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: IMAP_SMTP_CREDENTIAL_PURPOSE, capability: 'connectedAccounts',
-      reason: 'Authenticate the selected mailbox for IMAP and SMTP operations.',
+      reason: 'Authenticate the selected mailbox for IMAP, SMTP and Resend receiving operations.',
       scope: { serviceRefs: [IMAP_SMTP_CONNECTED_ACCOUNT_ID], operations: ['select', 'use'], materializationKinds: ['environment'] } },
     { id: 'microsoft-token', capability: 'network', reason: 'Authenticate Microsoft app-only mailbox access.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://login.microsoftonline.com' }], methods: ['POST'] } },
-  ], optional: [] },
+    { id: RESEND_API_ACCESS_ID, capability: 'network', reason: 'Verify Resend received email and sender authentication.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: RESEND_API_ORIGIN }], methods: ['GET'] } },
+  ] },
   brand: { iconResourceId: 'email-brand' },
   resources: { 'email-brand': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
     "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
@@ -84,12 +90,29 @@ export const emailPlugin = definePlugin({
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
     },
     [ids.connectionTest]: providerAction('Test email connection', providers.operations.connectionTest.declaration, providers.operations.connectionTest.declaration.input.schema.jsonSchema, testEmailConnection),
+    [ids.resendWebhook]: {
+      title: 'Receive Resend email', inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe',
+      run: receiveResendEmail,
+    },
+    [ids.resendReceiptRead]: {
+      title: 'Verify Resend received email', inputSchema: RESEND_RECEIPT_READ_INPUT.jsonSchema, resultSchema: RESEND_RECEIPT_READ_RESULT.jsonSchema,
+      surfaces: ['plugin'], dangerLevel: 'safe', hostAccess: [IMAP_SMTP_CREDENTIAL_PURPOSE, RESEND_API_ACCESS_ID],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: IMAP_SMTP_CREDENTIAL_PURPOSE }],
+      run: verifyResendReceipt,
+    },
     [ids.endpointResolve]: providerAction('Resolve mailbox destination', providers.operations.endpointResolve.declaration, providers.operations.endpointResolve.declaration.input.schema.jsonSchema, resolveEmailEndpoint),
     [ids.principalResolve]: providerAction('Resolve email principal', providers.operations.principalResolve.declaration, providers.operations.principalResolve.declaration.input.schema.jsonSchema, resolveEmailPrincipal),
     [ids.observationsPoll]: providerAction('Poll mailbox observations', providers.operations.observationsPoll.declaration, providers.operations.observationsPoll.declaration.input.schema.jsonSchema, pollEmailObservations),
     [ids.messageDeliver]: providerAction('Deliver email message', providers.operations.messageDeliver.declaration, providers.operations.messageDeliver.declaration.input.schema.jsonSchema, deliverEmailMessage),
     [ids.deliveryReconcile]: providerAction('Reconcile email delivery', providers.operations.deliveryReconcile.declaration, providers.operations.deliveryReconcile.declaration.input.schema.jsonSchema, reconcileEmailDelivery),
     [ids.attachmentFetch]: providerAction('Fetch email attachment', providers.operations.attachmentFetch.declaration, providers.operations.attachmentFetch.declaration.input.schema.jsonSchema, fetchEmailAttachment),
+  },
+  webhooks: {
+    [EMAIL_RESEND_WEBHOOK_ID]: {
+      title: 'Resend inbound email', verifier: { kind: 'inbound_email_webhook_v1', routing: 'accountEndpoint' },
+      handlerAction: { localId: ids.resendWebhook },
+    },
   },
   contributesTo: {
     [EMAIL_CHANNEL_PLUGIN_ID]: { transports: { 'imap-smtp': imapSmtpTransportContribution } },

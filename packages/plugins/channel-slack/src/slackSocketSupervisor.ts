@@ -42,7 +42,11 @@ function sameJson(left: unknown, right: unknown): boolean {
 }
 
 function factKey(snapshot: Snapshot): string { return JSON.stringify([snapshot.connectionId, snapshot.authorityEpoch]); }
-function eligible(snapshot: Snapshot): boolean { return snapshot.enabled && snapshot.deletionState === 'none'; }
+function eligible(snapshot: Snapshot): boolean {
+  if (!snapshot.enabled || snapshot.deletionState !== 'none') return false;
+  const configuration = readSlackConnectionConfiguration(snapshot);
+  return 'kind' in configuration || configuration.transport !== 'durablePush';
+}
 function connectionFingerprint(snapshot: Snapshot): string {
   const configuration = readSlackConnectionConfiguration(snapshot);
   return JSON.stringify({ connectionId: snapshot.connectionId, providerConnectionKey: snapshot.providerConnectionKey,
@@ -149,7 +153,7 @@ export function createSlackSocketSupervisor() {
       const configuration = readSlackConnectionConfiguration(snapshot);
       if ('kind' in configuration) { result = { kind: 'notReady', failure: configuration }; return; }
       if (!snapshot.credentialRef) { result = { kind: 'notReady', failure: { kind: 'notReady', reason: 'credentialInvalid' } }; return; }
-      const credentials = await materializeExactSlackCredentials(context, snapshot.credentialRef);
+      const credentials = await materializeExactSlackCredentials(context, snapshot.credentialRef, true);
       if ('kind' in credentials) { result = { kind: 'notReady', failure: credentials }; return; }
       const api = createSlackApi({ credentials, http: context.services.http });
       const identity = await api.getIdentity({ signal: context.signal });

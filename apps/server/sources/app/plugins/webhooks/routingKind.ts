@@ -1,3 +1,9 @@
+import { TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
+import type { PluginWebhookDiscordInstallationScopeV1, PluginWebhookEndpointBindingV1, PluginWebhookEndpointSetupV1, PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
+
+import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
+
 /**
  * Sole owner of plugin webhook routing-kind decisions.
  *
@@ -8,6 +14,25 @@
  * database, verifies signatures, or admits deliveries.
  */
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
+export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
+
+export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
+    verifierKind: PluginWebhookVerifierV1["kind"];
+    routingPolicy: PluginWebhookRoutingPolicyV1 | undefined;
+}>): boolean {
+    const policy = params.routingPolicy?.kind;
+    switch (params.verifierKind) {
+        case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return policy === 'telegramSenderAllowListV1';
+        case 'slack_events_hmac_v1': return policy === undefined || policy === 'slackSenderAllowListV1';
+        case DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1: return policy === undefined || policy === 'discordSenderAllowListV1';
+        case 'inbound_email_webhook_v1': return policy === undefined || policy === 'emailSenderAllowListV1';
+        default: return policy === undefined;
+    }
+}
+
+export function readPluginWebhookEndpointRoutingPolicyV1(setup: PluginWebhookEndpointBindingV1 | PluginWebhookEndpointSetupV1 | undefined) {
+    return setup && 'routingPolicy' in setup ? setup.routingPolicy : undefined;
+}
 
 export function isPluginWebhookRoutingKindV1(value: unknown): value is PluginWebhookRoutingKindV1 {
     return value === "accountEndpoint" || value === "providerInstallation";
@@ -23,10 +48,33 @@ export function requiresProviderInstallationIdV1(routingKind: PluginWebhookRouti
     return routingKind === "providerInstallation";
 }
 
+export function slackProviderInstallationIdV1(teamId: string, appId: string): string {
+    return createPluginWebhookIdentityFingerprintV1([teamId, appId]);
+}
+
+export function discordProviderInstallationIdV1(applicationId: string, scope: PluginWebhookDiscordInstallationScopeV1): string {
+    return createPluginWebhookIdentityFingerprintV1(scope.kind === "guildChannel"
+        ? [applicationId, scope.kind, scope.guildId, scope.channelId, scope.guildJoinedAtMs]
+        : [applicationId, scope.kind, scope.userId]);
+}
+
+export function readProviderInstallationBindingIdV1(binding: PluginWebhookEndpointBindingV1): string | null {
+    if (binding.kind === "githubSharedInstallationV1") return binding.installationId;
+    if (binding.kind === "slackSharedInstallationV1") return slackProviderInstallationIdV1(binding.teamId, binding.appId);
+    if (binding.kind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1) return discordProviderInstallationIdV1(binding.applicationId, binding.scope);
+    return null;
+}
+
+export function readProviderInstallationSetupV1(setup: PluginWebhookEndpointSetupV1) {
+    if (!("installationAuthorizationRef" in setup)) return null;
+    const installationId = readProviderInstallationBindingIdV1(setup);
+    return installationId === null ? null : { installationId, authorizationRef: setup.installationAuthorizationRef };
+}
+
 /**
  * Whether a persisted endpoint setup belongs to a routing kind. Account
  * endpoints use `accountEndpointV1` with no installation; shared-installation
- * endpoints use `githubSharedInstallationV1` with exactly one installation.
+ * endpoints use a provider-specific setup with exactly one installation.
  */
 export function isEndpointSetupCompatibleWithRoutingKindV1(params: Readonly<{
     routingKind: PluginWebhookRoutingKindV1;
@@ -36,7 +84,9 @@ export function isEndpointSetupCompatibleWithRoutingKindV1(params: Readonly<{
     if (params.routingKind === "accountEndpoint") {
         return (params.setupKind === "accountEndpointV1" || params.setupKind === "capabilityUrlV1") && params.providerInstallationId === null;
     }
-    return params.setupKind === "githubSharedInstallationV1" && params.providerInstallationId !== null;
+    return (params.setupKind === "githubSharedInstallationV1" || params.setupKind === "slackSharedInstallationV1"
+        || params.setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1)
+        && params.providerInstallationId !== null;
 }
 
 /**
@@ -47,11 +97,18 @@ export function isEndpointSetupCompatibleWithRoutingKindV1(params: Readonly<{
  */
 export function isContributionSetupCompatibleWithRoutingKindV1(params: Readonly<{
     contributionRoutingKind: PluginWebhookRoutingKindV1;
+    verifierKind: PluginWebhookVerifierV1["kind"];
     setupKind: string;
 }>): boolean {
     if (params.setupKind === "accountEndpointV1" || params.setupKind === "capabilityUrlV1") return params.contributionRoutingKind === "accountEndpoint";
     if (params.setupKind === "githubSharedInstallationV1") {
-        return params.contributionRoutingKind === "providerInstallation";
+        return params.contributionRoutingKind === "providerInstallation" && params.verifierKind === "github_hmac_sha256_v1";
+    }
+    if (params.setupKind === "slackSharedInstallationV1") {
+        return params.contributionRoutingKind === "providerInstallation" && params.verifierKind === "slack_events_hmac_v1";
+    }
+    if (params.setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1) {
+        return params.contributionRoutingKind === "providerInstallation" && params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1;
     }
     return false;
 }

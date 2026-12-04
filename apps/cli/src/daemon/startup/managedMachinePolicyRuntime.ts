@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { isManagedOpaquePresetMachineV1, type ManagedControllerV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
@@ -11,8 +12,10 @@ import { logger } from '@/ui/logger';
 import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT,
     type createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
-    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema,
-    type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, ManagedPresetTargetBindInputV1Schema,
+    type ManagedPolicyPurposeV1, type ManagedPresetTargetBindInputV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { createManagedPresetAcquisitionFailureProofV1, MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1,
+    ManagedPresetAcquisitionFailureResponseV1Schema, type ManagedPresetAcquisitionFailureV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
 
@@ -52,28 +55,32 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
     return census;
 }
 
-export async function bindPresetAcquiredMachineToRun(input: Readonly<{
+export async function bindPresetAcquiredMachine(input: Readonly<{
     homeId: string;
     controller: ManagedControllerV1;
     custodianAccountId: string;
     privateKey: string | Uint8Array;
     token: string;
     serverUrl: string;
-    runId: string;
+    target: ManagedPresetTargetBindInputV1['target'];
     managedId: string;
     enrolledMachineId: string;
     signal?: AbortSignal;
 }>): Promise<ReturnType<typeof ManagedPresetRunBindOutputV1Schema.parse>> {
     input.signal?.throwIfAborted();
-    const body = ManagedPresetRunBindInputV1Schema.parse({
+    const binding = {
         homeId: input.homeId,
         controller: input.controller,
         proof: createManagedPolicyCensusProofV1(input),
-        runId: input.runId,
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
-    });
-    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/bind-preset-run`, body, {
+    };
+    const legacy = input.target.kind === 'automation-run';
+    const body = legacy
+        ? ManagedPresetRunBindInputV1Schema.parse({ ...binding, runId: input.target.runId })
+        : ManagedPresetTargetBindInputV1Schema.parse({ ...binding, target: input.target });
+    const path = legacy ? 'bind-preset-run' : 'bind-preset-target';
+    const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/${path}`, body, {
         headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
         validateStatus: () => true,
         ...(input.signal ? { signal: input.signal } : {}),
@@ -84,6 +91,17 @@ export async function bindPresetAcquiredMachineToRun(input: Readonly<{
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
     return ManagedPresetRunBindOutputV1Schema.parse(response.data);
+}
+
+export async function reportManagedPresetAcquisitionFailure(report: ManagedPresetAcquisitionFailureV1, input: Readonly<{
+    custodianAccountId: string; privateKey: string | Uint8Array; token: string; serverUrl: string; signal: AbortSignal;
+}>): Promise<void> {
+    input.signal.throwIfAborted();
+    const proof = createManagedPresetAcquisitionFailureProofV1(report, input.custodianAccountId, input.privateKey);
+    const response = await axios.post<unknown>(`${input.serverUrl}${MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1}`, { ...report, proof }, {
+        headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' }, signal: input.signal,
+    });
+    ManagedPresetAcquisitionFailureResponseV1Schema.parse(response.data);
 }
 
 /** Scheduling only: the existing native driver owns policy admission, approval and selected waits. */
@@ -99,8 +117,8 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     reconcileObservation?: ReturnType<typeof createDaemonManagedMachineActionAdapter>['reconcileObservation'];
     reconcileNativeCredentials?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<void>;
     supportsNativeLifetimeRenewal?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<boolean>;
-    /** Acquires and binds a preset sandbox for an admitted queued Automation Run. */
-    acquirePresetForRun?: ReturnType<typeof createDaemonManagedMachineActionAdapter>['acquirePresetForRun'];
+    /** Acquires and binds a preset sandbox for admitted work. */
+    acquirePresetForRun?: (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
     onSettled?: () => void;
     onUnavailable?: (error: unknown) => void;
 }>) {
@@ -294,10 +312,12 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
         }
         if (params.acquirePresetForRun) {
-            const wakes = (census.presetAcquisitions ?? []).filter(wake => 'runId' in wake);
-            const currentPresetRunIds = new Set(wakes.map(wake => wake.runId));
+            const wakes = census.presetAcquisitions ?? [];
+            const currentPresetRequestIds = new Set<string>();
             for (const wake of wakes) {
-                if (activePresetAcquisitions.has(wake.runId)) continue;
+                const requestId = readManagedPresetAcquisitionRequestIdV1(wake);
+                currentPresetRequestIds.add(requestId);
+                if (activePresetAcquisitions.has(requestId)) continue;
                 const cancel = new AbortController();
                 const onStop = () => cancel.abort(lifetime.signal.reason);
                 lifetime.signal.addEventListener('abort', onStop, { once: true });
@@ -311,17 +331,17 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                         if (!cancel.signal.aborted) params.onUnavailable?.(error);
                     } finally {
                         lifetime.signal.removeEventListener('abort', onStop);
-                        if (activePresetAcquisitions.get(wake.runId) === entry) {
-                            activePresetAcquisitions.delete(wake.runId);
+                        if (activePresetAcquisitions.get(requestId) === entry) {
+                            activePresetAcquisitions.delete(requestId);
                         }
                         params.onSettled?.();
                     }
                 })();
-                activePresetAcquisitions.set(wake.runId, entry);
+                activePresetAcquisitions.set(requestId, entry);
             }
             if (managedIds === null) {
-                for (const [runId, entry] of activePresetAcquisitions) {
-                    if (!currentPresetRunIds.has(runId) && !entry.cancel.signal.aborted) {
+                for (const [requestId, entry] of activePresetAcquisitions) {
+                    if (!currentPresetRequestIds.has(requestId) && !entry.cancel.signal.aborted) {
                         entry.cancel.abort();
                     }
                 }

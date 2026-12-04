@@ -88,6 +88,7 @@ import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/set
 import { prepareHomeIrohStartup } from '@/app/iroh/startup';
 import { createPersonalHomeAuthenticatedReadiness } from '@/app/runtime/personalHomeReadiness';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
+import { startHomeDiscordGateway } from '@/app/plugins/webhooks/homeDiscordGateway';
 
 export type ServerFlavor = 'full' | 'light';
 export { getServerRoleFromEnv } from '@/config/backends';
@@ -464,6 +465,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
         // and recovers failed enrollment on its normal deadline wake.
         if (role !== 'worker' || workerRoles.has('connection_worker')) void presenceTimeouts.start();
+
+        if (workerRoles.has('connection_worker')) {
+            const discordGateway = startHomeDiscordGateway({ env: process.env, role, redisEnabled: shouldEnableRedisAdapter });
+            if (discordGateway) onShutdown('home-discord-gateway', discordGateway.stop);
+        }
 
         if (workerRoles.has('monitor_worker')) {
             const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter });

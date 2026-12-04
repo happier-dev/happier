@@ -3,7 +3,7 @@ import * as zMini from '../zodRuntimePolicy.js';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from './automationEventAdmissionSelectorV1.js';
 export { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from './automationEventAdmissionSelectorV1.js';
 import { AutomationSubjectV1Schema, AutomationSubjectContextV1Schema } from './automationSubjectV1.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -585,14 +585,14 @@ export const AUTOMATION_CONVERSATION_ACTION_IDS_V1 = ACTION_ID_FAMILIES_V1.autom
 export const AutomationConversationActionIdV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_CONVERSATION_ACTION_IDS_V1));
 export type AutomationConversationActionIdV1 = z.infer<typeof AutomationConversationActionIdV1Schema>;
 
-export const AutomationConversationActionInputSchemasV1 = Object.freeze({
+export const AutomationConversationActionInputSchemasV1 = lazyDefinition(() => Object.freeze({
   'automation.conversation.targets.list': AutomationConversationTargetsListInputV1Schema,
   'automation.conversation.target.verify': AutomationConversationTargetVerifyInputV1Schema,
   'automation.conversation.admit': AutomationConversationAdmitInputV1Schema,
-} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>));
 
-export const AutomationConversationActionOutputSchemasV1 = Object.freeze({
+export const AutomationConversationActionOutputSchemasV1 = lazyDefinition(() => Object.freeze({
   'automation.conversation.targets.list': AutomationConversationTargetsListResultV1Schema,
   'automation.conversation.target.verify': AutomationConversationTargetVerifyResultV1Schema,
   'automation.conversation.admit': AutomationConversationAdmitResultV1Schema,
-} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>));

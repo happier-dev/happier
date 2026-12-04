@@ -1,8 +1,57 @@
+import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
+import type { PluginAccountApi, PluginInvocationContext } from "@happier-dev/plugin-sdk";
+import type { BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
+import type { PluginAccountActionContext, PluginAccountActionHandler } from "@happier-dev/plugin-sdk/actions";
+import { MachineProvisionerPowerResultV1Schema } from "@happier-dev/plugin-sdk/machine-provisioners";
+import {
+    CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+    ConversationProviderConnectionReadInputV1Schema,
+    ConversationProviderObservationIngestInputV1Schema,
+    conversationBindingPolicyForOmittedFieldsV1,
+    conversationConnectionWebhookSourceInstanceIdV1,
+} from "../../../../../packages/channels-protocol/src/v1/index";
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 } from "@happier-dev/protocol/automations/automationEventTriggerEvidence";
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import {
+    PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, PluginWebhookClaimResultV1Schema,
+    PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema,
+} from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
+import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { PluginWebhookDeliveryWakeReadResultV1Schema } from "@happier-dev/protocol/plugins/webhooks/statusV1";
+import type { ManagedControllerIntentReportV1 } from "@happier-dev/protocol/machines/managed/actionsV1";
+import { ProviderObservationV1Schema } from "@happier-dev/protocol/machines/managed/providerFactsV1";
+import {
+    createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
+} from "@happier-dev/protocol/machines/managed/managedPolicyV1";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { registerPluginWebhookDaemonRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookDaemonRoutes";
+import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
+import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
+import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
+import { createCurrentConversationConnectionFixture } from "../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture";
+import { readConversationProviderConnectionForInvocation } from "../../../../../packages/plugins/channels/src/reconciliation";
+import {
+    createConversationProviderObservationIngestHandler,
+    runConversationIngressDueWorkForInvocation,
+} from "../../../../../packages/plugins/channels/src/ingress";
+import { createConversationPairingManager } from "../../../../../packages/plugins/channels/src/pairing";
+import { deliverConversationAutomationResultForInvocation } from "../../../../../packages/plugins/channels/src/automationResultDelivery";
+import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_INDEX_ID } from "../../../../../packages/plugins/channels/src/collections";
+import { runConversationOutwardDeliveryCycle } from "../../../../../packages/plugins/channels/src/outwardDeliverySupervisor";
+import { deliverTelegramMessage, readTelegramWebhookObservation } from "../../../../../packages/plugins/channel-telegram/src/channelActions";
+import { TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID } from "../../../../../packages/plugins/channel-telegram/src/constants";
+import { readTelegramUpdate } from "../../../../../packages/plugins/channel-telegram/src/telegramBotApi";
+import { receiveTelegramWebhook } from "../../../../../packages/plugins/channel-telegram/src/telegramWebhook";
+import { activateAccount as activateHetznerAccount, HETZNER_PLUGIN_ID, HETZNER_PROVISIONER_ID } from "../../../../../packages/plugins/machine-hetzner/src/index";
 import { createAutomationReplyHandoffDaemonDispatcher } from "@/app/api/socket/automationReplyHandoffDispatcher";
 import { readWorkflowRunRecipientCensusInTx } from "@/app/workflows/workflowRunAccess";
 import { inTx } from "@/storage/inTx";
 import { sealWorkflowFinalResultStoredEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { Server, type Socket } from "socket.io";
@@ -10,6 +59,7 @@ import { io as connect } from "socket.io-client";
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
 import { buildRpcMethodRoom } from "@/app/api/socket/rpc/rpcMethodRoom";
 import { registerSocketRoomDiscovery } from "@/app/api/socket/socketRoomDiscovery";
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from "@/app/api/socket/machineSocketInstallationProof";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -47,6 +97,7 @@ import {
 
 import { registerAutomationConversationRoutes } from "@/app/api/routes/automations/registerAutomationConversationRoutes";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { claimAutomationRun } from "@/app/automations/automationClaimService";
 import {
@@ -204,31 +255,37 @@ function createChannelsCollection(...initialRows: JsonRecord[]) {
         async query(request: Readonly<{
             index: string;
             prefix?: readonly unknown[];
+            prefixes?: readonly (readonly unknown[])[];
             range?: Readonly<{ upper?: number }>;
             order?: "asc" | "desc";
             cursor?: string;
             limit: number;
         }>) {
-            const prefix = request.prefix ?? [];
+            const prefixes = request.prefixes ?? [request.prefix ?? []];
             const ordered = [...rows.values()].filter((row) => {
                 if (row.deleted === true) return false;
-                if (request.index === "by-kind") return row.value["record-kind"] === prefix[0];
-                if (request.index === "by-connection") return row.value["connection-id"] === prefix[0];
-                if (request.index === "by-binding") return row.value["binding-id"] === prefix[0];
-                if (request.index === "by-retry-due") return row.value.terminal === prefix[0];
-                if (request.index === "by-connection-binding-v2") {
-                    return row.value["connection-id"] === prefix[0]
-                        && (row.value["binding-id"] ?? null) === prefix[1]
-                        && row.value["record-kind"] === prefix[2]
-                        && row.value.attention === prefix[3];
-                }
-                if (request.index === "by-ingress-due") {
-                    const dueAt = row.value["due-at"];
-                    return row.value["record-kind"] === prefix[0]
-                        && typeof dueAt === "number"
-                        && (request.range?.upper === undefined || dueAt <= request.range.upper);
-                }
-                return false;
+                return prefixes.some(prefix => {
+                    if (request.index === "by-kind") return row.value["record-kind"] === prefix[0];
+                    if (request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1) {
+                        return row.value["connection-id"] === prefix[0] && row.value["record-kind"] === prefix[1];
+                    }
+                    if (request.index === "by-connection") return row.value["connection-id"] === prefix[0];
+                    if (request.index === "by-binding") return row.value["binding-id"] === prefix[0];
+                    if (request.index === "by-retry-due") return row.value.terminal === prefix[0];
+                    if (request.index === "by-connection-binding-v2") {
+                        return row.value["connection-id"] === prefix[0]
+                            && (row.value["binding-id"] ?? null) === prefix[1]
+                            && row.value["record-kind"] === prefix[2]
+                            && row.value.attention === prefix[3];
+                    }
+                    if (request.index === "by-ingress-due") {
+                        const dueAt = row.value["due-at"];
+                        return row.value["record-kind"] === prefix[0]
+                            && typeof dueAt === "number"
+                            && (request.range?.upper === undefined || dueAt <= request.range.upper);
+                    }
+                    return false;
+                });
             }).sort((left, right) => left.rowId.localeCompare(right.rowId));
             const afterCursor = request.cursor === undefined
                 ? ordered
@@ -682,7 +739,8 @@ describe("Channels first-party provider Automation Event composition", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-channels-provider-composed-",
             initAuth: false,
-            env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
+            initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID, HANDY_MASTER_SECRET: "channels-provider-composed-master-secret" },
         });
     }, 120_000);
 
@@ -692,6 +750,12 @@ describe("Channels first-party provider Automation Event composition", () => {
         harness?.resetEnv();
         await harness?.resetDbTables([
             () => db.accountChange.deleteMany(),
+            () => db.pluginWebhookDelivery.deleteMany(),
+            () => db.pluginWebhookEndpointOperation.deleteMany(),
+            () => db.pluginWebhookCredential.deleteMany(),
+            () => db.pluginWebhookEndpoint.deleteMany(),
+            () => db.pluginWebhookRoute.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
@@ -1804,6 +1868,580 @@ describe("Channels first-party provider Automation Event composition", () => {
         await expect(db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(5);
     }, 120_000);
 
+    it.each([
+        { outcome: "confirmed reply after worker loss" },
+        { outcome: "provider timeout" },
+        { outcome: "cancelled before dispatch" },
+        { outcome: "cloud 503 followed by a successful retry" },
+        { outcome: "cloud 503 and lost Telegram acknowledgement followed by a successful retry" },
+    ] as const)("carries a stopped Machine's Telegram update through encrypted custody: $outcome", async ({ outcome }) => {
+        const providerTimesOut = outcome === "provider timeout";
+        const cloudFails = outcome.startsWith("cloud 503");
+        const scenario = await loadScenario("telegram");
+        const publisher = await seedComposedProviderFixture(scenario);
+        await seedChannelsCoreReleaseFixture();
+        const signal = new AbortController().signal;
+        const key = tweetnacl.box.keyPair();
+        const accountSigning = tweetnacl.sign.keyPair();
+        const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
+            accountEncryptionMode: "e2ee",
+            material: { type: "dataKey", machineKey: key.secretKey },
+            dataKeyPublicKey: key.publicKey,
+        });
+        await db.account.update({ where: { id: ACCOUNT_ID }, data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(accountSigning.publicKey).toString("hex"),
+            contentPublicKey: new Uint8Array(key.publicKey),
+            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: accountSigning.secretKey, contentPublicKey: key.publicKey,
+            })),
+        } });
+        const resolveAccountEncryptionCurrentness = async (): Promise<AccountEncryptionCurrentnessResponse> => ({
+            mode: "e2ee", version: (await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID } })).seq,
+            signingKeyFingerprint: "aemk1_test_signing",
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
+            updatedAt: 0, recipientEnvelopeReadiness: { status: "available" },
+        });
+        const crypto = { resolveAccountEncryptionCurrentness, resolveAccountEncryptionMaterial: async () => snapshot };
+        const credentials = { token: "composed-daemon", encryption: {
+            type: "dataKey" as const, publicKey: key.publicKey, machineKey: key.secretKey,
+        } };
+        const definition = serializeAutomationStoredDefinitionExecutionRecipeV1({
+            v: 1, templateVersion: 1,
+            template: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                kind: "automation_template_payload", material: snapshot.material,
+                payload: { v: 1, prompt: "Respond to the incoming message" }, randomBytes,
+            }) },
+            triggerEvidence: null, target: { kind: "existingSession", sessionId: COMPOSED_SESSION_ID },
+        });
+        if (definition.kind !== "available") throw new Error("Missing encrypted execution recipe");
+        await db.automation.create({ data: {
+            id: AUTOMATION_ID, accountId: ACCOUNT_ID, name: "2 AM Wake", enabled: true,
+            targetType: "existing_session", templateVersion: 1, templateCiphertext: definition.serialized,
+            assignments: { create: { machineId: MACHINE_ID, enabled: true } },
+        } });
+        await db.machine.update({ where: { id: MACHINE_ID }, data: {
+            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const controller = { machineId: "wake-controller", installationId: "wake-controller-installation" };
+        const controllerKeys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: {
+            id: controller.machineId, installationId: controller.installationId, accountId: ACCOUNT_ID, metadata: "{}",
+            installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+        } });
+        const stopped = { observedAt: Date.now(), availability: "present", power: "stopped", storage: "retained" };
+        const cloudResource = { serverId: 41, owned: { volumeIds: [], primaryIpIds: [] } };
+        const provisioner = { pluginId: HETZNER_PLUGIN_ID, localId: HETZNER_PROVISIONER_ID };
+        const resource = { contributionRef: provisioner, schemaVersion: 1, value: cloudResource };
+        const managed = await db.managedMachine.create({ data: {
+            custodianAccountId: ACCOUNT_ID, homeId: SERVER_IDENTITY_ID, enrolledMachineId: MACHINE_ID,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            allocation: "bound", creationState: "active", admittedActionRequestId: randomUUID(), admittedInput: {},
+            launch: { provider: provisioner, schemaVersion: 1, name: "Telegram target", choices: {} },
+            resource,
+            desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: true, observation: stopped,
+        } });
+        const resourceId = randomUUID();
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: ACCOUNT_ID, displayName: "Telegram token", revision: 1,
+            kind: "token", encryptionMode: "plain", storedContent: encodeSensitiveContentForAtRestStorage({
+                keyPath: ["storage", "saved_secret_resource", resourceId, "v1"], contentMode: "plain",
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+                content: { t: "plain", v: { v: 1, name: "Telegram token", kind: "token", value: "123:token",
+                    hostedWorkerConsents: [{ service: "always_on", purpose: "channel_status_notice" }],
+                } },
+            }),
+        } });
+        const nativeFetch = globalThis.fetch;
+        const providerSends: unknown[] = [];
+        const botAccount = { id: 123, first_name: "Happier", username: "HappierBot", is_bot: true };
+        const telegramFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            if (String(url).endsWith("/getMe")) return Response.json({ ok: true, result: botAccount });
+            expect(String(url)).toBe("https://api.telegram.org/bot123:token/sendMessage");
+            providerSends.push(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)));
+            if (providerTimesOut || (outcome === "cloud 503 and lost Telegram acknowledgement followed by a successful retry"
+                && providerSends.length === 2)) throw new DOMException("Telegram response timed out after dispatch", "TimeoutError");
+            return Response.json({ ok: true, result: { message_id: 100 + providerSends.length } });
+        });
+        onTestFinished(() => { telegramFetch.mockRestore(); });
+
+        const app = createAuthenticatedTestApp();
+        onTestFinished(async () => { await app.close(); });
+        const features = { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" };
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "https://wake.example";
+        registerPluginWebhookIngressRoute(app, {
+            env: features, distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        registerPluginWebhookEndpointRoutes(app, undefined, features);
+        registerPluginWebhookDaemonRoutes(app, undefined, features);
+        registerManagedMachineRoutes(app);
+        registerAutomationConversationRoutes(app as never);
+        registerAutomationEventRoutes(app as never);
+        registerWorkflowRunStorageRoutes(app);
+        const address = await app.listen({ host: "127.0.0.1", port: 0 });
+        const post = async (path: string, payload: unknown, signed = true): Promise<unknown> => {
+            const response = await app.inject({ method: "POST", url: path, payload, headers: {
+                "content-type": "application/json", "x-test-user-id": ACCOUNT_ID,
+                ...(signed ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
+                    body: payload, keyPair: publisher, path,
+                }) } : {}),
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const materialization = { pluginId: scenario.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: materialization };
+        const webhookContribution = { pluginId: scenario.pluginId, localId: TELEGRAM_UPDATES_WEBHOOK_ID };
+        const sourceInstanceId = conversationConnectionWebhookSourceInstanceIdV1(COMPOSED_CONNECTION_ID);
+        const endpoint = PluginWebhookEndpointEnsureResultV1Schema.parse(await post(
+            PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"], {
+                webhookContribution, targetMaterialization: materialization, sourceInstanceId,
+                idempotencyKey: "telegram-wake-composed", setup: {
+                    kind: "accountEndpointV1", credential: "serverGenerated", telegramStatusNoticeBinding: { resourceId, resourceRevision: 1, botId: "123" },
+                    routingPolicy: { kind: "telegramSenderAllowListV1", chatId: "789", messageThreadId: null, allowedSenderIds: ["789"] },
+                },
+            }, false,
+        ));
+        if (!endpoint.oneTimeGeneratedSecret) throw new Error("Missing Telegram verification secret");
+        const update = { update_id: 800, message: {
+            message_id: 9, date: Math.floor(Date.now() / 1_000), chat: { id: 789, type: "private" },
+            from: { id: 789, first_name: "Ada", is_bot: false }, text: "Wake and check the deployment",
+        } };
+        const deliverUpdate = async (payload = update) => await nativeFetch(address + new URL(endpoint.publicUrl).pathname, {
+            method: "POST", body: JSON.stringify(payload), headers: {
+                "content-type": "application/json", "x-telegram-bot-api-secret-token": endpoint.oneTimeGeneratedSecret!,
+            },
+        });
+        const controllerWake = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: ACCOUNT_ID, kind: "account", entityId: managed.id,
+        } }, select: { cursor: true } });
+        if (outcome === "confirmed reply after worker loss") {
+            const refused = await deliverUpdate({ update_id: 799, message: {
+                ...update.message, message_id: 8, chat: { id: 790, type: "private" },
+                from: { id: 790, first_name: "Grace", is_bot: false },
+            } });
+            expect(refused.status).toBe(401);
+            await expect(db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).resolves.toBe(0);
+            await expect(controllerWake()).resolves.toBeNull();
+            expect(providerSends).toEqual([]);
+        }
+        expect((await deliverUpdate()).status).toBe(202);
+        const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { endpointId: endpoint.webhookEndpointId } });
+        const read = async () => PluginWebhookDeliveryWakeReadResultV1Schema.parse(await post(
+            "/v1/plugins/webhooks/delivery/wake/read", { deliveryId: delivery.id }, false,
+        ));
+        const wakeStages = providerTimesOut ? ["received", "wakingMachine"] : ["received", "statusNoteSent", "wakingMachine"];
+        await vi.waitFor(async () => expect(await read()).toMatchObject({
+            stages: wakeStages,
+            machine: { machineId: MACHINE_ID, managedId: managed.id, power: "stopped" },
+            incoming: { t: "encrypted" },
+            statusNotice: providerTimesOut ? { outcome: "outcomeUnknown", sentAt: null }
+                : { outcome: "delivered", sentAt: expect.any(Number) },
+            automationRunId: null, reply: null,
+        }));
+        const beforeReplay = await controllerWake();
+        expect(beforeReplay).toEqual({ cursor: expect.anything() });
+        expect((await deliverUpdate()).status).toBe(202);
+        expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.webhookEndpointId } })).toBe(1);
+        expect(await controllerWake()).toEqual(beforeReplay);
+        expect(providerSends).toMatchObject([{ chat_id: "789", text: "Waking your machine…" }]);
+        const wake = await readManagedWakeTargets({ actorAccountId: ACCOUNT_ID, request: {
+            homeId: SERVER_IDENTITY_ID, controller,
+        } });
+        expect(wake).toMatchObject({ targets: [{
+            managedId: managed.id, origin: { kind: "webhook-delivery", deliveryId: delivery.id },
+        }] });
+
+        // Compute and provider HTTP are the external boundaries. The enrolled installation claims and opens the delivery.
+        if (cloudFails) {
+            const handlers = new Map<string, PluginAccountActionHandler>();
+            await activateHetznerAccount({ actions: { register(id: string, handler: PluginAccountActionHandler) {
+                handlers.set(id, handler);
+                return { dispose() {} };
+            } }, connectedAccounts: { register() {} } } as unknown as PluginAccountApi);
+            let starts = 0;
+            const cloudFetch: typeof fetch = async (url, init) => {
+                expect(new Headers(init?.headers).get("authorization")).toBe("Bearer original-cloud-token");
+                const path = new URL(String(url)).pathname;
+                if (path === "/v1/servers/41/actions/poweron" && init?.method === "POST") {
+                    if (++starts === 1) return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+                    return Response.json({ action: { id: 8, status: "running" } }, { status: 201 });
+                }
+                if (path === "/v1/servers/41/actions/8") return Response.json({ action: { id: 8, status: "success" } });
+                expect(path).toBe("/v1/servers/41");
+                return Response.json({ server: { id: 41, status: starts === 2 ? "running" : "off",
+                    labels: {}, public_net: { ipv4: null, ipv6: null } } });
+            };
+            const cloudContext = () => ({ invokedAtMs: Date.now(), signal, services: {
+                machineProvisioners: { waitForNativeObservation: async () => {} },
+                connectedAccounts: { materialize: async () => ({ kind: "httpHeaders", headers: { authorization: "Bearer original-cloud-token" } }) },
+                http: createFetchPluginHttpRuntime(cloudFetch),
+            } } as unknown as PluginAccountActionContext);
+            const power = async () => MachineProvisionerPowerResultV1Schema.parse(
+                await handlers.get("power")!({ resource: cloudResource, intent: "start" }, cloudContext()));
+            const inspect = async () => ProviderObservationV1Schema.parse(
+                await handlers.get("inspect")!({ resource: cloudResource }, cloudContext()));
+            const target = wake.targets[0]!;
+            const effect = { homeId: SERVER_IDENTITY_ID, managedId: managed.id, controller,
+                expectedIntentRevision: managed.intentRevision + 1, requestId: randomUUID() };
+            const purpose = { kind: "accepted-input-start", target } as const;
+            const sendControllerReport = async (
+                operation: "submit-intent" | "report-intent",
+                payload: typeof effect | ManagedControllerIntentReportV1,
+            ) => {
+                const path = `/v1/machines/managed/controller/${operation}`;
+                const response = await app.inject({ method: "POST", url: path, payload, headers: {
+                    "x-test-user-id": ACCOUNT_ID,
+                    [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(createManagedPolicyProofV1({
+                        correlation: effect, purpose, custodianAccountId: ACCOUNT_ID, path, body: payload,
+                        resource, privateKey: controllerKeys.secretKey,
+                    })),
+                } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            // Start from the controller's admitted policy, then use the real submit/report owner.
+            await db.managedMachine.update({ where: { id: managed.id }, data: {
+                desired: "start", desiredWhen: "now", intentRevision: effect.expectedIntentRevision,
+                admittedInput: { currentAdmission: { kind: "policy", request: {
+                    ...effect, expectedIntentRevision: managed.intentRevision, purpose,
+                } } },
+            } });
+            expect(await sendControllerReport("submit-intent", effect)).toMatchObject({ submitted: true });
+            const failure = { ...effect, result: await power() };
+            expect(failure.result).toMatchObject({ kind: "unknown", nativeCause: { httpStatusClass: "5xx" } });
+            await sendControllerReport("report-intent", failure);
+            await vi.waitFor(async () => expect(await read()).toMatchObject({
+                statusNotice: {
+                    outcome: outcome.includes("lost Telegram") ? "outcomeUnknown" : "delivered",
+                    sentAt: outcome.includes("lost Telegram") ? null : expect.any(Number),
+                    text: expect.stringContaining("5xx"),
+                },
+            }));
+            expect(providerSends).toMatchObject([
+                { chat_id: "789", text: "Waking your machine…" },
+                { chat_id: "789", text: expect.stringContaining("5xx") },
+            ]);
+            // The failed HTTP response does not resolve native custody. Retry is safe after the fresh provider read.
+            expect(await sendControllerReport("submit-intent", effect)).toMatchObject({ submitted: false });
+            await sendControllerReport("report-intent", { ...failure, observation: await inspect() });
+            expect(await sendControllerReport("submit-intent", effect)).toMatchObject({ submitted: true });
+            expect(await sendControllerReport("report-intent", { ...effect, result: await power(), observation: await inspect() }))
+                .toMatchObject({ machine: { observation: { power: "running" } } });
+            expect(starts).toBe(2);
+            expect(providerSends).toHaveLength(2);
+            await expect(db.pluginWebhookEndpoint.findUnique({ where: { id: endpoint.webhookEndpointId },
+                select: { telegramStatusNoticeBinding: true } })).resolves.toEqual({
+                telegramStatusNoticeBinding: { resourceId, resourceRevision: 1, botId: "123" },
+            });
+        } else {
+            await db.managedMachine.update({ where: { id: managed.id }, data: { observation: { ...stopped, power: "running" } } });
+        }
+        const claim = PluginWebhookClaimResultV1Schema.parse(await post("/v1/daemon/plugins/webhooks/claim", {
+            v: 1, policyVersion: 1, machine: { machineId: MACHINE_ID, machineInstallationId: MACHINE_INSTALLATION_ID },
+        }));
+        expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: { t: "encrypted" } });
+        if (claim.kind !== "delivery") throw new Error("Missing claimed Telegram delivery");
+        const [{ processClaimedPluginWebhookDeliveryV1 }, { createAutomationConversationActionExecutor }, handoff, event, definitions] = await Promise.all([
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/webhooks/webhookDeliveryWorker")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationConversationActionExecutor")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/rpc/handlers/automationReplyHandoff.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/rpc/handlers/automationReplyHandoff")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventActionExecutor")>,
+            import(/* @vite-ignore */ new URL("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost.ts", import.meta.url).href) as Promise<typeof import("../../../../cli/src/plugins/runtime/automations/automationEventAdoptedDefinitionSetHost")>,
+        ]);
+        const providerEventCaller = {
+            kind: "plugin" as const, pluginId: scenario.pluginId, contributionLocalId: scenario.admitActionLocalId,
+            occurrenceId: PROVIDER_OCCURRENCE_ID, sourceCustody: PROVIDER_SOURCE_CUSTODY, materialization,
+        };
+        const adoptedEvents = definitions.createAutomationEventAdoptedDefinitionSetHostV1({
+            ...crypto, credentials, caller: materialization, occurrenceId: PROVIDER_OCCURRENCE_ID,
+            sourceCustody: PROVIDER_SOURCE_CUSTODY, transport: { kind: "checkpointedPull" }, occurrenceSignal: signal,
+            isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+            readStoredDefinitions: async ({ input, caller }) => await post(
+                AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, { v: 1, input, caller },
+            ) as never,
+        });
+        await requireAdoptedDefinitionSet(adoptedEvents);
+        const executeEvent = event.createAutomationEventActionExecutor({
+            ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
+            revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+            resolveAdoptedDefinitionSet: (_caller, _occurrence, transport) => transport.kind === "checkpointedPull" ? adoptedEvents : null,
+            transport: { execute: async (actionId, request) => await post(AutomationEventActionHttpPathsV1[actionId], request) },
+        });
+        const executeConversation = createAutomationConversationActionExecutor({
+            ...crypto, credentials, resolveAccountId: async () => ACCOUNT_ID,
+            revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+            transport: { execute: async (actionId, request) => {
+                expect(JSON.stringify(request)).not.toContain(update.message.text);
+                return await post(AutomationConversationActionHttpPathsV1[actionId], request) as never;
+            } },
+        });
+        const telegramConnection = { v: 1 as const, connectionId: COMPOSED_CONNECTION_ID,
+            providerConnectionKey: scenario.providerConnectionKey, providerConfigVersion: 1, providerConfig: scenario.providerConfig,
+            credentialRef: scenario.credentialRef as never,
+        };
+        const observation = readTelegramWebhookObservation(readTelegramUpdate(update)!, telegramConnection);
+        if (observation?.observation.kind !== "fullText") throw new Error("Missing Telegram direct message fixture");
+        const { endpoint: destination, actor } = observation.observation.observation;
+        const connection = createCurrentConversationConnectionFixture({
+            connectionId: COMPOSED_CONNECTION_ID,
+            authority: {
+                providerPluginId: scenario.pluginId,
+                providerContributionSelection: { contributionId: scenario.contributionId, immutableGenerationId: PROVIDER_GENERATION },
+                providerSetupInput: {}, credentialRef: telegramConnection.credentialRef, transportOrigin: executionOrigin,
+                providerConnectionKey: scenario.providerConnectionKey, providerConfig: scenario.providerConfig,
+                routingIdentityKey: "r".repeat(43), integrationPrincipal: scenario.integrationPrincipal, authorityEpoch: 4,
+            },
+            transport: { kind: "durablePush", webhookContributionRef: webhookContribution,
+                webhookEndpointId: endpoint.webhookEndpointId, webhookSourceInstanceId: sourceInstanceId },
+            overlapSafety: "providerExclusive", replayContinuity: "none", outboundTextLimit: { maximum: 4096, unit: "utf8Bytes" },
+        });
+        const state = createChannelsCollection(connection, {
+            id: COMPOSED_BINDING_ID, "record-kind": "binding", v: 1, "connection-id": COMPOSED_CONNECTION_ID,
+            "binding-id": COMPOSED_BINDING_ID, "created-at": 1000, "updated-at": 1000,
+            payload: { ...conversationBindingPolicyForOmittedFieldsV1(destination.audience),
+                endpoint: destination, target: { kind: "automation", automationId: AUTOMATION_ID,
+                policy: { resultDelivery: "finalResult" } }, allowedPrincipalIds: [actor.principalId],
+                authorityEpoch: 1, enabled: true, deletionState: "none" },
+        });
+        const deliveries = createChannelsCollection();
+        const storage = { account: { collection: (definition: { id: string }) =>
+            definition.id === CHANNEL_DELIVERIES_COLLECTION.id ? deliveries.collection : state.collection } };
+        const logger = { info() {}, warn() {}, error() {}, debug() {} };
+        const scopedActions = {
+            getCurrentExecutionRouting: async () => CHANNELS_EXECUTION_ROUTING,
+            execute: async (actionId: "automation.conversation.admit", input: unknown) => {
+                expect(actionId).toBe("automation.conversation.admit");
+                return await executeConversation({ actionId, input, caller: {
+                    kind: "plugin", pluginId: CHANNELS_PLUGIN_ID, contributionLocalId: CHANNELS_INGRESS_CONTRIBUTION_LOCAL_ID,
+                    materialization: { pluginId: CHANNELS_PLUGIN_ID, machineId: MACHINE_ID, materializationId: CHANNELS_MATERIALIZATION_ID },
+                    occurrenceId: CHANNELS_OCCURRENCE_ID, sourceCustody: CHANNELS_SOURCE_CUSTODY,
+                } });
+            },
+            executeAdmittedTargetedOperationWithExecutionOrigin: async (operation: JsonRecord, input: unknown) => {
+                expect(operation.identity).toMatchObject({ role: "automationEventAdmit" });
+                return {
+                    executionOrigin, result: await scenario.admit(input, {
+                        plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal,
+                        contribution: { id: scenario.admitActionLocalId, qualifiedId: `${scenario.pluginId}/actions/${scenario.admitActionLocalId}` },
+                        caller: { kind: "plugin", pluginId: CHANNELS_PLUGIN_ID,
+                            materialization: { pluginId: CHANNELS_PLUGIN_ID, machineId: MACHINE_ID, materializationId: CHANNELS_MATERIALIZATION_ID },
+                            contribution: { id: CHANNELS_INGRESS_CONTRIBUTION_LOCAL_ID,
+                                qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${CHANNELS_INGRESS_CONTRIBUTION_LOCAL_ID}` },
+                        },
+                        services: { logger, actions: { execute: async (actionId: string, value: unknown) =>
+                            await executeEvent({ actionId, input: value, caller: providerEventCaller }),
+                        } },
+                    }),
+                };
+            },
+        };
+        const targetedContributions = { observeForSelf: () => ({ dispose() {}, readCurrent: async () => ({
+            generation: CHANNELS_GENERATION, contributions: [providerContributionProjection(scenario)],
+        }) }) };
+        const channelServices = { ...createIngressNoticeFixture(), storage, logger, targetedContributions,
+            sessions: { get: async () => null }, actions: scopedActions };
+        const providerFrame = {
+            kind: "plugin", pluginId: scenario.pluginId, materialization, executionOrigin,
+            contribution: { id: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive,
+                qualifiedId: `${scenario.pluginId}/actions/${TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive}` },
+        };
+        const pairing = createConversationPairingManager({ generationId: CHANNELS_GENERATION, now: Date.now, randomBytes, createId: randomUUID });
+        const ingestObservation = createConversationProviderObservationIngestHandler(pairing);
+        const handlerErrors: unknown[] = [];
+        const settledDelivery = await processClaimedPluginWebhookDeliveryV1({ claim, credentials, transport: {
+            renew: async ({ deliveryId, target, lease, transition }) => PluginWebhookRenewResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/renew`, { v: 1, target, lease, transition })),
+            complete: async ({ deliveryId, target, lease, result }) => PluginWebhookSettleResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/complete`, { v: 1, target, lease, result })),
+            fail: async ({ deliveryId, target, lease, result, automationAdmissionUnresolved }) => PluginWebhookSettleResultV1Schema.parse(
+                await post(`/v1/daemon/plugins/webhooks/${deliveryId}/fail`, {
+                    v: 1, target, lease, result,
+                    ...(automationAdmissionUnresolved ? { automationAdmissionUnresolved } : {}),
+                })),
+        }, execute: async (_actionId, input, options) => {
+            await options?.beforeHandlerInvocation();
+            return await receiveTelegramWebhook(input, {
+                plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal,
+                caller: { kind: "host", domain: "ingress", originSurface: "webhook",
+                    contribution: { id: TELEGRAM_UPDATES_WEBHOOK_ID, qualifiedId: `${scenario.pluginId}/${TELEGRAM_UPDATES_WEBHOOK_ID}` } },
+                services: { actions: { execute: async ({ localId }: { localId: string }, value: unknown) => {
+                    const context = {
+                        invokedAtMs: Date.now(), plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION },
+                        contribution: { id: localId, qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${localId}` },
+                        surface: "plugin", signal, caller: providerFrame, services: channelServices,
+                    } as unknown as PluginInvocationContext;
+                    if (localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+                        return await readConversationProviderConnectionForInvocation(ConversationProviderConnectionReadInputV1Schema.parse(value), context, pairing);
+                    }
+                    expect(localId).toBe(CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest);
+                    return await ingestObservation(ConversationProviderObservationIngestInputV1Schema.parse(value), context);
+                } } },
+            } as unknown as PluginInvocationContext).catch(error => {
+                handlerErrors.push(error);
+                throw error;
+            });
+        } });
+        if (handlerErrors.length) throw handlerErrors[0];
+        const settledRow = await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id },
+            select: { lastErrorCode: true, terminalDisposition: true },
+        });
+        expect(settledDelivery, JSON.stringify(settledRow)).toEqual({ kind: "settled", state: "succeeded" });
+        expect(settledRow.terminalDisposition).toBe("accepted");
+        const dueWorkContext = {
+            plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION }, surface: "background", invokedAtMs: Date.now(), signal,
+            contribution: { id: "ingress-supervisor", qualifiedId: `${CHANNELS_PLUGIN_ID}/backgroundServices/ingress-supervisor` },
+            services: channelServices,
+        } as unknown as PluginInvocationContext;
+        // Channels retains the accepted input through the configured debounce and admits it after the webhook lease closes.
+        await vi.waitFor(async () => {
+            await runConversationIngressDueWorkForInvocation({}, dueWorkContext);
+            expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+        }, { timeout: 10_000 });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
+        expect(run).toMatchObject({ causeKind: "conversation", state: "queued" });
+        expect(await read()).toMatchObject({ automationRunId: run.id, reply: null });
+        if (outcome === "cancelled before dispatch") {
+            expect(await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                operation: "cancel", runId: run.id, expectedRevision: run.revision,
+            }, false)).toMatchObject({ intent: "cancelled", run: { id: run.id, state: "cancelled" } });
+            expect((await deliverUpdate()).status).toBe(202);
+            await runConversationIngressDueWorkForInvocation({}, dueWorkContext);
+            await expect(db.automationRun.findMany({ where: { automationId: AUTOMATION_ID }, select: { id: true, state: true } }))
+                .resolves.toEqual([{ id: run.id, state: "cancelled" }]);
+            await expect(claimAutomationRun({
+                accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+                claimRequest: { machineInstallationId: MACHINE_INSTALLATION_ID, nonce: randomUUID(), expiresAt: new Date(Date.now() + 30_000) },
+            })).resolves.toMatchObject({ run: null });
+            expect(await read()).toMatchObject({ stages: wakeStages, automationRunId: run.id, repliedAt: null, reply: null });
+            expect(providerSends).toMatchObject([{ chat_id: "789", text: "Waking your machine…" }]);
+            return;
+        }
+        const runClaim = await claimAutomationRun({
+            accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+            claimRequest: { machineInstallationId: MACHINE_INSTALLATION_ID, nonce: randomUUID(), expiresAt: new Date(Date.now() + 30_000) },
+        });
+        if (!runClaim.run || !runClaim.accountCurrentness) throw new Error("Missing enrolled daemon Run claim");
+        const started = await startAutomationRun({ accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID,
+            attempt: runClaim.run.attempt, accountCurrentness: runClaim.accountCurrentness });
+        if (!started || !run.replyHandoffId) throw new Error("Missing running Automation handoff");
+        expect((await read()).stages).toEqual([...wakeStages, "agentWorking"]);
+        const handoffId = run.replyHandoffId;
+        const replyText = "The deployment is healthy";
+        const resultEnvelope = sealAutomationRunResultStoredEnvelopeV1({
+            mode: "e2ee", material: snapshot.material, randomBytes,
+            correspondence: { accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, runId: run.id, handoffId },
+            result: { v: 1, kind: "text", text: replyText },
+        });
+        await expect(succeedAutomationRun({ accountId: ACCOUNT_ID, runId: run.id, machineId: MACHINE_ID,
+            attempt: runClaim.run.attempt, accountCurrentness: started.accountCurrentness,
+            resultEnvelope: JSON.stringify(resultEnvelope) })).resolves.toMatchObject({ state: "succeeded" });
+        const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
+        handoff.registerAutomationReplyHandoffRpcHandler({ registerHandler: (method, handler) => {
+            handlers.set(method, handler);
+        } }, {
+            ...crypto, machineId: MACHINE_ID, resolveAccountId: async () => ACCOUNT_ID,
+            resolveInstallationId: async () => MACHINE_INSTALLATION_ID,
+            acquireRuntimeLease: acquireComposedChannelsRuntimeLease as never,
+            executeContributedAction: async (invocation) => ({
+                matched: true, result: { ok: true, result: await deliverConversationAutomationResultForInvocation(
+                    invocation.input as never, { ...invocation.context, services: { storage } } as unknown as PluginInvocationContext,
+                ) },
+            }) as never,
+        });
+        const dispatch = handlers.get(AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1);
+        if (!dispatch) throw new Error("Missing enrolled daemon reply handler");
+        const dispatchReply = async (request: unknown) => await dispatch(request) as AutomationReplyHandoffDispatchResultV1;
+        if (outcome === "confirmed reply after worker loss") {
+            const daemonAccepted = Promise.withResolvers<void>();
+            const releaseAcknowledgement = Promise.withResolvers<void>();
+            // Hold the transport acknowledgement after the daemon has accepted custody.
+            const firstPass = runAutomationReplyHandoffWorkerPass({ now: () => new Date(), dispatch: async request => {
+                const result = await dispatchReply(request);
+                daemonAccepted.resolve();
+                await releaseAcknowledgement.promise;
+                return result;
+            } });
+            try {
+                await Promise.race([daemonAccepted.promise, firstPass.then(result => {
+                    throw new Error(`Worker ended before daemon acceptance: ${JSON.stringify(result)}`);
+                })]);
+                const leased = await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                    select: { replyHandoffDueAt: true, replyHandoffState: true, replyHandoffAttempt: true },
+                });
+                expect(leased).toMatchObject({ replyHandoffState: "handingOff", replyHandoffAttempt: 1 });
+                const leaseExpiresAt = leased.replyHandoffDueAt;
+                if (!leaseExpiresAt) throw new Error("Missing reply handoff lease expiry");
+                const custodyIds = [...deliveries.rows.keys()];
+                expect(custodyIds).toHaveLength(1);
+                await expect(runAutomationReplyHandoffWorkerPass({
+                    now: () => new Date(leaseExpiresAt.getTime() + 1), dispatch: dispatchReply,
+                })).resolves.toEqual({ claimed: true, settled: true });
+                expect([...deliveries.rows.keys()]).toEqual(custodyIds);
+            } finally {
+                releaseAcknowledgement.resolve();
+                await firstPass;
+            }
+            await expect(firstPass).resolves.toEqual({ claimed: true, settled: false });
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).resolves.toMatchObject({ replyHandoffAttempt: 2 });
+        } else {
+            await expect(runAutomationReplyHandoffWorkerPass({ now: () => new Date(), dispatch: dispatchReply }))
+                .resolves.toEqual({ claimed: true, settled: true });
+        }
+        expect(await read()).toMatchObject({ repliedAt: null, reply: null });
+        const runOutwardCycle = () => runConversationOutwardDeliveryCycle({ bindingIds: [], runDeleteFinalization: false, context: {
+            plugin: { id: CHANNELS_PLUGIN_ID, version: VERSION }, surface: "background", invokedAtMs: Date.now(), signal,
+            contribution: { id: "outward-delivery-supervisor", qualifiedId: `${CHANNELS_PLUGIN_ID}/backgroundServices/outward-delivery-supervisor` },
+            services: { ...channelServices,
+                actions: { ...scopedActions, executeAdmittedTargetedOperationWithExecutionOrigin: async (_operation: unknown, value: unknown) => ({
+                    executionOrigin, result: await deliverTelegramMessage(value, {
+                        plugin: { id: scenario.pluginId, version: VERSION }, surface: "plugin", signal,
+                        caller: { kind: "plugin", pluginId: CHANNELS_PLUGIN_ID,
+                            contribution: { id: "outward-delivery-supervisor", qualifiedId: `${CHANNELS_PLUGIN_ID}/backgroundServices/outward-delivery-supervisor` } },
+                        services: { connectedAccounts: { materialize: async () => ({
+                            kind: "environment", env: { TELEGRAM_BOT_TOKEN: "123:token" },
+                        }) }, http: createFetchPluginHttpRuntime(globalThis.fetch) },
+                    } as unknown as PluginInvocationContext),
+                }) },
+                reportAutomationReplyDelivered: async (receipt: { runId: string; handoffId: string }) => {
+                    await post(PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, { v: 1, ...receipt });
+                },
+            },
+        } as unknown as BackgroundServiceContext });
+        await runOutwardCycle();
+        expect((await deliverUpdate()).status).toBe(202);
+        await runOutwardCycle();
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(1);
+        expect(providerSends).toMatchObject([
+            { chat_id: "789", text: "Waking your machine…" },
+            ...(cloudFails ? [{ chat_id: "789", text: expect.stringContaining("5xx") }] : []),
+            { chat_id: "789", text: replyText },
+        ]);
+        const custody = await read();
+        expect(custody).toMatchObject({
+            stages: [...wakeStages, "agentWorking", ...(providerTimesOut ? [] : ["replied"])],
+            machine: { machineId: MACHINE_ID, power: "running" }, automationRunId: run.id,
+            incoming: null, incomingConversation: { t: "encrypted" },
+            reply: providerTimesOut ? null : resultEnvelope, repliedAt: providerTimesOut ? null : expect.any(Number),
+        });
+        if (providerTimesOut) {
+            expect([...deliveries.rows.values()].map(row => row.value)).toEqual([
+                expect.objectContaining({ terminal: true, attention: true,
+                    payload: expect.objectContaining({ state: "outcomeUnknown", attemptCount: 1, providerMessageIds: [] }),
+                }),
+            ]);
+        }
+        if (custody.incomingConversation?.t !== "encrypted") throw new Error("Missing encrypted conversation input");
+        const openedIncoming = openAccountScopedBlobCiphertext({
+            kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1,
+            material: snapshot.material,
+            ciphertext: custody.incomingConversation.c,
+        });
+        expect(JSON.stringify(openedIncoming)).toContain(update.message.text);
+        expect(JSON.stringify(custody)).not.toContain(update.message.text);
+        expect(JSON.stringify(custody)).not.toContain(replyText);
+    }, 120_000);
+
     it("composes provider Event custody with a directly admitted Conversation result handoff", async () => {
         const scenario = await loadScenario("telegram");
         const keyPair = await seedComposedProviderFixture(scenario);
@@ -1854,7 +2492,7 @@ describe("Channels first-party provider Automation Event composition", () => {
                 allowedPrincipalIds: ["person-1"],
                 allowBotSenders: false,
                 inputMode: "allAllowedMessages",
-                inboundDebounceMs: 750,
+                inboundDebounceMs: 0,
                 linkPreviewPolicy: "suppress",
                 senderFeedback: "off",
                 authorityEpoch: 1,
@@ -2763,7 +3401,12 @@ describe("Channels first-party provider Automation Event composition", () => {
         onTestFinished(() => { daemon.disconnect(); });
         await once(daemon, "connect");
         const [target] = await accepted as [Socket];
-        target.data = { userId: ACCOUNT_ID, clientType: "machine-scoped", machineId: MACHINE_ID };
+        target.data = {
+            userId: ACCOUNT_ID,
+            clientType: "machine-scoped",
+            machineId: MACHINE_ID,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: MACHINE_INSTALLATION_ID,
+        };
         const method = `${MACHINE_ID}:${AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1}`;
         await target.join(buildRpcMethodRoom({ userId: ACCOUNT_ID, method }));
 

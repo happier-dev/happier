@@ -42,6 +42,8 @@ import {
 import {
     ConversationProviderSetupOutcomeV1Schema,
     ConversationProviderSetupRemediationResultV1Schema,
+    ConversationProviderWebhookRegistrationInputV1Schema,
+    ConversationProviderWebhookRegistrationResultV1Schema,
 } from './setup.js';
 import { ConversationAttachmentFetchInputV1Schema, ConversationAttachmentFetchResultV1Schema } from './attachments.js';
 import { ConversationProviderDescriptorV1Schema } from './descriptor.js';
@@ -81,6 +83,12 @@ export const ConversationProvidersContributionProtocolV1 = defineContributionPro
             input: { kind: 'contributorDefined' },
             resultSchema: ConversationProviderSetupRemediationResultV1Schema,
             action: { surfaces: ['plugin', 'ui', 'agent'], dangerLevel: 'writesRemote' },
+        },
+        webhookRegistration: {
+            required: false,
+            input: { kind: 'protocolDefined', schema: ConversationProviderWebhookRegistrationInputV1Schema },
+            resultSchema: ConversationProviderWebhookRegistrationResultV1Schema,
+            action: { surfaces: ['plugin'], dangerLevel: 'writesRemote' },
         },
         connectionTest: {
             required: true,

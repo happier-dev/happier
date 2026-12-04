@@ -2,10 +2,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { AutomationEventAdmitUnresolvedStatusV1Schema } from '../../automations/automationEventAdmitStatusV1.js';
+import { AutomationRunResultStoredV1Schema } from '../../automations/automationEventV1.js';
+import { AutomationStoredContentEnvelopeV1Schema } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { ProviderObservedPowerV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { PluginMachineMaterializationRefV1Schema } from '../availability/materializationRefV1.js';
 import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
+import { StoredPluginWebhookDeliveryContentV1Schema } from './deliveryV1.js';
 import {
   PluginWebhookEndpointIdV1Schema,
   PluginWebhookEndpointReadinessV1Schema,
@@ -40,6 +44,37 @@ function canonicalJsonByteLength(value: unknown): number {
 }
 
 export const PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1 = '/v1/plugins/webhooks/status/read';
+export const PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1 = '/v1/plugins/webhooks/delivery/wake/read';
+
+export const PluginWebhookDeliveryWakeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+  deliveryId: PluginWebhookDeliveryIdV1Schema,
+}));
+
+export const PluginWebhookHostedStatusNoticeOutcomeV1Schema = lazyZodSchema(() => z.enum([
+  'delivered', 'outcomeUnknown', 'notDelivered', 'refused',
+]));
+
+export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+  deliveryId: PluginWebhookDeliveryIdV1Schema,
+  stages: z.array(z.enum(['received', 'statusNoteSent', 'wakingMachine', 'agentWorking', 'replied'])),
+  machine: z.strictObject({
+    machineId: z.nullable(z.string()),
+    managedId: z.nullable(z.string()),
+    power: z.nullable(ProviderObservedPowerV1Schema),
+  }),
+  incoming: z.nullable(StoredPluginWebhookDeliveryContentV1Schema),
+  incomingConversation: z.nullable(AutomationStoredContentEnvelopeV1Schema),
+  statusNotice: z.nullable(z.strictObject({
+    outcome: PluginWebhookHostedStatusNoticeOutcomeV1Schema,
+    sentAt: z.nullable(TimestampSchema),
+    text: z.string(),
+  })),
+  automationRunId: z.nullable(z.string()),
+  repliedAt: z.nullable(TimestampSchema),
+  reply: z.nullable(AutomationRunResultStoredV1Schema),
+}));
+
+export type PluginWebhookDeliveryWakeReadResultV1 = z.infer<typeof PluginWebhookDeliveryWakeReadResultV1Schema>;
 
 export const PluginWebhookAccountStatusRequestV1Schema = lazyZodSchema(() => z.strictObject({
   endpointCursor: z.optional(PluginWebhookEndpointIdV1Schema),

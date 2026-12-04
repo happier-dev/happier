@@ -231,6 +231,7 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             accountId: params.accountId,
             targetMachineId: params.machine.machineId,
             targetMachineInstallationId: params.machine.machineInstallationId,
+            targetMaterializationId: { not: null },
             payloadBytes: { gt: 0n },
             AND: [{
                 OR: [
@@ -307,9 +308,14 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             },
         },
     });
-    if (candidate === null) return null;
+    if (!candidate?.targetMachineId || !candidate.targetMachineInstallationId || !candidate.targetMaterializationId) return null;
+    const binding = {
+        targetMachineId: candidate.targetMachineId,
+        targetMachineInstallationId: candidate.targetMachineInstallationId,
+        targetMaterializationId: candidate.targetMaterializationId,
+    };
     return {
-        candidate,
+        candidate: { ...candidate, ...binding },
         selectedTarget: {
             materialization: {
                 machineId: candidate.targetMachineId,

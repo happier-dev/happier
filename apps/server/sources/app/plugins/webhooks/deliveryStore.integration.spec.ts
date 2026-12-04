@@ -10,6 +10,19 @@ import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1
 import { createHmac } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
+import tweetnacl from "tweetnacl";
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
+import { registerDiscordSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerDiscordSharedInstallationOAuthRoutes";
+import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
+import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { PluginWebhookActionHttpPathsV1, type PluginWebhookDiscordInstallationScopeV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import type { HttpService, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
+import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
+import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
 
 const emitUpdate = vi.hoisted(() => vi.fn());
 
@@ -18,22 +31,35 @@ vi.mock("@/app/events/connectionEventRouter", () => ({
 }));
 
 import {
+    decodeBase64,
     normalizePluginReleaseFactsV1,
+    openBoxBundle,
+    PluginWebhookDeliveryContentV1Schema,
+    signAccountContentKeyBindingV1,
+    StoredPluginWebhookDeliveryContentV1Schema,
     type PluginWebhookDeliveryContentV1,
 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
+import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 import {
     admitPluginWebhookDeliveryV1,
     movePendingPluginWebhookDeliveriesV1,
 } from "./deliveryStore";
-import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 import { ingestPluginWebhookV1, type PluginWebhookIngestDependenciesV1 } from "./ingest";
+import { startHomeDiscordGateway } from "./homeDiscordGateway";
+import { ensureDiscordGatewayWebhookRouteV1 } from "./routeStore";
+import { authorizeSharedInstallationV1 } from "./sharedInstallationAuthorization";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
+import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { claimPluginWebhookDeliveryV1 } from "./claimStore";
+import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 
 const NOW = new Date("2026-08-10T00:00:00.000Z");
 const SERVER_IDENTITY_ID = "srv_webhookDeliveryStore1";
@@ -102,36 +128,13 @@ const RELEASE_FACTS = normalizePluginReleaseFactsV1({
 });
 
 describe("plugin webhook durable delivery admission", () => {
-    it("keeps the monthly ingress debit after duplicate delivery and retention compaction", async () => {
-        const { account } = await seedCurrentTarget();
-        Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "1" });
-        const first = await admitPluginWebhookDeliveryV1(admissionParams());
-        if (first.kind !== "admitted") throw new Error(`Expected admitted delivery, got ${first.kind}`);
-        const usage = () => db.hostedUsageBucket.findUnique({
-            where: { ownerKind_ownerId_period_metric: {
-                ownerKind: "account", ownerId: account.id, period: "2026-08", metric: "hosted_ingress_events",
-            } },
-            select: { reserved: true, settled: true },
-        });
-        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
-        await expect(admitPluginWebhookDeliveryV1(admissionParams())).resolves.toMatchObject({ kind: "duplicate" });
-        await expect(discardPluginWebhookDeliveryV1({ accountId: account.id, deliveryId: first.deliveryId,
-            expectedRevision: 0, discardedByUserId: account.id, reasonCode: "user_discarded", now: NOW }))
-            .resolves.toMatchObject({ kind: "discarded" });
-        await db.pluginWebhookDelivery.update({ where: { id: first.deliveryId }, data: { metadataDeleteAt: NOW } });
-        await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW })).resolves.toMatchObject({ metadataDeleted: 1 });
-        await expect(admitPluginWebhookDeliveryV1({ ...admissionParams(), deliveryIdentityDigest: "b".repeat(64) }))
-            .resolves.toEqual({ kind: "quotaExceeded" });
-        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
-    });
-
-
     let harness: LightSqliteHarness | undefined;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-plugin-webhook-delivery-store-",
             initAuth: false,
+            initEncrypt: true,
             sqliteConnectionLimit: 2,
             env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID },
         });
@@ -142,7 +145,6 @@ describe("plugin webhook durable delivery admission", () => {
     });
 
     afterEach(async () => {
-        await db.hostedUsageBucket.deleteMany();
         harness?.resetEnv();
         await harness?.resetDbTables([
             () => db.accountChange.deleteMany(),
@@ -153,17 +155,20 @@ describe("plugin webhook durable delivery admission", () => {
             () => db.projectSource.deleteMany(),
             () => db.artifact.deleteMany(),
             () => db.pluginWebhookDelivery.deleteMany(),
+            () => db.hostedUsageBucket.deleteMany(),
             () => db.pluginWebhookEndpoint.deleteMany(),
             () => db.pluginWebhookRoute.deleteMany(),
             () => db.pluginMachineMaterialization.deleteMany(),
             () => db.accountPluginIntent.deleteMany(),
             () => db.accountPluginRelease.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
+            () => db.savedSecretResource.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
-    async function seedCurrentTarget() {
+    async function seedCurrentTarget(verifierKind: PluginWebhookVerifierV1['kind'] = "github_hmac_sha256_v1") {
         const account = await db.account.create({
             data: { id: "account-delivery", publicKey: null, encryptionMode: "plain" },
         });
@@ -182,7 +187,17 @@ describe("plugin webhook durable delivery admission", () => {
                 pluginId: "acme.github",
                 version: "1.0.0",
                 archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256,
-                normalizedManifest: RELEASE_FACTS.normalizedManifest,
+                normalizedManifest: {
+                    ...RELEASE_FACTS.normalizedManifest,
+                    contributes: {
+                        ...RELEASE_FACTS.normalizedManifest.contributes,
+                        webhooks: [{
+                            id: "github-events", title: "Provider events",
+                            verifier: { kind: verifierKind, routing: "accountEndpoint" },
+                            handlerAction: { localId: "handle-webhook" },
+                        }],
+                    },
+                },
                 collectionContracts: RELEASE_FACTS.collectionContracts,
                 uiSlots: RELEASE_FACTS.uiSlots,
                 packageAssetArchive: RELEASE_FACTS.packageAssetArchive,
@@ -222,7 +237,7 @@ describe("plugin webhook durable delivery admission", () => {
             data: {
                 id: "route-delivery",
                 opaqueRouteId: "opaque-delivery",
-                verifierKind: "github_hmac_sha256_v1",
+                verifierKind,
                 routingKind: "accountEndpoint",
             },
         });
@@ -233,7 +248,7 @@ describe("plugin webhook durable delivery admission", () => {
             data: {
                 routeId: route.id,
                 credentialVersionId: "credential-1",
-                verifierKind: "github_hmac_sha256_v1",
+                verifierKind,
                 encryptedSecret: new Uint8Array([1]),
                 state: "current",
             },
@@ -264,15 +279,493 @@ describe("plugin webhook durable delivery admission", () => {
         return { account, route, endpoint };
     }
 
+    it("attributes Home Gateway guild mentions and direct messages to their distinct OAuth-bound Accounts", async () => {
+        const { account } = await seedCurrentTarget();
+        const route = (await ensureDiscordGatewayWebhookRouteV1(DISCORD_HOME_GATEWAY_CONTRIBUTION))!;
+        const contribution = DISCORD_MANIFEST.contributes!.webhooks!.find(({ id }) => id === DISCORD_HOME_GATEWAY_CONTRIBUTION.localId)!;
+        const { pluginId } = DISCORD_HOME_GATEWAY_CONTRIBUTION;
+        const version = DISCORD_MANIFEST.version;
+        const applicationId = "144000000000000000";
+        const channelId = "144000000000000001";
+        const guildId = "144000000000000002";
+        const wrongChannelId = "144000000000000003";
+        const providerMessageId = "144000000000000004";
+        const botUserId = "144000000000000005";
+        const authorId = "144000000000000006";
+        const directChannelId = "144000000000000010";
+        const directMessageId = "144000000000000011";
+        const directAccount = await db.account.create({ data: { id: "account-discord-direct", publicKey: null, encryptionMode: "plain" } });
+        const joinedAt = "2026-08-01T10:00:00.001000+00:00";
+        await db.accountPluginIntent.updateMany({ where: { accountId: account.id }, data: { pluginId, desiredVersion: version } });
+        await db.accountPluginRelease.updateMany({ where: { accountId: account.id }, data: {
+            pluginId, version, normalizedManifest: DISCORD_MANIFEST,
+        } });
+        await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id }, data: { pluginId, version } });
+        await db.accountPluginIntent.create({ data: {
+            accountId: directAccount.id, pluginId, desiredVersion: version, enabled: true, writableCollections: [],
+        } });
+        await db.accountPluginRelease.create({ data: {
+            accountId: directAccount.id, pluginId, version, normalizedManifest: DISCORD_MANIFEST,
+            archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256, collectionContracts: RELEASE_FACTS.collectionContracts,
+            uiSlots: RELEASE_FACTS.uiSlots, packageAssetArchive: RELEASE_FACTS.packageAssetArchive,
+        } });
+        await seedAdditionalTarget("machine-direct", "installation-direct", "materialization-direct", {
+            accountId: directAccount.id, pluginId, version,
+        });
+        const message = (s: number, id: string, targetChannelId: string, senderId = authorId) => ({
+            op: 0, s, t: "MESSAGE_CREATE",
+            d: { id, channel_id: targetChannelId, guild_id: guildId, timestamp: "2026-08-10T00:00:00.000Z",
+                type: 0, content: `<@${botUserId}> hello`, author: { id: senderId, bot: false }, mentions: [{ id: botUserId }] },
+        });
+        const frames = [
+            { op: 10, d: { heartbeat_interval: 60_000 } },
+            { op: 0, s: 1, t: "READY", d: { session_id: "discord-fixture", resume_gateway_url: "wss://gateway.discord.gg" } },
+            { op: 0, s: 2, t: "GUILD_CREATE", d: { id: guildId, joined_at: joinedAt } },
+            message(3, "144000000000000012", channelId, "144000000000000013"),
+            message(4, providerMessageId, channelId), message(5, providerMessageId, channelId),
+            message(6, "144000000000000007", wrongChannelId),
+            { op: 0, s: 7, t: "GUILD_DELETE", d: { id: guildId } },
+            { op: 0, s: 8, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
+            message(9, "144000000000000008", channelId), message(10, "144000000000000009", channelId),
+            { op: 0, s: 11, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
+                timestamp: "2026-08-10T00:00:00.000Z", type: 0, content: "hello in DM", author: { id: authorId, bot: false }, mentions: [] } },
+        ];
+        const close = { kind: "local", code: 4_000, wasClean: true } as const;
+        let resolveClosed!: (value: typeof close) => void;
+        const closed = new Promise<typeof close>(resolve => { resolveClosed = resolve; });
+        let draining = false;
+        const socket: PluginWebSocketConnection = {
+            url: "wss://gateway.discord.gg/?v=10&encoding=json", protocol: "", closed,
+            send: vi.fn(async () => undefined),
+            async receive() {
+                const frame = frames.shift();
+                if (frame) return { kind: "text", text: JSON.stringify(frame) };
+                draining = true;
+                return { kind: "closed", close: await closed };
+            },
+            close: vi.fn(() => resolveClosed(close)),
+            async dispose() { resolveClosed(close); },
+        };
+        const request = vi.fn<HttpService["request"]>(async ({ url }) => {
+            const path = new URL(url).pathname.replace("/api/v10", "");
+            const responses: Record<string, unknown> = {
+                "/oauth2/applications/@me": { id: applicationId, flags: 0 },
+                "/users/@me": { id: botUserId, bot: true, username: "Happier" },
+                "/gateway/bot": { url: "wss://gateway.discord.gg",
+                    session_start_limit: { total: 1_000, remaining: 1_000, reset_after: 86_400_000, max_concurrency: 1 } },
+                [`/channels/${channelId}`]: { id: channelId, guild_id: guildId, type: 0 },
+                [`/channels/${wrongChannelId}`]: { id: wrongChannelId, guild_id: guildId, type: 0 },
+                [`/channels/${directChannelId}`]: { id: directChannelId, type: 1 },
+                [`/guilds/${guildId}/members/${botUserId}`]: { user: { id: botUserId }, roles: [], joined_at: joinedAt },
+            };
+            return { status: path in responses ? 200 : 404, finalUrl: url, headers: { "content-type": "application/json" },
+                body: new TextEncoder().encode(JSON.stringify(responses[path] ?? {})) };
+        });
+        const openWebSocket = vi.fn<HttpService["openWebSocket"]>(async (_input, options) => {
+            options?.signal?.addEventListener("abort", () => socket.close(), { once: true });
+            return socket;
+        });
+        const http = { request, openWebSocket };
+        const env = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: applicationId, HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: "fixture-token",
+            HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: "fixture-client-secret", HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
+        };
+        harness!.resetEnv(env);
+        vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+        try {
+            expect(startHomeDiscordGateway({ env: {}, role: "worker", http })).toBeNull();
+            expect(startHomeDiscordGateway({ env, role: "api", http })).toBeNull();
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(request).not.toHaveBeenCalled();
+        expect(openWebSocket).not.toHaveBeenCalled();
+        const { opaqueRouteId } = await db.pluginWebhookRoute.findUniqueOrThrow({ where: { id: route.routeId } });
+        const app = createAuthenticatedTestApp();
+        let providerAuthorizes = false;
+        registerDiscordSharedInstallationOAuthRoutes(app, { env, request: async (target, init) => {
+            const url = new URL(target instanceof Request ? target.url : target);
+            if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "fixture-user-token", token_type: "Bearer" });
+            if (url.pathname.endsWith("/users/@me/guilds")) return Response.json([{ id: guildId, owner: providerAuthorizes, permissions: "0" }]);
+            if (url.pathname.endsWith("/users/@me") && new Headers(init?.headers).get("authorization") === "Bearer fixture-user-token") {
+                return Response.json({ id: authorId, bot: false });
+            }
+            expect(new Headers(init?.headers).get("authorization")).toBe("Bot fixture-token");
+            const result = await request({ url: url.href, method: "GET", redirect: "error" });
+            return new Response(Uint8Array.from(result.body), { status: result.status, headers: result.headers });
+        } });
+        registerPluginWebhookEndpointRoutes(app, undefined, env, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
+        registerPluginWebhookIngressRoute(app, { env, distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) } });
+        let endpointId: string;
+        let directEndpointId: string;
+        try {
+            const scope = { kind: "guildChannel", guildId, channelId } as const;
+            const authorize = async (target: typeof scope | { kind: "directMessage" }, accountId: string) => {
+                const start = await app.inject({ method: "POST", url: "/v1/plugins/webhooks/discord/install",
+                    headers: { "x-test-user-id": accountId }, payload: target });
+                expect(start.statusCode).toBe(200);
+                const authorizeUrl = new URL(start.json().authorizeUrl);
+                const callback = new URL(authorizeUrl.searchParams.get("redirect_uri")!);
+                callback.searchParams.set("state", authorizeUrl.searchParams.get("state")!);
+                callback.searchParams.set("code", "fixture-code");
+                const url = callback.pathname + callback.search;
+                return { url, response: await app.inject({ method: "GET", url }) };
+            };
+            expect((await authorize(scope, account.id)).response.statusCode).toBe(403);
+            providerAuthorizes = true;
+            const { url, response: authorized } = await authorize(scope, account.id);
+            expect(authorized.statusCode).toBe(302);
+            expect((await app.inject({ method: "GET", url })).statusCode).toBe(403);
+            const authorizedQuery = new URL(authorized.headers.location!).searchParams;
+            const authorizedScope = { ...scope, guildJoinedAtMs: Date.parse(joinedAt) };
+            expect(authorizedQuery.get("guildJoinedAtMs")).toBe(String(authorizedScope.guildJoinedAtMs));
+            const ref = authorizedQuery.get("installationAuthorizationRef");
+            expect(ref).toBeTruthy();
+            const ensure = (target: PluginWebhookDiscordInstallationScopeV1, installationAuthorizationRef: string | null, accountId: string) => app.inject({
+                method: "POST", url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"], headers: { "x-test-user-id": accountId },
+                payload: {
+                    webhookContribution: { pluginId, localId: contribution.id },
+                    targetMaterialization: accountId === directAccount.id
+                        ? { machineId: "machine-direct", materializationId: "materialization-direct", pluginId }
+                        : { machineId: "machine-1", materializationId: "materialization-1", pluginId },
+                    sourceInstanceId: "channels.connection.discord-fixture",
+                    setup: { kind: "discordSharedInstallationV1", applicationId, scope: target, installationAuthorizationRef,
+                        ...(target.kind === "guildChannel" ? { routingPolicy: {
+                            kind: "discordSenderAllowListV1", allowedSenderIds: [authorId],
+                        } } : {}) },
+                    idempotencyKey: "discord-gateway-fixture-ensure",
+                },
+            });
+            const wrongScope = await ensure({ ...authorizedScope, channelId: wrongChannelId }, ref, account.id);
+            expect(wrongScope.statusCode).toBe(403);
+            expect(wrongScope.json()).toEqual({ error: "installation_conflict" });
+            expect((await ensure({ ...authorizedScope, guildJoinedAtMs: authorizedScope.guildJoinedAtMs + 1 }, ref, account.id)).statusCode).toBe(403);
+            expect((await ensure(authorizedScope, ref, directAccount.id)).statusCode).toBe(403);
+            const ensured = await ensure(authorizedScope, ref, account.id);
+            expect(ensured.statusCode).toBe(200);
+            expect(ensured.json()).toMatchObject({ readiness: "ready" });
+            endpointId = ensured.json().webhookEndpointId;
+            const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
+            expect(directAuthorization.statusCode).toBe(302);
+            const directQuery = new URL(directAuthorization.headers.location!).searchParams;
+            expect(directQuery.get("userId")).toBe(authorId);
+            const directEnsured = await ensure({ kind: "directMessage", userId: authorId }, directQuery.get("installationAuthorizationRef"), directAccount.id);
+            expect(directEnsured.statusCode).toBe(200);
+            directEndpointId = directEnsured.json().webhookEndpointId;
+            const response = await app.inject({ method: "POST", url: `/v1/plugins/webhooks/${opaqueRouteId}`,
+                headers: { "content-type": "application/json" }, payload: message(2, providerMessageId, channelId) });
+            expect(response.statusCode).toBe(404);
+        } finally { await app.close(); }
+        emitUpdate.mockClear();
+        request.mockClear();
+        const worker = startHomeDiscordGateway({ env, role: "worker", http })!;
+        try {
+            await vi.waitFor(() => {
+                expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining("/gateway/bot") }), expect.anything());
+                expect(openWebSocket).toHaveBeenCalledOnce();
+                expect(draining).toBe(true);
+            });
+            const deliveries = () => db.pluginWebhookDelivery.findMany({ where: { accountId: account.id } });
+            await vi.waitFor(async () => {
+                // Lookups for the same channel are serialized with delivery admission.
+                expect(request.mock.calls.filter(([input]) => new URL(input.url).pathname.endsWith(`/channels/${channelId}`))).toHaveLength(5);
+                expect(await db.pluginWebhookDelivery.findMany({ orderBy: { accountId: "asc" } })).toMatchObject([
+                    { accountId: account.id, endpointId, payload: { t: "plain", v: {
+                        verified: { verifier: "discord_gateway_v1", providerDeliveryId: `discord:message:${providerMessageId}` },
+                    } } },
+                    { accountId: directAccount.id, endpointId: directEndpointId, payload: { t: "plain", v: {
+                        verified: { verifier: "discord_gateway_v1", providerDeliveryId: `discord:message:${directMessageId}` },
+                    } } },
+                ]);
+                expect(emitUpdate.mock.calls).toContainEqual([expect.objectContaining({ userId: account.id,
+                    recipientFilter: { type: "machine-only", machineId: "machine-1" } })]);
+                expect(emitUpdate.mock.calls).toContainEqual([expect.objectContaining({ userId: directAccount.id,
+                    recipientFilter: { type: "machine-only", machineId: "machine-direct" } })]);
+                expect(request).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringContaining(wrongChannelId) }), expect.anything());
+            });
+            expect(openWebSocket).toHaveBeenCalledTimes(1);
+            const identify = vi.mocked(socket.send).mock.calls
+                .map(([frame]) => frame.kind === "text" ? JSON.parse(frame.text) : null)
+                .find(frame => frame?.op === 2);
+            expect(identify?.d).toBeDefined();
+            expect(identify.d.shard).toBeUndefined();
+            expect(identify.d.intents & (1 << 15)).toBe(0);
+            await expect(claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
+                machineId: "machine-1", machineInstallationId: "installation-1",
+            } })).resolves.toMatchObject({ kind: "delivery", deliveryId: (await deliveries())[0]?.id });
+        } finally { await worker.stop(); }
+        expect(socket.close).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { mode: "plain", notice: null, wakeEnabled: true },
+        { mode: "e2ee", notice: "delivered", wakeEnabled: true },
+        { mode: "e2ee", notice: "outcomeUnknown", wakeEnabled: true },
+        { mode: "plain", notice: "delivered", wakeEnabled: false },
+    ] as const)("keeps verified Telegram custody and only announces a wake that was armed ($mode, $notice, wake=$wakeEnabled)", async ({ mode, notice, wakeEnabled }) => {
+        const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
+        const contentKey = mode === "e2ee" ? tweetnacl.box.keyPair() : null;
+        if (contentKey) {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.update({ where: { id: account.id }, data: {
+                encryptionMode: "e2ee",
+                publicKey: Buffer.from(signing.publicKey).toString("hex"),
+                contentPublicKey: Buffer.from(contentKey.publicKey),
+                contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: signing.secretKey,
+                    contentPublicKey: contentKey.publicKey,
+                })),
+            } });
+        }
+        const controller = { machineId: "machine-controller", installationId: "installation-controller" };
+        await db.machine.create({ data: {
+            accountId: account.id, id: controller.machineId, installationId: controller.installationId, metadata: "{}",
+        } });
+        const managed = await db.managedMachine.create({ data: {
+            custodianAccountId: account.id, homeId: SERVER_IDENTITY_ID,
+            controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+            enrolledMachineId: "machine-1", allocation: "bound", creationState: "active",
+            admittedActionRequestId: randomUUID(), admittedInput: {},
+            launch: { provider: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, name: "Retained", choices: {} },
+            resource: { contributionRef: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, value: {} },
+            desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: wakeEnabled,
+            observation: { observedAt: 1, availability: "present", power: "stopped", storage: "retained" },
+        } });
+        if (notice) {
+            const resourceId = randomUUID();
+            await db.savedSecretResource.create({ data: {
+                id: resourceId, ownerAccountId: account.id, displayName: "Wake Telegram", kind: "token", revision: 1,
+                encryptionMode: "plain", storedContent: encodeSensitiveContentForAtRestStorage({
+                    keyPath: ["storage", "saved_secret_resource", resourceId, "v1"], contentMode: "plain",
+                    contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    content: { t: "plain", v: { v: 1, name: "Wake Telegram", kind: "token", value: "123456:hosted-test",
+                        hostedWorkerConsents: [{ service: "always_on", purpose: "channel_status_notice" }],
+                    } },
+                }),
+            } });
+            await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+                telegramStatusNoticeBinding: { resourceId, resourceRevision: 1, botId: "123456" },
+            } });
+        }
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = "telegram-test-token";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "telegram-credential", secret });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const nativeFetch = globalThis.fetch;
+        const requestTelegram = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            expect(String(url)).toBe("https://api.telegram.org/bot123456:hosted-test/sendMessage");
+            expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array))).toMatchObject({
+                chat_id: "77", text: "Waking your machine…",
+            });
+            if (notice === "outcomeUnknown") throw new Error("connection lost after dispatch");
+            return Response.json({ ok: true, result: { message_id: 23 } });
+        });
+        try {
+            const address = await app.listen({ host: "127.0.0.1", port: 0 });
+            const message = (text: string, senderId = 77, chatId = 77) => ({
+                message_id: 9, date: 1796320000, text, from: { id: senderId, is_bot: false, first_name: "Sender" },
+                chat: { id: chatId, type: "private" },
+            });
+            const post = async (token: string, text: string, senderId = 77, chatId = 77) => {
+                const response = await nativeFetch(`${address}/v1/plugins/webhooks/${route.opaqueRouteId}`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": token },
+                    body: JSON.stringify({ update_id: 1001, message: message(text, senderId, chatId) }),
+                });
+                return { status: response.status, body: await response.text() };
+            };
+            const wakeChange = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+                accountId: account.id, kind: "account", entityId: managed.id,
+            } }, select: { cursor: true, hint: true } });
+            const expectNoEffects = async () => {
+                expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.id } })).toBe(0);
+                expect(await wakeChange()).toBeNull();
+                expect(requestTelegram).not.toHaveBeenCalled();
+            };
+            if (notice === "delivered") {
+                expect(await post(secret, "unconfigured")).toEqual({ status: 404, body: "" });
+                await expectNoEffects();
+            }
+            await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+                routingPolicy: { kind: "telegramSenderAllowListV1", chatId: "77", messageThreadId: null, allowedSenderIds: ["77"] },
+            } });
+            expect(await post("unauthenticated", "ignored")).toEqual({ status: 401, body: "" });
+            if (notice === "delivered") {
+                expect(await post(secret, "wrong-chat", 88, 88)).toEqual({ status: 401, body: "" });
+                expect(await post(secret, "wrong-sender", 88)).toEqual({ status: 401, body: "" });
+                await expectNoEffects();
+            }
+            expect(await post(secret, "original")).toEqual({ status: 202, body: "" });
+            if (notice && wakeEnabled) {
+                await vi.waitFor(async () => expect(await db.pluginWebhookDelivery.findFirstOrThrow({ where: { endpointId: endpoint.id } }))
+                    .toMatchObject({ statusNoticeOutcome: notice, statusNoticeSentAt: notice === "delivered" ? expect.any(Date) : null }));
+            }
+            const delivery = await db.pluginWebhookDelivery.findFirstOrThrow({ where: { endpointId: endpoint.id } });
+            expect(delivery.payload).toMatchObject({ t: mode === "e2ee" ? "encrypted" : "plain" });
+            const custodyApp = createAuthenticatedTestApp();
+            registerPluginWebhookEndpointRoutes(custodyApp, undefined, {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            });
+            try {
+                const readCustody = (accountId: string) => custodyApp.inject({
+                    method: "POST", url: "/v1/plugins/webhooks/delivery/wake/read",
+                    headers: { "x-test-user-id": accountId }, payload: { deliveryId: delivery.id },
+                });
+                const custody = await readCustody(account.id);
+                expect(custody.statusCode).toBe(200);
+                expect(custody.json()).toMatchObject({
+                    deliveryId: delivery.id, stages: !wakeEnabled ? ["received"]
+                        : notice === "delivered" ? ["received", "statusNoteSent", "wakingMachine"] : ["received", "wakingMachine"],
+                    machine: { machineId: "machine-1", managedId: managed.id, power: "stopped" },
+                    incoming: delivery.payload, incomingConversation: null, statusNotice: notice === null || !wakeEnabled ? null : {
+                        outcome: notice, sentAt: notice === "delivered" ? expect.any(Number) : null,
+                    }, reply: null,
+                });
+                expect((await readCustody("another-account")).statusCode).toBe(404);
+                if (mode === "e2ee") expect(custody.body).not.toContain("original");
+            } finally {
+                await custodyApp.close();
+            }
+            const firstWake = await wakeChange();
+            if (wakeEnabled) expect(firstWake?.hint).toMatchObject({ managedMachinePolicy: true, machineId: controller.machineId });
+            else expect(firstWake).toBeNull();
+            expect(await post(secret, "duplicate")).toEqual({ status: 202, body: "" });
+            expect(await db.pluginWebhookDelivery.count({ where: { endpointId: endpoint.id } })).toBe(1);
+            expect(requestTelegram).toHaveBeenCalledTimes(notice && wakeEnabled ? 1 : 0);
+            await expect(wakeChange()).resolves.toEqual(firstWake);
+            await expect(readManagedWakeTargets({ actorAccountId: account.id, request: {
+                homeId: SERVER_IDENTITY_ID, controller,
+            } })).resolves.toMatchObject({ targets: wakeEnabled ? [{
+                managedId: managed.id, origin: { kind: "webhook-delivery", deliveryId: delivery.id, endpointId: endpoint.id },
+            }] : [] });
+            const claim = await claimPluginWebhookDeliveryV1({ accountId: account.id, machine: {
+                machineId: "machine-1", machineInstallationId: "installation-1",
+            } });
+            expect(claim).toMatchObject({ kind: "delivery", deliveryId: delivery.id, envelope: delivery.payload });
+            if (claim.kind !== "delivery") throw new Error("Expected the enrolled installation to claim the delivery");
+            const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(claim.envelope);
+            let content: PluginWebhookDeliveryContentV1;
+            if (envelope.t === "encrypted" && contentKey) {
+                const plaintext = openBoxBundle({
+                    bundle: decodeBase64(envelope.c, "base64"), recipientSecretKeyOrSeed: contentKey.secretKey,
+                });
+                if (!plaintext) throw new Error("Expected the claimed envelope to open with the Account key");
+                content = PluginWebhookDeliveryContentV1Schema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
+            } else if (envelope.t === "plain" && !contentKey) {
+                content = envelope.v;
+            } else {
+                throw new Error("Expected the claim envelope to match the Account encryption mode");
+            }
+            expect(content).toMatchObject({ headers: [], verified: {
+                verifier: "telegram_secret_token_v1", providerDeliveryId: "1001",
+            } });
+            expect(JSON.parse(Buffer.from(content.rawBodyBase64, "base64").toString())).toEqual({
+                update_id: 1001, message: message("original"),
+            });
+        } finally {
+            await app.close();
+            requestTelegram.mockRestore();
+        }
+    });
+
+    it.each(["slack_events_hmac_v1", "inbound_email_webhook_v1"] as const)("authenticates %s HTTP deliveries before deduplicating the signed body identity", async (verifierKind) => {
+        const { route, endpoint } = await seedCurrentTarget(verifierKind);
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
+        const secret = Buffer.from("provider-signing-secret");
+        const isSlack = verifierKind === "slack_events_hmac_v1";
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "signed-credential",
+            secret: isSlack ? secret.toString() : `whsec_${secret.toString("base64")}` });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const post = (body: object, options: { offset?: number; id?: string; tampered?: boolean } = {}) => {
+            const payload = JSON.stringify(body);
+            const timestamp = Math.floor(Date.now() / 1_000) + (options.offset ?? 0);
+            const id = options.id ?? "msg_first";
+            const signedPayload = options.tampered ? "{}" : payload;
+            const headers = isSlack
+                ? { "x-slack-request-timestamp": String(timestamp), "x-slack-signature": `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${signedPayload}`).digest("hex")}` }
+                : { "svix-id": id, "svix-timestamp": String(timestamp), "svix-signature": `v1,${createHmac("sha256", secret).update(`${id}.${timestamp}.${signedPayload}`).digest("base64")}` };
+            return app.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                headers: { ...headers, "content-type": "application/json" }, payload });
+        };
+        try {
+            if (isSlack) {
+                const request = { type: "url_verification", challenge: "provider-challenge" };
+                const operations: string[] = [];
+                const stopObserving = observeSqliteRequests({ before: ({ action, model }) => { if (model) operations.push(action); } });
+                const challenge = await post(request).finally(stopObserving);
+                expect(challenge.statusCode).toBe(200);
+                expect(challenge.json()).toEqual({ challenge: "provider-challenge" });
+                expect(operations.length).toBeGreaterThan(0);
+                expect(operations.filter((action) => !action.startsWith("find"))).toEqual([]);
+                expect((await post(request, { tampered: true })).statusCode).toBe(401);
+                expect((await post({ type: "unknown_event" })).statusCode).toBe(401);
+                expect((await post({ type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123" })).statusCode).toBe(401);
+                expect((await post({ type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", event: { type: "unknown_event" } })).statusCode).toBe(401);
+                expect(await db.pluginWebhookDelivery.count()).toBe(0);
+            }
+            const event = isSlack
+                ? { type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", event: { type: "message", user: "U123" } }
+                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "email_first" } };
+            expect((await post(event, { tampered: true })).statusCode).toBe(401);
+            expect((await post(event, { offset: -301 })).statusCode).toBe(401);
+            expect((await post(event)).statusCode).toBe(202);
+            const duplicate = isSlack ? event
+                : { type: "email.received", data: { message_id: "<same@example.test>", email_id: "email_duplicate" } };
+            expect((await post(duplicate, { id: "msg_duplicate" })).statusCode).toBe(202);
+            expect(await db.pluginWebhookDelivery.count()).toBe(1);
+
+            await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: { routingPolicy: isSlack
+                ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123"] }
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] } } });
+            const refused = isSlack
+                ? { ...event, event_id: "Ev456", event: { type: "message", user: "U456" } }
+                : { type: "email.received", data: { message_id: "<different@example.test>", from: "other@example.test" } };
+            const effects: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: ({ action, model }) => { if (model) effects.push(action); } });
+            try {
+                expect((await post(refused)).statusCode).toBe(401);
+                if (!isSlack) {
+                    // The signed Resend receipt includes a From claim, but no sender authentication evidence.
+                    expect((await post({ type: "email.received", data: {
+                        message_id: "<forged@example.test>", from: "allowed@example.test",
+                    } })).statusCode).toBe(401);
+                }
+            } finally { stopObserving(); }
+            expect(effects.filter((action) => !action.startsWith("find"))).toEqual([]);
+            expect(await db.pluginWebhookDelivery.count()).toBe(1);
+            if (isSlack) {
+                expect((await post({ ...event, event_id: "Ev456" })).statusCode).toBe(202);
+                expect(await db.pluginWebhookDelivery.count()).toBe(2);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
     async function seedAdditionalTarget(
         machineId: string,
         installationId: string,
         materializationId: string,
+        target = { accountId: "account-delivery", pluginId: "acme.github", version: "1.0.0" },
     ) {
         await db.machine.create({
             data: {
                 id: machineId,
-                accountId: "account-delivery",
+                accountId: target.accountId,
                 metadata: "{}",
                 installationId,
                 pluginMaterializationRevision: 1n,
@@ -282,12 +775,12 @@ describe("plugin webhook durable delivery admission", () => {
         });
         await db.pluginMachineMaterialization.create({
             data: {
-                accountId: "account-delivery",
+                accountId: target.accountId,
                 serverIdentityId: SERVER_IDENTITY_ID,
                 machineId,
                 materializationId,
-                pluginId: "acme.github",
-                version: "1.0.0",
+                pluginId: target.pluginId,
+                version: target.version,
                 sourceClass: "registryPackage",
                 portableRelease: true,
                 archiveDigestSha256: RELEASE_FACTS.archiveDigestSha256,
@@ -628,6 +1121,29 @@ describe("plugin webhook durable delivery admission", () => {
             && (event as Readonly<{ recipientFilter?: Readonly<{ type?: string; machineId?: string }> }>).recipientFilter?.machineId
             === "machine-1"
         ))).toHaveLength(1);
+    });
+
+    it("keeps the monthly ingress debit after duplicate delivery and retention compaction", async () => {
+        const { account } = await seedCurrentTarget();
+        Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "1" });
+        const first = await admitPluginWebhookDeliveryV1(admissionParams());
+        if (first.kind !== "admitted") throw new Error(`Expected admitted delivery, got ${first.kind}`);
+        const usage = () => db.hostedUsageBucket.findUnique({
+            where: { ownerKind_ownerId_period_metric: {
+                ownerKind: "account", ownerId: account.id, period: "2026-08", metric: "hosted_ingress_events",
+            } },
+            select: { reserved: true, settled: true },
+        });
+        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
+        await expect(admitPluginWebhookDeliveryV1(admissionParams())).resolves.toMatchObject({ kind: "duplicate" });
+        await expect(discardPluginWebhookDeliveryV1({ accountId: account.id, deliveryId: first.deliveryId,
+            expectedRevision: 0, discardedByUserId: account.id, reasonCode: "user_discarded", now: NOW }))
+            .resolves.toMatchObject({ kind: "discarded" });
+        await db.pluginWebhookDelivery.update({ where: { id: first.deliveryId }, data: { metadataDeleteAt: NOW } });
+        await expect(purgeExpiredPluginWebhookDeliveriesV1({ now: NOW })).resolves.toMatchObject({ metadataDeleted: 1 });
+        await expect(admitPluginWebhookDeliveryV1({ ...admissionParams(), deliveryIdentityDigest: "b".repeat(64) }))
+            .resolves.toEqual({ kind: "quotaExceeded" });
+        expect(await usage()).toEqual({ reserved: 0, settled: 1 });
     });
 
     it("reobserves a duplicate without mutating payload, target, attempts, or wake state", async () => {

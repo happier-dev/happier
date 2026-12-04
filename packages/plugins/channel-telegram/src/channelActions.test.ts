@@ -1,4 +1,8 @@
-import { createConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
+import {
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
+  conversationConnectionWebhookSourceInstanceIdV1,
+  createConversationAttachmentIdV1,
+} from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -14,9 +18,10 @@ import {
   pollTelegramObservations,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
+  setupTelegramChannels,
   testTelegramConnection,
 } from './channelActions.js';
-import { TELEGRAM_BOT_CREDENTIAL_PURPOSE, TELEGRAM_CHANNEL_ACTION_IDS } from './constants.js';
+import { TELEGRAM_BOT_CREDENTIAL_PURPOSE, TELEGRAM_CHANNEL_ACTION_IDS, TELEGRAM_UPDATES_WEBHOOK_ID } from './constants.js';
 
 const telegramAccount = Object.freeze({
   service: Object.freeze({ pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }),
@@ -108,6 +113,137 @@ function botIdentity() {
 }
 
 describe('Telegram Channel provider actions', () => {
+  it('prepares an explicit durable-push connection without taking over Telegram polling', async () => {
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) {
+        expect(JSON.parse(new TextDecoder().decode(input.body))).toEqual({ chat_id: '77' });
+        return response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } });
+      }
+      throw new Error('Preparing a push connection must not inspect or consume the polling queue');
+    }) };
+    const context = coreContext(http);
+    const prepared = await setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77' }, context);
+    expect(prepared).toMatchObject({
+      supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
+      webhookContributionRef: { pluginId: 'happier.channel.telegram' },
+      webhookEndpointBinding: {
+        kind: 'accountEndpointV1', credential: 'serverGenerated',
+        routingPolicy: { kind: 'telegramSenderAllowListV1', chatId: '77', messageThreadId: null, allowedSenderIds: ['77'] },
+      },
+    });
+    await expect(testTelegramConnection({ ...connection, selectedTransport: 'durablePush' }, context))
+      .resolves.toMatchObject({ kind: 'ready', providerConnectionKey: connection.providerConnectionKey });
+  });
+
+  it('refuses durable push when a direct chat is missing or Telegram cannot verify the selected peer', async () => {
+    let chat = { id: 77, type: 'supergroup' };
+    const context = coreContext({ request: async (input) => {
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/getChat')) return response({ ok: true, result: chat });
+      throw new Error('Setup must finish before registering the webhook');
+    } });
+    const setup = { credentialRef: telegramAccount, transport: 'durablePush' };
+    await expect(setupTelegramChannels(setup, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_required' });
+    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
+    chat = { id: 88, type: 'private' };
+    await expect(setupTelegramChannels({ ...setup, directChatId: '77' }, context))
+      .rejects.toMatchObject({ code: 'telegram_durable_push_direct_chat_unverified' });
+  });
+
+  it('pins an explicitly selected hosted status notice secret to the authenticated bot in durable-push setup', async () => {
+    const context = coreContext({ request: async (input) => input.url.endsWith('/getChat')
+      ? response({ ok: true, result: { id: 77, type: 'private', first_name: 'Sender' } })
+      : response(botIdentity()) });
+    const secret = { resourceId: 'saved-telegram-bot', resourceRevision: 7 };
+    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'durablePush', directChatId: '77', telegramStatusNoticeSecret: secret }, context))
+      .resolves.toMatchObject({
+        providerConnectionKey: connection.providerConnectionKey,
+        webhookEndpointBinding: {
+          kind: 'accountEndpointV1',
+          credential: 'serverGenerated',
+          telegramStatusNoticeBinding: { ...secret, botId: '123' },
+        },
+      });
+    await expect(setupTelegramChannels({ credentialRef: telegramAccount, transport: 'checkpointedPull', telegramStatusNoticeSecret: secret }, context))
+      .rejects.toMatchObject({ code: 'telegram_status_notice_requires_durable_push' });
+  });
+
+  it('registers the durable-push endpoint on the selected bot without deleting its webhook', async () => {
+    const calls: TelegramHttpRequestInput[] = [];
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      calls.push(input);
+      if (input.url.endsWith('/getMe')) return response(botIdentity());
+      if (input.url.endsWith('/setWebhook')) return response({ ok: true, result: true });
+      throw new Error('Unexpected Telegram request');
+    }) };
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const register = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister);
+      if (!register) throw new Error('Telegram webhook registration action is missing');
+      await expect(register({
+        credentialRef: telegramAccount,
+        providerConnectionKey: connection.providerConnectionKey,
+        publicUrl: 'https://home.example/v1/plugins/webhooks/telegram-endpoint',
+        secretToken: 'one_time-token',
+      }, coreContext(http))).resolves.toEqual({ kind: 'registered' });
+      expect(calls.map(call => new URL(call.url).pathname.split('/').at(-1))).toEqual(['getMe', 'setWebhook']);
+      expect(JSON.parse(new TextDecoder().decode(calls[1]?.body))).toMatchObject({
+        url: 'https://home.example/v1/plugins/webhooks/telegram-endpoint',
+        secret_token: 'one_time-token',
+      });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
+  it('passes an explicit durable-push webhook through the current connection to canonical Channels admission', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const receive = kit.registration('actions', TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive);
+      if (!receive) throw new Error('Telegram webhook handler is missing');
+      const endpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+      const entries: unknown[] = [];
+      const actions = {
+        execute: async (action: unknown, input: unknown) => {
+          if (typeof action !== 'object' || action === null || !('localId' in action)) throw new Error('Expected qualified Action');
+          if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
+            expect(input).toEqual({ connectionId: connection.connectionId, webhookEndpointId: endpointId });
+            return { [connection.connectionId]: { ...connection, enabled: true, authorityEpoch: 2,
+              deletionState: 'none', requiresFullSharedMessageContent: false } };
+          }
+          if (action.localId !== CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) throw new Error('Unexpected Action');
+          entries.push(input);
+          return null;
+        },
+      } as PluginInvocationContext['services']['actions'];
+      const context = {
+        ...coreContext({ request: async () => { throw new Error('Verified ingress needs no Telegram API call'); } }),
+        caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
+          contribution: { id: TELEGRAM_UPDATES_WEBHOOK_ID, qualifiedId: `${PLUGIN_MANIFEST.id}/${TELEGRAM_UPDATES_WEBHOOK_ID}` } },
+      } satisfies PluginInvocationContext;
+      const message = { update_id: 1001, message: { message_id: 7, date: 1_700_000_000,
+        chat: { id: 456, type: 'private' }, from: { id: 456, is_bot: false, first_name: 'Alice' }, text: 'Start the workflow' } };
+      const body = Buffer.from(JSON.stringify(message));
+      const result = await receive({
+        v: 1, endpoint: { webhookContribution: { pluginId: PLUGIN_MANIFEST.id, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+          sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(connection.connectionId), webhookEndpointId: endpointId },
+        delivery: { deliveryId: 'delivery-1', attempt: 1, replay: 0, receivedAtMs: 1_700_000_000_000, providerDeliveryId: '1001' },
+        request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: body.toString('base64') },
+        verified: { verifier: 'telegram_secret_token_v1' },
+      }, { ...context, services: { ...context.services, actions } });
+      expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
+      expect(entries).toEqual([expect.objectContaining({ connectionId: connection.connectionId, authorityEpoch: 2, entry: {
+        observation: { kind: 'fullText', observation: expect.objectContaining({ occurrenceId: 'telegram:update:1001',
+          transport: { kind: 'webhook', providerDeliveryId: '1001', durableWebhook: { endpointId, deliveryId: 'delivery-1' } },
+          message: expect.objectContaining({ text: 'Start the workflow' }) }) },
+        eventCandidate: expect.objectContaining({ sourceInstanceId: 'telegram:chat:123:456' }),
+      } })]);
+    } finally { await kit.dispose(); }
+  });
+
   it('reuses bot identity across idle polls in one activation and renews it after credentials fail or change', async () => {
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     let token = '123:first-token';
@@ -435,10 +571,9 @@ describe('Telegram Channel provider actions', () => {
     };
 
     await expect(testTelegramConnection({ ...connection, selectedTransport: 'socket' }, coreContext(http)))
-      .resolves.toEqual({
+      .resolves.toMatchObject({
         kind: 'notReady',
         reason: 'unsupported',
-        diagnostic: 'Telegram Channels supports checkpointed polling only.',
       });
     expect(http.request).not.toHaveBeenCalled();
   });

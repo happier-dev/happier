@@ -34,6 +34,9 @@ export type SavedSecretRefV1 =
 
 export const SAVED_SECRET_REF_MAX_LENGTH_V1 = 256;
 
+/** Bare Saved Secret resource identity used by Home operations. */
+export const SavedSecretResourceIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128)));
+
 function assertSharedSavedSecretResourceIdV1(resourceId: unknown): asserts resourceId is string {
   if (
     typeof resourceId !== 'string'

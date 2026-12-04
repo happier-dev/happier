@@ -1,4 +1,5 @@
-import { PluginWebhookEndpointCheckCorrespondenceResultV1Schema, type PluginWebhookEndpointCheckCorrespondenceInputV1, type PluginWebhookEndpointCheckCorrespondenceResultV1, type PluginWebhookEndpointSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginWebhookEndpointCheckCorrespondenceResultV1Schema, PluginWebhookRoutingPolicyV1Schema, PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookEndpointCheckCorrespondenceInputV1, type PluginWebhookEndpointCheckCorrespondenceResultV1, type PluginWebhookEndpointBindingV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import type { Tx } from "@/storage/inTx";
 
@@ -6,11 +7,35 @@ import { resolveCurrentPluginWebhookContributionTxV1 } from "./currentContributi
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { createPluginWebhookCheckIdDigestV1 } from "./checkIdDigest";
 import { projectPluginWebhookEndpointBindingAvailabilityV1, projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
+import { readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationBindingIdV1 } from "./routingKind";
+import { formatPluginWebhookEndpointPublicUrlV1 } from "./endpointStore";
 
 const UNAVAILABLE = {
     kind: "unavailable",
     code: "endpoint_unavailable",
 } as const satisfies PluginWebhookEndpointCheckCorrespondenceResultV1;
+
+/** A supplied setup must match the consent and routing selected at endpoint creation. */
+export function matchesPluginWebhookEndpointBindingV1(
+    setup: PluginWebhookEndpointBindingV1 | undefined,
+    stored: Readonly<{ telegramStatusNoticeBinding?: unknown; routingPolicy?: unknown }>,
+): boolean {
+    if (!setup) return true;
+    if (setup.kind === "accountEndpointV1") {
+        const expectedNotice = setup.telegramStatusNoticeBinding;
+        if (expectedNotice) {
+            const notice = PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(stored.telegramStatusNoticeBinding);
+            if (!notice.success || !sameStrictJsonValue(notice.data, expectedNotice)) return false;
+        } else if (stored.telegramStatusNoticeBinding !== null) {
+            return false;
+        }
+    }
+
+    const expectedPolicy = readPluginWebhookEndpointRoutingPolicyV1(setup);
+    if (expectedPolicy === undefined) return stored.routingPolicy == null;
+    const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(stored.routingPolicy);
+    return policy.success && sameStrictJsonValue(policy.data, expectedPolicy);
+}
 
 /**
  * The one predicate for "this endpoint row is the one that controller intent
@@ -27,7 +52,7 @@ export function pluginWebhookEndpointControllerCorrespondenceWhereV1(params: Rea
     webhookEndpointId: string;
     webhookContribution: Readonly<{ pluginId: string; localId: string }>;
     sourceInstanceId: string;
-    setup: PluginWebhookEndpointSetupV1;
+    setup?: PluginWebhookEndpointBindingV1 | undefined;
     contribution: Readonly<{ handlerActionLocalId: string | null; routingKind: string }>;
 }>) {
     return {
@@ -36,12 +61,12 @@ export function pluginWebhookEndpointControllerCorrespondenceWhereV1(params: Rea
         pluginId: params.webhookContribution.pluginId,
         webhookContributionId: params.webhookContribution.localId,
         sourceInstanceId: params.sourceInstanceId,
-        setupKind: params.setup.kind,
-        checkId: params.setup.kind === "capabilityUrlV1" ? params.setup.checkId : "",
-        checkIdDigest: createPluginWebhookCheckIdDigestV1(params.setup.kind === "capabilityUrlV1" ? params.setup.checkId : ""),
-        providerInstallationId: params.setup.kind === "githubSharedInstallationV1"
-            ? params.setup.installationId
-            : null,
+        ...(params.setup === undefined ? {} : {
+            setupKind: params.setup.kind,
+            checkId: params.setup.kind === "capabilityUrlV1" ? params.setup.checkId : "",
+            checkIdDigest: createPluginWebhookCheckIdDigestV1(params.setup.kind === "capabilityUrlV1" ? params.setup.checkId : ""),
+            providerInstallationId: readProviderInstallationBindingIdV1(params.setup),
+        }),
         handlerActionId: params.contribution.handlerActionLocalId,
         routingKind: params.contribution.routingKind,
     };
@@ -73,6 +98,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
     serverIdentityId: string;
     accountId: string;
     input: PluginWebhookEndpointCheckCorrespondenceInputV1;
+    publicBaseUrl?: string;
 }>): Promise<PluginWebhookEndpointCheckCorrespondenceResultV1> {
     const { tx, accountId, input } = params;
     try {
@@ -111,10 +137,12 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                 enabled: true,
                 revokedAt: true,
                 providerConfirmedAt: true,
-                route: { select: { enabled: true, revokedAt: true } },
+                telegramStatusNoticeBinding: input.setup.kind === "accountEndpointV1",
+                routingPolicy: true,
+                route: { select: { enabled: true, revokedAt: true, opaqueRouteId: true } },
             },
         });
-        if (!endpoint) return UNAVAILABLE;
+        if (!endpoint || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint)) return UNAVAILABLE;
         const availability = projectPluginWebhookEndpointBindingAvailabilityV1({
             endpointEnabled: endpoint.enabled,
             endpointRevokedAt: endpoint.revokedAt,
@@ -133,6 +161,9 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                 contribution: input.webhookContribution,
                 targetMaterialization: input.targetMaterialization,
                 sourceInstanceId: input.sourceInstanceId,
+                ...(params.publicBaseUrl && input.includePublicUrl && input.setup.kind === "accountEndpointV1"
+                    ? { publicUrl: formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, endpoint.route.opaqueRouteId) }
+                    : {}),
                 ...(endpoint.revokedAt ? { revokedAt: endpoint.revokedAt.getTime() } : {}),
                 readiness: projectPluginWebhookEndpointReadinessV1({
                     endpointEnabled: endpoint.enabled,

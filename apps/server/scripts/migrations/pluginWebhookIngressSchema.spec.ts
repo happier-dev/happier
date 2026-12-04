@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 
 const serverRoot = join(import.meta.dirname, "..", "..");
 const migrationId = "20260810130000_add_plugin_webhook_ingress_v1";
+const releaseMigrationId = "20261204000100_release_shared_webhook_installations";
 
 async function read(relativePath: string): Promise<string> {
     return await readFile(join(serverRoot, relativePath), "utf8");
@@ -509,6 +510,27 @@ describe("plugin webhook ingress persistence contract", () => {
                     'wh_ep_BBBBBBBBBBBBBBBBBBBBBB', 'route-1', 'providerInstallation', '123', FALSE, 1, NOW(), NOW()
                 );
             `)).rejects.toThrow();
+
+            await db.exec(await read(`prisma/migrations/${releaseMigrationId}/migration.sql`));
+            const installation = "a".repeat(64);
+            await db.exec(`
+                INSERT INTO "Account" ("id") VALUES ('account-2'), ('account-3');
+                INSERT INTO "PluginWebhookEndpoint" (
+                    "id", "routeId", "accountId", "routingKind", "providerInstallationId", "enabled", "revision", "updatedAt"
+                ) VALUES ('old-binding', 'route-1', 'account-2', 'providerInstallation', '${installation}', TRUE, 1, NOW());
+            `);
+            await expect(db.exec(`UPDATE "PluginWebhookEndpoint" SET "providerInstallationId" = NULL
+                WHERE "id" = 'old-binding';`)).rejects.toThrow();
+            await db.exec(`
+                UPDATE "PluginWebhookEndpoint"
+                SET "providerInstallationId" = NULL, "releasedAt" = NOW(), "enabled" = FALSE
+                WHERE "id" = 'old-binding';
+                INSERT INTO "PluginWebhookEndpoint" (
+                    "id", "routeId", "accountId", "routingKind", "providerInstallationId", "enabled", "revision", "updatedAt"
+                ) VALUES ('new-binding', 'route-1', 'account-3', 'providerInstallation', '${installation}', TRUE, 1, NOW());
+            `);
+            expect((await db.query(`SELECT "accountId" FROM "PluginWebhookEndpoint" WHERE "providerInstallationId" = $1`, [installation])).rows)
+                .toEqual([{ accountId: "account-3" }]);
         } finally {
             await db.close();
         }

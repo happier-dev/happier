@@ -79,8 +79,7 @@ describe("plugin webhook unresolved Automation native database contract", () => 
         const suffix = randomUUID();
         const accountId = `webhook-native-${suffix}`;
         const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
-        const routeId = `route-webhook-native-${suffix}`;
-        const deliveryId = `delivery-webhook-native-${suffix}`;
+        const opaqueRouteId = `opaque-webhook-native-${suffix}`;
         const manifest = {
             schemaVersion: 2,
             id: TARGET.materialization.pluginId,
@@ -171,14 +170,14 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                     observedAt: NOW,
                 },
             });
-            await db.pluginWebhookRoute.create({
+            const route = await db.pluginWebhookRoute.create({
                 data: {
-                    id: routeId,
-                    opaqueRouteId: `opaque-webhook-native-${suffix}`,
+                    opaqueRouteId,
                     verifierKind: "github_hmac_sha256_v1",
                     routingKind: "accountEndpoint",
                 },
             });
+            const routeId = route.id;
             const endpoint = await db.pluginWebhookEndpoint.create({
                 data: {
                     id: endpointId,
@@ -202,9 +201,8 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                 where: { id: routeId },
                 data: { accountEndpointId: endpoint.id },
             });
-            await db.pluginWebhookDelivery.create({
+            const delivery = await db.pluginWebhookDelivery.create({
                 data: {
-                    id: deliveryId,
                     endpointId: endpoint.id,
                     accountId,
                     routeId,
@@ -237,6 +235,7 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                     receivedAt: NOW,
                 },
             });
+            const deliveryId = delivery.id;
 
             await expect(failPluginWebhookDeliveryV1({
                 accountId,
@@ -292,11 +291,11 @@ describe("plugin webhook unresolved Automation native database contract", () => 
             await db.accountChange.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.pluginWebhookDelivery.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.pluginWebhookRoute.updateMany({
-                where: { id: routeId },
+                where: { opaqueRouteId },
                 data: { accountEndpointId: null },
             }).catch(() => undefined);
             await db.pluginWebhookEndpoint.deleteMany({ where: { accountId } }).catch(() => undefined);
-            await db.pluginWebhookRoute.deleteMany({ where: { id: routeId } }).catch(() => undefined);
+            await db.pluginWebhookRoute.deleteMany({ where: { opaqueRouteId } }).catch(() => undefined);
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.accountPluginRelease.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.accountPluginIntent.deleteMany({ where: { accountId } }).catch(() => undefined);

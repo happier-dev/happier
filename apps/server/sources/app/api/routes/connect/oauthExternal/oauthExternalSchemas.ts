@@ -72,6 +72,7 @@ export const oauthStateAttemptSchema = z.strictObject({
         networkPolicyFingerprint: z.string().check(z.trim(), z.minLength(1)),
         githubInstallationId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
         githubOrganizationId: z.string().check(z.regex(/^[1-9][0-9]*$/u)),
+        sharedWebhookRouteId: z.optional(z.string().check(z.minLength(1))),
         authentication: mini.optional(GitHubAppManagementAuthenticationV1Schema),
     })),
     githubAppManifestSetup: z.optional(z.strictObject({

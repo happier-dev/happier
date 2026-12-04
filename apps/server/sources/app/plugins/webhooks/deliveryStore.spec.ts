@@ -33,10 +33,13 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("@/storage/db", () => ({
+    getDbProviderFromEnv: () => "postgres",
     db: { pluginWebhookDelivery: mocks.delivery,
         $transaction: createPrismaTransactionBoundary(() => ({
             ...inTxPostgresControlStatementMock, ...mocks.tx,
-            $queryRawUnsafe: createAccountCursorRawQueryTransactionModel(mocks.tx),
+            $queryRawUnsafe: (query: string, ...values: unknown[]) => query.includes('FROM "ManagedMachine"')
+                ? Promise.resolve([])
+                : createAccountCursorRawQueryTransactionModel(mocks.tx)(query, ...values),
             $queryRaw: async (query: TemplateStringsArray | { sql: string }, ...values: unknown[]) => {
                 if ("raw" in query) return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
                 if (!query.sql.includes("AS endpoint_quota")) throw new Error("Unexpected webhook fixture SQL");
@@ -58,6 +61,7 @@ vi.mock("@/app/plugins/availability/operations", () => ({
 }));
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     getOrCreateServerIdentityId: async () => "server-1",
+    readCurrentServerIdentityId: async () => "server-1",
 }));
 
 
@@ -424,7 +428,7 @@ describe("plugin webhook delivery pending-target movement", () => {
             { id: "delivery-2", state: "claimed", revision: 2 },
             { id: "delivery-3", state: "dead_letter", revision: 3 },
         ]);
-        mocks.delivery.updateMany.mockResolvedValue({ count: 1 });
+        mocks.delivery.updateMany.mockImplementation(async ({ where }) => ({ count: where.id.in.length }));
     });
 
     it("moves eligible rows monotonically while excluding an active claim", async () => {
@@ -444,9 +448,8 @@ describe("plugin webhook delivery pending-target movement", () => {
             nextCursor: null,
             done: true,
         });
-        expect(mocks.delivery.updateMany).toHaveBeenCalledTimes(2);
-        expect(mocks.delivery.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ id: "delivery-2" }),
+        expect(mocks.delivery.updateMany).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            where: expect.objectContaining({ id: { in: ["delivery-1", "delivery-3"] } }),
         }));
     });
 

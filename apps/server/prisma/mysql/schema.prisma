@@ -4452,11 +4452,15 @@ model PluginWebhookEndpoint {
     ensureIdempotencyKey              String? @db.VarChar(128)
     ensureRequestFingerprint          String? @db.Char(64)
     setupKind                         String? @db.VarChar(64)
+    telegramStatusNoticeBinding       Json?
+    /// Closed ExecutionTargetV1. NULL preserves an endpoint's legacy materialized Machine target.
+    executionTarget                   Json?
+    routingPolicy                     Json?
     routeId                           String @db.VarChar(25)
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)
     accountRoute                      PluginWebhookRoute? @relation("PluginWebhookRouteAccountEndpoint")
     routingKind                       String @db.VarChar(64)
-    providerInstallationId            String? @db.VarChar(20)
+    providerInstallationId            String? @db.VarChar(64)
     enabled                           Boolean  @default(true)
     revision                          Int      @default(1)
     revokedAt                         DateTime?
@@ -4552,9 +4556,11 @@ model PluginWebhookDelivery {
     route                       PluginWebhookRoute @relation(fields: [routeId], references: [id], onDelete: Restrict)
     deliveryIdentityDigest      String @db.Char(64)   @unique
     verifierKind                String @db.VarChar(64)
-    targetMachineId             String @db.VarChar(256)
-    targetMachineInstallationId String @db.VarChar(256)
-    targetMaterializationId     String @db.VarChar(256)
+    /// Frozen ExecutionTargetV1. Preset deliveries leave the Machine binding empty until enrollment.
+    executionTarget             Json?
+    targetMachineId             String? @db.VarChar(256)
+    targetMachineInstallationId String? @db.VarChar(256)
+    targetMaterializationId     String? @db.VarChar(256)
     targetPluginId              String @db.VarChar(256)
     targetPluginVersion         String @db.VarChar(256)
     endpointRevision            Int
@@ -4580,6 +4586,10 @@ model PluginWebhookDelivery {
     revision                    Int      @default(0)
     lastErrorCode               String? @db.VarChar(128)
     automationAdmissionUnresolved Json?
+    statusNoticeSentAt          DateTime?
+    statusNoticeOutcome         String?
+    automationRunId             String?
+    repliedAt                   DateTime?
     terminalDisposition         String? @db.VarChar(128)
     succeededAt                 DateTime?
     deadLetteredAt              DateTime?
@@ -4593,6 +4603,7 @@ model PluginWebhookDelivery {
     updatedAt                   DateTime @updatedAt
 
     @@index([targetMachineId(length: 64), targetMachineInstallationId(length: 64), targetMaterializationId(length: 64), state(length: 32), nextAttemptAt], map: "plugin_webhook_delivery_target_claim_idx")
+    @@index([accountId, automationRunId], map: "plugin_webhook_delivery_account_run_idx")
     @@index([state, leaseExpiresAt])
     @@index([endpointId, state])
     @@index([accountId, state])

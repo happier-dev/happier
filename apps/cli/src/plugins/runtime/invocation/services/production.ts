@@ -182,6 +182,7 @@ function readListenerFailureMessage(error: unknown): string {
 }
 
 export function createProductionPluginInvocationServiceOwners(params?: Readonly<{
+    reportAutomationReplyDelivered?: import('./unavailable').PluginInvocationServicesFactoryParams['reportAutomationReplyDelivered'];
     deploymentTelemetry?: Readonly<{ bind(signal: AbortSignal): PluginServices['deploymentTelemetry'] }>;
     loggerSink?: PluginInvocationLogSink;
     readSecretSources?(): import('../../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1 | undefined;
@@ -457,6 +458,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         });
     const connectedAccountsHost = params?.connectedAccounts ? createConnectedAccountsHost(params.connectedAccounts) : null;
     const createServicesFactory = createPluginInvocationServicesFactory({
+        ...(params?.reportAutomationReplyDelivered ? { reportAutomationReplyDelivered: params.reportAutomationReplyDelivered } : {}),
         ...(params?.deploymentTelemetry ? { deploymentTelemetry: params.deploymentTelemetry } : {}),
         loggerSink,
         resolveLogger: resolveInvocationLogger,

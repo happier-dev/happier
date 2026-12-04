@@ -1,8 +1,10 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1 } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
 import { PluginWebhookEndpointConvergeTargetInputV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { createFakeRouteApp, createReplyStub as createBaseReplyStub, getRouteEntry, getRouteHandler } from "../../../testkit/routeHarness";
+import { withAuthenticatedTestApp } from "../../../testkit/sqliteFastify";
 import { registerPluginWebhookDaemonRoutes } from "./registerPluginWebhookDaemonRoutes";
 
 const TARGET = {
@@ -45,6 +47,23 @@ describe("plugin webhook daemon HTTP routes", () => {
             expect(route.opts.preHandler).toEqual([app.authenticate, expect.any(Function)]);
             expect(route.opts.schema).toEqual(expect.objectContaining({ body: expect.anything(), response: expect.anything() }));
         }
+    });
+
+    it("refuses an Automation reply receipt without installed daemon proof despite a valid Account", async () => {
+        await withAuthenticatedTestApp(
+            app => registerPluginWebhookDaemonRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" }),
+            async app => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1,
+                    headers: { "x-test-user-id": "account-authenticated" },
+                    payload: { v: 1, runId: "run-1", handoffId: "handoff-1" },
+                });
+                expect(response.statusCode).toBe(401);
+                expect(response.headers["cache-control"]).toBe("no-store");
+                expect(response.json()).toBeNull();
+            },
+        );
     });
 
     it("authenticates exact current caller materialization before checking correspondence", async () => {

@@ -152,11 +152,13 @@ export const RetentionCapabilitiesV1Schema = lazyDefinition(() => z.strictObject
   ])),
 }));
 /** Lifecycle facts which remain useful to Home without disclosing a native provider payload. */
+export const ProviderObservedPowerV1Schema = lazyDefinition(() => z.enum(['running', 'stopped', 'suspended', 'unknown']));
+
 function providerObservationLifecycleFieldsV1() {
   return {
     observedAt: instant(),
     availability: z.enum(['present', 'absent', 'unavailable']),
-    power: z.optional(z.enum(['running', 'stopped', 'suspended', 'unknown'])),
+    power: z.optional(ProviderObservedPowerV1Schema),
     storage: z.optional(z.enum(['retained', 'lost', 'unknown'])),
   };
 }

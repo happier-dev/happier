@@ -92,7 +92,7 @@ export async function setupSlackAutomationMessageSource(input: unknown, context:
 }
 
 export async function admitSlackAutomationEvent(input: unknown, context: PluginInvocationContext): Promise<ConversationProviderAutomationEventAdmitResultV1> {
-  assertConversationChannelsCoreCallerV1(context, { code: 'slack_channels_core_caller_required', message: 'Slack provider operations require the Channels core caller.' });
+  assertConversationChannelsCoreCallerV1(context, { code: 'slack_channels_core_caller_required', message: 'Slack provider operations require a host-stamped plugin caller.' });
   const disposition = await admitSessionSocketPluginEventObservationV1(parseConversationProviderAutomationEventObservationV1(input), context);
   return { kind: disposition.kind };
 }

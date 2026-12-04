@@ -4655,6 +4655,9 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       contentProvenance: fullText.message.contentProvenance,
     },
     text: fullText.message.text,
+    ...(fullText.transport.kind === 'webhook' && fullText.transport.durableWebhook !== undefined
+      ? { durableWebhook: fullText.transport.durableWebhook }
+      : {}),
     ...(prUpdate === undefined ? {} : { prUpdate }),
     resultDelivery: target.resultDelivery,
     ...(target.scopedTrigger === undefined ? {} : {

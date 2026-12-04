@@ -123,8 +123,6 @@ describe('plugin webhook claimed delivery worker', () => {
     const detachedReadGate = new Promise<void>((resolve) => { releaseDetachedRead = resolve; });
     let detachedReference: ReturnType<typeof readCurrentPluginWebhookInvocationReferenceV1> = null;
     const execute = vi.fn(async (_actionId: string, input: unknown) => {
-      if (verifier === 'capabilityUrl_v1') expect(input).toHaveProperty('endpoint.webhookEndpointId', 'wh_ep_AAECAwQFBgcICQoLDA0ODw');
-      else expect(input).not.toHaveProperty('endpoint.webhookEndpointId');
       observedReference = readCurrentPluginWebhookInvocationReferenceV1();
       void detachedReadGate.then(() => {
         detachedReference = readCurrentPluginWebhookInvocationReferenceV1();
@@ -161,6 +159,11 @@ describe('plugin webhook claimed delivery worker', () => {
     })).resolves.toEqual({ kind: 'settled', state: 'succeeded' });
 
     expect(execute).toHaveBeenCalledWith('acme.github/handle-webhook', expect.objectContaining({
+      endpoint: {
+        webhookContribution: { pluginId: 'acme.github', localId: 'github-events' },
+        sourceInstanceId: 'source-1',
+        webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+      },
       delivery: expect.objectContaining({ deliveryId: 'delivery-1', attempt: 1 }),
       request: expect.objectContaining({ rawBodyBase64: 'e30=' }),
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));

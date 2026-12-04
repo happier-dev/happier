@@ -24,6 +24,7 @@ import {
   ConversationProviderSetupOutcomeV1Schema,
   ConversationProviderSetupRemediationResultV1Schema,
   ConversationProviderSetupResultV1Schema,
+  ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionsSnapshotV1Schema,
   hasCurrentConversationProviderConnectionV1,
   type ConversationConnectionTestResultV1,
@@ -46,6 +47,7 @@ import {
   type ConversationResolvedEndpointV1,
 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema } from '@happier-dev/plugin-sdk/webhooks';
 import { sendTelegramText } from './telegramDelivery.js';
 import {
   QualifiedConnectedAccountRefSchema,
@@ -58,6 +60,7 @@ import {
   defineProtocolNumber,
   defineProtocolObject,
   defineProtocolString,
+  defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
@@ -87,6 +90,7 @@ import {
   TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   TELEGRAM_BOT_TOKEN_ENVIRONMENT_KEY,
   TELEGRAM_CHANNEL_PLUGIN_ID,
+  TELEGRAM_UPDATES_WEBHOOK_ID,
 } from './constants.js';
 
 const TELEGRAM_CONNECTION_KEY_PREFIX = 'telegram-bot:';
@@ -97,9 +101,7 @@ const TELEGRAM_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1_000;
 // https://core.telegram.org/bots/api#update
 const TELEGRAM_UPDATE_SEQUENCE_IDLE_MS = 7 * TELEGRAM_UPDATE_RETENTION_MS;
 
-type TelegramSetupInput = Readonly<{
-  credentialRef: ConnectedAccountRef;
-}>;
+type TelegramObservationIdentity = Pick<TelegramBotIdentity, 'id' | 'username'>;
 type ReadyTelegramConnection = Readonly<{
   api: TelegramBotApi;
   identity: TelegramBotIdentity;
@@ -139,13 +141,14 @@ function isNonEmptyString(value: unknown): value is string {
  * before the handler runs, so this is the typed read of an already-admitted
  * value — not a second validator that can disagree with the declaration.
  */
+const telegramCredentialRefInput = { credentialRef: QualifiedConnectedAccountRefSchema };
+export const TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA = defineProtocolObject(telegramCredentialRefInput, { policy: 'closed' });
 export const TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA = defineProtocolObject({
-  credentialRef: QualifiedConnectedAccountRefSchema,
+  ...telegramCredentialRefInput,
+  transport: defineProtocolUnion([defineProtocolLiteral('checkpointedPull'), defineProtocolLiteral('durablePush')]).optional(),
+  directChatId: defineProtocolString({ pattern: '^[1-9][0-9]*$(?![\\s\\S])' }).optional(),
+  telegramStatusNoticeSecret: PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
-
-function readSetupInput(input: unknown): TelegramSetupInput {
-  return TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
-}
 
 function isTelegramCredential(credentialRef: ConnectedAccountRef | null): credentialRef is ConnectedAccountRef {
   return credentialRef !== null
@@ -308,7 +311,7 @@ async function connectionApi(
 
 async function readConnectionIdentity(
   api: TelegramBotApi,
-  input: ConversationProviderConnectionInputV1,
+  input: Pick<ConversationProviderConnectionInputV1, 'providerConnectionKey'>,
   signal: AbortSignal,
 ): Promise<TelegramBotIdentity | ConversationProviderFailureV1> {
   const identity = await api.getMe({ signal });
@@ -383,7 +386,7 @@ type TelegramMessageAddressing =
 
 const telegramTextEncoder = new TextEncoder();
 
-function addressingFromMessage(message: TelegramIncomingMessage, identity: TelegramBotIdentity): TelegramMessageAddressing {
+function addressingFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): TelegramMessageAddressing {
   const username = `@${identity.username}`.toLocaleLowerCase('en-US');
   const hasDirectIntegrationMention = message.textEntities.some((entity) => (
     (entity.type === 'text_mention' && entity.userId === identity.id)
@@ -402,7 +405,7 @@ function addressingFromMessage(message: TelegramIncomingMessage, identity: Teleg
  * entity and the current bot identity. Core still owns the command grammar;
  * this boundary removes only Telegram's addressed-command suffix.
  */
-function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramBotIdentity): string | null {
+function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): string | null {
   if (message.text === null) return null;
   const entity = message.textEntities.find((candidate) => candidate.type === 'bot_command' && candidate.offset === 0);
   if (entity === undefined) return message.text;
@@ -415,7 +418,8 @@ function commandTextFromMessage(message: TelegramIncomingMessage, identity: Tele
 
 function normalizedIngressFromUpdate(
   update: TelegramUpdate,
-  identity: TelegramBotIdentity,
+  identity: TelegramObservationIdentity,
+  transport: 'poll' | 'webhook',
 ): ConversationNormalizedIngressV1 | null {
   if (update.message === null) return null;
   const message = update.message;
@@ -426,7 +430,7 @@ function normalizedIngressFromUpdate(
     v: 1,
     occurrenceId: `telegram:update:${update.updateId}`,
     occurredAt: message.sentAtMs,
-    transport: { kind: 'poll', providerDeliveryId: update.updateId },
+    transport: { kind: transport, providerDeliveryId: update.updateId },
     endpoint,
     actor: {
       principalId: message.senderId,
@@ -470,6 +474,29 @@ function normalizedIngressFromUpdate(
       },
     },
   };
+}
+
+function observationEntryFromUpdate(
+  update: TelegramUpdate,
+  identity: TelegramObservationIdentity,
+  transport: 'poll' | 'webhook',
+): ConversationIngressObservedEntryV1 | null {
+  const observation = normalizedIngressFromUpdate(update, identity, transport);
+  return observation === null ? null : {
+    observation,
+    eventCandidate: createTelegramAutomationEventCandidate({ identity, update, observation }),
+  };
+}
+
+/** Project a signed update under the bot identity bound by connection setup. */
+export function readTelegramWebhookObservation(
+  update: TelegramUpdate,
+  connection: ConversationProviderConnectionInputV1,
+): ConversationIngressObservedEntryV1 | null {
+  if (!isRecord(connection.providerConfig) || !isNonEmptyString(connection.providerConfig.botUsername)) return null;
+  const id = parseConnectionKey(connection.providerConnectionKey);
+  if (id === null) return null;
+  return observationEntryFromUpdate(update, { id, username: connection.providerConfig.botUsername }, 'webhook');
 }
 
 function telegramAttachmentId(botId: string, messageId: string, file: TelegramIncomingAttachment): string {
@@ -631,16 +658,53 @@ export const TELEGRAM_SETUP_GUIDANCE: NonNullable<ConversationProviderSetupResul
   ],
 };
 
+async function verifyTelegramDurablePushChat(
+  api: TelegramBotApi,
+  chatId: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const chat = await api.getChat({ chatId }, { signal });
+  signal.throwIfAborted();
+  if ('kind' in chat) {
+    const failure = readFailure(chat);
+    throw new PluginError({
+      code: `telegram_bot_${failure.reason}`,
+      message: failure.diagnostic ?? 'The selected Telegram bot could not look up the chat.',
+    });
+  }
+  if (chat.type !== 'private' || chat.id !== chatId) {
+    throw new PluginError({
+      code: 'telegram_durable_push_direct_chat_unverified',
+      message: 'Telegram did not verify the selected private chat for this bot.',
+    });
+  }
+  return chat.id;
+}
+
 export async function setupTelegramChannels(
   input: unknown,
   context: PluginInvocationContext,
 ): Promise<ConversationProviderSetupOutcomeV1> {
   assertTelegramChannelsCoreCaller(context);
-  const setupInput = readSetupInput(input);
+  const setupInput = TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
+  const { directChatId, telegramStatusNoticeSecret } = setupInput;
+  const transport = setupInput.transport ?? 'checkpointedPull';
+  if (telegramStatusNoticeSecret && transport !== 'durablePush') {
+    throw new PluginError({
+      code: 'telegram_status_notice_requires_durable_push',
+      message: 'A Home-managed status notice secret requires Telegram durable push.',
+    });
+  }
   if (!isTelegramCredential(setupInput.credentialRef)) {
     throw new PluginError({
       code: 'telegram_setup_credential_invalid',
       message: 'Telegram setup requires a Telegram bot Connected Account.',
+    });
+  }
+  if (transport === 'durablePush' && directChatId === undefined) {
+    throw new PluginError({
+      code: 'telegram_durable_push_direct_chat_required',
+      message: 'Enter the private Telegram chat ID that should be allowed to send messages to this connection.',
     });
   }
   const api = await createExactTelegramBotApi(context, setupInput.credentialRef);
@@ -653,15 +717,18 @@ export async function setupTelegramChannels(
     const failure = readFailure(identity);
     throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
   }
-  const pollingPrerequisite = await inspectTelegramPollingPrerequisite(api, context.signal);
-  if (pollingPrerequisite.kind === 'notReady') {
-    const failure = pollingPrerequisite.failure;
-    throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
-  }
-  if (pollingPrerequisite.kind === 'requiresRemediation') {
-    return ConversationProviderSetupOutcomeV1Schema.parse({
-      kind: 'requiresRemediation',
-    });
+  const verifiedDirectChatId = transport === 'durablePush' && directChatId !== undefined
+    ? await verifyTelegramDurablePushChat(api, directChatId, context.signal)
+    : undefined;
+  if (transport === 'checkpointedPull') {
+    const pollingPrerequisite = await inspectTelegramPollingPrerequisite(api, context.signal);
+    if (pollingPrerequisite.kind === 'notReady') {
+      const failure = pollingPrerequisite.failure;
+      throw new PluginError({ code: `telegram_bot_${failure.reason}`, message: failure.diagnostic ?? 'Telegram is unavailable.' });
+    }
+    if (pollingPrerequisite.kind === 'requiresRemediation') {
+      return ConversationProviderSetupOutcomeV1Schema.parse({ kind: 'requiresRemediation' });
+    }
   }
   return ConversationProviderSetupResultV1Schema.parse({
     v: 1,
@@ -673,10 +740,27 @@ export async function setupTelegramChannels(
       canReadAllGroupMessages: identity.canReadAllGroupMessages,
     },
     integrationPrincipal: { id: identity.id, label: identity.displayName },
-    supportedTransports: ['checkpointedPull'],
-    recommendedTransport: 'checkpointedPull',
-    overlapSafety: 'providerExclusive',
-    replayContinuity: 'checkpointed',
+    supportedTransports: [transport],
+    recommendedTransport: transport,
+    ...(verifiedDirectChatId !== undefined ? {
+      overlapSafety: 'safe',
+      replayContinuity: 'none',
+      webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },
+      webhookEndpointBinding: {
+        kind: 'accountEndpointV1',
+        credential: 'serverGenerated',
+        // In a private Telegram chat the authenticated human sender has the chat's ID.
+        routingPolicy: {
+          kind: 'telegramSenderAllowListV1',
+          chatId: verifiedDirectChatId,
+          messageThreadId: null,
+          allowedSenderIds: [verifiedDirectChatId],
+        },
+        ...(telegramStatusNoticeSecret
+          ? { telegramStatusNoticeBinding: { ...telegramStatusNoticeSecret, botId: identity.id } }
+          : {}),
+      },
+    } : { overlapSafety: 'providerExclusive', replayContinuity: 'checkpointed' }),
     outboundTextLimit: { maximum: TELEGRAM_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
     // The authenticated delivery truth travels with the connection instead of
     // being discarded into the opaque provider configuration.
@@ -684,6 +768,24 @@ export async function setupTelegramChannels(
     setupGuidance: TELEGRAM_SETUP_GUIDANCE,
     pairingDeepLinkTemplate: `https://t.me/${identity.username}?start={{token}}`,
   });
+}
+
+/** Register only the verified bot selected by the durable-push setup continuation. */
+export async function registerTelegramWebhook(input: unknown, context: PluginInvocationContext) {
+  assertTelegramChannelsCoreCaller(context);
+  context.signal.throwIfAborted();
+  const request = ConversationProvidersContributionProtocolV1.operations.webhookRegistration.declaration.input.schema.parse(input);
+  if (!isTelegramCredential(request.credentialRef)) {
+    return { kind: 'notReady', reason: 'credentialInvalid' } as const;
+  }
+  const api = await createExactTelegramBotApi(context, request.credentialRef);
+  if ('kind' in api) return api;
+  const identity = await readConnectionIdentity(api, request, context.signal);
+  if ('kind' in identity) return identity;
+  const result = await api.setWebhook({ url: request.publicUrl, secretToken: request.secretToken }, { signal: context.signal });
+  if (result.kind === 'configured') return { kind: 'registered' } as const;
+  if (result.kind === 'outcomeUnknown') return result;
+  return readFailure(result);
 }
 
 /**
@@ -701,7 +803,7 @@ export async function remediateTelegramWebhook(
   // dispatch a remote delete. The host also carries cancellation through the
   // request itself once it has admitted this Action.
   context.signal.throwIfAborted();
-  const setupInput = readSetupInput(input);
+  const setupInput = TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.parse(input);
   if (!isTelegramCredential(setupInput.credentialRef)) {
     throw new PluginError({
       code: 'telegram_setup_credential_invalid',
@@ -725,23 +827,25 @@ export async function remediateTelegramWebhook(
 export async function testTelegramConnection(input: unknown, context: PluginInvocationContext): Promise<ConversationConnectionTestResultV1> {
   assertTelegramChannelsCoreCaller(context);
   const connection = ConversationConnectionTestInputV1Schema.parse(input);
-  if (connection.selectedTransport !== 'checkpointedPull') {
+  if (connection.selectedTransport === 'socket') {
     return ConversationConnectionTestResultV1Schema.parse({
       kind: 'notReady',
       reason: 'unsupported',
-      diagnostic: 'Telegram Channels supports checkpointed polling only.',
+      diagnostic: 'Telegram does not provide a socket transport.',
     });
   }
   const ready = await readyConnection(context, connection);
   if ('kind' in ready) return ready;
-  const pollingPrerequisite = await inspectTelegramPollingPrerequisite(ready.api, context.signal);
-  if (pollingPrerequisite.kind === 'notReady') return pollingPrerequisite.failure;
-  if (pollingPrerequisite.kind === 'requiresRemediation') {
-    return ConversationConnectionTestResultV1Schema.parse({
-      kind: 'notReady',
-      reason: 'invalidConfiguration',
-      diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
-    });
+  if (connection.selectedTransport === 'checkpointedPull') {
+    const pollingPrerequisite = await inspectTelegramPollingPrerequisite(ready.api, context.signal);
+    if (pollingPrerequisite.kind === 'notReady') return pollingPrerequisite.failure;
+    if (pollingPrerequisite.kind === 'requiresRemediation') {
+      return ConversationConnectionTestResultV1Schema.parse({
+        kind: 'notReady',
+        reason: 'invalidConfiguration',
+        diagnostic: 'Telegram has an active webhook. Remove it before using checkpointed polling.',
+      });
+    }
   }
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
@@ -963,17 +1067,8 @@ export async function pollTelegramObservations(
   const observations: ConversationIngressObservedEntryV1[] = [];
   if (checkpoint !== null) {
     for (const update of poll.updates) {
-      const observation = normalizedIngressFromUpdate(update, ready.identity);
-      if (observation !== null) {
-        observations.push({
-          observation,
-          eventCandidate: createTelegramAutomationEventCandidate({
-            identity: ready.identity,
-            update,
-            observation,
-          }),
-        });
-      }
+      const observation = observationEntryFromUpdate(update, ready.identity, 'poll');
+      if (observation !== null) observations.push(observation);
     }
   }
   const checkpointAfterBatch = {

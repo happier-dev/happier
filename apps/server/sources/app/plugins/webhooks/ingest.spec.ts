@@ -12,6 +12,129 @@ const BODY = Uint8Array.from(Buffer.from('{"installation":{"id":123}}', "utf8"))
 const signature = (body = BODY) => `sha256=${createHmac("sha256", "secret").update(body).digest("hex")}`;
 
 describe("plugin webhook durable ingress owner", () => {
+    it.each([
+        ["without an event", {}],
+        ["with an unknown event", { event: { type: "unknown_event" } }],
+    ])("returns 401 for a signed Slack callback %s before resolving its endpoint", async (_fixture, extra) => {
+        const now = new Date("2026-12-04T12:00:00Z");
+        const timestamp = String(now.getTime() / 1_000);
+        const rawBody = Buffer.from(JSON.stringify({ type: "event_callback", event_id: "Ev0123", team_id: "T123", api_app_id: "A123", ...extra }));
+        const deps: PluginWebhookIngestDependenciesV1 = { ...accountEndpointDependencies(),
+            findRoute: async () => ({ routeId: "route-1", verifierKind: "slack_events_hmac_v1", routingKind: "accountEndpoint", policyVersion: 1 }),
+        };
+        await expect(ingestPluginWebhookV1({ opaqueRouteId: "opaque-1", rawBody, now, dependencies: deps, headers: {
+            "x-slack-request-timestamp": timestamp,
+            "x-slack-signature": `v0=${createHmac("sha256", "secret").update(`v0:${timestamp}:`).update(rawBody).digest("hex")}`,
+        } })).resolves.toMatchObject({ statusCode: 401 });
+        expect(deps.resolveEndpoint).not.toHaveBeenCalled();
+        expect(deps.admitDelivery).not.toHaveBeenCalled();
+    });
+    it("uses the authenticated Telegram update ID and omits the token from durable content", async () => {
+        const deps: PluginWebhookIngestDependenciesV1 = { ...accountEndpointDependencies(),
+            findRoute: async () => ({ routeId: 'route-1', verifierKind: 'telegram_secret_token_v1', routingKind: 'accountEndpoint', policyVersion: 1 }),
+        };
+        const headers = { 'x-telegram-bot-api-secret-token': 'secret', 'content-type': 'application/json' };
+        const ingest = (body: string, token = 'secret') => ingestPluginWebhookV1({
+            opaqueRouteId: 'opaque-1', rawBody: new TextEncoder().encode(body),
+            headers: { ...headers, 'x-telegram-bot-api-secret-token': token }, dependencies: deps,
+        });
+        await expect(ingest('{"update_id":1001}', 'wrong')).resolves.toMatchObject({ statusCode: 401 });
+        for (const body of ['{', '{}', '{"update_id":"1001"}', '{"update_id":9007199254740993}']) {
+            await expect(ingest(body)).resolves.toMatchObject({ statusCode: 401 });
+        }
+        await expect(ingest('{"update_id":1001}')).resolves.toMatchObject({ kind: 'accepted' });
+        const { envelope } = vi.mocked(deps.admitDelivery).mock.calls[0]![0].stored;
+        expect(envelope).toMatchObject({ t: 'plain', v: { headers: [], verified: {
+            verifier: 'telegram_secret_token_v1', providerDeliveryId: '1001', credentialVersionId: 'credential-1',
+        } } });
+        expect(JSON.stringify(envelope)).not.toContain('secret"');
+        expect(deps.admitDelivery).toHaveBeenCalledTimes(1);
+    });
+    it("projects a notice address only for signed new direct Telegram messages", async () => {
+        const deps: PluginWebhookIngestDependenciesV1 = { ...accountEndpointDependencies(),
+            findRoute: async () => ({ routeId: "route-1", verifierKind: "telegram_secret_token_v1", routingKind: "accountEndpoint", policyVersion: 1 }),
+        };
+        const message = { message_id: 9, date: 1796320000, text: "hello", from: { id: 77, is_bot: false, first_name: "Sender" },
+            chat: { id: 77, type: "private" } };
+        const verify = async (update: object, token = "secret") => {
+            const prepared = await preparePluginWebhookSignatureVerifierV1({ opaqueRouteId: "opaque-1", dependencies: deps,
+                headers: { "x-telegram-bot-api-secret-token": token } });
+            if (prepared.kind !== "ready") throw new Error("Expected a prepared Telegram verifier");
+            const rawBody = new TextEncoder().encode(JSON.stringify({ update_id: 1001, ...update }));
+            prepared.verifier.update(rawBody);
+            return prepared.verifier.verify(rawBody);
+        };
+        await expect(verify({ message })).resolves.toMatchObject({ telegramStatusNoticeChatId: "77" });
+        await expect(verify({ message }, "wrong")).resolves.toBeNull();
+        for (const update of [
+            { edited_message: message },
+            { message: { ...message, chat: { id: -100123, type: "supergroup" } } },
+            { message: { ...message, from: { ...message.from, is_bot: true } } },
+            { message: { ...message, from: { ...message.from, id: 88 } } },
+        ]) {
+            const verified = await verify(update);
+            expect(verified).toMatchObject({ providerDeliveryId: "1001" });
+            expect(verified).not.toHaveProperty("telegramStatusNoticeChatId");
+        }
+    });
+    it("blocks authenticated Telegram messages outside the endpoint's chat, thread, and sender policy before admission", async () => {
+        const base = accountEndpointDependencies();
+        const deps: PluginWebhookIngestDependenciesV1 = {
+            ...base,
+            findRoute: async () => ({ routeId: "route-1", verifierKind: "telegram_secret_token_v1", routingKind: "accountEndpoint", policyVersion: 1 }),
+            resolveEndpoint: async (params) => {
+                const endpoint = await base.resolveEndpoint(params);
+                return endpoint && {
+                    ...endpoint,
+                    routingPolicy: {
+                        kind: "telegramSenderAllowListV1" as const,
+                        chatId: "-100123",
+                        messageThreadId: "41",
+                        allowedSenderIds: ["81"],
+                    },
+                };
+            },
+        };
+        const reserveResolvedEndpoint = vi.fn(async () => ({ release() {} }));
+        const onCommittedWake = vi.fn();
+        const message = {
+            message_id: 320,
+            date: 1_767_225_600,
+            chat: { id: -100123, type: "supergroup", title: "Test group" },
+            from: { id: 81, is_bot: false, first_name: "Test sender" },
+            message_thread_id: 41,
+            is_topic_message: true,
+            text: "private Telegram message",
+        };
+        const ingest = (update: unknown) => ingestPluginWebhookV1({
+            opaqueRouteId: "opaque-1",
+            rawBody: new TextEncoder().encode(JSON.stringify(update)),
+            headers: { "x-telegram-bot-api-secret-token": "secret", "content-type": "application/json" },
+            dependencies: deps, reserveResolvedEndpoint, onCommittedWake,
+        });
+        await expect(ingest({ update_id: 2001, message })).resolves.toMatchObject({ kind: "accepted" });
+        for (const boundary of [deps.readAccount, deps.admitDelivery, reserveResolvedEndpoint, onCommittedWake]) {
+            vi.mocked(boundary).mockClear();
+        }
+
+        for (const update of [
+            { message: { ...message, from: { ...message.from, id: 82 } } },
+            { message: { ...message, from: { ...message.from, is_bot: true } } },
+            { message: { ...message, sender_chat: message.chat } },
+            { message: { ...message, chat: { ...message.chat, id: -100124 } } },
+            { message: { ...message, message_thread_id: 42 } },
+            { message: { ...message, message_thread_id: undefined } },
+            { channel_post: message },
+        ]) {
+            await expect(ingest({ update_id: 2002, ...update })).resolves.toEqual({
+                kind: "rejected", statusCode: 401, code: "unauthorized",
+            });
+        }
+        expect(reserveResolvedEndpoint).not.toHaveBeenCalled();
+        expect(deps.readAccount).not.toHaveBeenCalled();
+        expect(deps.admitDelivery).not.toHaveBeenCalled();
+        expect(onCommittedWake).not.toHaveBeenCalled();
+    });
     it('authenticates Bitbucket raw bytes and keeps the colon event key without retaining signatures', async () => {
         const deps: PluginWebhookIngestDependenciesV1 = { ...accountEndpointDependencies(),
             findRoute: async () => ({ routeId: 'route-1', verifierKind: 'bitbucket_hmac_sha256_v1', routingKind: 'accountEndpoint', policyVersion: 1 }),
@@ -71,7 +194,7 @@ describe("plugin webhook durable ingress owner", () => {
                 policyVersion: 1 as const,
             })),
             readCredentials: vi.fn(async () => [{ credentialVersionId: "credential-1", secret: "secret" }]),
-            parseInstallationId: vi.fn(() => "123"),
+            parseInstallationId: vi.fn(() => ({ installationId: "123" })),
             resolveEndpoint: vi.fn(async () => ({
                 endpointId: "wh_ep_AAECAwQFBgcICQoLDA0ODw",
                 revision: 2,
@@ -174,13 +297,13 @@ describe("plugin webhook durable ingress owner", () => {
         prepared.verifier.update(BODY.subarray(7));
         expect(deps.parseInstallationId).not.toHaveBeenCalled();
 
-        const verification = prepared.verifier.verify();
+        const verification = prepared.verifier.verify(BODY);
         expect(verification).toMatchObject({
             providerDeliveryId: "delivery-guid-1",
             credentialVersionId: "credential-1",
             route: { routeId: "route-1" },
         });
-        if (!verification) throw new Error("expected verified signature");
+        if (!verification || 'challenge' in verification) throw new Error("expected verified delivery signature");
 
         await expect(admitVerifiedPluginWebhookV1({
             verification,

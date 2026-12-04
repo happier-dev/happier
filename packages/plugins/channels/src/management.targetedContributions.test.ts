@@ -96,6 +96,7 @@ function admittedProviderOperation(input: Readonly<{
 }
 
 const setupAction = admittedProviderOperation({ role: 'setup' });
+const webhookRegistrationAction = admittedProviderOperation({ role: 'webhookRegistration' });
 const connectionTestAction = admittedProviderOperation({ role: 'connectionTest' });
 const messageDeliverAction = admittedProviderOperation({ role: 'messageDeliver' });
 const connectionStopAction = admittedProviderOperation({ role: 'connectionStop' });
@@ -599,6 +600,7 @@ describe('native SCM session PR binding owner', () => {
 });
 
 const DURABLE_PUSH_WEBHOOK_ENDPOINT_ID = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+const SHARED_SLACK_WEBHOOK_BINDING = { kind: 'slackSharedInstallationV1', teamId: 'T123', appId: 'A456' } as const;
 
 /**
  * The durable-push create journey exercises the same public management owner
@@ -608,6 +610,8 @@ const DURABLE_PUSH_WEBHOOK_ENDPOINT_ID = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
  */
 function durablePushCreateActionExecutor(input: Readonly<{
   contributorPluginId?: string;
+  sharedInstallation?: boolean;
+  registerWebhook?: (input: unknown) => void;
 }>): Readonly<{
   executeAdmittedTargetedOperationWithExecutionOrigin: ReturnType<typeof vi.fn>;
   connectionTestInputs: unknown[];
@@ -627,7 +631,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
       return {
         result: {
           v: 1,
-          credentialRef: null,
+          credentialRef: input.registerWebhook === undefined ? null : selectedCredentialRef,
           providerConnectionKey: 'example:connection',
           providerConfigVersion: 1,
           providerConfig: { opaque: true },
@@ -638,6 +642,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
           replayContinuity: 'none',
           outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
           webhookContributionRef: { pluginId: contributorPluginId, localId: 'webhook' },
+          ...(input.sharedInstallation ? { webhookEndpointBinding: SHARED_SLACK_WEBHOOK_BINDING } : {}),
         },
         executionOrigin,
       };
@@ -652,6 +657,10 @@ function durablePushCreateActionExecutor(input: Readonly<{
         },
         executionOrigin,
       };
+    }
+    if (action === webhookRegistrationAction && input.registerWebhook !== undefined) {
+      input.registerWebhook(actionInput);
+      return { result: { kind: 'registered' }, executionOrigin };
     }
     throw new Error('Expected only the selected setup and connection-test Actions.');
   });
@@ -675,7 +684,9 @@ function correspondenceReadyExecutor(input: Readonly<{
 function durablePushCreateContext(input: Readonly<{
   stateCollection: unknown;
   contributorPluginId?: string;
+  sharedInstallation?: boolean;
   correspondence?: ReturnType<typeof correspondenceReadyExecutor>;
+  registerWebhook?: (input: unknown) => void;
   signal?: AbortSignal;
 }>): Readonly<{
   context: PluginInvocationContext;
@@ -684,7 +695,11 @@ function durablePushCreateContext(input: Readonly<{
   correspondenceInputs: unknown[];
 }> {
   const correspondenceInputs: unknown[] = [];
-  const executor = durablePushCreateActionExecutor({ contributorPluginId: input.contributorPluginId });
+  const executor = durablePushCreateActionExecutor({
+    contributorPluginId: input.contributorPluginId,
+    ...(input.sharedInstallation === undefined ? {} : { sharedInstallation: input.sharedInstallation }),
+    ...(input.registerWebhook === undefined ? {} : { registerWebhook: input.registerWebhook }),
+  });
   const correspondence = input.correspondence ?? correspondenceReadyExecutor({ observed: correspondenceInputs });
   return {
     context: invocationContext({
@@ -701,6 +716,7 @@ function durablePushCreateContext(input: Readonly<{
           messageDeliver: messageDeliverAction,
           connectionStop: connectionStopAction,
           observationsPoll: observationsPollAction,
+          ...(input.registerWebhook === undefined ? {} : { webhookRegistration: webhookRegistrationAction }),
         },
       }),
       stateCollection: input.stateCollection,
@@ -714,16 +730,21 @@ function durablePushCreateContext(input: Readonly<{
 
 function durablePushCreateInput(input: Readonly<{
   selectedTransport?: 'checkpointedPull' | 'socket' | 'durablePush';
+  credentialRef?: typeof selectedCredentialRef;
   providerSelection?: Record<string, JsonValue>;
+  installationAuthorizationRef?: string;
   endpointContinuation?: Readonly<{
     connectionId: string;
     webhookEndpointId: string;
+    registrationSecret?: string;
   }>;
 }> = {}): JsonValue {
   return {
     ...connectionCreateInput,
     selectedTransport: input.selectedTransport ?? 'durablePush',
+    ...(input.credentialRef === undefined ? {} : { credentialRef: input.credentialRef }),
     ...(input.providerSelection === undefined ? {} : { providerSelection: input.providerSelection }),
+    ...(input.installationAuthorizationRef === undefined ? {} : { installationAuthorizationRef: input.installationAuthorizationRef }),
     ...(input.endpointContinuation === undefined ? {} : { endpointContinuation: input.endpointContinuation }),
   };
 }
@@ -2674,14 +2695,15 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
         outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
       }),
     });
-    const first = durablePushCreateContext({ stateCollection: collection });
+    const registerWebhook = vi.fn(() => expect(collection.rows.get(connectionId)?.revision).toBe(5));
+    const first = durablePushCreateContext({ stateCollection: collection, registerWebhook });
     const transferInput = {
       connectionId,
       expectedRevision: 4,
       expectedAuthorityEpoch: 4,
       providerSelection,
       providerSetupInput: { source: 'same' },
-      credentialRef: null,
+      credentialRef: selectedCredentialRef,
       selectedTransport: 'durablePush',
     } as const;
 
@@ -2695,10 +2717,11 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
     expect(first.correspondenceInputs).toHaveLength(0);
 
     const correspondenceInputs: unknown[] = [];
+    const publicUrl = 'https://home.example/v1/plugins/webhooks/telegram-endpoint';
     const endpointActions = vi.fn(async (actionId: string, actionInput: unknown) => {
       if (actionId === 'plugin.webhook.endpoint.checkCorrespondence') {
         correspondenceInputs.push(actionInput);
-        return { kind: 'ready', webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, revision: 4 };
+        return { kind: 'ready', webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, revision: 4, publicUrl };
       }
       expect(actionId).toBe('plugin.webhook.endpoint.convergeTarget');
       expect(actionInput).toMatchObject({ targetIntentEpoch: 5,
@@ -2709,12 +2732,13 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
           machineId: 'machine-example', materializationId: 'materialization-example',
         } };
     });
-    const second = durablePushCreateContext({ stateCollection: collection, correspondence: endpointActions });
+    const second = durablePushCreateContext({ stateCollection: collection, correspondence: endpointActions, registerWebhook });
     const transferred = await transferConversationConnectionForInvocation({
       ...transferInput,
       endpointContinuation: {
         connectionId,
         webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID,
+        registrationSecret: 'one_time-token',
       },
     }, second.context);
 
@@ -2724,6 +2748,9 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
       authorityEpoch: 5,
     });
     expect(correspondenceInputs).toHaveLength(1);
+    expect(registerWebhook).toHaveBeenCalledExactlyOnceWith({
+      credentialRef: selectedCredentialRef, providerConnectionKey: 'example:connection', publicUrl, secretToken: 'one_time-token',
+    });
     expect(collection.rows.get(connectionId)).toMatchObject({
       revision: 5,
       value: {
@@ -3510,6 +3537,28 @@ describe('retestConversationConnectionForInvocation', () => {
 });
 
 describe('durablePush connection create endpoint continuation', () => {
+  it('uses the tested shared installation for endpoint setup and continues without the one-shot authorization', async () => {
+    const collection = createMutableConnectionStateCollection();
+    const first = durablePushCreateContext({ stateCollection: collection, sharedInstallation: true });
+    await expect(createConversationConnectionForInvocation(durablePushCreateInput(), first.context)).rejects.toMatchObject({
+      code: 'channels_connection_webhook_installation_authorization_required',
+    });
+    const installationAuthorizationRef = 'one-shot-installation-authorization';
+    const planned = await createConversationConnectionForInvocation(
+      durablePushCreateInput({ installationAuthorizationRef }), first.context,
+    );
+    if (planned.kind !== 'endpointRequired') throw new Error('Expected the endpointRequired arm.');
+    expect(planned.webhookEndpointSetup).toEqual({ ...SHARED_SLACK_WEBHOOK_BINDING, installationAuthorizationRef });
+    expect(collection.rows.size).toBe(0);
+
+    const second = durablePushCreateContext({ stateCollection: collection, sharedInstallation: true });
+    await expect(createConversationConnectionForInvocation(durablePushCreateInput({
+      endpointContinuation: { connectionId: planned.connectionId, webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID },
+    }), second.context)).resolves.toEqual({ kind: 'created', connectionId: planned.connectionId });
+    expect(second.correspondenceInputs).toEqual([expect.objectContaining({ setup: SHARED_SLACK_WEBHOOK_BINDING })]);
+    expect(JSON.stringify([...collection.rows.values()])).not.toContain(installationAuthorizationRef);
+  });
+
   it('returns the preallocated final identity and exact core-minted ensure facts, persisting nothing', async () => {
     const collection = createMutableConnectionStateCollection();
     const { context, connectionTestInputs, correspondenceInputs } = durablePushCreateContext({
@@ -3664,6 +3713,45 @@ describe('durablePush connection create endpoint continuation', () => {
       retry.context,
     )).resolves.toEqual({ kind: 'rejoined', connectionId: endpointRequired.connectionId });
     expect(retry.correspondenceInputs).toHaveLength(1);
+  });
+
+  it('registers the host-proven URL once after retaining the exact connection without retaining its secret', async () => {
+    const collection = createMutableConnectionStateCollection();
+    const publicUrl = 'https://home.example/v1/plugins/webhooks/telegram-endpoint';
+    const calls: unknown[] = [];
+    const registerWebhook = (input: unknown) => {
+      expect([...collection.rows.values()].some(row => row.value[CHANNEL_STATE_FIELD.recordKind] === CHANNEL_STATE_RECORD_KIND.connection)).toBe(true);
+      calls.push(input);
+    };
+    const first = durablePushCreateContext({ stateCollection: collection, registerWebhook });
+    const planned = await createConversationConnectionForInvocation(
+      durablePushCreateInput({ credentialRef: selectedCredentialRef }), first.context,
+    );
+    if (planned.kind !== 'endpointRequired') throw new Error('Expected the endpointRequired arm.');
+    const correspondence = correspondenceReadyExecutor({ result: {
+      kind: 'ready', webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, revision: 1, publicUrl,
+    } });
+    const second = durablePushCreateContext({ stateCollection: collection, correspondence, registerWebhook });
+    await expect(createConversationConnectionForInvocation(durablePushCreateInput({
+      credentialRef: selectedCredentialRef,
+      endpointContinuation: { connectionId: planned.connectionId, webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID },
+    }), second.context)).rejects.toMatchObject({ code: 'channels_connection_webhook_registration_unavailable' });
+    expect(collection.rows.size).toBe(0);
+    const continuation = durablePushCreateInput({ credentialRef: selectedCredentialRef, endpointContinuation: {
+      connectionId: planned.connectionId, webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, registrationSecret: 'one_time-token',
+    } });
+    await expect(createConversationConnectionForInvocation(continuation, first.context))
+      .rejects.toMatchObject({ code: 'channels_connection_webhook_registration_unavailable' });
+    expect(collection.rows.size).toBe(0);
+    await expect(createConversationConnectionForInvocation(continuation, second.context))
+      .resolves.toEqual({ kind: 'created', connectionId: planned.connectionId });
+    await expect(createConversationConnectionForInvocation(continuation, second.context))
+      .resolves.toEqual({ kind: 'rejoined', connectionId: planned.connectionId });
+    expect(calls).toEqual([{
+      credentialRef: selectedCredentialRef, providerConnectionKey: 'example:connection',
+      publicUrl, secretToken: 'one_time-token',
+    }]);
+    expect(JSON.stringify([...collection.rows.values()])).not.toContain('one_time-token');
   });
 
   it('fails closed when correspondence is not a current ready result', async () => {

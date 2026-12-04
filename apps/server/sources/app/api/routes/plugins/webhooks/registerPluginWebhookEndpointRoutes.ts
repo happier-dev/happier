@@ -1,6 +1,7 @@
 import { PluginWebhookActionHttpPathsV1, PluginWebhookDeliveryMovePendingInputV1Schema, PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointCredentialConfigureInputV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationInputV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateInputV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetInputV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeInputV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1, PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountStatusRequestV1Schema, PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
+import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1, PluginWebhookAccountStatusRequestV1Schema, PluginWebhookAccountStatusResultV1Schema, PluginWebhookDeliveryWakeReadInputV1Schema, PluginWebhookDeliveryWakeReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import type { FastifyReply } from "fastify";
+import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
@@ -8,7 +9,7 @@ import {
     type PluginWebhookEndpointActionsV1,
 } from "@/app/plugins/webhooks/endpointActions";
 import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
-import { readPluginWebhookAccountStatusV1 } from "@/app/plugins/webhooks/statusStore";
+import { readPluginWebhookAccountStatusV1, readPluginWebhookDeliveryWakeV1 } from "@/app/plugins/webhooks/statusStore";
 import { requirePresentUser } from "../../../utils/requirePresentUser";
 import {
     discardPluginWebhookDeliveryV1,
@@ -42,7 +43,10 @@ function noStore(reply: { header(name: string, value: string): unknown }): void 
 }
 
 function endpointErrorStatus(error: PluginWebhookEndpointStoreError): number {
-    if (error.code === "idempotency_conflict" || error.code === "source_conflict") return 409;
+    if (error.code === "idempotency_conflict" || error.code === "source_conflict" || error.code === "resource_changed") return 409;
+    if (error.code === "installation_conflict" || error.code === "hosted_worker_use_not_allowed") return 403;
+    if (error.code === "bot_mismatch" || error.code === "bot_unavailable"
+        || error.code === "secret_requires_home_managed_storage" || error.code === "external_secret_unsupported") return 422;
     return 404;
 }
 
@@ -220,6 +224,23 @@ export function registerPluginWebhookEndpointRoutes(
             accountId: request.userId,
             input: request.body,
         }));
+    });
+
+    app.post(PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            body: PluginWebhookDeliveryWakeReadInputV1Schema,
+            response: {
+                200: PluginWebhookDeliveryWakeReadResultV1Schema,
+                404: z.strictObject({ error: z.literal("delivery_not_found") }),
+            },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const result = await readPluginWebhookDeliveryWakeV1({
+            accountId: request.userId, deliveryId: request.body.deliveryId,
+        });
+        return result ? reply.send(result) : reply.code(404).send({ error: "delivery_not_found" });
     });
 
     app.post(PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, {

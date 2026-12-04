@@ -14,7 +14,11 @@ import {
     PluginContributionIdentityV1Schema,
     PluginIdSchema,
 } from '@happier-dev/plugin-sdk/manifest';
-import { PluginWebhookEndpointIdV1JsonSchema } from '@happier-dev/plugin-sdk/webhooks';
+import {
+    PluginWebhookEndpointIdV1JsonSchema,
+    PluginWebhookEndpointSetupV1ProtocolSchema,
+    PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
+} from '@happier-dev/plugin-sdk/webhooks';
 
 import {
     MAX_CONVERSATION_CONNECTION_ID_ASCII_BYTES,
@@ -55,6 +59,12 @@ export function conversationConnectionWebhookSourceInstanceIdV1(
     return ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema.parse(
         `${CONVERSATION_CONNECTION_WEBHOOK_SOURCE_INSTANCE_ID_PREFIX_V1}${canonicalConnectionId}`,
     );
+}
+
+/** Recover the Channels selector from the host-stamped delivery source. */
+export function parseConversationConnectionWebhookSourceInstanceIdV1(sourceInstanceId: string): string | null {
+    const parsed = ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema.safeParse(sourceInstanceId);
+    return parsed.success ? parsed.data.slice(CONVERSATION_CONNECTION_WEBHOOK_SOURCE_INSTANCE_ID_PREFIX_V1.length) : null;
 }
 
 /** @internal Relative-only Channels-owned webhook source-instance derivation. */
@@ -142,13 +152,6 @@ export const ConversationConnectionWebhookTargetMaterializationV1ProtocolSchema 
         materializationId: defineProtocolString({ minLength: 1, maxLength: 256 }),
     }, { policy: 'closed' });
 
-/** @internal The one endpoint setup arm owned by present-user connection creation. */
-export const ConversationConnectionWebhookEndpointEnsureSetupV1ProtocolSchema =
-    defineProtocolObject({
-        kind: defineProtocolLiteral('accountEndpointV1'),
-        credential: defineProtocolLiteral('serverGenerated'),
-    }, { policy: 'closed' });
-
 const targetedContributionSelectionV1 = PluginTargetedContributionSelectionV1Schema;
 
 const conversationConnectionMutationResultV1 = defineProtocolObject({
@@ -167,7 +170,7 @@ const conversationConnectionEndpointRequiredResultV1 = defineProtocolObject({
     webhookContribution: PluginContributionIdentityV1Schema,
     targetMaterialization: ConversationConnectionWebhookTargetMaterializationV1ProtocolSchema,
     sourceInstanceId: ConversationConnectionWebhookSourceInstanceIdV1ProtocolSchema,
-    webhookEndpointSetup: ConversationConnectionWebhookEndpointEnsureSetupV1ProtocolSchema,
+    webhookEndpointSetup: PluginWebhookEndpointSetupV1ProtocolSchema,
     webhookEndpointIdempotencyKey:
         ConversationConnectionWebhookEndpointEnsureIdempotencyKeyV1ProtocolSchema,
 }, { policy: 'closed' });
@@ -238,18 +241,22 @@ const conversationConnectionDeleteResultV1 = defineProtocolObject({
 /**
  * The create contract for every selectable transport. Durable-push endpoint
  * authority remains entirely inside the generic host Action: the mounted UI
- * may relay only the strict endpoint id returned by that Action, never a raw
- * URL, secret, source identity, or ensure identity.
+ * may relay the strict endpoint id and the one-time registration credential.
+ * The callback URL and endpoint authority are resolved by the host.
  */
+const endpointContinuationV1 = defineProtocolObject({
+    connectionId: ConversationConnectionIdV1ProtocolSchema,
+    webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
+    registrationSecret: defineProtocolString({ minLength: 1 }).optional(),
+}, { policy: 'closed' });
+
 const conversationConnectionCreateInputV1 = defineProtocolObject({
     providerSelection: targetedContributionSelectionV1,
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionCreateSelectableTransportV1ProtocolSchema,
-    endpointContinuation: defineProtocolObject({
-        connectionId: ConversationConnectionIdV1ProtocolSchema,
-        webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
-    }, { policy: 'closed' }).optional(),
+    installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
+    endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });
 
 /**
@@ -280,10 +287,8 @@ export const ConversationConnectionTransferInputV1Schema = defineProtocolObject(
     providerSetupInput: ConversationJsonValueV1ProtocolSchema,
     credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema.nullable(),
     selectedTransport: ConversationConnectionSelectableTransportV1ProtocolSchema,
-    endpointContinuation: defineProtocolObject({
-        connectionId: ConversationConnectionIdV1ProtocolSchema,
-        webhookEndpointId: ConversationWebhookEndpointIdRelayV1ProtocolSchema,
-    }, { policy: 'closed' }).optional(),
+    installationAuthorizationRef: PluginWebhookInstallationAuthorizationRefV1ProtocolSchema.optional(),
+    endpointContinuation: endpointContinuationV1.optional(),
 }, { policy: 'closed' });
 export type ConversationConnectionTransferInputV1 = ReturnType<
     typeof ConversationConnectionTransferInputV1Schema.parse

@@ -1069,6 +1069,15 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../packages/plugin-ui
+      '@happier-dev/plugins-channel-discord':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-discord
+      '@happier-dev/plugins-channel-slack':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-slack
+      '@happier-dev/plugins-channel-telegram':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-telegram
       '@happier-dev/plugins-deploy-cloudflare':
         specifier: 0.0.0
         version: link:../../packages/plugins/deploy-cloudflare

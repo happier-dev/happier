@@ -1,14 +1,14 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedMachineActionOutputSchemasV1, ManagedGetOutputV1Schema, type ManagedAcquireInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedMachineActionOutputSchemasV1, ManagedGetOutputV1Schema, unwrapManagedMachineReadV1, type ManagedAcquireInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
+import { openManagedMachineRead, readManagedMachine, readManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import type { SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -19,8 +19,8 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { randomUUID } from 'node:crypto';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
-import { ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
-import { ManagedIntentResultSchema, type ManagedPresetAcquisitionWakeV1, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import { isUncertainManagedControllerRequest, ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
+import { canManagedControllerAcquirePresetForRequesterV1, ManagedIntentResultSchema, readManagedPresetAcquisitionRequestIdV1, type ManagedPresetAcquisitionWakeV1, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
@@ -33,7 +33,8 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import type { ManagedProviderOperationAuthority } from '../connectedServices/purposeBindings/managedProviderOperationAuthority';
 import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -105,6 +106,17 @@ function isManagedMachinePolicyRetentionSatisfiedAbort(reason: unknown): boolean
     return reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT;
 }
 
+function readManagedPresetAcquisitionFailureNotice(error: ManagedMachineControllerError): Readonly<{ providerError?: '5xx' }> | null {
+    const { code, details, failureCause } = error;
+    if (code === 'cancelled' || code === 'intent_changed' || isActionOutcomeUnknownErrorCodeV1(code)) return null;
+    if (details?.kind === 'managedNative' && 'httpStatusClass' in details.nativeCause
+        && details.nativeCause.httpStatusClass === '5xx') return { providerError: '5xx' };
+    if (code === 'native_acquisition_unconfirmed' || code === 'native_intent_unconfirmed' || code === 'machine_setup_observation_failed'
+        || code === 'action_failed' || code === 'database_transaction_timeout' || code === 'database_connection_unavailable'
+        || isUncertainManagedControllerRequest(error) || (failureCause?.httpStatus ?? 0) >= 500) return null;
+    return {};
+}
+
 async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, signal: AbortSignal | undefined,
     execute: (driver: ReturnType<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>,
         controllerCredentials: StoredCredentials, host: Readonly<{ homeId: string; installationId: string;
@@ -112,15 +124,15 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
             readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'] }>) => Promise<T>,
     holderPlacements?: TargetHolderPlacements): Promise<T> {
         if (!params.managedProviderOperationAuthority) {
-            throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+            throw new ManagedMachineControllerError('admission_unavailable');
         }
         const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
         if (!origin || origin.machineId !== params.machineId || !params.installationIdentity) {
-            throw Object.assign(new Error('controller_unavailable'), { code: 'controller_unavailable' });
+            throw new ManagedMachineControllerError('controller_unavailable');
         }
         const homeTarget = await resolveCurrentCliHomeTarget();
         if (homeTarget.homeServerIdentityId !== origin.serverIdentityId) {
-            throw Object.assign(new Error('controller_unavailable'), { code: 'controller_unavailable' });
+            throw new ManagedMachineControllerError('controller_unavailable');
         }
         const lease = await params.acquireRuntimeRegistryLease();
         let accountRuntime: Promise<AccountExecutionRuntime> | undefined;
@@ -133,7 +145,7 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 accountRuntime ??= runWithServerHttpBaseUrl(params.serverBaseUrl, async () => {
                     await ensureCliActionPolicySettings(controllerCredentials, params.serverBaseUrl);
                     const snapshot = getActiveAccountSettingsSnapshot();
-                    if (!snapshot) throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
+                    if (!snapshot) throw new ManagedMachineControllerError('credential_unavailable');
                     const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
                     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
                         credentials: controllerCredentials, snapshot, serverHttpBaseUrl: params.serverBaseUrl,
@@ -149,7 +161,7 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                         } });
                 });
                 const runtime = await accountRuntime;
-                if (!runtime.purposeRuntime) throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
+                if (!runtime.purposeRuntime) throw new ManagedMachineControllerError('credential_unavailable');
                 return { runtimeRegistry: runtime.registry,
                     readCredentialConfigurationRevision: runtime.purposeRuntime.purposes.readCredentialConfigurationRevision,
                     managedProviderOperationAuthority:
@@ -693,12 +705,12 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                                 try { logger.warnLocalFile('[managed-policy.wait-superseded]', { managedId: request.machine.id,
                                     operationId: operation.operationAcceptance?.operationId, reasonCode: error.code }); } catch { /* Diagnostic only. */ }
                             }
-                            const code = lifetime.aborted || supersededWait ? 'cancelled'
-                                : readRpcErrorCode(error)
-                                    ?? (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'managed_controller_request_failed');
-                            return { ok: false as const, errorCode: code, error: code,
-                                ...(error instanceof ManagedMachineControllerError && error.code === code && error.details
-                                    ? { details: error.details } : {}) };
+                            if (lifetime.aborted || supersededWait) {
+                                return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+                            }
+                            return error instanceof ManagedMachineControllerError
+                                ? error.toActionFailure(actionId)
+                                : { ok: false as const, ...normalizeActionExecutorThrownError(error, actionId) };
                         } finally {
                             lifetime.removeEventListener('abort', cancel);
                             await retained?.dispose();
@@ -710,50 +722,131 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             // awaiting this same host operation's terminal result.
             return request.response === 'admission' ? observed : completion ? await completion : observed;
         },
-        acquirePresetForRun: async (
-            wake: Extract<ManagedPresetAcquisitionWakeV1, { runId: string }>,
-            signal: AbortSignal,
-        ): Promise<void> => {
+        acquirePresetForRun: async (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
             signal.throwIfAborted();
-            if (!params.installationIdentity
-                || wake.homeId !== params.serverId
+            const installation = params.installationIdentity;
+            if (!installation
                 || wake.controller.machineId !== params.machineId
-                || wake.controller.installationId !== params.installationIdentity.installationId) {
+                || wake.controller.installationId !== installation.installationId) {
                 throw new ManagedMachineControllerError('controller_unavailable');
             }
             const controllerCredentials = params.controllerCredentials ?? params.credentials;
             const custodianAccountId = readAccountIdFromToken(controllerCredentials.token);
-            if (!custodianAccountId || wake.runAccountId !== custodianAccountId) {
+            const requesterAccountId = 'runId' in wake ? wake.runAccountId : wake.accountId;
+            if (!custodianAccountId || !canManagedControllerAcquirePresetForRequesterV1(requesterAccountId, custodianAccountId)) {
                 throw new ManagedMachineControllerError('requester_account_context_unavailable');
             }
-            const requestId = wake.runId;
-            const acquireInput = ManagedAcquireInputV1Schema.parse({
-                selection: { kind: 'preset', homeId: wake.homeId, presetId: wake.presetId },
-                controller: wake.controller,
-            });
-            const { bindPresetAcquiredMachineToRun } = await import('./managedMachinePolicyRuntime');
-            await withBoundDriver(params, signal, async (driver, boundCredentials) => {
-                await driver.execute('machines.managed.acquire', acquireInput, {
-                    requestId,
-                    signal,
-                    runCreationContinuation: async ({ machine }) => {
-                        if (!machine.enrolledMachineId) {
-                            throw new ManagedMachineControllerError('intent_changed');
+            const requestId = readManagedPresetAcquisitionRequestIdV1(wake);
+            const { bindPresetAcquiredMachine, reportManagedPresetAcquisitionFailure } = await import('./managedMachinePolicyRuntime');
+            await withBoundDriver(params, signal, async (driver, boundCredentials, host) => {
+                if (wake.homeId !== host.homeId) throw new ManagedMachineControllerError('controller_unavailable');
+                const { token, encryption } = boundCredentials;
+                const read = { credentials: boundCredentials, serverHttpBaseUrl: params.serverBaseUrl, homeId: host.homeId, signal };
+                const targetBinding = 'runId' in wake ? { kind: 'automation-run' as const, runId: wake.runId }
+                    : { kind: 'webhook-delivery' as const, deliveryId: wake.origin.deliveryId, presetId: wake.presetId };
+                const bind = async (managedId: string, enrolledMachineId: string) => {
+                    const receipt = await bindPresetAcquiredMachine({
+                        homeId: host.homeId, controller: wake.controller, custodianAccountId,
+                        privateKey: installation.privateKey, token, serverUrl: params.serverBaseUrl, managedId, enrolledMachineId,
+                        target: targetBinding, signal,
+                    });
+                    if (targetBinding.kind === 'webhook-delivery' && !receipt.bound) {
+                        throw new ManagedMachineControllerError('admission_unavailable');
+                    }
+                };
+                if (targetBinding.kind === 'webhook-delivery') {
+                    // Home can retain enrollment when the controller misses the bind handoff.
+                    const retainedRead = await readManagedMachineRead({ ...read, creationRequestId: requestId }).catch(error => {
+                        if (error instanceof ManagedMachineControllerError && error.status === 404 && error.code === 'managed_not_found') return null;
+                        throw error;
+                    });
+                    const retained = retainedRead && unwrapManagedMachineReadV1(retainedRead);
+                    if (retainedRead && retained?.enrolledMachineId) {
+                        if ('machine' in retainedRead && !retained.machineSetup) {
+                            // Only the keyholder can see Setup work before Home records its lifecycle.
+                            const opened = await openManagedMachineRead({ ...read, read: retainedRead });
+                            if (opened.machineSetup) throw new ManagedMachineControllerError('admission_unavailable');
                         }
-                        await bindPresetAcquiredMachineToRun({
-                            homeId: wake.homeId,
-                            controller: wake.controller,
-                            custodianAccountId,
-                            privateKey: params.installationIdentity!.privateKey,
-                            token: boundCredentials.token,
-                            serverUrl: params.serverBaseUrl,
-                            runId: wake.runId,
-                            managedId: machine.id,
-                            enrolledMachineId: machine.enrolledMachineId,
-                            signal,
-                        });
-                    },
+                        await bind(retained.id, retained.enrolledMachineId);
+                        return;
+                    }
+                }
+                const observe = params.observeActionExecution;
+                if (!observe) throw new ManagedMachineControllerError('admission_unavailable');
+                const tokenEpochHint = readCredentialEpochFromToken(token);
+                // A background wake must carry provenance that Home also projects as automation.
+                // A paired Account root with no installed origin represents a present user.
+                if (tokenEpochHint === null || readAuthTokenProvenance(decodeJwtPayload(token), {
+                    allowLegacyHome: false,
+                })?.provenance.kind !== 'terminal') throw new ManagedMachineControllerError('admission_unavailable');
+
+                const reportFailure = async (error: ManagedMachineControllerError) => {
+                    if ('runId' in wake || signal.aborted) return;
+                    const notice = readManagedPresetAcquisitionFailureNotice(error);
+                    if (!notice) return;
+                    await reportManagedPresetAcquisitionFailure({
+                        homeId: wake.homeId, controller: wake.controller, presetId: wake.presetId,
+                        deliveryId: wake.origin.deliveryId, endpointId: wake.origin.endpointId, ...notice,
+                    }, { custodianAccountId, privateKey: installation.privateKey, token, serverUrl: params.serverBaseUrl, signal }).catch(() => {
+                        logger.debug('Could not report managed webhook preset acquisition failure');
+                    });
+                };
+                const reportTypedFailureAndRethrow = async (error: unknown): Promise<never> => {
+                    if (error instanceof ManagedMachineControllerError) await reportFailure(error);
+                    throw error;
+                };
+                const { readManagedAcquirePreset } = await import('@/machines/managed/acquire');
+                const configuredPreset = await readManagedAcquirePreset({ serverUrl: params.serverBaseUrl, credentials: boundCredentials },
+                    { homeId: wake.homeId, id: wake.presetId }, signal).catch(reportTypedFailureAndRethrow);
+                const acquisition = ManagedAcquireInputV1Schema.parse({
+                    selection: { kind: 'preset', homeId: wake.homeId, id: configuredPreset.id, revision: configuredPreset.revision },
+                    controller: wake.controller,
                 });
+                const observed = await observe({ actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input: acquisition,
+                    actionRequestId: requestId, response: 'terminal', execute: async operation => {
+                        const lifetime = AbortSignal.any([signal, operation.signal]);
+                        const { fetchAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentness');
+                        const { prepareExternalActionRequesterAccountAuthorizationResult } = await import('@/api/externalActionExecutionAuthorization');
+                        const { resolveAccountContentSecretKey } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+                        const account = await fetchAccountEncryptionCurrentness({ token, credentials: boundCredentials,
+                            serverBaseUrl: params.serverBaseUrl, signal: lifetime });
+                        const material = encryption?.type === 'legacy'
+                            ? { type: 'dataKey' as const, machineKey: resolveAccountContentSecretKey(encryption) } : encryption;
+                        const target = { kind: 'machine' as const, machineId: wake.controller.machineId };
+                        const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
+                            actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input: acquisition, requestId, target,
+                            machineId: target.machineId, accountId: requesterAccountId, accountEncryptionMode: account.mode,
+                            token, tokenEpochHint, ...(material ? { material } : {}), serverId: params.serverId,
+                            serverIdentityId: host.homeId, serverHttpBaseUrl: params.serverBaseUrl,
+                            installationId: installation.installationId, privateKey: installation.privateKey,
+                            isCurrent: async () => host.isCurrent(), signal: lifetime,
+                        });
+                        if (!('authorization' in issued)) {
+                            const code = issued.code ?? 'admission_unavailable';
+                            return { ok: false, errorCode: code, error: code,
+                                ...(issued.requestId === undefined ? {} : { requestId: issued.requestId }),
+                                ...(issued.details === undefined ? {} : { details: issued.details }),
+                                ...(issued.failureCause === undefined ? {} : { failureCause: issued.failureCause }) };
+                        }
+                        const context: ActionExecutorContext = { ...operation, signal: lifetime, surface: 'cli',
+                            authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: params.serverId,
+                            externalActionExecutionAuthorization: issued.authorization, externalActionTarget: target,
+                            originalActionEnvelope: issued.envelope };
+                        return { ok: true, result: await driver.execute(MANAGED_ACQUIRE_ACTION_ID_V1, acquisition, {
+                            requestId, signal: lifetime, context, configuredPreset,
+                        }) };
+                    },
+                }).catch(reportTypedFailureAndRethrow);
+                if (!observed.ok) {
+                    const error = ManagedMachineControllerError.fromActionFailure(observed, MANAGED_ACQUIRE_ACTION_ID_V1);
+                    await reportFailure(error);
+                    throw error;
+                }
+                signal.throwIfAborted();
+                const { managedId } = ManagedAcceptedV1Schema.parse(observed.result);
+                const machine = await readManagedMachine({ ...read, managedId });
+                if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('intent_changed');
+                await bind(managedId, machine.enrolledMachineId);
             });
         },
     });

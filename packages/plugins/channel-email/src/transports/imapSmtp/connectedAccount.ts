@@ -5,12 +5,15 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountAuthe
 import { normalizeEmailAddress } from '../../email/address.js';
 import { createImapSmtpTransport, type ImapSmtpAccount } from './client.js';
 import { EmailCredentialError, requestMicrosoftAppOnlyToken } from './credentials.js';
+import { isResendApiKey, RESEND_API_KEY_ENVIRONMENT_KEY, RESEND_API_KEY_FIELD, RESEND_API_KEY_PATTERN } from '../resend/credentials.js';
 
 export const IMAP_SMTP_CONNECTED_ACCOUNT_ID = 'email-imap-smtp';
 export const IMAP_SMTP_CREDENTIAL_PURPOSE = 'email-mailbox';
 export const IMAP_SMTP_ENVIRONMENT_KEY = 'HAPPIER_EMAIL_IMAP_SMTP_ACCOUNT';
 
 type AuthenticationMode = 'password' | 'microsoft-app-only';
+const RESEND_PASSWORD_MODE = 'resend-password';
+const RESEND_MICROSOFT_MODE = 'resend-microsoft-app-only';
 type AccountContext = Pick<ConnectedAccountAuthenticationContext, 'configuration' | 'services' | 'signal'>;
 
 function accountConfiguration(context: AccountContext): Omit<ImapSmtpAccount, 'auth'> & { username: string } {
@@ -63,15 +66,21 @@ function rejected(error: unknown): boolean {
       || ('responseCode' in error && typeof error.responseCode === 'number' && error.responseCode >= 500 && error.responseCode < 600)));
 }
 
-async function complete(mode: AuthenticationMode, input: ConnectedAccountManualCompletion, context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountAuthCompletionResult> {
+async function complete(mode: AuthenticationMode, withResend: boolean, input: ConnectedAccountManualCompletion,
+  context: ConnectedAccountAuthenticationContext, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountAuthCompletionResult> {
   const signal = options?.signal ?? context.signal;
   try {
+    const resendKey = withResend ? input.fields[RESEND_API_KEY_FIELD] : undefined;
+    if (withResend && !isResendApiKey(resendKey)) {
+      return { status: 'rejected', diagnostic: { code: 'email_resend_api_key_invalid', severity: 'error', message: 'Enter a Resend API key.' } };
+    }
     const account = await authenticate(mode, input.fields, context, signal);
     await createImapSmtpTransport(account).connectionTest(signal);
     signal.throwIfAborted();
     // Only a verified login reaches the host's attempt credential store.
     const keys = mode === 'password' ? ['password'] : ['tenantId', 'clientId', 'clientSecret'];
     for (const key of keys) await context.attemptCredentials.set(key, input.fields[key], { signal });
+    if (resendKey) await context.attemptCredentials.set(RESEND_API_KEY_FIELD, resendKey, { signal });
     await context.attemptCredentials.set('authenticationMode', mode, { signal });
     return { status: 'connected', accountId: account.mailbox, providerIdentity: { accountId: account.mailbox }, displayName: account.mailbox, scopes: [] };
   } catch (error) {
@@ -104,8 +113,10 @@ async function health(context: ConnectedAccountReadContext, options?: Readonly<{
 
 export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
   authentication: { modes: {
-    password: { kind: 'manual', complete: (input, context, options) => complete('password', input, context, options) },
-    'microsoft-app-only': { kind: 'manual', complete: (input, context, options) => complete('microsoft-app-only', input, context, options) },
+    password: { kind: 'manual', complete: (input, context, options) => complete('password', false, input, context, options) },
+    'microsoft-app-only': { kind: 'manual', complete: (input, context, options) => complete('microsoft-app-only', false, input, context, options) },
+    [RESEND_PASSWORD_MODE]: { kind: 'manual', complete: (input, context, options) => complete('password', true, input, context, options) },
+    [RESEND_MICROSOFT_MODE]: { kind: 'manual', complete: (input, context, options) => complete('microsoft-app-only', true, input, context, options) },
   } },
   status: health, refresh: health,
   async revoke() { return { status: 'remoteUnsupported' }; },
@@ -117,11 +128,20 @@ export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
       // Application secrets remain in Connected Accounts; callers receive only the current bearer.
       env[IMAP_SMTP_ENVIRONMENT_KEY] = JSON.stringify(account);
     }
+    if (request.keys.includes(RESEND_API_KEY_ENVIRONMENT_KEY)) {
+      const key = await context.credentials.get(RESEND_API_KEY_FIELD, { signal: options?.signal ?? context.signal });
+      if (isResendApiKey(key)) env[RESEND_API_KEY_ENVIRONMENT_KEY] = key;
+    }
     return { kind: 'environment', env };
   },
 };
 
 const textField = (id: string, title: string, required = true) => ({ id, title, required, secret: false as const, schema: { type: 'string' as const, minLength: 1 } });
+const resendApiKeyField = {
+  id: RESEND_API_KEY_FIELD, title: 'Resend API key', secret: true as const, required: true as const,
+  description: 'Use a Resend key with access to received emails.',
+  schema: { type: 'string' as const, pattern: RESEND_API_KEY_PATTERN },
+};
 const configuration = {
   scope: 'account' as const, changeBehavior: 'reconnect' as const,
   fields: [textField('mailbox', 'Mailbox address'), { ...textField('username', 'Username', false), description: 'Defaults to the mailbox address.' },
@@ -136,28 +156,37 @@ const configuration = {
       description: 'Trust this certificate authority for both IMAP and SMTP. Leave empty to use the standard trusted authorities.' }],
 };
 
+const mailboxMode = {
+  kind: 'manual' as const, outcomeReconciliation: 'none' as const, credentialOrigin: 'authentication' as const,
+  directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, configuration,
+};
+const passwordMode = {
+  ...mailboxMode, id: 'password', title: 'App password',
+  setup: {
+    url: 'https://support.mozilla.org/en-US/kb/manual-account-configuration',
+    checklist: ['Check your mail provider instructions for IMAP and SMTP access and the required server settings.', 'If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.', 'Enter that password and the matching mailbox and server settings here.'],
+    createKeyTitle: 'Read manual mailbox setup guidance',
+  },
+  fields: [{ id: 'password', title: 'Password or app password', secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
+};
+const microsoftMode = {
+  ...mailboxMode, id: 'microsoft-app-only', title: 'Microsoft app-only',
+  setup: {
+    url: 'https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth/',
+    checklist: ['Register an application in Microsoft Entra and create a client secret.', 'Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.', 'Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.'],
+    createKeyTitle: 'Read Microsoft mailbox application setup',
+  },
+  fields: [{ id: 'tenantId', title: 'Entra tenant ID or domain', secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
+    { id: 'clientId', title: 'Application client ID', secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
+    { id: 'clientSecret', title: 'Application client secret', secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
+};
+
 export const imapSmtpConnectedAccountDescriptor = {
   declaration: { title: 'Email IMAP + SMTP', description: 'Mailbox credentials for secure IMAP receiving and SMTP submission.',
     authentication: { defaultModeId: 'password', modes: [
-      { id: 'password', title: 'App password', kind: 'manual' as const, outcomeReconciliation: 'none' as const,
-        setup: {
-          url: 'https://support.mozilla.org/en-US/kb/manual-account-configuration',
-          checklist: ['Check your mail provider instructions for IMAP and SMTP access and the required server settings.', 'If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.', 'Enter that password and the matching mailbox and server settings here.'],
-          createKeyTitle: 'Read manual mailbox setup guidance',
-        },
-        credentialOrigin: 'authentication' as const,
-        directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, configuration,
-        fields: [{ id: 'password', title: 'Password or app password', secret: true, schema: { type: 'string' as const, minLength: 1 } }] },
-      { id: 'microsoft-app-only', title: 'Microsoft app-only', kind: 'manual' as const, outcomeReconciliation: 'none' as const,
-        setup: {
-          url: 'https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth/',
-          checklist: ['Register an application in Microsoft Entra and create a client secret.', 'Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.', 'Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.'],
-          createKeyTitle: 'Read Microsoft mailbox application setup',
-        },
-        credentialOrigin: 'authentication' as const,
-        directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, configuration,
-        fields: [{ id: 'tenantId', title: 'Entra tenant ID or domain', secret: false, schema: { type: 'string' as const, minLength: 1 } },
-          { id: 'clientId', title: 'Application client ID', secret: false, schema: { type: 'string' as const, minLength: 1 } },
-          { id: 'clientSecret', title: 'Application client secret', secret: true, schema: { type: 'string' as const, minLength: 1 } }] },
+      passwordMode,
+      microsoftMode,
+      { ...passwordMode, id: RESEND_PASSWORD_MODE, title: 'App password with Resend', fields: [...passwordMode.fields, resendApiKeyField] },
+      { ...microsoftMode, id: RESEND_MICROSOFT_MODE, title: 'Microsoft app-only with Resend', fields: [...microsoftMode.fields, resendApiKeyField] },
     ] } }, runtime: imapSmtpConnectedAccountRuntime,
 };

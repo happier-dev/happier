@@ -4,6 +4,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -21,6 +22,8 @@ import {
   DISCORD_CHANNEL_ACTION_IDS,
   DISCORD_GATEWAY_BACKGROUND_SERVICE_ID,
   DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID,
+  DISCORD_HOME_GATEWAY_ACTION_ID,
+  DISCORD_HOME_GATEWAY_WEBHOOK_ID,
   DISCORD_PLUGIN_ID,
 } from './discordPluginConstants.js';
 import {
@@ -52,6 +55,7 @@ import {
   readDiscordMessageObservationSources,
 } from './discordAutomationEvent.js';
 import { admitDiscordAutomationEvent } from './discordAutomationEventAdmission.js';
+import { receiveDiscordHomeGatewayDelivery } from './homeGatewayWebhookAction.js';
 
 
 const discordProviderProtocol = ConversationProvidersContributionProtocolV1;
@@ -269,7 +273,22 @@ function createDiscordPlugin() {
     },
   },
   notificationChannels: { alerts: { declaration: { title: 'Discord', kind: 'plugin', metadata: { destinationSetup: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendDiscordNotification } },
+  webhooks: {
+    [DISCORD_HOME_GATEWAY_WEBHOOK_ID]: {
+      title: 'Home Discord Gateway',
+      verifier: { kind: DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, routing: 'providerInstallation' },
+      handlerAction: { localId: DISCORD_HOME_GATEWAY_ACTION_ID },
+    },
+  },
   actions: {
+    [DISCORD_HOME_GATEWAY_ACTION_ID]: {
+      title: 'Receive a Home Discord Gateway message',
+      surfaces: ['plugin'],
+      dangerLevel: 'writesRemote',
+      inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      run: receiveDiscordHomeGatewayDelivery,
+    },
     [DISCORD_CHANNEL_ACTION_IDS.notificationSetup]: {
       title: 'Choose Discord notification destination',
       surfaces: discordProviderOperations.notificationDestinationSetup.declaration.surfaces,

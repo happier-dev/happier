@@ -1,0 +1,92 @@
+import { isPluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import {
+  decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema, type PluginWebhookActionResult,
+} from '@happier-dev/plugin-sdk/webhooks';
+import {
+  CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, ConversationProviderConnectionsSnapshotV1Schema,
+  parseConversationConnectionWebhookSourceInstanceIdV1, type ConversationProviderFailureV1,
+} from '@happier-dev/channels-protocol/v1';
+
+import { fetchMail, parseProviderEmail, readEmailConnectionConfig } from './channelActions.js';
+import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
+import { normalizeEmailAddress } from './email/address.js';
+import { projectEmailObservation } from './email/observation.js';
+import { evaluateEmailTrust } from './email/trust.js';
+import { readEmailTransport } from './transportInvocation.js';
+import { RESEND_RECEIPT_READ_RESULT, SignedResendReceipt } from './transports/resend/client.js';
+
+function providerFailure(failure: ConversationProviderFailureV1): PluginWebhookActionResult {
+  const code = `email_resend_${failure.reason.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
+  return { kind: failure.reason === 'network' || failure.reason === 'rateLimited' ? 'retry' : 'deadLetter', code };
+}
+
+/** Bridges a provider-verified webhook to the ordinary Channels ingress owner. */
+export async function receiveResendEmail(
+  rawInput: unknown, context: PluginInvocationContext,
+): Promise<PluginWebhookActionResult> {
+  context.signal.throwIfAborted();
+  const caller = context.caller;
+  if (context.surface !== 'plugin' || caller?.kind !== 'host' || caller.domain !== 'ingress'
+    || caller.originSurface !== 'webhook'
+    || caller.contribution.qualifiedId !== `${EMAIL_CHANNEL_PLUGIN_ID}/${EMAIL_RESEND_WEBHOOK_ID}`) {
+    return { kind: 'deadLetter', code: 'email_resend_caller_invalid' };
+  }
+  const parsed = PluginWebhookActionInputSchema.safeParse(rawInput);
+  if (!parsed.success || parsed.data.verified.verifier !== 'inbound_email_webhook_v1'
+    || parsed.data.endpoint.webhookContribution.pluginId !== EMAIL_CHANNEL_PLUGIN_ID
+    || parsed.data.endpoint.webhookContribution.localId !== EMAIL_RESEND_WEBHOOK_ID) {
+    return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+  }
+  const input = parsed.data;
+  const { sourceInstanceId, webhookEndpointId } = input.endpoint;
+  if (webhookEndpointId === undefined) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+  const connectionId = parseConversationConnectionWebhookSourceInstanceIdV1(sourceInstanceId);
+  if (connectionId === null) return { kind: 'deadLetter', code: 'email_resend_source_invalid' };
+  let receipt: ReturnType<typeof SignedResendReceipt.safeParse>;
+  try {
+    receipt = SignedResendReceipt.safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))));
+  } catch {
+    return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+  }
+  if (!receipt.success) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+
+  const snapshot = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
+    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
+    { connectionId, webhookEndpointId }, { signal: context.signal }));
+  const connection = snapshot[connectionId];
+  if (!connection?.enabled) return { kind: 'settled', disposition: 'ignored' };
+  const config = readEmailConnectionConfig(connection);
+  if ('kind' in config) return providerFailure(config);
+  if (!config.resendInbound) return { kind: 'settled', disposition: 'ignored' };
+
+  if (connection.credentialRef === null) return providerFailure({ kind: 'notReady', reason: 'credentialInvalid' });
+  const { email_id: emailId, message_id: messageId } = receipt.data.data;
+  const verified = RESEND_RECEIPT_READ_RESULT.parse(await context.services.actions.execute(
+    { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead },
+    { kind: 'verify', credentialRef: connection.credentialRef, emailId, messageId, recipient: config.resendReceivingAddress ?? config.mailbox },
+    { signal: context.signal }));
+  if (verified.kind === 'notReady') return providerFailure(verified);
+  if (verified.kind !== 'verified') return { kind: 'settled', disposition: 'ignored' };
+
+  const transport = await readEmailTransport(config.transport, context);
+  // The receiving mailbox retains the same original that reply and attachment Actions address.
+  const raw = await fetchMail(messageId, config, connection, transport, context);
+  if (raw.kind !== 'raw') return providerFailure(raw);
+  const mail = await parseProviderEmail(Buffer.from(raw.mimeBase64, 'base64'), config, context);
+  if (isPluginError(mail)) return { kind: mail.retryable ? 'retry' : 'deadLetter', code: mail.code };
+  if (mail.messageId !== messageId || mail.from === null || normalizeEmailAddress(mail.from) !== verified.from) {
+    return { kind: 'settled', disposition: 'ignored' };
+  }
+  // Resend attests its own copy. A matching Message-ID does not confer that trust on independently fetched mailbox bytes.
+  const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
+  if (!trust.trusted) return { kind: 'settled', disposition: 'ignored' };
+  const { entry } = projectEmailObservation({
+    mail, mailbox: config.mailbox, trust, receivedAtMs: input.delivery.receivedAtMs,
+    fallbackMessageId: messageId, transport: { kind: 'webhook', providerDeliveryId: input.delivery.providerDeliveryId },
+  });
+  await context.services.actions.execute(
+    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest },
+    { connectionId, authorityEpoch: connection.authorityEpoch, entry }, { signal: context.signal });
+  return { kind: 'settled', disposition: 'accepted' };
+}

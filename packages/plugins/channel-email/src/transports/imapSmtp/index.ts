@@ -1,4 +1,4 @@
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createProtocolStoredReadSchema, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { classifyConversationProviderMaterializationFailureV1, rethrowConversationProviderLifecycleFailureV1,
@@ -8,6 +8,7 @@ import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportConnec
   EmailTransportSubmitRawInputV1Schema, EmailTransportFindSentInputV1Schema,
   type EmailTransportConnectionInputV1 } from '@happier-dev/email-transports-protocol/v1';
 import { EMAIL_CHANNEL_PLUGIN_ID } from '../../constants.js';
+import { assertEmailCoreCaller } from '../../transportInvocation.js';
 import { createImapSmtpTransport } from './client.js';
 import { IMAP_SMTP_CONNECTED_ACCOUNT_ID, IMAP_SMTP_CREDENTIAL_PURPOSE, IMAP_SMTP_ENVIRONMENT_KEY } from './connectedAccount.js';
 import { EmailCredentialError } from './credentials.js';
@@ -27,13 +28,6 @@ const accountReader = createProtocolStoredReadSchema(defineProtocolObject({
     defineProtocolObject({ user: text, accessToken: text }, { policy: 'closed' }),
   ]),
 }, { policy: 'closed' }));
-
-function assertEmailCore(context: PluginInvocationContext) {
-  if (context.surface !== 'plugin' || context.caller?.kind !== 'plugin' || context.caller.pluginId !== EMAIL_CHANNEL_PLUGIN_ID) {
-    throw new PluginError({ code: 'email_core_caller_required', message: 'Email transport operations require the Email core plugin caller.' });
-  }
-  context.signal.throwIfAborted();
-}
 
 async function selectedTransport(input: EmailTransportConnectionInputV1, context: PluginInvocationContext) {
   const ref = input.credentialRef;
@@ -82,26 +76,26 @@ function action(title: string, role: keyof typeof protocol.operations, run: Acti
 
 export const imapSmtpActions = {
   [ids.listSince]: action('Poll IMAP inbox', 'listSince', async (input, context) => {
-    assertEmailCore(context); const request = EmailTransportListSinceInputV1Schema.parse(input);
+    assertEmailCoreCaller(context); const request = EmailTransportListSinceInputV1Schema.parse(input);
     return invoke(request, context, (transport) => transport.listSince(request.checkpoint, request.waitMs, request.limit, context.signal));
   }),
   [ids.fetchRaw]: action('Fetch raw IMAP message', 'fetchRaw', async (input, context) => {
-    assertEmailCore(context); const request = EmailTransportFetchRawInputV1Schema.parse(input);
+    assertEmailCoreCaller(context); const request = EmailTransportFetchRawInputV1Schema.parse(input);
     return invoke(request, context, async (transport) => {
       const raw = await transport.fetchRaw(request.ref, context.signal);
       return { kind: 'raw', mimeBase64: raw.mime.toString('base64'), receivedAtMs: raw.receivedAtMs };
     });
   }),
   [ids.submitRaw]: action('Submit raw SMTP message', 'submitRaw', async (input, context) => {
-    assertEmailCore(context); const request = EmailTransportSubmitRawInputV1Schema.parse(input);
+    assertEmailCoreCaller(context); const request = EmailTransportSubmitRawInputV1Schema.parse(input);
     return invoke(request, context, (transport) => transport.submitRaw(Buffer.from(request.mimeBase64, 'base64'), request.envelope, request.messageId, context.signal));
   }),
   [ids.connectionTest]: action('Test IMAP and SMTP login', 'connectionTest', async (input, context) => {
-    assertEmailCore(context); const request = EmailTransportConnectionInputV1Schema.parse(input);
+    assertEmailCoreCaller(context); const request = EmailTransportConnectionInputV1Schema.parse(input);
     return invoke(request, context, (transport) => transport.connectionTest(context.signal));
   }),
   [ids.findSent]: action('Reconcile email Sent copy', 'findSent', async (input, context) => {
-    assertEmailCore(context); const request = EmailTransportFindSentInputV1Schema.parse(input);
+    assertEmailCoreCaller(context); const request = EmailTransportFindSentInputV1Schema.parse(input);
     return invoke(request, context, async (transport): Promise<JsonValue> => await transport.findSent(request.messageId, context.signal)
       ? { kind: 'found', messageId: request.messageId } : { kind: 'notFound' });
   }),

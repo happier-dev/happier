@@ -1,11 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
+import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from "@happier-dev/plugins-channel-discord/home-gateway";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 import { movePendingPluginWebhookDeliveriesV1 } from "./deliveryStore";
-import { resolveActivePluginWebhookEndpointV1 } from "./routeStore";
+import { ensureDiscordGatewayWebhookRouteV1, readDiscordGatewayRouteWithActiveBindingV1, resolveActivePluginWebhookEndpointV1 } from "./routeStore";
+import { DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 } from "./routingKind";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 
 const SERVER_IDENTITY_ID = "srv_webhookRouteMoveCosts1";
@@ -205,11 +208,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
         expect(readsFrom("PluginWebhookEndpoint").length, `Endpoint SELECTs: ${readsFrom("PluginWebhookEndpoint").length}`).toBe(1);
     });
 
+    it("probes Discord Gateway demand in one SELECT and ignores retained revoked bindings", async () => {
+        const contribution = DISCORD_HOME_GATEWAY_CONTRIBUTION;
+        const route = (await ensureDiscordGatewayWebhookRouteV1(contribution))!;
+        const bindingId = formatPluginWebhookEndpointIdV1(randomBytes(16));
+        try {
+            await db.pluginWebhookEndpoint.create({ data: {
+                id: bindingId, accountId, routeId: route.routeId, routingKind: route.routingKind,
+                pluginId: contribution.pluginId, webhookContributionId: contribution.localId,
+                setupKind: DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1, providerInstallationId: randomUUID(),
+            } });
+            statements.length = 0;
+            await expect(readDiscordGatewayRouteWithActiveBindingV1(contribution)).resolves.toEqual(route);
+            expect(readsFrom("PluginWebhookRoute")).toHaveLength(1);
+            expect(statements).toHaveLength(1);
+
+            await db.pluginWebhookEndpoint.update({ where: { id: bindingId }, data: { enabled: false, revokedAt: NOW } });
+            statements.length = 0;
+            await expect(readDiscordGatewayRouteWithActiveBindingV1(contribution)).resolves.toBeNull();
+            expect(readsFrom("PluginWebhookRoute")).toHaveLength(1);
+            expect(statements).toHaveLength(1);
+        } finally {
+            await db.pluginWebhookEndpoint.deleteMany({ where: { id: bindingId } });
+            await db.pluginWebhookRoute.delete({ where: { id: route.routeId } });
+        }
+    });
+
     it("batches pending delivery target updates into one UPDATE in movePendingPluginWebhookDeliveriesV1", async () => {
         statements.length = 0;
         const moved = await movePendingPluginWebhookDeliveriesV1({
             accountId,
-            endpointId,
+            webhookEndpointId: endpointId,
             endpointRevision: 1,
             targetMaterialization: { machineId, materializationId: "mat-new", pluginId: PLUGIN_ID },
             pageSize: 50,

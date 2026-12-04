@@ -6,9 +6,9 @@ import { type Fastify } from "../../../types";
 import { auth } from "@/app/auth/auth";
 import { encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
-import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { readUsernameAvailabilityInTx } from "@/app/social/usernameUpdate";
 import { consumeValidOAuthStateAttempt } from "../connectRoutes.oauthStateAttempt";
+import { createOAuthPendingKey } from "../connectRoutes.oauthPending";
 import { log } from "@/utils/logging/log";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
 import { readAuthOauthKeylessFeatureEnv, readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -43,6 +43,7 @@ import { readDirectoryProvisionedIdentityCandidatesInTx } from "@/app/teams/dire
 import { inReadSnapshot } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeSupporterGitHubLink } from "@/app/supporter/supporterLinks";
+import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 
 async function createConnectPending(params: Readonly<{
     providerId: string;
@@ -55,7 +56,7 @@ async function createConnectPending(params: Readonly<{
     /** `false` for a provider whose token was only the profile proof; see `OAuthFlowProvider#accessTokenCustody`. */
     retainAccessToken: boolean;
 }>): Promise<string> {
-    const pendingKey = `oauth_pending_${randomKeyNaked(24)}`;
+    const pendingKey = createOAuthPendingKey("externalIdentity");
     let profileJson: string;
     try {
         const encoded = JSON.stringify(params.profile);
@@ -409,6 +410,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     error: "missing_code",
                 }));
             }
+            if (binding.sharedWebhookRouteId && !await isServerFeatureEnabledForHome("plugins.webhooks", { env: requestHomeEnv, request })) {
+                return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "github_app_forbidden" }));
+            }
             const resolved = await resolveGitHubAppInstallationVerificationOAuth({
                 ...binding.authentication,
                 actorAccountId: userId,
@@ -438,6 +442,18 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     expectedNonce: attemptParsed.data.nonce,
                 });
                 const profile = parseManagedGitHubUserProfile(exchanged.profile);
+                const administrator = { githubUserId: BigInt(profile.id), githubUserLogin: profile.login };
+                if (resolved.authorizeSharedWebhook) {
+                    const proved = await resolved.authorizeSharedWebhook(administrator, attempt.expiresAt);
+                    reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+                    return reply.redirect(buildRedirectUrl(webAppUrl, {
+                        ...redirectBaseParams,
+                        ...(proved.ok ? {
+                            providerInstallationId: binding.githubInstallationId,
+                            installationAuthorizationRef: proved.authorizationRef,
+                        } : { error: proved.code }),
+                    }));
+                }
                 const verified = await verifyGitHubAppInstallationWithAdministratorProfile({
                     ...binding.authentication,
                     actorAccountId: userId,
@@ -449,10 +465,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     expectedNetworkPolicyFingerprint: binding.networkPolicyFingerprint,
                     githubInstallationId: BigInt(binding.githubInstallationId),
                     githubOrganizationId: BigInt(binding.githubOrganizationId),
-                    administrator: {
-                        githubUserId: BigInt(profile.id),
-                        githubUserLogin: profile.login,
-                    },
+                    administrator,
                 });
                 if (verified.status !== "verified") {
                     return reply.redirect(buildRedirectUrl(webAppUrl, {
@@ -654,7 +667,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     }));
                 }
                 const pendingKey =
-                    `oauth_pending_${randomKeyNaked(24)}`;
+                    createOAuthPendingKey("externalIdentity");
                 const ttlMs =
                     resolveOAuthPendingTtlMsFromEnv(requestHomeEnv);
                 await db.repeatKey.create({
@@ -753,7 +766,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     }
                 }
 
-                const pendingKey = `oauth_pending_${randomKeyNaked(24)}`;
+                const pendingKey = createOAuthPendingKey("externalIdentity");
                 let profileJson = "";
                 try {
                     profileJson = JSON.stringify(profile);

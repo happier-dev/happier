@@ -180,6 +180,7 @@ export {
     conversationConnectionWebhookSourceInstanceIdV1,
     isConversationConnectionCreateSelectableTransportV1,
     isConversationConnectionSelectableTransportV1,
+    parseConversationConnectionWebhookSourceInstanceIdV1,
 } from './connections.js';
 export type {
     ConversationConnectionCreateInputV1,

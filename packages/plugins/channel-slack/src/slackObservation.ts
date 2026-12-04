@@ -33,14 +33,32 @@ export function createSlackAutomationEventCandidate(input: Readonly<{
   };
 }
 
-/** Authenticated Socket Mode Events API evidence; no receive cursor or checkpoint. */
-export function mapSlackEventToIngress(input: Readonly<{ payload: unknown; identity: SlackIdentity; channel: SlackChannel }>): ConversationNormalizedIngressV1 | null {
-  const { payload, identity, channel } = input;
+/** Read the same authenticated Events API envelope in both Slack transports. */
+export function readSlackMessageCallback(payload: unknown, identity: Pick<SlackIdentity, 'teamId' | 'appId'>) {
   if (!isRecord(payload) || payload.type !== 'event_callback'
     || payload.team_id !== identity.teamId || payload.api_app_id !== identity.appId
     || typeof payload.event_id !== 'string' || !payload.event_id || !isRecord(payload.event)) return null;
   const event = payload.event;
-  if ((event.type !== 'message' && event.type !== 'app_mention') || event.channel !== channel.id) return null;
+  if ((event.type !== 'message' && event.type !== 'app_mention') || typeof event.channel !== 'string') return null;
+  return { event, channelId: event.channel, eventId: payload.event_id };
+}
+
+/** Authenticated Slack Events API evidence with the transport's settlement identity. */
+export function mapSlackEventToIngress(input: Readonly<{
+  payload: unknown; identity: SlackIdentity; channel: SlackChannel;
+}>): ConversationNormalizedIngressV1 | null {
+  const { payload, identity, channel } = input;
+  const callback = readSlackMessageCallback(payload, identity);
+  return callback === null ? null : mapSlackMessageCallbackToIngress({ callback, identity, channel, transport: 'socket' });
+}
+
+export function mapSlackMessageCallbackToIngress(input: Readonly<{
+  callback: NonNullable<ReturnType<typeof readSlackMessageCallback>>;
+  identity: SlackIdentity; channel: SlackChannel; transport: 'socket' | 'webhook';
+}>): ConversationNormalizedIngressV1 | null {
+  const { callback, identity, channel, transport } = input;
+  if (callback.channelId !== channel.id) return null;
+  const { event, eventId } = callback;
   if (event.subtype === 'message_deleted') return null;
   const edited = event.subtype === 'message_changed';
   if (!edited && event.subtype !== undefined
@@ -61,10 +79,10 @@ export function mapSlackEventToIngress(input: Readonly<{ payload: unknown; ident
     v: 1,
     // message and app_mention can describe the same native post with different
     // event IDs. Edits remain separate, bodyless revision occurrences.
-    occurrenceId: edited ? `slack:${identity.teamId}:event:${payload.event_id}`
+    occurrenceId: edited ? `slack:${identity.teamId}:event:${eventId}`
       : `${createSlackChannelEndpointId(identity.teamId, channel.id)}:message:${message.ts}`,
     occurredAt: providerTimestamp,
-    transport: { kind: 'socket' },
+    transport: transport === 'webhook' ? { kind: 'webhook', providerDeliveryId: eventId } : { kind: 'socket' },
     endpoint: createSlackEndpointIdentity(identity, channel, threadTs),
     actor: { principalId: user === null ? null : createSlackPrincipalId(identity.teamId, user), kind, isIntegrationSelf },
     message: {

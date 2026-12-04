@@ -48,7 +48,7 @@ export const DISCORD_REQUIRED_PERMISSIONS = Object.freeze([
   { id: 'createPublicThreads', label: 'Create Public Threads', bit: 1n << 35n, purpose: 'starts' },
 ] satisfies readonly DiscordRequiredPermission[]);
 
-const DISCORD_ADMINISTRATOR_PERMISSION = 1n << 3n;
+export const DISCORD_ADMINISTRATOR_PERMISSION = 1n << 3n;
 
 export type VerifiedDiscordApplication = Readonly<{
   applicationId: string;

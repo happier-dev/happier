@@ -49,7 +49,8 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         expectedIntentRevision: row.intentRevision, controller: controllerBinding, reason: 'admitted-work' as const },
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
         controllerRole: resolveManagedMachineRole(row, target.actorAccountId, controllerRole, guestRole),
-        wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState };
+        wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
+        observedPower: projected.observation?.power };
 }
 
 /** Point admission and publication use one eligibility projection over exact current facts. */

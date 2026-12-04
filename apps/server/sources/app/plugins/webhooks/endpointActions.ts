@@ -5,6 +5,7 @@ import { isPluginIntentSelectingDeclarationV1 } from "@/app/plugins/availability
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { validateHostedTelegramStatusNoticeBinding } from "@/app/workers/hostedWorkerExecution";
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
@@ -17,6 +18,7 @@ import {
     rotatePluginWebhookCredentialTxV1,
 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
+import { readInboundEmailWebhookSigningKeyV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
 import { resolveCurrentPluginWebhookContributionTxV1 } from "./currentContribution";
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "./endpointCorrespondence";
@@ -30,6 +32,20 @@ import {
 } from "./endpointStore";
 
 type CredentialRandomBytesV1 = (length: number) => Uint8Array;
+
+function prepareEndpointSigningSecret(verifierKind: string, providerSigningSecret: string | undefined, randomBytes?: CredentialRandomBytesV1) {
+    const usesProviderSecret = usesProviderWebhookSigningSecretV1(verifierKind);
+    if (usesProviderSecret !== (providerSigningSecret !== undefined)
+        || (providerSigningSecret !== undefined && !readInboundEmailWebhookSigningKeyV1(providerSigningSecret))) {
+        throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    }
+    const generated = createGeneratedPluginWebhookCredentialMaterialV1({ ...(randomBytes ? { randomBytes } : {}) });
+    return {
+        credentialVersionId: generated.credentialVersionId,
+        secret: providerSigningSecret ?? generated.secret,
+        disclose: !usesProviderSecret,
+    };
+}
 
 export async function configurePluginWebhookEndpointCredentialV1(params: Readonly<{
     accountId: string;
@@ -47,6 +63,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
                 routeId: true,
                 route: {
                     select: {
+                        verifierKind: true,
                         currentCredential: { select: { credentialVersionId: true } },
                     },
                 },
@@ -72,9 +89,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
         if (endpoint.revision !== params.input.expectedRevision) {
             throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         }
-        const material = createGeneratedPluginWebhookCredentialMaterialV1({
-            ...(params.randomBytes ? { randomBytes: params.randomBytes } : {}),
-        });
+        const material = prepareEndpointSigningSecret(endpoint.route.verifierKind, params.input.providerSigningSecret, params.randomBytes);
         await createInitialPluginWebhookCredentialTxV1(tx, {
             routeId: endpoint.routeId,
             credentialVersionId: material.credentialVersionId,
@@ -94,7 +109,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
             webhookEndpointId: params.input.webhookEndpointId,
             revision: endpoint.revision + 1,
             credentialVersionId: material.credentialVersionId,
-            oneTimeGeneratedSecret: material.secret,
+            ...(material.disclose ? { oneTimeGeneratedSecret: material.secret } : {}),
         });
     }, { isolationLevel: "ReadCommitted" });
 }
@@ -114,6 +129,7 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
                 revokedAt: true,
                 routingKind: true,
                 routeId: true,
+                route: { select: { verifierKind: true } },
                 ensureIdempotencyKey: true,
             },
         });
@@ -132,9 +148,7 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
         if (endpoint.revision !== params.input.expectedRevision) {
             throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         }
-        const material = createGeneratedPluginWebhookCredentialMaterialV1({
-            ...(params.randomBytes ? { randomBytes: params.randomBytes } : {}),
-        });
+        const material = prepareEndpointSigningSecret(endpoint.route.verifierKind, params.input.providerSigningSecret, params.randomBytes);
         const rotated = await rotatePluginWebhookCredentialTxV1(tx, {
             routeId: endpoint.routeId,
             credentialVersionId: material.credentialVersionId,
@@ -157,7 +171,7 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
             credentialVersionId: rotated.credentialVersionId,
             previousCredentialVersionId: rotated.previousCredentialVersionId,
             previousAcceptUntilMs: rotated.previousAcceptUntil.getTime(),
-            oneTimeGeneratedSecret: rotated.secret,
+            ...(material.disclose ? { oneTimeGeneratedSecret: rotated.secret } : {}),
         });
     }, { /* Endpoint revision and credential rotation/retirement participate with authority readers. */ isolationLevel: "Serializable" });
 }
@@ -292,6 +306,7 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
         resolveTarget: async (params) => await resolveCurrentWebhookTargetV1(serverIdentityId, params),
         resolveContribution: resolveCurrentWebhookContributionV1,
         resolvePublicBaseUrl: () => publicBaseUrl,
+        validateTelegramStatusNoticeBinding: validateHostedTelegramStatusNoticeBinding,
         ...(options.authorizeSharedInstallation
             ? { authorizeSharedInstallation: options.authorizeSharedInstallation }
             : {}),
@@ -346,11 +361,14 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
                 return { kind: "unavailable", code: "endpoint_unavailable" };
             }
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+            const publicBaseUrl = params.input.includePublicUrl && params.input.setup.kind === "accountEndpointV1"
+                ? resolveConfiguredPublicServerUrl(await readHomeConfigEnv()) : undefined;
             return await inReadSnapshot(async (tx) => await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
                 tx,
                 serverIdentityId,
                 accountId: params.accountId,
                 input: params.input,
+                ...(publicBaseUrl ? { publicBaseUrl } : {}),
             }));
         },
         /**

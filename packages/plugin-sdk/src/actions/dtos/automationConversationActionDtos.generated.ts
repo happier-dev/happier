@@ -53,6 +53,10 @@ export type AutomationConversationActionInputById = {
                 actor: ActionDtoShape_dcff2cf46c035031;
             }[];
         };
+        durableWebhook?: undefined | {
+            deliveryId: string;
+            endpointId: string;
+        };
     };
 };
 export type AutomationConversationActionResultById = {

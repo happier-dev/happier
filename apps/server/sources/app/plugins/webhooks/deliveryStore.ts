@@ -1,16 +1,16 @@
 import type { Prisma } from "@prisma/client";
 import type { ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
-import type { PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
+import { canManagedControllerAcquirePresetForRequesterV1, ExecutionTargetV1Schema, type ExecutionTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
@@ -21,10 +21,12 @@ import {
     resolvePluginWebhookDeliveryQuotaRejectionV1,
 } from "./policy";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
-import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
+import { publishManagedPresetAcquisitionWakeInTx, publishManagedWebhookDeliveryWakeInTx, resolveManagedPresetWakeControllerInTx } from "@/app/machines/managed/managedWake";
+import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
-import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import type { PluginWebhookHostedStatusNoticeJob } from "./hostedTelegramStatusNotice";
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 const TERMINAL_COMPACTION_BATCH_V1 = 500;
 // Reserve the public response/error path; this never extends ingress custody.
@@ -82,6 +84,7 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
                 revision: true,
                 enabled: true,
                 revokedAt: true,
+                executionTarget: true,
                 targetMachineId: true,
                 targetMachineInstallationId: true,
                 targetMaterializationId: true,
@@ -98,6 +101,9 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
             || endpoint.targetMaterializationId === null
             || endpoint.targetPluginVersion === null
         ) return { kind: "unavailable" };
+        if (ExecutionTargetV1Schema.safeParse(endpoint.executionTarget).data?.kind === "managedPreset") {
+            return { kind: "unavailable" };
+        }
         if (endpoint.revision !== params.endpointRevision) return { kind: "revisionConflict" };
         if (endpoint.pluginId !== params.targetMaterialization.pluginId) return { kind: "incompatible" };
         if (
@@ -166,7 +172,9 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
                     payloadBytes: { gt: 0n },
                     NOT: currentTargetWhere,
                 },
-                data: { ...currentTargetWhere, revision: { increment: 1 } },
+                data: { ...currentTargetWhere,
+                    executionTarget: { kind: "materializedMachine", machineId: currentTargetWhere.targetMachineId } satisfies ExecutionTargetV1,
+                    revision: { increment: 1 } },
             });
             moved = updated.count;
         }
@@ -258,7 +266,9 @@ function isPluginWebhookCredentialAcceptedAt(params: Readonly<{
     authenticatedCredentialVersionId?: string;
     now: Date;
 }>): boolean {
-    if (params.verifierKind === "capabilityUrl_v1") return params.authenticatedCredentialVersionId === undefined;
+    if (params.verifierKind === "capabilityUrl_v1" || params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
+        return params.authenticatedCredentialVersionId === undefined;
+    }
     if (params.authenticatedCredentialVersionId === undefined) return false;
     return params.currentCredentialVersionId === params.authenticatedCredentialVersionId
         || (
@@ -284,7 +294,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     signal?: AbortSignal;
     onCommittedWake?: (wake: PluginWebhookCommittedDeliveryWakeV1) => void;
 }>): Promise<
-    | Readonly<{ kind: "admitted" | "duplicate"; deliveryId: string }>
+    | Readonly<{ kind: "admitted"; deliveryId: string; hostedStatusNotice?: PluginWebhookHostedStatusNoticeJob }>
+    | Readonly<{ kind: "duplicate"; deliveryId: string }>
     | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" }>
 > {
     const { envelope, payloadBytes } = params.stored;
@@ -335,6 +346,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     sourceInstanceId: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
+                    telegramStatusNoticeBinding: true,
+                    executionTarget: true,
                     route: {
                         select: {
                             currentCredential: { select: { credentialVersionId: true } },
@@ -363,6 +376,10 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             ) {
                 return { kind: "endpointUnavailable" };
             }
+            const parsedTarget = ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
+            if (endpoint.executionTarget != null && !parsedTarget.success) return { kind: "targetUnavailable" };
+            const executionTarget: ExecutionTargetV1 = parsedTarget.data?.kind === "managedPreset" ? parsedTarget.data
+                : { kind: "materializedMachine", machineId: endpoint.targetMachineId };
 
             // Verification streams the request before this transaction. Recheck
             // the exact credential membership at durable admission so retiring
@@ -416,18 +433,19 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             return { kind: "accountEncryptionChanged" };
         }
 
+        const presetController = executionTarget.kind === "managedPreset"
+            ? await resolveManagedPresetWakeControllerInTx(tx, { accountId: endpoint.accountId, target: executionTarget })
+            : null;
+        if (executionTarget.kind === "managedPreset") {
+            if (!presetController) return { kind: "targetUnavailable" };
+        } else {
             const target = await resolveCurrentClaimablePluginMachineMaterializationTx({
-                tx,
-                accountId: endpoint.accountId,
-                serverIdentityId,
-                machineId: endpoint.targetMachineId,
-                machineInstallationId: endpoint.targetMachineInstallationId,
-                materializationId: endpoint.targetMaterializationId,
-                pluginId: endpoint.pluginId,
-                version: endpoint.targetPluginVersion,
-                requiredMachineOperationCapability: "pluginWebhookClaim",
+                tx, accountId: endpoint.accountId, serverIdentityId, machineId: executionTarget.machineId,
+                machineInstallationId: endpoint.targetMachineInstallationId, materializationId: endpoint.targetMaterializationId,
+                pluginId: endpoint.pluginId, version: endpoint.targetPluginVersion, requiredMachineOperationCapability: "pluginWebhookClaim",
             });
-        if (target.kind !== "current") return { kind: "targetUnavailable" };
+            if (target.kind !== "current") return { kind: "targetUnavailable" };
+        }
 
         const { sql, raw } = prismaRuntime;
         const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
@@ -503,7 +521,6 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             }
             return { kind: "quotaExceeded" };
         }
-
         const planDeliveryAdmission = await admitWebhookDeliveryInTx(tx, endpoint.accountId, await readHomeEffectiveEnv({ tx }), now);
         if (!planDeliveryAdmission.ok) {
             return { kind: "quotaExceeded" };
@@ -516,9 +533,10 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 routeId: endpoint.routeId,
                 deliveryIdentityDigest: params.deliveryIdentityDigest,
                 verifierKind: params.verifierKind,
-                targetMachineId: endpoint.targetMachineId,
-                targetMachineInstallationId: endpoint.targetMachineInstallationId,
-                targetMaterializationId: endpoint.targetMaterializationId,
+                executionTarget,
+                targetMachineId: executionTarget.kind === "materializedMachine" ? executionTarget.machineId : null,
+                targetMachineInstallationId: executionTarget.kind === "materializedMachine" ? endpoint.targetMachineInstallationId : null,
+                targetMaterializationId: executionTarget.kind === "materializedMachine" ? endpoint.targetMaterializationId : null,
                 targetPluginId: endpoint.pluginId,
                 targetPluginVersion: endpoint.targetPluginVersion,
                 endpointRevision: endpoint.revision,
@@ -563,27 +581,38 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             now,
         });
         const accountId = endpoint.accountId;
-        const targetMachineId = endpoint.targetMachineId;
         const accountChangeCursor = await markPluginWebhookAccountChangedInTxV1(tx, {
             accountId,
             pluginId: endpoint.pluginId,
         });
-        await publishManagedWebhookDeliveryWakeInTx(tx, {
-            accountId,
-            machineId: targetMachineId,
-            deliveryId: created.id,
-            endpointId: endpoint.id,
-        });
-        if (params.onCommittedWake) {
-            afterTx(tx, () => {
-                params.onCommittedWake?.({
-                    accountId,
-                    targetMachineId,
-                    accountChangeCursor: accountChangeCursor.resolveCursor(),
-                });
+        let shouldSendStatusNotice = false;
+        if (executionTarget.kind === "managedPreset" && presetController) {
+            await publishManagedPresetAcquisitionWakeInTx(tx, {
+                presetId: executionTarget.presetId, controller: presetController,
             });
+            shouldSendStatusNotice = presetController.disconnectedDiagnostic === undefined
+                && canManagedControllerAcquirePresetForRequesterV1(accountId, presetController.custodianAccountId);
         }
-        return { kind: "admitted", deliveryId: created.id };
+        if (executionTarget.kind === "materializedMachine") {
+            const targetMachineId = executionTarget.machineId;
+            const wake = await publishManagedWebhookDeliveryWakeInTx(tx, {
+                accountId, machineId: targetMachineId, deliveryId: created.id, endpointId: endpoint.id,
+            });
+            shouldSendStatusNotice = wake?.power === "stopped";
+            if (params.onCommittedWake) {
+                afterTx(tx, () => {
+                    params.onCommittedWake?.({
+                        accountId, targetMachineId, accountChangeCursor: accountChangeCursor.resolveCursor(),
+                    });
+                });
+            }
+        }
+        const binding = shouldSendStatusNotice && endpoint.telegramStatusNoticeBinding
+            ? PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(endpoint.telegramStatusNoticeBinding) : null;
+        return { kind: "admitted", deliveryId: created.id, ...(binding?.success ? { hostedStatusNotice: {
+            accountId, pluginId: endpoint.pluginId, deliveryId: created.id, bindingId: endpoint.id,
+            binding: binding.data,
+        } } : {}) };
         }, transactionOptions);
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) throw error;

@@ -83,6 +83,11 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { publishSavedServiceHealthResult } from '@/deployments/healthChecks/publishServiceHealth';
 import { createPluginWebhookHeartbeatClient } from './webhooks/heartbeatClient';
+import { createPluginWebhookDaemonPost } from './webhooks/daemonHttp';
+import {
+    PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1,
+    PluginWebhookAutomationReplyReceiptRequestV1Schema,
+} from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCurrentDomainEdgeObservation } from '@/deployments/healthChecks/currentDomainEdgeObservation';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -3868,6 +3873,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         readCredentials: readHealthCheckCredentials,
         serverHttpBaseUrl: notificationServerHttpBaseUrl,
     });
+    const postAutomationReplyReceipt = !accountExecution && sessionCredentials
+        ? createPluginWebhookDaemonPost(sessionCredentials, notificationServerHttpBaseUrl)
+        : null;
     const resolveHealthCheckSourceOwner = () => {
         const caller = resolveCurrentPluginMaterializationRef(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
         const occurrenceId = readCurrentPluginOccurrenceId(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
@@ -3879,6 +3887,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             machineId: pluginActionMachineId,
         },
         ...(deploymentTelemetry ? { deploymentTelemetry } : {}),
+        ...(postAutomationReplyReceipt ? { reportAutomationReplyDelivered: {
+            bind: signal => async input => {
+                const body = PluginWebhookAutomationReplyReceiptRequestV1Schema.parse({ v: 1, ...input });
+                await postAutomationReplyReceipt(PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, body, signal);
+            },
+        } } : {}),
         readSecretSources: () => resolvedRuntimeRegistryOwner?.secretSources,
         resolveRetirementSignal: pluginId => resolveRuntimeConsumerLifecycle(pluginId).retirementSignal,
         ...(!params?.accountExecution ? { healthChecks: createSavedHealthChecksHost({

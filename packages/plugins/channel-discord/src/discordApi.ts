@@ -59,6 +59,7 @@ export type DiscordGatewayBotInfo = Readonly<{
 /** Immutable role evidence for the authenticated bot's current guild member. */
 export type DiscordGuildMemberRoleEvidence = Readonly<{
   roleIds: readonly string[];
+  guildJoinedAtMs?: number;
   user?: Readonly<{ id: string; label: string; isBot: boolean }>;
 }>;
 
@@ -319,6 +320,12 @@ function parseGuildChannels(value: unknown, guildId: string): readonly DiscordKn
   return channels;
 }
 
+export function readDiscordGuildJoinedAtMs(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const timestamp = Date.parse(value);
+  return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : undefined;
+}
+
 function parseGuildMemberRoleEvidence(
   value: unknown,
   expectedUserId: string,
@@ -342,7 +349,9 @@ function parseGuildMemberRoleEvidence(
   const userEvidence = memberUser && username && (memberUser.bot === undefined || typeof memberUser.bot === 'boolean')
     ? { id: expectedUserId, label: nonEmptyString(value.nick) ?? nonEmptyString(memberUser.global_name) ?? username, isBot: memberUser.bot === true }
     : undefined;
-  return { roleIds, ...(userEvidence ? { user: userEvidence } : {}) };
+  const guildJoinedAtMs = readDiscordGuildJoinedAtMs(value.joined_at);
+  return { roleIds, ...(userEvidence ? { user: userEvidence } : {}),
+    ...(guildJoinedAtMs === undefined ? {} : { guildJoinedAtMs }) };
 }
 
 function parseGuildRolePermissionEvidence(value: unknown): readonly DiscordGuildRolePermissionEvidence[] | null {
