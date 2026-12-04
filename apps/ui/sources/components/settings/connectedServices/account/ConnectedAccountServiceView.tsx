@@ -2152,6 +2152,8 @@ const ConnectedAccountServiceController = React.memo(
                 localize={localizeServiceText} onCancel={panelCancel}
                 onReady={configurationValues => setCompletedInstallation({ scope: installationScope, configuration: configurationValues })} />
         ) : null;
+        // What the body shows for the chosen method; its first step is only the footer's start action before it runs.
+        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirement : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
         return (
             <>
             <ConnectedAccountActionApprovalNotice execution={actionExecution} testID="connected-account-approval-pending" />
@@ -2181,7 +2183,8 @@ const ConnectedAccountServiceController = React.memo(
                     panelRef.current?.onModeChange?.(modeId);
                 }}
                 machineField={machineField}
-                flow={installation ?? (browserMachineUnavailableCode ? machineRequirement : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart)}
+                flow={panelFlow}
+                flowIsStartAction={panelFlow !== null && panelFlow === methodStart}
             />
             </>
         );

@@ -274,11 +274,13 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         />
     );
     const chrome = React.useMemo(() => !canManageInvitations ? null : teamInvitationSheetChrome(issued ? {
+        step: 'ready',
         title: t('teams.invitations.readyTitle'),
         subtitle: readyFacts,
         ...(deliveryResult?.status === 'sent' ? { subtitleTestID: 'team-invite-delivery-sent' } : {}),
         footer,
     } : {
+        step: 'draft',
         title: t('teams.invitations.inviteTitle', { team }),
         subtitle: t('teams.invitations.inviteLead'),
         footer,

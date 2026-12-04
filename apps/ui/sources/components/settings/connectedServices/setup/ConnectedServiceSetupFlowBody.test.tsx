@@ -109,6 +109,18 @@ describe('Connected service setup flow body', () => {
       .toEqual(['Opens Claude in a new tab.', undefined, 'Use a saved login.']);
   });
 
+  // A browser or code sign-in's first step is only the footer's start action: its chosen row opens no empty space, while
+  // the step stays mounted to hand the footer its primary.
+  it('opens no empty detail in a chosen row whose flow is only its start action, and keeps that flow mounted', async () => {
+    const screen = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="code" onSelectMethod={() => {}}
+      flow={<FlowMarker />} flowIsStartAction
+      methods={[{ id: 'browser', title: 'Sign in with ChatGPT', description: 'Opens ChatGPT.' },
+        { id: 'code', title: 'Sign in with a code', description: 'Enter a code.', descriptionNeeded: true }]} />);
+    const rows = screen.tree.findByType(HappierRadioChoiceList);
+    expect(rows.props.options.map((option: { detail?: unknown }) => option.detail === undefined)).toEqual([true, true]);
+    expect(collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id === 'flow-marker')).toHaveLength(1);
+  });
+
   // The chosen row already says how the method works: the flow inside it does not say it again.
   it('keeps a described method\'s own lead sentence out of its row, which already carries it', async () => {
     const flow = (

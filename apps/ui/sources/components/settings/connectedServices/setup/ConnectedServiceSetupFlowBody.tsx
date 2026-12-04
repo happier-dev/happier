@@ -119,6 +119,11 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     onSelectMethod?: (methodId: string) => void;
     flow?: React.ReactNode;
     /**
+     * The flow is only the method's start action, which the host draws in its footer (a browser or code sign-in before it
+     * runs): a chosen row then opens only what it needs (its Machine), not an empty space.
+     */
+    flowIsStartAction?: boolean;
+    /**
      * The Machine the chosen method runs on, as a labelled field under its steps ("Sign in on", "Import from"); the
      * controller passes it only where its host draws the Machine in the body (the Connect sheet).
      */
@@ -156,21 +161,20 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
         : methods[0]?.id ?? null;
     const choosing = methods.length > 1 && activeMethodId !== null;
     const asRows = choosing && methodsAsRows(methods, labels.fit);
-    const flow = (
-        <>
-            {props.state === 'preparing' || !props.flow ? (
-                <SurfaceStateCard
-                    testID="connected-service-setup:preparing"
-                    size="line"
-                    kind="loading"
-                    title={t('connectedServices.deviceAuth.preparing')}
-                />
-            ) : props.flow}
-            {props.machineField ? (
-                <HappierField label={props.machineField.label} theme={pluginTheme}>{props.machineField.control}</HappierField>
-            ) : null}
-        </>
-    );
+    const steps = props.state === 'preparing' || !props.flow ? (
+        <SurfaceStateCard
+            testID="connected-service-setup:preparing"
+            size="line"
+            kind="loading"
+            title={t('connectedServices.deviceAuth.preparing')}
+        />
+    ) : props.flow;
+    const machineField = props.machineField ? (
+        <HappierField label={props.machineField.label} theme={pluginTheme}>{props.machineField.control}</HappierField>
+    ) : null;
+    const flow = <>{steps}{machineField}</>;
+    // A start action alone draws nothing in the body; it stays mounted (beside the rows) to hand the footer its primary.
+    const idleInRow = asRows && props.flowIsStartAction === true && props.state !== 'preparing' && Boolean(props.flow);
     const label = t('connectedServicesSettings.setupHowToSignIn');
     return (
         <View style={styles.body} testID="connected-service-setup:flow"
@@ -190,11 +194,11 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
                                 title: method.title,
                                 ...(method.description ? { description: method.description } : {}),
                                 // The chosen method's own first step is its flow, opened in its row.
-                                detail: method.id === activeMethodId ? (
+                                detail: method.id !== activeMethodId || idleInRow && !machineField ? undefined : (
                                     <MethodDescribedByRow.Provider value={Boolean(method.description)}>
-                                        <View style={styles.rowFlow}>{flow}</View>
+                                        <View style={styles.rowFlow}>{idleInRow ? machineField : flow}</View>
                                     </MethodDescribedByRow.Provider>
-                                ) : undefined,
+                                ),
                             }))}
                             value={activeMethodId}
                             onChange={(id) => props.onSelectMethod?.(id)}
@@ -223,6 +227,11 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
             {/* The selected method's own first step is the flow (its form, or its one start action); there is
                 no generic Continue between choosing a way and seeing it. */}
             {asRows ? null : flow}
+            {idleInRow ? (
+                <MethodDescribedByRow.Provider value={Boolean(methods.find((method) => method.id === activeMethodId)?.description)}>
+                    {props.flow}
+                </MethodDescribedByRow.Provider>
+            ) : null}
         </View>
     );
 }

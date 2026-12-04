@@ -65,6 +65,7 @@ function InviteSheet(props: CustomModalInjectedProps & Readonly<{ frame: string 
     />
   );
   useModalCardChrome(props.setChrome, teamInvitationSheetChrome(ready ? {
+    step: 'ready',
     title: t('teams.invitations.readyTitle'),
     subtitle: teamInvitationReadyFacts({
       sent: props.frame === 'readyEmail',

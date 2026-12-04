@@ -64,6 +64,8 @@ export function teamInvitationSheetChrome(
     subtitle: string;
     subtitleTestID?: string;
     footer?: React.ReactNode;
+    /** The step shown: the issued invitation is a new step, so the card fits it instead of keeping the draft's height. */
+    step?: 'draft' | 'ready';
   }>,
 ): CustomModalChromeCardConfig {
   return {
@@ -71,6 +73,7 @@ export function teamInvitationSheetChrome(
     header: 'question',
     phonePresentation: 'sheet',
     scrollHost: 'bounded',
+    screenKey: input.step ?? 'draft',
     dimensions: { size: 'md' },
     testID: 'home-invite-people-dialog',
     title: input.title,
@@ -396,7 +399,7 @@ export function TeamInvitationReadyFooter(
     <ModalCardFooterActions>
       <RoundButton
         testID="team-invite-another"
-        display="inverted"
+        display="secondary"
         title={t('teams.invitations.inviteAnother')}
         disabled={props.busy}
         onPress={props.onAnother}
