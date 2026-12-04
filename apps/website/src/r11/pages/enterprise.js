@@ -56,8 +56,9 @@ sendOnArrival(flow, $$('.wire', flow));
 
 /* ── FAQ: the live page's questions that are still true, plus what a company asks about 0.3. ── */
 const CHEV = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+const faq = $('[data-faq]');
 const FAQ = [
-  ['Do we have to buy an enterprise tier?', 'No. There isn’t one. Every feature is free everywhere, under the MIT licence, including everything on this page. On Happier Cloud, Teams are free for three people, then $10 per seat per month. On your own server, there is nothing to count.'],
+  ['Do we have to buy an enterprise tier?', `No. There isn’t one. Every feature is free everywhere, under the MIT licence, including everything on this page. ${faq.dataset.planSummary} On your own server, there is nothing to count.`],
   ['Happier Cloud or self-hosted?', 'Your choice. Happier Cloud runs the Home and relay for you, so there is nothing to operate. Or run both on infrastructure you control: the server is one Docker image with SQLite or Postgres behind it. Conversations are end-to-end encrypted by default either way. Your model providers, identity provider and connected services keep their own data boundaries.'],
   ['Do we need a cloud account to use Happier?', 'No. Agents run on machines you already have: your people’s computers and the machines you share with your Team. Connecting your company’s cloud for sandboxes is an option on top, and that vendor bills you directly. Happier doesn’t sell compute; Happier Cloud charges for keeping more history.'],
   ['Which identity providers work?', 'Company sign-in works with OIDC, which covers providers such as Okta, Entra ID, Auth0 and Keycloak, and with WorkOS SSO, including SAML through WorkOS. People and Groups can sync through WorkOS Directory Sync. A self-hosted server can also restrict GitHub sign-in to your organisations and accept mTLS client certificates forwarded by your reverse proxy.'],
@@ -68,7 +69,7 @@ const FAQ = [
   ['Our organisation has zero data retention requirements.', 'Then run your own Home. Transcripts stay on infrastructure you control, encrypted, and you set how long the Home keeps them.'],
   ['What is the fastest way to evaluate it?', 'Start a team on Happier Cloud, invite one colleague, and share one machine and one conversation with them. Evaluating a self-hosted Home? Stand it up on a spare host, point one developer at it, and read <span class="token">GET /v1/features</span> to see exactly what that server tells its clients.'],
 ];
-$('[data-faq]').innerHTML = FAQ.map(([a, b], i) => `<details class="qa"${i === 0 ? ' open' : ''}><summary>${a}${CHEV}</summary><div class="qa__a"><p>${b}</p></div></details>`).join('');
+faq.innerHTML = FAQ.map(([a, b], i) => `<details class="qa"${i === 0 ? ' open' : ''}><summary>${a}${CHEV}</summary><div class="qa__a"><p>${b}</p></div></details>`).join('');
 
 mountPlanetStage($('[data-stage]'));
 world.ready();

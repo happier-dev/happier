@@ -4,7 +4,7 @@ import { useTheme } from '../../islands/themeStore';
 import { trackCtaClicked } from '../../analytics/events';
 import { useGitHubStars } from '../../components/useGitHubStars';
 import {
-    R11_MEGA_DOORS,
+    r11MegaDoors,
     FEATURE_COUNT,
     FEATURE_GROUPS,
     R11_TOP_LINKS,
@@ -91,9 +91,10 @@ function paintMegaIcons(container: HTMLElement | null, theme: 'dark' | 'light') 
 
 export type R11NavProps = {
     activeSlug?: string;
+    litePrice: string;
 };
 
-export function R11Nav({ activeSlug = '' }: R11NavProps) {
+export function R11Nav({ activeSlug = '', litePrice }: R11NavProps) {
     const { locale } = useI18n();
     const localeHref = useLocalePath();
     const { theme, toggle } = useTheme();
@@ -191,6 +192,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
     const toggleMenu = (id: MenuId) => setMenu((open) => (open === id ? null : id));
 
     const linkProps = (href: string) => resolveSiteLink(href, locale, localeHref);
+    const megaDoors = r11MegaDoors(litePrice);
 
     return (
         <>
@@ -363,7 +365,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                         </div>
 
                         <aside className="mega__doors mega__doors--r11" aria-label="Featured">
-                            {R11_MEGA_DOORS.map((door) => {
+                            {megaDoors.map((door) => {
                                 const resolved = linkProps(door.href);
                                 return (
                                     <a
@@ -516,7 +518,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
 
                     <div className="navsheet__body">
                         <div className="navsheet__doors">
-                            {R11_MEGA_DOORS.slice(1, 3).map((door) => {
+                            {megaDoors.slice(1, 3).map((door) => {
                                 const resolved = linkProps(door.href);
                                 return (
                                     <a

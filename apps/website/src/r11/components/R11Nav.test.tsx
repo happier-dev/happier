@@ -6,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DISCORD_INVITE_URL } from '../../data/community';
 import { LocaleProvider } from '../../i18n';
 import { AGENT_ROSTER, agentHref } from '../agentRoster';
+import { LITE_PRICE } from '../data/cloudPlans';
 import { STORE_KINDS, storeKindHref } from '../storeKinds';
 import { R11Nav } from './R11Nav';
 
 it('prerenders every dropdown with its links, hidden until opened', () => {
   const html = renderToStaticMarkup(
     <LocaleProvider locale="en" path="/">
-      <R11Nav />
+      <R11Nav litePrice={LITE_PRICE} />
     </LocaleProvider>,
   );
   const page = new DOMParser().parseFromString(html, 'text/html');
@@ -86,7 +87,7 @@ describe('R11 navigation', () => {
     await act(async () =>
       root.render(
         <LocaleProvider locale="en" path="/">
-          <R11Nav />
+          <R11Nav litePrice={LITE_PRICE} />
         </LocaleProvider>,
       ),
     );

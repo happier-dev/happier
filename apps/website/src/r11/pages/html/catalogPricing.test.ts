@@ -1,0 +1,75 @@
+// @vitest-environment jsdom
+
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 as CATALOG } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { expect, it } from 'vitest';
+
+import { render } from '../../../entry-server';
+import { HTML as enterprise } from './enterprise';
+import { HTML as features } from './features';
+
+const usd = (minor: number) => `$${minor % 100 === 0 ? minor / 100 : (minor / 100).toFixed(2)}`;
+
+it('keeps handwritten prices out of public page templates and navigation', () => {
+    const sources = import.meta.glob<string>([
+        '../../../pages/**/*.{ts,tsx}',
+        '../../navigation.ts',
+        '../**/*.{js,ts,tsx}',
+        '!**/*.test.*',
+        '!../changelog.js',
+    ], { eager: true, import: 'default', query: '?raw' });
+
+    const literalPrices = Object.entries(sources).flatMap(([file, source]) => {
+        // The Enterprise illustration reports sample credential usage, not a plan price.
+        const copy = file === './enterprise.ts'
+            ? source.replace(/\$\d+(?:\.\d+)? reported cost, and a week of daily usage\./, '')
+            : source;
+        return [...copy.matchAll(/\$\d+(?:[.,]\d+)*/g)].map(([amount]) => `${file}: ${amount}`);
+    });
+    expect(literalPrices).toEqual([]);
+});
+
+it('renders catalog prices in the Features teaser and in both versions of its featured link', () => {
+    const monthly = (id: string) => usd(CATALOG.config.plans.find((plan) => plan.id === id)!
+        .prices.find((price) => price.interval === CATALOG.billingInterval)!.amountMinor);
+
+    const rendered = new DOMParser().parseFromString(render('/features'), 'text/html');
+    const nav = rendered.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]');
+    const hub = rendered.querySelector('main .r11-door[href="/features/self-hosting"]');
+    expect(nav?.textContent).toContain(`${monthly('lite')}/mo`);
+    expect(hub?.textContent).toContain(`${monthly('lite')}/mo`);
+    expect(features).toContain(`Lite (${monthly('lite')}/mo)`);
+    expect(features).toContain(`Plus (${monthly('plus')}/mo)`);
+});
+
+it('shows the catalog Team Free allowance and bills every seat above it', () => {
+    const price = usd(CATALOG.team.seatPriceMinor);
+    const legacy = new DOMParser().parseFromString(enterprise, 'text/html');
+    const card = legacy.querySelector('.price')?.textContent;
+    const faq = legacy.querySelector('[data-faq]')?.getAttribute('data-plan-summary');
+    const rendered = new DOMParser().parseFromString(render('/enterprise'), 'text/html');
+    const page = rendered.querySelector('main .ent-cta-box')?.textContent;
+
+    expect(card).toContain(`Team Free for up to ${CATALOG.team.freeMaxMembers} members`);
+    expect(card).toContain(price);
+    expect(card).toContain('Every seat is billed');
+    for (const copy of [faq, page]) {
+        expect(copy).toContain(`Team Free covers up to ${CATALOG.team.freeMaxMembers} members`);
+        expect(copy).toContain(`${price} per seat per month`);
+        expect(copy).toMatch(/every seat is billed/i);
+    }
+});
+
+it('prerenders the plan retention limits in the badge showcase', () => {
+    const rendered = new DOMParser().parseFromString(render('/badges'), 'text/html');
+    const lite = CATALOG.config.plans.find((plan) => plan.id === 'lite')!;
+    const plus = CATALOG.config.plans.find((plan) => plan.id === 'plus')!;
+    for (const [id, days] of [
+        [CATALOG.free.id, CATALOG.free.limits.sessionRetentionDays],
+        [lite.id, lite.limits.sessionRetentionDays],
+        [plus.id, plus.limits.sessionRetentionDays],
+    ] as const) {
+        const row = rendered.querySelector(`[data-phases] [data-plan="${id}"]`)?.parentElement;
+        const duration = days === 365 ? '1 year' : `${days} days`;
+        expect(row?.textContent).toContain(duration);
+    }
+});

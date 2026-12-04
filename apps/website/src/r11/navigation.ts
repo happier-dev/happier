@@ -184,7 +184,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
 /** How many feature pages the menu lists: every count on the site reads this, never a literal. */
 export const FEATURE_COUNT = FEATURE_GROUPS.reduce((n, group) => n + group.items.length, 0);
 
-export const R11_MEGA_DOORS: MegaDoor[] = [
+export const r11MegaDoors = (litePrice: string): MegaDoor[] => [
     {
         slug: 'features',
         href: '/features',
@@ -227,7 +227,7 @@ export const R11_MEGA_DOORS: MegaDoor[] = [
         icon: 'homes',
         iconSize: 26,
         label: 'Self-hosting & plans',
-        body: 'Self-host free, or Cloud from $2.99/mo',
+        body: `Self-host free, or Cloud Lite at ${litePrice}/mo`,
         tint: '#58c99a',
     },
 ];

@@ -82,14 +82,6 @@ const dirHtml = (d, i) => `<section class="s dir" id="${d.id}" data-sky="${['emb
 </div></section>`;
 $('[data-dirs]').innerHTML = DIRS.map(dirHtml).join('');
 
-$('[data-phases]').innerHTML = [
-  ['night', 'Night', 'Before you join', 'The blank pass: no number and no fake QR.'],
-  ['free', 'First light', 'Free', 'Sessions kept 60 days after their last activity.'],
-  ['lite', 'Sunrise', 'Lite', '90 days. Arrives about a month after launch.'],
-  ['plus', 'Daybreak', 'Plus', 'A year after their last activity.'],
-  ['selfhosted', 'Full day', 'Self-hosted', 'No limits. Only your own rules.'],
-].map(([k, a, p, t]) => `<div class="phase"><canvas data-plan="${k}" data-size="104"></canvas><b>${p}</b><em>${a}</em><p>${t}</p></div>`).join('');
-
 /* ── Paint ─────────────────────────────────────────────────────────────── */
 const live = [];
 const opt = (c) => ({ size: +c.dataset.size, number: c.dataset.number ? +c.dataset.number : undefined, lit: c.dataset.lit ? +c.dataset.lit : undefined, pitch: c.dataset.pitch ? +c.dataset.pitch : undefined });

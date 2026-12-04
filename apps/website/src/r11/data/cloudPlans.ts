@@ -259,5 +259,10 @@ export const BACKUP_VAULT = CATALOG.addOns.backupVault.map((tier) => ({
   storage: `${tier.storageGb} GB`,
 }));
 
-/** Plus's monthly price, where a page names it in a sentence (/open). */
+/** Monthly prices for page copy and the navigation island's props. */
+export const LITE_PRICE = money(monthly(plan('lite').prices));
 export const PLUS_PRICE = money(monthly(plan('plus').prices));
+
+export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
+export const TEAM_SEAT_BILLING = CATALOG.team.allSeatsBilled ? 'Every seat is billed.' : '';
+export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} members. Larger teams pay ${TEAM_SEAT_PRICE} per seat per month. ${TEAM_SEAT_BILLING}`;

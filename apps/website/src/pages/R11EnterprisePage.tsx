@@ -3,6 +3,7 @@ import { Island } from '../islands';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
+import { TEAM_PRICING_SUMMARY } from '../r11/data/cloudPlans';
 import { computeTopologyHTML } from '../r11/engines/compute-topology.js';
 import { extrasListHTML, spotlightsHTML } from '../r11/editorialRenderer';
 
@@ -990,6 +991,7 @@ export function R11EnterprisePage() {
                                 Run the Home on your own infrastructure under the MIT licence, or let Happier Cloud run it
                                 for you. Talk to us about SSO, MDM rollout and self-hosting.
                             </p>
+                            <p>{TEAM_PRICING_SUMMARY}</p>
                             <div className="ed-acts" style={{ justifyContent: 'center', marginTop: 8 }}>
                                 <button
                                     type="button"

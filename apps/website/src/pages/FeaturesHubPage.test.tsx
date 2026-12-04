@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { LocaleProvider } from '../i18n';
 import { R11Nav } from '../r11/components/R11Nav';
+import { LITE_PRICE } from '../r11/data/cloudPlans';
 import { FEATURES, GROUPS, groupOf } from '../r11/engines/features-index.js';
 import { USE_CASES } from '../r11/useCases';
 import { FeaturesHubPage } from './FeaturesHubPage';
@@ -42,7 +43,7 @@ const menuGroups = (page: Document) =>
 
 it('puts every feature in the same one group on /features, in the Features menu and on its own page', () => {
   const hub = hubGroups(parse(<FeaturesHubPage />));
-  const menu = menuGroups(parse(<R11Nav />));
+  const menu = menuGroups(parse(<R11Nav litePrice={LITE_PRICE} />));
 
   // The hub's sections are the home map's groups, in its order, and each id is the group's anchor (/features#anywhere).
   expect(Object.keys(hub)).toEqual(GROUPS.map((g) => g.id));
@@ -78,7 +79,7 @@ it('puts every feature in the same one group on /features, in the Features menu 
 });
 
 it('links the use-case index from the desktop Use cases menu', () => {
-  const page = parse(<R11Nav />);
+  const page = parse(<R11Nav litePrice={LITE_PRICE} />);
   const uc = [...page.querySelectorAll('#r11-uc a')].map((a) =>
     a.getAttribute('href'),
   );
