@@ -21,6 +21,9 @@ import type { FeatureDecisionScopeParams } from '@/hooks/server/useFeatureDecisi
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
+import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -75,6 +78,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
   nativeSourceLabel: string | null;
   requesterSignInPurposes: readonly string[];
   connectedAccountDefaultsStatus: 'loading' | 'ready' | 'unavailable';
+  connectedAccountDefaultsBlockLine: AgentSessionStartBlockLine | null;
   requireConnectedAccountDefaultsReady: () => void;
   presentConnectedAccountPoolFailure: (
     failure: Exclude<SessionSpawnNewResultV1, { type: 'success' }>,
@@ -230,6 +234,20 @@ export function useNewSessionConnectedServices(params: Readonly<{
       : purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value
         ? 'ready'
         : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
+  const connectedAccountDefaultsBlockLine = React.useMemo<AgentSessionStartBlockLine | null>(() => {
+    if (connectedAccountDefaultsStatus !== 'unavailable') return null;
+    const code = purposeCatalog.reason ?? 'connected_account_purpose_catalog_unavailable';
+    return {
+      text: `${resolveConnectedServiceSettingsErrorMessage({ code })} (${code})`,
+      action: {
+        label: t('common.retry'),
+        testID: 'new-session-catalog.retry',
+        disabled: !purposeScope,
+        onPress: () => { if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes',
+          { sourceMachineId: params.sourceMachineId }); },
+      },
+    };
+  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeScope, params.sourceMachineId]);
   const requireConnectedAccountDefaultsReady = React.useCallback(() => {
     if (hasOptimisticBindings && !areServerAccountScopesEqual(getActiveServerAccountScope(), activeScope)) {
       throw new ConnectedAccountCatalogOperationError('connected_account_purpose_catalog_unavailable');
@@ -711,6 +729,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
   const nativeSourceLabel = supportedConnectedServiceIds.length > 0
     ? presentNativeRouteSourceLabel({ label: authLabel.label, authSource: nativeAuthSource }) : null;
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, connectedServicesRecoveryAction };
 }

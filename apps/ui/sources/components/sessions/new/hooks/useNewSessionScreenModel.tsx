@@ -2065,6 +2065,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         hasExplicitBindings,
         connectedServicesModelProbeCacheIdentity,
         connectedAccountDefaultsStatus: discoveredConnectedAccountDefaultsStatus,
+        connectedAccountDefaultsBlockLine: discoveredConnectedAccountDefaultsBlockLine,
         requireConnectedAccountDefaultsReady: requireDiscoveredConnectedAccountDefaultsReady,
         presentConnectedAccountPoolFailure,
         agentNewSessionOptions,
@@ -4696,12 +4697,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? { owner: selectedMachine.access.custodian.displayName || null,
             machine: selectedMachineSentenceName ?? selectedMachine.id, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
         : undefined, [selectedMachine, selectedMachineSentenceName, targetAccountScopeResolution, requesterSignInPurposes]);
+    const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
+        ? discoveredConnectedAccountDefaultsBlockLine : null;
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
             disabledReason: createAdmission.disabledReason, translate: t,
-            agentStartBlock: teamCredentialModelRequirement.ready ? agentStartBlock : null,
+            agentStartBlock: credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, teamCredentialModelRequirement.ready, requesterDisclosure],
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.

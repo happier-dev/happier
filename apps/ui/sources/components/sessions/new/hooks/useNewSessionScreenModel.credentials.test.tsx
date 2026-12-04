@@ -381,6 +381,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedIn' as const, connected: true, selected: 'native', acpReady: false, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'provider-catalog-unavailable', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'required-catalog-unavailable', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: false },
@@ -415,6 +416,7 @@ describe('New Session selected credential launch gate', () => {
             content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
                 inventory: [{ kind: 'account_row', id: profileId, revision: 1 }] } },
         });
+        let catalogFailed = scenario.selected.endsWith('catalog-unavailable');
         const pendingAcpRead = createDeferred<Response>();
         const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
@@ -431,7 +433,7 @@ describe('New Session selected credential launch gate', () => {
                 if (lateDraft && path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Promise.resolve(Response.json(
                     ProfileReferenceGuardReadResponseV1Schema.parse({ status: 'ready', revision: 1 })));
                 if (lateDraft && path === PROFILE_TRANSFER_ROUTE_V1) return Promise.resolve(Response.json(profileTransfer));
-                if (path === '/v1/account/entity-rows/connected-accounts/purposes' && scenario.selected === 'provider-catalog-unavailable') {
+                if (path === '/v1/account/entity-rows/connected-accounts/purposes' && catalogFailed) {
                     return Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
                 }
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
@@ -448,7 +450,7 @@ describe('New Session selected credential launch gate', () => {
             profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
-        if (scenario.selected !== 'provider-catalog-unavailable') {
+        if (!catalogFailed) {
             applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: purposeValue } }, true);
         }
         applyAcpCatalogSnapshot(scope, scenario.acpReady
@@ -667,6 +669,32 @@ describe('New Session selected credential launch gate', () => {
                 agentType: model.simpleProps.agentType,
                 statusBadges: model.simpleProps.statusBadges,
             });
+            if (scenario.selected === 'required-catalog-unavailable') {
+                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
+                    .toMatchObject({ status: 'unavailable' }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected real simple launcher');
+                expect(current.simpleProps.canCreate).toBe(false);
+                expect(current.simpleProps.connectionStatus?.text).toContain(getConnectedAccountCatalogValue(scope, 'purposes').reason);
+                expect(current.simpleProps.connectionStatus?.action?.label).toBe('Retry');
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...current.simpleProps} />);
+                try {
+                    expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState)
+                        .toMatchObject({ disabled: true });
+                    catalogFailed = false;
+                    const retry = panel.findByTestId('new-session-catalog.retry');
+                    expect(retry).toBeTruthy();
+                    await act(async () => { retry!.props.onPress(); });
+                    await vi.waitFor(() => {
+                        const recovered = hook.getCurrent();
+                        if (recovered.variant !== 'simple') throw new Error('Expected recovered launcher');
+                        expect(recovered.simpleProps.canCreate).toBe(true);
+                        expect(recovered.simpleProps.connectionStatus?.action?.testID).not.toBe('new-session-catalog.retry');
+                    });
+                } finally { await panel.unmount(); }
+                return;
+            }
             expect(model.simpleProps.canCreate, observedAdmission).toBe(scenario.ready);
             if (scenario.selected === 'provider-catalog-unavailable') {
                 await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes'))
