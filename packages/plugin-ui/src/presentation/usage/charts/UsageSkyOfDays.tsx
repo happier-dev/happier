@@ -145,7 +145,7 @@ type Star = Readonly<{
   level: 1 | 2 | 3 | 4;
   key: string;
   leader: UsageSkyLeader | null;
-  partial: boolean;
+  open: boolean;
 }>;
 
 /**
@@ -501,7 +501,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
               const radius = starRadius(star.level, small, geometry.scale);
               const rare = !ordinal;
               const openKey = byAgent && star.leader?.kind === 'agent' ? star.leader.agentId : 'accent';
-              if (star.partial)
+              if (star.open)
                 return (
                   <Circle
                     key={`s${star.index}`}
@@ -761,9 +761,9 @@ function layoutSky(
     const value = values[index];
     if (value !== null && value !== undefined && value > 0 && max > 0) {
       const point = [x(index), y(value, index)] as const;
-      const partial = day.partial === true || day.incomplete === true;
-      // Partial observations still have a mark, without contributing to the run line or average.
-      if (!partial) positions[index] = point;
+      // Historical coverage can be incomplete even when the admitted readings identify a leader.
+      const attributed = model.colourBy === 'leadingAgent' && (day.leader?.kind === 'agent' || day.leader?.kind === 'tie');
+      if (!day.partial && !day.incomplete) positions[index] = point;
       stars.push({
         index,
         x: point[0],
@@ -771,7 +771,7 @@ function layoutSky(
         level: level(value),
         key: day.date,
         leader: day.leader ?? null,
-        partial,
+        open: day.partial === true || (day.incomplete === true && !attributed),
       });
     } else floor.push({ index, x: x(index), unknown: day.state === 'unknown' });
   });

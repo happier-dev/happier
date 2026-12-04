@@ -64,6 +64,25 @@ describe('Sky of days', () => {
     } finally { mount.unmount(); }
   });
 
+  it('fills attributed historical readings even when their cost is incomplete, keeping the running day open', () => {
+    const days: UsageSkyModel['days'] = [
+      { date: '2026-11-05', state: 'active', value: 12, incomplete: true, leader: { kind: 'agent', agentId: 'codex' } },
+      { date: '2026-11-06', state: 'active', value: 8, incomplete: true, leader: { kind: 'agent', agentId: 'claude' } },
+      { date: '2026-11-07', state: 'active', value: 3, incomplete: true, partial: true, leader: { kind: 'agent', agentId: 'codex' } },
+    ];
+    const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={agents}
+      model={{ encoding: 'amount', colourBy: 'leadingAgent', days }} labels={{ ...labels, incomplete: 'Partial' }}
+      label="Sky of days" width={640} testID="sky" />);
+    try {
+      const open = [...mount.container.querySelectorAll('svg circle')].filter(node => node.getAttribute('fill') === paint.paper).length;
+      expect(open).toBe(1);
+      act(() => query(mount.container, 'sky-values-toggle')!.click());
+      const table = query(mount.container, 'sky-values')!.textContent!;
+      expect(table).toContain('2026-11-05 · Partial');
+      expect(table).toContain('Codex');
+    } finally { mount.unmount(); }
+  });
+
   it('keeps each drawing\'s gradients its own when two Skies share one page (wide and phone editions)', () => {
     const model: UsageSkyModel = { encoding: 'amount', colourBy: 'leadingAgent', days: [
       { date: '2026-09-01', state: 'active', value: 90, leader: { kind: 'agent', agentId: 'claude' } },
