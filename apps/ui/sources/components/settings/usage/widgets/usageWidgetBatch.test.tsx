@@ -1443,7 +1443,7 @@ describe('Usage page batch', () => {
       }
       const metrics = screen.findAllByType(HappierDataMetric);
       expect(metrics.find(metric => metric.props.testID === 'usage_period_summary.hero')?.props.value).toBe(1.3048);
-      expect(metrics.find(metric => metric.props.testID === 'usage_efficiency.perMtok')?.props.value).toBe(unpriced ? 0.6524 : 1.3048);
+      expect(metrics.find(metric => metric.props.testID === 'usage_efficiency.perMtok')?.props.value).toBe('—');
       const rows = screen.findByType(RankedRows).props.rows as { id: string; value: number | null }[];
       expect(rows.find(row => row.id === 'codex')?.value).toBe(1.25);
       expect(rows.find(row => row.id === 'claude')?.value).toBe(0.0548);

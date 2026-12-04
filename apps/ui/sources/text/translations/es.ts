@@ -17595,6 +17595,7 @@ settingsSession: {
             cacheHit: "Aciertos de caché",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} de diferencia a precio de lista`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens leídos de caché`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Sobre ${tokens} tokens con desglose`,
             perMillionTokens: "Por millón de tokens",
             perMergedPr: "Por PR fusionado",
             vsBefore: "frente a antes",

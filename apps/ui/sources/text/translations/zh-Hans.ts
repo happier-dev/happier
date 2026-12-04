@@ -17237,6 +17237,7 @@ settingsSession: {
             cacheHit: "缓存命中",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `按标价差额 ${amount}`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} 缓存读取令牌`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `基于有明细的 ${tokens} 个令牌`,
             perMillionTokens: "每百万令牌",
             perMergedPr: "每个已合并 PR",
             vsBefore: "与之前相比",

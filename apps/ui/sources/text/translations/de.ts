@@ -17753,6 +17753,7 @@ settingsSession: {
             cacheHit: "Cache-Treffer",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} Differenz zum Listenpreis`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} Cache-Lese-Tokens`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Über ${tokens} aufgeschlüsselte Tokens`,
             perMillionTokens: "Pro Million Tokens",
             perMergedPr: "Pro gemergtem PR",
             vsBefore: "ggü. davor",

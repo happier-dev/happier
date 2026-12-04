@@ -22,6 +22,7 @@ import {
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { UsageCostBasisChip, UsageModelPricesLine } from './UsageModelPrices';
 import { usageCostKindPhrase } from '../usageCostPresentation';
+import { readUsageSelectedCostFact } from '@/sync/api/account/usageAnalytics';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 
@@ -108,9 +109,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // The lead is the page cost. When exactly one displayed fact is that same money (its kind, its currency and its
   // amount), the lead says it once and carries that fact's token basis; the fact is not said again beneath it (design
   // review D2, Usage ruling 11-26, J-B76). Two figures that only print alike are never the same fact.
-  const leadMatches = total ? facts.filter((fact) => fact.kind === total.selection.kind
-    && fact.currency === total.selection.currency && fact.amountUsd === total.amountUsd) : [];
-  const leadFact = leadMatches.length === 1 ? leadMatches[0] : undefined;
+  const leadFact = pageCost ? readUsageSelectedCostFact(pageCost, facts) : undefined;
   const shownFacts = leadFact ? facts.filter((fact) => fact !== leadFact) : facts;
   // One qualifier, said once: when every fact is partial the band says so once, not under each figure (R9).
   const partialOnce = facts.length > 1 && facts.every((fact) => !fact.complete);

@@ -922,8 +922,10 @@ describe('one selected money basis across Usage bodies', () => {
     const selected = costBasis === 'auto' ? 11 : costBasis === 'estimated' ? 6 : costBasis === 'reported' ? 7 : null;
     expect(projectUsagePageCost(slice.accounting!, costBasis).amountUsd).toBe(selected);
     expect(metrics.find(metric => metric.props.testID === 'whole-summary.hero')?.props.value).toBe(selected ?? '—');
+    // Estimated money has 20 witnessed tokens. The aggregate report has no
+    // tokens in its cost fact, and the mixed amount has no joint token basis.
     expect(metrics.find(metric => metric.props.testID === 'whole-efficiency.perMtok')?.props.value)
-      .toBe(selected === null ? '—' : selected / total.tokens.total * 1e6);
+      .toBe(costBasis === 'estimated' ? 300_000 : '—');
     // Each kind of money is said once in Cost facts: by the lead when it is that money (D2), else by its fact.
     const said = metrics.filter(metric => /^whole-facts\.(total|fact\.)/.test(String(metric.props.testID)))
       .map(metric => metric.props.value);
@@ -1275,7 +1277,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findByType(RankedRows).props.rows.find((row: { id: string }) => row.id === 'claude').annotation ?? '')
       .not.toContain(t('usage.board.page.kindMixed'));
     expect(screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'qa-cost-efficiency.perMtok')?.props.value)
-      .toBeCloseTo(total / captured.totals.tokens.total! * 1e6);
+      .toBe('—');
   });
   it('groups the real QA Haiku aliases once, conserves their tokens, and keeps Haiku 5.5 distinct', async () => {
     const query = normalizeUsageQuery({ breakdown: ['model'], metric: 'tokens' });
@@ -1320,8 +1322,14 @@ describe('one selected money basis across Usage bodies', () => {
       ? { ...createEmptyUsageTokens(), input: amount }
       : addUsageMeasuredTokens({ ...tokens, input: amount / 4, total: amount / 4 },
         { ...createEmptyUsageTokens(), input: amount * 3 / 4 });
-    const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals, tokens: measured(400) } };
-    const previous = { ...accounting, totals: { ...accounting.totals, tokens: measured(200) } };
+    const pricedAccounting = (amount: number) => {
+      const fixture = props.slice.accounting!;
+      return repriceUsageAnalyticsResponse({ ...fixture, totals: { ...fixture.totals, tokens: measured(amount) },
+        contributions: fixture.contributions!.map(row => ({ ...row, tokens: measured(amount / 2) })),
+      }, bundledUsageModelPriceCatalog);
+    };
+    const accounting = pricedAccounting(400);
+    const previous = pricedAccounting(200);
     const slice = resolveUsagePageAggregation({ queries: [query], accounting: [
       { query, status: 'available', value: accounting },
       { query: resolveUsageComparisonQuery(query)!, status: 'available', value: previous },
@@ -1334,10 +1342,15 @@ describe('one selected money basis across Usage bodies', () => {
   it.each([23, 5_701])('uses the same comparison presentation for Efficiency with %s preceding tokens', async previousTokens => {
     const props = mountedCosts();
     const query = normalizeUsageQuery({ ...props.query, period: { startMs: day, endMs: 2 * day } });
-    const accounting = { ...props.slice.accounting!, totals: { ...props.slice.accounting!.totals,
-      tokens: { ...tokens, input: 25, total: 25 } } };
-    const previous = { ...accounting, totals: { ...accounting.totals,
-      tokens: { ...tokens, input: previousTokens, total: previousTokens } } };
+    const pricedAccounting = (count: number) => {
+      const fixture = props.slice.accounting!;
+      const measured = (n: number) => ({ ...tokens, input: n, total: n });
+      return repriceUsageAnalyticsResponse({ ...fixture, totals: { ...fixture.totals, tokens: measured(count) },
+        contributions: fixture.contributions!.map((row, i) => ({ ...row, tokens: measured(i === 0 ? 1 : count - 1) })),
+      }, bundledUsageModelPriceCatalog);
+    };
+    const accounting = pricedAccounting(25);
+    const previous = pricedAccounting(previousTokens);
     // The page reads the canonical preceding-range query (totals only, no charts or insights).
     const priorQuery = resolveUsageComparisonQuery(query)!;
     const slice = resolveUsagePageAggregation({ queries: [query], accounting: [

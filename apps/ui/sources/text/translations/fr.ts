@@ -17469,6 +17469,7 @@ settingsSession: {
             cacheHit: "Taux de cache",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} d'écart au prix catalogue`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} jetons lus en cache`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Sur ${tokens} jetons détaillés`,
             perMillionTokens: "Par million de jetons",
             perMergedPr: "Par PR fusionnée",
             vsBefore: "vs avant",

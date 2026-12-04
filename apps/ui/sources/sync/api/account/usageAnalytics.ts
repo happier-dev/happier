@@ -1,4 +1,4 @@
-import { projectUsagePageCost, resolveEffectiveUsageCostUsd, resolveUsageCostPresentationSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { isMonetaryUsageFact, projectUsagePageCost, resolveEffectiveUsageCostUsd, resolveUsageCostPresentationSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageBucketBounds, resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
@@ -17,6 +17,7 @@ import type {
     UsageCostMode as ProtocolUsageCostMode,
 } from '@happier-dev/protocol/usage/usageCostFacts';
 
+import { projectUsageCostFactTotals, type UsageCostFactTotal } from '@happier-dev/protocol/usage/usageCostFactTotals';
 import type { UsageDataPoint, UsageTotals } from './apiUsage';
 import { calculateTotals, getRecordTotal } from './apiUsage';
 import { formatUsageDimensionLabel } from './formatUsageDimensionLabel';
@@ -291,7 +292,7 @@ export interface UsageEfficiencyViewModel {
     cacheHitRatePct: number | null;
     cachedReadTokens: number | null;
     inputTokens: number | null;
-    /** effectiveUsd / totalTokens × 1e6, or null without tokens and cost. */
+    /** Selected cost per million tokens represented by that same money fact, when known. */
     costPerMtokUsd: number | null;
     currency: string;
 }
@@ -1556,25 +1557,45 @@ export function buildUsagePunchCard(activity: UsageAnalyticsActivityViewModel): 
  * are pure client derivations that return `null` when their basis is missing —
  * never a fabricated 0% or $0.
  */
+export function readUsageSelectedCostFact(
+    cost: UsagePageCostProjection,
+    facts: readonly UsageCostFactTotal[],
+): UsageCostFactTotal | undefined {
+    const { selection, amountUsd } = cost;
+    if (!selection || amountUsd === null) return undefined;
+    return facts.find(fact => fact.kind === selection.kind && fact.currency === selection.currency
+        && fact.amountUsd === amountUsd && isMonetaryUsageFact(fact));
+}
+
+function costPerMtok(amountUsd: number | null, tokens: number | null): number | null {
+    return tokens !== null && tokens > 0 && amountUsd !== null && amountUsd >= 0
+        ? amountUsd / tokens * 1_000_000 : null;
+}
+
+export function buildUsageCostPerMtok(cost: UsagePageCostProjection): number | null {
+    // The independently reported monetary kinds can overlap. A mixed or otherwise unmatched
+    // amount has no witnessed token population in the published facts.
+    const priced = readUsageSelectedCostFact(cost, projectUsageCostFactTotals(cost.accounting.costFacts ?? []));
+    return priced ? costPerMtok(cost.amountUsd, resolveUsageMeasuredTokens(priced.tokens).total) : null;
+}
+
 export function buildUsageEfficiency(
     overview: UsageTotals,
-    costPresentation: NonNullable<UsageAnalyticsViewModel['costPresentation']>,
+    cost: UsagePageCostProjection | NonNullable<UsageAnalyticsViewModel['costPresentation']>,
 ): UsageEfficiencyViewModel {
     const inputTokens = overview.tokenBreakdown.input ?? null;
     const cachedReadTokens = overview.tokenBreakdown.cacheRead ?? null;
     const cacheBasis = inputTokens === null || cachedReadTokens === null ? null : inputTokens + cachedReadTokens;
     const cacheHitRatePct = cacheBasis !== null && cacheBasis > 0 && cachedReadTokens !== null ? (cachedReadTokens / cacheBasis) * 100 : null;
-    const totalTokens = overview.totalTokens;
-    const effectiveUsd = costPresentation.effectiveUsd;
-    const costPerMtokUsd = totalTokens !== null && totalTokens > 0 && effectiveUsd !== null && effectiveUsd >= 0
-        ? (effectiveUsd / totalTokens) * 1_000_000
-        : null;
+    const costPerMtokUsd = 'accounting' in cost
+        ? buildUsageCostPerMtok(cost)
+        : costPerMtok(cost.effectiveUsd, overview.totalTokens);
     return {
         cacheHitRatePct,
         cachedReadTokens,
         inputTokens,
         costPerMtokUsd,
-        currency: costPresentation.currency,
+        currency: 'accounting' in cost ? cost.selection?.currency ?? 'USD' : cost.currency,
     };
 }
 
@@ -1679,7 +1700,7 @@ export function buildUsageAnalyticsViewModel(
             engines: buildUsageLeaderTrends(engineTimeline()),
             agents: buildUsageAgentTrends(engineTimeline()),
         }));
-        const efficiency = memoizeViewSection(() => buildUsageEfficiency(categoryOverview(), costPresentation()));
+        const efficiency = memoizeViewSection(() => buildUsageEfficiency(categoryOverview(), pageCost()));
         const cacheSavings = memoizeViewSection(() => buildUsageCacheSavings(overview(), source.insights?.cacheSavingsUsd));
         const context = memoizeViewSection(() => buildUsageContextViewModel(
             categoryOverview(),

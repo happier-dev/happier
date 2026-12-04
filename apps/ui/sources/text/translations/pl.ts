@@ -17739,6 +17739,7 @@ settingsSession: {
       cacheHit: "Trafienie w pamięć podręczną",
       cacheListPriceDifference: ({ amount }: { amount: string | number }) => `${amount} różnicy według cennika`,
       cacheReadTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokenów odczytanych z pamięci podręcznej`,
+      tokensWithBreakdown: ({ tokens }: { tokens: string }) => `Na podstawie ${tokens} tokenów z podziałem`,
       perMillionTokens: "Na milion tokenów",
       perMergedPr: "Na scalony PR",
       vsBefore: "względem wcześniej",

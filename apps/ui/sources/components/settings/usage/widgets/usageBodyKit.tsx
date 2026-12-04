@@ -35,6 +35,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { useRegisterUsageBodyReadingPlaceholder } from './usageBodyHeightMemory';
 import {
   buildUsageAnalyticsViewModel,
+  buildUsageCostPerMtok,
   resolveResponseDayStreaks,
   type UsageAnalyticsViewModel,
 } from '@/sync/api/account/usageAnalytics';
@@ -378,12 +379,13 @@ export function useUsageComparisonCost(
   slice: UsageQueryResultSlice,
   costBasis: UsageQuery['costBasis'],
   selection: UsagePageCostProjection['selection'] | undefined,
+  measure: 'total' | 'perMtok' = 'total',
 ): number | null {
   const accounting = useUsageAnalyticsAccounting(slice.comparison?.accounting);
   const kind = selection?.kind;
   const currency = selection?.currency;
   const mode = selection?.mode;
-  const key = JSON.stringify(['comparison', costBasis, kind, currency, mode]);
+  const key = JSON.stringify(['comparison', costBasis, kind, currency, mode, measure]);
   const amount = React.useMemo(() => {
     if (!accounting || kind === undefined || currency === undefined) return null;
     // Selection objects can be replaced by an unrelated current-range revision;
@@ -391,10 +393,11 @@ export function useUsageComparisonCost(
     const byKey = usageBodyProjections(accounting);
     const cached = byKey.get(key);
     if (typeof cached === 'number' || cached === null) return cached;
-    const amount = projectUsagePageCost(accounting, costBasis, { kind, currency, ...(mode === undefined ? {} : { mode }) }).amountUsd;
+    const projection = projectUsagePageCost(accounting, costBasis, { kind, currency, ...(mode === undefined ? {} : { mode }) });
+    const amount = measure === 'perMtok' ? buildUsageCostPerMtok(projection) : projection.amountUsd;
     byKey.set(key, amount);
     return amount;
-  }, [accounting, costBasis, kind, currency, mode]);
+  }, [accounting, costBasis, kind, currency, mode, measure]);
   if (slice.comparison?.accounting && slice.comparison.accounting !== accounting) {
     usageBodyProjections(slice.comparison.accounting).set(key, amount);
   }

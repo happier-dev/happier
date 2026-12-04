@@ -17876,6 +17876,7 @@ settingsSession: {
             cacheHit: "キャッシュヒット",
             cacheListPriceDifference: ({ amount }: { amount: string | number }) => `定価との差 ${amount}`,
             cacheReadTokens: ({ tokens }: { tokens: string | number }) => `キャッシュ読み取り ${tokens} トークン`,
+            tokensWithBreakdown: ({ tokens }: { tokens: string }) => `内訳のある ${tokens} トークンが対象`,
             perMillionTokens: "100 万トークンあたり",
             perMergedPr: "マージ済み PR あたり",
             vsBefore: "前と比較",

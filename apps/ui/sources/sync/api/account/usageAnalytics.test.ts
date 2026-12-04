@@ -1481,6 +1481,27 @@ describe('usage dashboard derivations', () => {
         });
     });
 
+    it('uses priced tokens for the selected cost and shows the measured token mix separately', () => {
+        const response = buildResponseWithSeries();
+        const priced = { input: 300, output: 100, cacheRead: 100, cacheWrite: 0, reasoning: 0, total: 500 };
+        const categoryTokens = { ...priced, output: 200, total: 600 };
+        const noBreakdown = { input: null, output: null, cacheRead: null, cacheWrite: null, reasoning: null, total: 400 };
+        const view = buildUsageAnalyticsViewModel({ ...response,
+            totals: { ...response.totals, tokens: { ...categoryTokens, total: 1000 },
+                cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
+            costPresentation: { mode: 'auto', effectiveUsd: 5, currency: 'USD', source: 'provider_reported' },
+            tokenCategories: categoryTokens,
+            costFacts: [
+                { kind: 'reported', currency: 'USD', amountUsd: 5, tokens: priced, eventCount: 1, asOfMs: 1, complete: false, source: 'native' },
+                { kind: 'unpriced', currency: 'USD', amountUsd: null, tokens: { ...noBreakdown, output: 100, total: 500 },
+                    eventCount: 2, asOfMs: 1, complete: false, source: 'native' },
+            ],
+        }, baseState);
+        expect(view.efficiency.costPerMtokUsd).toBe(10_000);
+        expect(view.efficiency.cacheHitRatePct).toBe(25);
+        expect(view.composition.total).toBe(600);
+    });
+
     describe('buildUsageEfficiency (E-3 headlines)', () => {
         const overview = (input: number, cacheRead: number, total: number) => ({
             totalTokens: total,
@@ -1521,7 +1542,7 @@ describe('usage dashboard derivations', () => {
         expect(viewModel.hourRhythm.busiestHour).toBe(14);
         expect(viewModel.composition.segments).toHaveLength(5);
         expect(Object.keys(viewModel.leaderTrends.models)).toContain('claude');
-        expect(viewModel.efficiency.costPerMtokUsd).not.toBeNull();
+        expect(viewModel.efficiency.costPerMtokUsd).toBe(50_000);
     });
 
     function buildResponseWithSeries(): UsageAnalyticsQueryResponse {
@@ -1534,6 +1555,8 @@ describe('usage dashboard derivations', () => {
                 tokens: tokensOf(80),
                 cost: { reportedUsd: 4, estimatedUsd: 4, currency: 'USD', costSource: 'provider_reported', billingContext: 'api_usage' },
             },
+            costFacts: [{ kind: 'reported', currency: 'USD', amountUsd: 4, source: 'provider_reported',
+                tokens: tokensOf(80), eventCount: 4, asOfMs: 4, complete: true }],
             series: [
                 { bucketStartMs: 0, bucketEndMs: 1, eventCount: 1, tokens: tokensOf(10), cost },
                 { bucketStartMs: 1, bucketEndMs: 2, eventCount: 1, tokens: tokensOf(10), cost },

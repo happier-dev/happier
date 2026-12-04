@@ -44,7 +44,6 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
-import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 
 /** The waffle's legend: the strip's own key layout (one entry a row), never a page-local legend. */
 const MIX_KEY_LEGEND = { legend: 'compact', layout: 'key' } as const;
@@ -75,7 +74,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
-  const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis, view?.pageCost.selection);
+  const previousPerMtok = useUsageComparisonCost(props.slice, props.query.costBasis, view?.pageCost.selection, 'perMtok');
   const presentation = useWidgetPresentation();
   const phone = useDeviceType() === 'phone';
   const text = usePlanText();
@@ -96,31 +95,21 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
     if (isUsageReadOutstanding(props.slice, ['accounting'])) return <UsageBodyReading testID={`${props.testID}.loading`} shape={{ kind: 'mix' }} />;
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   }
-  const { composition } = view;
-  const totalTokens = props.slice.accounting ? resolveUsageMeasuredTokens(props.slice.accounting.totals.tokens).total : null;
-  const efficiency = { ...view.efficiency,
-    costPerMtokUsd: totalTokens !== null && totalTokens > 0 && view.pageCost.amountUsd !== null
-      ? view.pageCost.amountUsd / totalTokens * 1e6 : null,
-    currency: view.pageCost.selection?.currency ?? 'USD' };
-  const previous = props.slice.comparison?.accounting;
-  const previousTokens = previous ? resolveUsageMeasuredTokens(previous.totals.tokens).total : null;
-  const previousPerMtok =
-    previousTokens !== null && previousTokens > 0 && previousCost !== null
-      ? (previousCost /
-          previousTokens) *
-        1e6
-      : null;
+  const { composition, efficiency } = view;
+  const breakdownCaption = composition.total !== null && composition.total !== view.hero.totalTokens
+    ? t('usage.board.page.tokensWithBreakdown', { tokens: formatTokenCount(composition.total) }) : null;
   const perMtokComparison = usageComparison(efficiency.costPerMtokUsd, previousPerMtok);
   const costCaption = usagePageCostCaption(view.pageCost, props.query.sources, basisSaid);
-  const hasRatios =
-    efficiency.cacheHitRatePct !== null || efficiency.costPerMtokUsd !== null;
   const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);
   const segments = usageCompositionSegments(composition, (index) =>
     usageSeriesColor(theme, index),
   );
+  const hasTokenAndCostFacts = view.pageCost.amountUsd !== null && (view.hero.totalTokens ?? 0) > 0;
+  const hasEfficiencyFacts = efficiency.cacheHitRatePct !== null || efficiency.costPerMtokUsd !== null
+    || hasTokenAndCostFacts || segments.length > 0;
   // Nothing was recorded in the period: the page says so once; this card keeps one quiet line.
-  if (!hasRatios && segments.length === 0 && pageNothingRecorded) return <UsageBodyNothingYet testID={props.testID} />;
-  if (!hasRatios && segments.length === 0)
+  if (!hasEfficiencyFacts && pageNothingRecorded) return <UsageBodyNothingYet testID={props.testID} />;
+  if (!hasEfficiencyFacts)
     return (
       <UsageBodyInsufficient
         testID={`${props.testID}.noBasis`}
@@ -128,10 +117,11 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
         reason={view.pageCost.amountUsd === null && costCaption ? costCaption : t('usage.board.page.efficiencyNoBasisReason')}
       />
     );
-  const cacheCaption = efficiency.cacheHitRatePct === null ? t('common.unavailable')
+  const cacheDetail = efficiency.cacheHitRatePct === null ? t('common.unavailable')
     : view.cacheSavings?.cacheSavingsUsd != null
       ? t('usage.board.page.cacheListPriceDifference', { amount: formatUsageCost(view.cacheSavings.cacheSavingsUsd, 'USD') })
       : t('usage.board.page.cacheReadTokens', { tokens: formatTokenCount(efficiency.cachedReadTokens) });
+  const cacheCaption = joinUsageCaption(cacheDetail, efficiency.cacheHitRatePct !== null ? breakdownCaption : null) || undefined;
   const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getPreferredLanguage());
   const exactCacheBasis = view.cacheSavings?.cacheSavingsUsd != null
     ? `USD ${formatHappierDataValue(view.cacheSavings.cacheSavingsUsd, getPreferredLanguage())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
@@ -139,7 +129,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
     label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? unknownFigure}
     valueFormatter={value => `${Math.round(value)}%`} caption={cacheCaption} />;
   const cacheHidden = exactCacheRate !== null && (`${Math.round(efficiency.cacheHitRatePct!)}%` !== exactCacheRate
-    || !cacheCaption.includes(formatHappierDataValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
+    || !cacheDetail.includes(formatHappierDataValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
   return (
     <View style={styles.body} testID={`${props.testID}.efficiency`}>
       {/* The figures keep their slots: an unknown is a quiet dash with its reason beneath. A figure with no producer
@@ -237,8 +227,10 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
           )}
         />
         </View>
-        <UsageChartValues theme={chartTheme} testID={`${props.testID}.mix`}
-          label={`${t('usage.context.tokenMixTitle')} · ${composition.total === null ? unknownValue : formatTokenCountLong(composition.total)} ${t('usage.board.page.tokensUnit')}`}
+        <UsageChartValues theme={chartTheme}
+          lead={breakdownCaption && efficiency.cacheHitRatePct === null ? <Text style={styles.mixCaption}>{breakdownCaption}</Text> : null}
+          testID={`${props.testID}.mix`}
+          label={`${t('usage.context.tokenMixTitle')} · ${composition.total === null ? unknownValue : formatTokenCountLong(composition.total)} ${t('usage.board.page.tokensUnit')}${breakdownCaption ? ` · ${breakdownCaption}` : ''}`}
           labels={usageChartValuesLabels()} table={{
             columns: [{ label: t('usage.context.tokenMixTitle') }, { label: t('usage.tokens') }, { label: '%' }],
             rows: composition.segments.map(segment => [t(`usage.tokenMix.${segment.key}`), segment.tokens === null ? unknownValue : formatTokenCountLong(segment.tokens),
