@@ -17,6 +17,8 @@ import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/con
 import * as persistence from '@/persistence';
 import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createDeferred } from '@/testkit/async/deferred';
+import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -101,7 +103,7 @@ const SOURCE_BOUND = {
     },
   },
   connectedServicesUpdatedAt: 11,
-  connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_source', createdAt: 1, source: 'first_spawn' },
+  connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_source', createdAt: 1, source: 'first_spawn' } satisfies ConnectedServiceMaterializationIdentityV1,
 };
 
 function readSealedMetadata(currentView: unknown): Record<string, unknown> {
@@ -214,7 +216,7 @@ describe('runSessionAgentTransition — the target binding comes from the one sp
           : { connectedAccountId: 'dest-login' }) },
       ...(scenario === 'team-quota-blocked-with-personal-sibling' ? [personalMember] : [])] });
     const cancel = new AbortController();
-    const entered = Promise.withResolvers<void>();
+    const entered = createDeferred<void>();
     const readGroup = vi.fn(async ({ groupId, signal }: { groupId: string; signal?: AbortSignal }) => {
       if (scenario === 'cancelled') {
         entered.resolve();

@@ -74,7 +74,7 @@ describe('native public-profile bootstrap composition', () => {
       credentials,
       logger,
       nativeAccountSettingsReady: accountCatalogWarmup?.settingsReady ?? Promise.resolve(false),
-      processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
+      processEnv: { NODE_ENV: 'test', HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false' },
       controlPort: 43101, machineId: 'machine-1', machineIdProvider: () => 'machine-1', runtimeId: 'runtime-1', cliVersion: '0.0.0',
         runningRuntime: { entrypoint: null, tree: null, builtAt: null, manifestVerified: false },
       startupSource: 'manual' as const, serviceLabel: undefined, daemonLogPath: '/tmp/daemon.log', controlToken: 'control',

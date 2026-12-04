@@ -398,7 +398,7 @@ await loadSyncSingletonForTests();
 const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 function observePickerRpc() {
     const original = machineRpc.machineRpcWithServerScope;
-    return vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(params: ServerScopedMachineRpcParams<A>) => {
+    return vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(params: ServerScopedMachineRpcParams<A, R>) => {
         const reply = params.method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS ? authOptionsRpc
             : params.method === CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD ? poolSelectionRpc : null;
         if (!reply) return original<R, A>(params);
@@ -697,7 +697,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const group = { service, groupId: 'identical-pool' };
         const entry = { ...catalogEntry, connectedAccounts: [declaration, { ...declaration, purpose: 'another-pool-purpose' }] };
         const record = { key: 'purposes', value: { v: 1, bindings: entry.connectedAccounts.map(({ purpose }) => ({
-            purpose: { consumer: identity, purpose }, target: { kind: 'group', ...group },
+            purpose: { consumer: identity, purpose }, target: { kind: 'group' as const, ...group },
         })) } } as const;
         const accountA = createDeferred<unknown>();
         const accountB = createDeferred<unknown>();

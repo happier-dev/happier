@@ -935,7 +935,9 @@ describe('confidential approval human continuation', () => {
             executionOriginV1: { v: 1, authority: 'present_user', surface: 'agent', caller: { kind: 'host' },
                 serverId, serverIdentityId: 'srv_confidential-home', sessionId: 'session-1', machineId: 'machine-1',
                 target: { kind: 'session', sessionId: 'session-1' }, actionId, requestId: 'approval-command-secret' } });
-        const artifact = { ...storage.getState().artifacts['approval-1']!, title: 'Provide the deployment token',
+        const existingArtifact = storage.getState().artifacts['approval-1'];
+        if (!existingArtifact?.isDecrypted) throw new Error('Expected the readable approval fixture');
+        const artifact = { ...existingArtifact, title: 'Provide the deployment token',
             header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
             headerVersion: 2, bodyVersion: 2, updatedAt: 2 };
         storage.getState().applyArtifacts([artifact]);

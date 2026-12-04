@@ -18,7 +18,7 @@ it.each([
     ['hosted widget', 'components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter.tsx', appPresentation],
     ['passive web document', 'components/ui/surfaces/framed/HtmlDocumentFrame.tsx', appPresentation],
     ['passive native document', 'components/ui/surfaces/framed/HtmlDocumentFrame.tsx', appPresentation, 'native'],
-] as const)('keeps %s outside its presentation/runtime implementation graph', (_name, entry, forbidden, platform = 'web') => {
+] as const)('keeps %s outside its presentation/runtime implementation graph', (_name, entry, forbidden, platform: 'web' | 'native' = 'web') => {
     const root = resolve(process.cwd(), 'sources');
     const seen = new Set<string>();
     const queue = [resolve(root, entry)];
