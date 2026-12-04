@@ -134,6 +134,18 @@ export function deploymentStateLabel(state: ReceiptState): string {
 export const readDeploymentMachineOnline = (machine: Machine | null): boolean | null =>
   machine ? isMachineOnline(machine) : null;
 
+/** When an offline Machine stopped answering (its last active timestamp), or null if online or unknown. */
+export const readDeploymentMachineOfflineSinceMs = (machine: Machine | null): number | null =>
+  machine && !isMachineOnline(machine) && typeof machine.activeAt === 'number' && machine.activeAt > 0
+    ? machine.activeAt
+    : null;
+
+/** Format a timestamp as 24-hour "HH:MM" for the in-sheet offline state line ("since 10:10"). */
+export function formatDeploymentClockTime(atMs: number): string {
+  const date = new Date(atMs);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 /** An operation by its name, for History's narrowing and anywhere a receipt's kind is said. */
 export function deploymentOperationLabel(operation: DeploymentReceiptHeaderV1['operation']): string {
   switch (operation) {

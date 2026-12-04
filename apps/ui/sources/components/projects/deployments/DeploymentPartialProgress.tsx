@@ -1,13 +1,20 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { presentActionFailureOutcome, type ApprovalFailureDiagnostics } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { t } from '@/text';
 import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentPartialResult } from './deploymentActionOutcome';
 import { deploymentStateLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { DeploymentStepStrip } from './DeploymentStepStrip';
+import { DEPLOYMENT_LOG_ERROR_LINE } from './DeploymentStepLogs';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { buildProjectOpenRoute } from '../activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '../activation/projectOpenPresentation';
@@ -24,6 +31,23 @@ export function DeploymentPartialProgress(props: Readonly<{
   testID: string;
   /** The saved Environment's name, as the person gave it. */
   environmentTitle?: string;
+  /** The app's name for the f-e12 partial platform sheet title and lead ("Couldn't deploy storefront"). */
+  appName?: string | null;
+  /** Platform name (e.g. "Vercel") when the platform created the project before its first build failed (f-e12). */
+  platformTitle?: string | null;
+  /** Step strip for the partial platform sheet (f-e12). */
+  steps?: readonly DeploymentStepV1[];
+  /** Log lines shown in the partial sheet's inset log band (f-e12). */
+  logLines?: readonly string[];
+  /** Three facts for the partial platform sheet (Created on {platform} / Saved in Happier / Stays until) (f-e12). */
+  partialFacts?: Readonly<{
+    createdOnPlatform?: string;
+    savedInHappier?: string;
+    staysUntil?: string;
+  }>;
+  /** Optional footer actions for the partial platform sheet (f-e12). */
+  onClose?: () => void;
+  onOpenEnvironment?: () => void;
   machine?: string;
   onOpenRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>) {
@@ -42,6 +66,95 @@ export function DeploymentPartialProgress(props: Readonly<{
         title={t('projects.deployments.deployCanceledTitle')}
         reason={t('projects.deployments.deployCanceledBody', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') })} />
     </View>;
+  }
+  // Partial platform deploy sheet (f-e12): platform created the project, then its first build failed.
+  if (props.platformTitle) {
+    const appLabel = props.appName ?? props.environmentTitle ?? t('projects.deployments.newEnvironment');
+    const digits = String(props.logLines?.length ?? 1).length;
+    const facts: FactStripFact[] = [
+      {
+        key: 'createdOnPlatform',
+        testID: `${testID}.facts.createdOnPlatform`,
+        label: t('projects.deployments.receipt.partialCreatedOn', { platform: props.platformTitle }),
+        value: props.partialFacts?.createdOnPlatform ?? appLabel,
+      },
+      {
+        key: 'savedInHappier',
+        testID: `${testID}.facts.savedInHappier`,
+        label: t('projects.deployments.receipt.partialSavedInHappier'),
+        value: props.partialFacts?.savedInHappier ?? (props.environmentTitle ? `${appLabel} · ${props.environmentTitle}` : appLabel),
+      },
+      {
+        key: 'staysUntil',
+        testID: `${testID}.facts.staysUntil`,
+        label: t('projects.deployments.receipt.partialStaysUntil'),
+        value: props.partialFacts?.staysUntil ?? t('projects.deployments.receipt.partialStaysUntilValue'),
+      },
+    ];
+    return (
+      <View testID={testID} style={styles.partialSheet}>
+        <View style={styles.partialHead}>
+          <Text variant="heading" style={styles.partialTitle} testID={`${testID}.title`}>
+            {t('projects.deployments.receipt.couldntDeployApp', { app: appLabel })}
+          </Text>
+          <Text variant="meta" style={styles.partialLead} testID={`${testID}.lead`}>
+            {t('projects.deployments.receipt.platformCreatedBuildFailed', { platform: props.platformTitle, app: appLabel })}
+          </Text>
+        </View>
+        {props.steps && props.steps.length > 0 ? (
+          <DeploymentStepStrip variant="full" steps={props.steps} testID={`${testID}.steps`} />
+        ) : null}
+        {props.logLines && props.logLines.length > 0 ? (
+          <View style={styles.partialLog} testID={`${testID}.log`}>
+            {props.logLines.map((line, index) => {
+              const isError = DEPLOYMENT_LOG_ERROR_LINE.test(line);
+              return (
+                <View key={`${index + 1}`} style={styles.partialLogRow}>
+                  <Text style={[styles.partialLogGutter, { minWidth: digits * 8 }]}>
+                    {String(index + 1)}
+                  </Text>
+                  <Text
+                    style={[styles.partialLogLine, isError ? styles.partialLogError : null]}
+                    testID={isError ? `${testID}.log.error.${index + 1}` : undefined}
+                  >
+                    {line}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+        <View style={styles.partialFacts} testID={`${testID}.facts`}>
+          <FactStrip facts={facts} layout="columns" />
+        </View>
+        <View style={styles.partialFooter} testID={`${testID}.footer`}>
+          <Text variant="meta" style={styles.partialFooterHint}>
+            {t('projects.deployments.receipt.partialFixThenDeployAgain')}
+          </Text>
+          {props.onClose || props.onOpenEnvironment ? (
+            <View style={styles.partialFooterActions}>
+              {props.onClose ? (
+                <RoundButton
+                  testID={`${testID}.close`}
+                  size="small"
+                  display="secondary"
+                  title={t('common.close')}
+                  onPress={props.onClose}
+                />
+              ) : null}
+              {props.onOpenEnvironment ? (
+                <RoundButton
+                  testID={`${testID}.openEnvironment`}
+                  size="small"
+                  title={t('projects.deployments.openEnvironment')}
+                  onPress={props.onOpenEnvironment}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      </View>
+    );
   }
   // One hand-off anatomy for every stop (R3 D4): the shared state line says what stopped, what to do and what exists
   // (the Environment by its name), with its one next step and the technical cause behind Details. What else the
@@ -82,4 +195,41 @@ export function DeploymentPartialProgress(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
   stop: { gap: theme.space.s12 },
+  partialSheet: { gap: theme.space.s16 },
+  partialHead: { gap: theme.space.s4 },
+  partialTitle: { color: theme.colors.text.primary },
+  partialLead: { color: theme.colors.text.secondary },
+  partialLog: {
+    backgroundColor: theme.colors.surface.inset,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.space.s12,
+    paddingVertical: theme.space.s10,
+    gap: theme.space.s2,
+  },
+  partialLogRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s10 },
+  partialLogGutter: {
+    ...Typography.mono(),
+    color: theme.colors.text.tertiary,
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+  },
+  partialLogLine: { ...Typography.mono(), color: theme.colors.text.primary, flex: 1, minWidth: 0 },
+  partialLogError: { color: theme.colors.state.danger.textForeground },
+  partialFacts: {
+    paddingTop: theme.space.s12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+  },
+  partialFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s12,
+    paddingTop: theme.space.s12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.subtle,
+    flexWrap: 'wrap',
+  },
+  partialFooterHint: { color: theme.colors.text.secondary, flex: 1, minWidth: 0 },
+  partialFooterActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 0 },
 }));

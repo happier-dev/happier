@@ -19,7 +19,7 @@ afterEach(() => {
   standardCleanup();
 });
 
-const { DeploymentStepStrip } = await import('./DeploymentStepStrip');
+const { DeploymentStepStrip, formatActiveStepElapsed, formatStepDuration, normalizeCancelledSteps } = await import('./DeploymentStepStrip');
 
 const STEPS: readonly DeploymentStepV1[] = [
   { id: 'clone', label: 'Clone', state: 'succeeded', durationMs: 4000 },
@@ -77,8 +77,50 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
         .findAll((node) => typeof node.props?.children === 'string')
         .map((node) => node.props.children as string);
       expect(syncTexts).toContain('4s');
+      // Active running step renders m:ss ("0:52") under its label (Fix 4).
+      const buildTexts = screen.findByTestId('strip.build')!
+        .findAll((node) => typeof node.props?.children === 'string')
+        .map((node) => node.props.children as string);
+      expect(buildTexts).toContain('0:52');
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('formats step durations >= 60s as m:ss ("1:02"), < 60s as "4s", and active step elapsed as m:ss ("0:41") (Fix 4)', async () => {
+    expect(formatStepDuration(4_000)).toBe('4s');
+    expect(formatStepDuration(45_000)).toBe('45s');
+    expect(formatStepDuration(62_000)).toBe('1:02');
+    expect(formatActiveStepElapsed(41_000)).toBe('0:41');
+    const steps: readonly DeploymentStepV1[] = [
+      { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
+      { id: 'build', label: 'Build', state: 'failed', durationMs: 62_000 },
+      { id: 'run', label: 'Run', state: 'running', durationMs: 41_000 },
+    ];
+    const screen = await renderScreen(
+      <DeploymentStepStrip variant="full" steps={steps} testID="strip" />,
+    );
+    try {
+      expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('4s');
+      expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('1:02');
+      expect(screen.findByTestId('strip.run.duration')?.props.children).toBe('0:41');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('normalizes steps after a cancelled step to pending and numbered without duration (Fix 10)', () => {
+    const raw: readonly DeploymentStepV1[] = [
+      { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
+      { id: 'build', label: 'Build', state: 'cancelled', durationMs: 58_000 },
+      { id: 'start', label: 'Start', state: 'succeeded', durationMs: 0 },
+      { id: 'route', label: 'Route', state: 'succeeded', durationMs: 0 },
+    ];
+    expect(normalizeCancelledSteps(raw)).toEqual([
+      { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
+      { id: 'build', label: 'Build', state: 'cancelled', durationMs: 58_000 },
+      { id: 'start', label: 'Start', state: 'pending' },
+      { id: 'route', label: 'Route', state: 'pending' },
+    ]);
   });
 });

@@ -82,8 +82,11 @@ describe('an outcome-unknown receipt while its Machine is not answering (PAGE-AC
         phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
       await waitForHomeGovernance(async () => {
         await act(async () => {});
-        expect(screen.getTextContent()).toContain(t('projects.deployments.machineOffline', { machine: 'Build box' }));
+        expect(screen.getTextContent()).toContain(t('projects.deployments.receipt.machineOfflineWaiting', { machine: 'Build box' }));
       });
+      expect(screen.findByTestId('project-deployments.receipt.machineOffline')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.receipt.machineOffline.since')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.receipt.notice.outcome_unknown')).toBeNull();
       expect(screen.findByTestId('project-deployments.receipt.rollback')).toBeNull();
     } finally {
       controller.retire();

@@ -435,10 +435,16 @@ it.each(['already settled', 'following'] as const)('leads a failed Build band wi
     await vi.waitFor(() => expect(screen!.getTextContent()).toContain('Missing entry-point to Worker script'));
     await screen.update(renderBand(false));
     expect(readLogs.mock.calls.map(([input]) => input.ref)).toEqual(initial === 'following' ? ['build', 'build'] : ['build']);
-    const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string')
+    const numbers = new Set(screen.findByTestId('band.log.lines')!.findAll(node => typeof node.props?.children === 'string' && /^\d+$/.test(node.props.children))
       .map(node => node.props.children as string));
     // Line 2 is Wrangler's cause and line 16 the wrapper's error: those two, and nothing else.
     expect([...numbers].sort()).toEqual(['16', '2']);
+    // Error lines in the band are tinted with danger ink (Fix 5).
+    const nativeLines = (screen.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>).lines;
+    const errorLine = nativeLines.find(line => line.plainText.includes('Missing entry-point to Worker script'));
+    const normalLine = nativeLines.find(line => line.plainText.includes('Uploading field-guide-r7'));
+    expect(errorLine?.tokens.some(token => token.style.foreground === '#ff0000')).toBe(true);
+    expect(normalLine?.tokens.some(token => token.style.foreground !== undefined)).toBe(false);
     // Once it has ended, the cause wraps so it can be read whole.
     expect(clampedLines()).toBe(0);
   } finally {

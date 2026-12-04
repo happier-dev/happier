@@ -63,3 +63,44 @@ it('names what a refused deploy already made by its name, not its id', async () 
   expect(screen.getTextContent()).not.toContain('cmx45i4bd008e2pm23rsj49r1');
   expect(screen.getTextContent()).toContain('Production');
 });
+
+it('renders the f-e12 partial platform sheet with title, lead, strip, danger log, three facts, and footer actions (Fix 9)', async () => {
+  const onClose = vi.fn();
+  const onOpenEnvironment = vi.fn();
+  const screen = await renderScreen(
+    <DeploymentPartialProgress
+      testID="partial-sheet"
+      appName="storefront"
+      environmentTitle="Production"
+      platformTitle="Vercel"
+      progress={{ kind: 'partial', phase: 'deploy', environmentId: 'env-1', savedSecrets: [], errorCode: 'build_failed' }}
+      failure={{ errorCode: 'build_failed', error: 'build_failed' }}
+      steps={[
+        { id: 'push', label: 'Push', state: 'succeeded', durationMs: 4_000 },
+        { id: 'build', label: 'Build on Vercel', state: 'failed', durationMs: 62_000 },
+        { id: 'promote', label: 'Promote', state: 'pending' },
+        { id: 'route', label: 'Route', state: 'pending' },
+      ]}
+      logLines={[
+        'Running build command',
+        'error TS2345: Type mismatch in src/app.tsx',
+      ]}
+      onClose={onClose}
+      onOpenEnvironment={onOpenEnvironment}
+    />,
+  );
+  const text = screen.getTextContent();
+  expect(text).toContain('Couldn’t deploy storefront');
+  expect(text).toContain('Vercel created the project, but its first build failed. storefront is saved.');
+  expect(screen.findByTestId('partial-sheet.steps')).not.toBeNull();
+  expect(screen.findByTestId('partial-sheet.log')).not.toBeNull();
+  expect(screen.findByTestId('partial-sheet.log.error.2')).not.toBeNull();
+  expect(text).toContain('Created on Vercel');
+  expect(text).toContain('Saved in Happier');
+  expect(text).toContain('Stays until');
+  expect(text).toContain('Fix the build, then Deploy again on the environment');
+  await screen.pressByTestIdAsync('partial-sheet.close');
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await screen.pressByTestIdAsync('partial-sheet.openEnvironment');
+  expect(onOpenEnvironment).toHaveBeenCalledTimes(1);
+});

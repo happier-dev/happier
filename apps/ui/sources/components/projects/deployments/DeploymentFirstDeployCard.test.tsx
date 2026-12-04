@@ -338,7 +338,7 @@ describe('Deploy an app hand-off card (R10)', () => {
       steps: [
         { id: 'clone', label: 'Clone', state: 'succeeded' as const, durationMs: 4_000 },
         { id: 'build', label: 'Build', state: 'cancelled' as const, durationMs: 58_000 },
-        { id: 'deploy', label: 'Deploy', state: 'pending' as const },
+        { id: 'deploy', label: 'Deploy', state: 'succeeded' as const, durationMs: 0 },
       ],
     };
     const receipt = createDeploymentReceiptDetailV1();
@@ -364,8 +364,12 @@ describe('Deploy an app hand-off card (R10)', () => {
         node => node.props.testID === 'project-deployments.environment.run.steps',
       );
       expect(strip?.props.dimmed).toBe(true);
+      // Fix 10: steps after cancelled stay pending and numbered (not checked or timed).
+      expect(strip?.props.steps[2]).toEqual({ id: 'deploy', label: 'Deploy', state: 'pending' });
       expect(screen.findByTestId('project-deployments.environment.run.caption')).not.toBeNull();
-      expect(screen.getTextContent()).toContain('Nothing changed.');
+      const text = screen.getTextContent();
+      expect(text).toContain('Nothing changed.');
+      expect(text).toContain('storefront is saved. Deploy it when you’re ready.');
     } finally {
       await screen.unmount();
       controller.retire();
@@ -401,7 +405,9 @@ describe('Deploy an app hand-off card (R10)', () => {
           { timeout: 10_000 },
         );
       });
-      expect(screen.getTextContent()).toContain('isn’t answering');
+      expect(screen.getTextContent()).toContain('isn’t answering. The deploy waits for it; what runs there keeps running.');
+      expect(screen.findByTestId('newApp.deploy.live.offlineSince')).not.toBeNull();
+      expect(screen.findByTestId('newApp.deploy.live.unconfirmed')).toBeNull();
     } finally {
       await screen.unmount();
       controller.retire();
@@ -425,10 +431,23 @@ describe('Deploy an app hand-off card (R10)', () => {
         images: [],
         machineResults: [],
         steps: [],
-        platform: platform({
-          sourceManifestFingerprint: 'source',
-          build: { location: 'provider' },
-        }),
+        platform: {
+          ...platform({
+            sourceManifestFingerprint: 'source',
+            build: { location: 'provider' },
+          }),
+          observation: {
+            v: 1,
+            state: 'running',
+            observedAtMs: 1,
+            providerDeploymentId: 'native-deployment',
+            urls: ['https://vercel.com/team/storefront/dpl_1'],
+            uploadProvenance: {
+              sourceManifestFingerprint: 'source',
+              build: { location: 'provider' },
+            },
+          },
+        },
       },
     });
     const phases: Phase[] = [];
@@ -447,7 +466,20 @@ describe('Deploy an app hand-off card (R10)', () => {
           { timeout: 10_000 },
         );
       });
-      expect(screen.getTextContent()).toContain('Pushed to Vercel');
+      const text = screen.getTextContent();
+      expect(text).toContain('Pushed to Vercel. Vercel builds it on its side; each push to main deploys again.');
+      expect(text).toContain('Open on Vercel');
+      expect(screen.findByTestId('newApp.deploy.live.openProvider')).not.toBeNull();
+      // Fix 6: 4-step platform strip (Push / Build on Vercel / Promote / Route).
+      const strip = screen.findAllByType(DeploymentStepStrip).find(
+        node => node.props.testID === 'project-deployments.environment.run.steps',
+      );
+      expect(strip?.props.steps.map((s: { label: string }) => s.label)).toEqual([
+        'Push',
+        'Build on Vercel',
+        'Promote',
+        'Route',
+      ]);
     } finally {
       await screen.unmount();
       controller.retire();
@@ -592,7 +624,8 @@ describe('Deploy an app hand-off card (R10)', () => {
       const text = screen.getTextContent();
       expect(text).toContain('storefront-fathom.vercel.app');
       expect(text).toContain('shop.fathom.dev');
-      expect(text).toContain('CNAME');
+      expect(text).toContain('DNS pending');
+      expect(text).toContain('Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.');
       expect(screen.findByTestId('newApp.deploy.live.checkAgain')).not.toBeNull();
       await screen.pressByTestIdAsync('newApp.deploy.live.checkAgain');
       expect(checkDomain).toHaveBeenCalledWith('domain-custom');
@@ -671,6 +704,114 @@ describe('Deploy an app hand-off card (R10)', () => {
       expect(screen.getTextContent()).toContain('app.fathom.dev');
       expect(screen.findByTestId('project-deployments.environment.live.statusNote')).not.toBeNull();
       expect(screen.getTextContent()).toContain('answers soon');
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('running card shows active step elapsed time under its label and omits header elapsed (Fix 4)', async () => {
+    const startedAtMs = Date.now() - 24 * 60_000;
+    const header = {
+      ...createDeploymentReceiptHeaderV1({
+        id: 'running-step-time',
+        state: 'running',
+        requestedAtMs: startedAtMs - 1_000,
+        startedAtMs,
+        settledAtMs: undefined,
+        contentArtifactId: 'running-step-time-content',
+      }),
+      steps: [
+        { id: 'sync', label: 'Sync', state: 'succeeded' as const, durationMs: 4_000 },
+        { id: 'build', label: 'Build', state: 'running' as const, durationMs: 41_000 },
+        { id: 'route', label: 'Route', state: 'pending' as const },
+      ],
+    };
+    const receipt = createDeploymentReceiptDetailV1();
+    const phases: Phase[] = [];
+    const { controller, element } = mount({
+      history: () => [header],
+      receipt,
+      phases,
+      builder: { name: 'vps-ams', machine: true },
+      platformTitle: null,
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => {
+        await vi.waitFor(
+          () => expect(screen.findByTestId('project-deployments.environment.run.steps.build.duration')).not.toBeNull(),
+          { timeout: 10_000 },
+        );
+      });
+      expect(screen.findByTestId('project-deployments.environment.run.elapsed')).toBeNull();
+      expect(screen.findByTestId('project-deployments.environment.run.steps.sync.duration')?.props.children).toBe('4s');
+      expect(screen.findByTestId('project-deployments.environment.run.steps.build.duration')?.props.children).toBe('0:41');
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('live result card shows "Just now · took 2 min" in the Deployed fact cell and copy + Open with glyph (Fix 7, f-e14)', async () => {
+    const now = Date.now();
+    const baseDetail = createDeploymentEnvironmentDetailV1();
+    const linkId = baseDetail.environment.runtimeTargetLinkId!;
+    const activeId = baseDetail.targetLinks[0]!.targetLink.activeDeploymentId!;
+    const header = createDeploymentReceiptHeaderV1({
+      id: activeId,
+      state: 'succeeded',
+      requestedAtMs: now - 121_000,
+      startedAtMs: now - 120_000,
+      settledAtMs: now,
+      contentArtifactId: 'live-f-e14-content',
+    });
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, ...header, targetLinkId: linkId, contentArtifactId: 'live-f-e14-content' },
+      content: {
+        sourceIntent,
+        sourceMethod: 'upload',
+        machines: [],
+        images: [],
+        machineResults: [],
+        steps: [],
+        platform: {
+          ...platform(),
+          observation: {
+            v: 1,
+            state: 'succeeded',
+            observedAtMs: now,
+            providerDeploymentId: 'native-deployment',
+            urls: ['https://storefront.fathom.dev'],
+          },
+        },
+      },
+    });
+    const phases: Phase[] = [];
+    const { controller, element } = mount({
+      detail: baseDetail,
+      history: () => [header],
+      receipt,
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      platformTitle: 'Vercel',
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => {
+        await vi.waitFor(
+          () => expect(screen.findByTestId('newApp.deploy.live.open')).not.toBeNull(),
+          { timeout: 10_000 },
+        );
+      });
+      expect(screen.findByTestId('newApp.deploy.live.copy')).not.toBeNull();
+      const deployedCell = screen.findByTestId('project-deployments.environment.serving.cells.deployed');
+      expect(deployedCell).not.toBeNull();
+      const deployedTexts = deployedCell!
+        .findAll(node => typeof node.props?.children === 'string')
+        .map(node => node.props.children as string);
+      expect(deployedTexts.some(text => text.includes('Just now') && text.includes('took 2 min'))).toBe(true);
     } finally {
       await screen.unmount();
       controller.retire();

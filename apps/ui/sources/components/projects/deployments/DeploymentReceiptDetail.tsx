@@ -42,7 +42,9 @@ import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Typography } from '@/constants/Typography';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -82,6 +84,8 @@ import {
   readDeploymentRefusalRecovery,
   deploymentReceiptPageTitle,
   deploymentEnvironmentSubject,
+  formatDeploymentClockTime,
+  readDeploymentMachineOfflineSinceMs,
   readDeploymentMachineOnline,
   deploymentRemovalVolumes,
   deploymentRemovalSteps,
@@ -270,10 +274,11 @@ export const DeploymentReceiptDetail = React.memo(
       healthServerId: props.serverId,
       health: receipt.environmentSnapshot.value,
     } : null, [persistedInvestigation, investigateSubject, value?.deployment, props.serverId, receipt.environmentSnapshot.value]);
-    // An uncertain outcome on one Machine names it when it is not answering, as the Overview does (R21-D7).
-    const unknownMachineId = opened?.deployment.state === 'outcome_unknown' && opened.content.machines.length === 1
+    // An in-progress or outcome-unknown deploy on one offline Machine shows the in-sheet offline state line (f-e6).
+    const singleMachineId = (running || opened?.deployment.state === 'outcome_unknown') && opened?.content.machines.length === 1
       ? opened.content.machines[0]! : null;
-    const unknownMachineOnline = useServerScopedMachine(props.serverId, unknownMachineId, readDeploymentMachineOnline);
+    const singleMachineOnline = useServerScopedMachine(props.serverId, singleMachineId, readDeploymentMachineOnline);
+    const singleMachineOfflineSinceMs = useServerScopedMachine(props.serverId, singleMachineId, readDeploymentMachineOfflineSinceMs);
     const { onOpenReceipt, onOpenPromotionReceipt } = props;
     // A remediation can land on another Environment of this Project; both open through this page's own receipt navigation.
     const openOutcomeReceipt = React.useMemo(() => ({ serverId: props.serverId,
@@ -546,7 +551,7 @@ export const DeploymentReceiptDetail = React.memo(
     // A failure that put the previous version back needs no rollback from its header: an older release is History's.
     const restoredAfterFailure = deployment.state === 'failed' && restored;
     // While the Machine is not answering a rollback could only wait for it, so it is not this page's lead.
-    const machineUnreachable = unknownMachineId !== null && unknownMachineOnline === false;
+    const machineUnreachable = singleMachineId !== null && singleMachineOnline === false;
     const rollbackButton = retainedTarget && rollback && retainedTarget.deploymentId !== bannerRollbackId && !restoredAfterFailure
       && !machineUnreachable ? (
       <RoundButton
@@ -792,13 +797,27 @@ export const DeploymentReceiptDetail = React.memo(
                 title={t('projects.deployments.receipt.requestingRollback')}
               />
             ) : null}
-            {!pressAttention && !requestingRollback && notice ? (
+            {!pressAttention && !requestingRollback && machineUnreachable && singleMachineId ? (
+              <ItemGroup header="none" testID="project-deployments.receipt.machineOffline">
+                <View style={styles.machineOfflineLine}>
+                  <StatusDot color={theme.colors.text.tertiary} size={6} />
+                  <Text variant="body" style={styles.machineOfflineText}>
+                    {t('projects.deployments.receipt.machineOfflineWaiting', { machine: machineName(singleMachineId) })}
+                  </Text>
+                  {singleMachineOfflineSinceMs !== null ? (
+                    <Text variant="meta" style={styles.machineOfflineSince} testID="project-deployments.receipt.machineOffline.since">
+                      {t('projects.deployments.receipt.sinceTime', { time: formatDeploymentClockTime(singleMachineOfflineSinceMs) })}
+                    </Text>
+                  ) : null}
+                </View>
+              </ItemGroup>
+            ) : null}
+            {!pressAttention && !requestingRollback && notice && !(machineUnreachable && noticeState === 'outcome_unknown') ? (
               <AttentionBanner
                 testID={`project-deployments.receipt.notice.${noticeState}`}
                 tone={notice.tone}
                 title={deploymentStateLabel(noticeState)}
-                description={machineUnreachable && unknownMachineId
-                  ? t('projects.deployments.machineOffline', { machine: machineName(unknownMachineId) }) : notice.text}
+                description={notice.text}
                 // An unknown outcome is settled by looking at what runs: the Machine's Services say it.
                 {...(deployment.state === 'outcome_unknown' && content.machines.length === 1 ? { action: {
                   label: t('projects.deployments.openMachineServices'),
@@ -1221,6 +1240,23 @@ const styles = StyleSheet.create((theme) => ({
   // The strip sits in a sheetless section, so it starts on the section's own edge like the title above it.
   facts: {
     paddingBottom: theme.space.s8,
+  },
+  machineOfflineLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s12,
+  },
+  machineOfflineText: {
+    color: theme.colors.text.secondary,
+    flex: 1,
+    minWidth: 0,
+  },
+  machineOfflineSince: {
+    color: theme.colors.text.tertiary,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
 }));
 

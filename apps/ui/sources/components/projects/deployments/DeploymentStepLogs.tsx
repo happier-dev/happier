@@ -50,6 +50,10 @@ import { useReceiptRead } from './useDeploymentReads';
 type Row = Readonly<{ id: string; label: string; step: DeploymentStepV1 | null; log: DeploymentLogReference | null }>;
 type Filter = 'all' | 'failed';
 
+/** Log lines that report an error or failure: tinted with the theme's danger ink in the log band (f-e9, f-e6). */
+export const DEPLOYMENT_LOG_ERROR_LINE =
+  /^\s*(?:✘|✗|×|\[ERROR\]|ERR!|(?:[A-Za-z]*Error|error|ERROR|fatal|FATAL|FAIL)(?:\[[^\]]+\]|\s+TS\d+)?(?::|\s))|\b(?:error TS\d+|ERR!|Command failed|exited with (?:code|status) [1-9]|connection (?:lost|refused|reset|timed out)|not answering)\b/iu;
+
 const ADMISSION_CODES = new Set([
   'service_admission_unavailable',
   'admission_unavailable',
@@ -561,6 +565,21 @@ function StepLogBody(
     );
   }
   const viewer = logs.viewer;
+  // Tint error lines in the card's log band with the theme's danger ink via AnsiText's standard danger mapping (f-e9, f-e6).
+  const bandLines = React.useMemo(() => {
+    if (props.tail === undefined || !viewer?.lines) return viewer?.lines ?? null;
+    let changed = false;
+    const mapped = viewer.lines.map((line) => {
+      if (!DEPLOYMENT_LOG_ERROR_LINE.test(line.plainText)) return line;
+      if (line.tokens.some((token) => token.style.foreground !== undefined)) return line;
+      changed = true;
+      const tokens = line.tokens.length > 0
+        ? line.tokens.map((token) => ({ ...token, style: { ...token.style, foreground: '#ff0000' } }))
+        : [{ text: line.plainText, start: 0, end: line.plainText.length, style: { foreground: '#ff0000' } }];
+      return { ...line, tokens };
+    });
+    return changed ? mapped : viewer.lines;
+  }, [props.tail, viewer?.lines]);
   if (!logs.index || !viewer) {
     const first = logs.first;
     let state: React.ReactNode;
@@ -624,7 +643,7 @@ function StepLogBody(
   const lines = (
     <NativeLogLines
       testID={`${id}.lines`}
-      lines={viewer.lines}
+      lines={bandLines ?? viewer.lines}
       getLineRanges={viewer.getLineRanges}
       revealedLine={viewer.viewState?.revealedLine ?? null}
       navigation={logs.navigation}

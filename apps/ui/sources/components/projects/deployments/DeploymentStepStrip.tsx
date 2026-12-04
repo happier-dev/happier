@@ -8,9 +8,42 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { Typography } from '@/constants/Typography';
+import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { t } from '@/text';
 
 import { deploymentStepWorkStatus } from './deploymentPresentation';
+
+const MINUTE_MS = 60_000;
+
+/** Active step elapsed time in tabular m:ss ("0:41", "1:02"). */
+export function formatActiveStepElapsed(ms: number): string {
+  const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Step duration: under 60s keeps "4s"; 60s or more formats as m:ss ("1:02"). */
+export function formatStepDuration(ms: number): string {
+  const safe = Math.max(0, ms);
+  if (safe < MINUTE_MS) return formatElapsedDuration(safe);
+  return formatActiveStepElapsed(safe);
+}
+
+/** In a cancelled deploy, any step after the cancelled step stays pending (numbered, never checked or timed). */
+export function normalizeCancelledSteps(steps: readonly DeploymentStepV1[]): readonly DeploymentStepV1[] {
+  const cancelledIndex = steps.findIndex((step) => step.state === 'cancelled');
+  if (cancelledIndex < 0) return steps;
+  let changed = false;
+  const normalized = steps.map((step, index) => {
+    if (index <= cancelledIndex) return step;
+    if (step.state === 'pending' && step.durationMs === undefined) return step;
+    changed = true;
+    const { durationMs: _durationMs, ...rest } = step;
+    return { ...rest, state: 'pending' as const };
+  });
+  return changed ? normalized : steps;
+}
 
 /** The step a person is waiting on: the one running, failed or unconfirmed. */
 export function currentStep(
@@ -36,7 +69,7 @@ export function deploymentStepCaption(
   const current = currentStep(steps);
   if (current) {
     return current.durationMs !== undefined
-      ? `${current.label} · ${formatElapsedDuration(current.durationMs)}`
+      ? `${current.label} · ${current.state === 'running' ? formatActiveStepElapsed(current.durationMs) : formatStepDuration(current.durationMs)}`
       : current.label;
   }
   return steps.length > 0 && steps.every((step) => step.state === 'succeeded')
@@ -63,6 +96,8 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
     narrow?: boolean;
     /** Dimmed presentation for a cancelled deploy (deploy-flow-final-1203 f-e3). */
     dimmed?: boolean;
+    /** When the active step started (for live m:ss ticking under the running step when durationMs is absent). */
+    activeStepStartedAtMs?: number | null;
   }>,
 ) {
   if (props.variant === 'full') {
@@ -72,6 +107,7 @@ export const DeploymentStepStrip = React.memo(function DeploymentStepStrip(
         testID={props.testID}
         narrow={props.narrow === true}
         dimmed={props.dimmed === true}
+        activeStepStartedAtMs={props.activeStepStartedAtMs ?? null}
       />
     );
   }
@@ -125,8 +161,18 @@ function trackTone(step: DeploymentStepV1): TrackTone {
   }
 }
 
+/** Live elapsed time leaf for the active running step, so ticking never re-renders the enclosing card. */
+function ActiveStepElapsed(props: Readonly<{ startedAtMs: number; testID?: string }>) {
+  const seconds = useElapsedTime(props.startedAtMs);
+  return (
+    <Text numberOfLines={1} style={[styles.duration, styles.durationRun]} testID={props.testID}>
+      {formatActiveStepElapsed(seconds * 1000)}
+    </Text>
+  );
+}
+
 function DeploymentStepTracks(
-  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean }>,
+  props: Readonly<{ steps: readonly DeploymentStepV1[]; testID: string; narrow: boolean; dimmed: boolean; activeStepStartedAtMs: number | null }>,
 ) {
   const { theme } = useUnistyles();
   // Numbered circles with a hairline through their centres, label + tabular duration centred beneath
@@ -206,12 +252,28 @@ function DeploymentStepTracks(
               >
                 {step.label}
               </Text>
-              {!props.narrow && step.durationMs !== undefined ? (
+              {!props.narrow && tone === 'now' ? (
+                step.durationMs !== undefined ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.duration, styles.durationRun]}
+                    testID={`${props.testID}.${step.id}.duration`}
+                  >
+                    {formatActiveStepElapsed(step.durationMs)}
+                  </Text>
+                ) : props.activeStepStartedAtMs !== null ? (
+                  <ActiveStepElapsed
+                    startedAtMs={props.activeStepStartedAtMs}
+                    testID={`${props.testID}.${step.id}.duration`}
+                  />
+                ) : null
+              ) : !props.narrow && step.durationMs !== undefined ? (
                 <Text
                   numberOfLines={1}
-                  style={[styles.duration, tone === 'now' ? styles.durationRun : null]}
+                  style={styles.duration}
+                  testID={`${props.testID}.${step.id}.duration`}
                 >
-                  {formatElapsedDuration(step.durationMs)}
+                  {formatStepDuration(step.durationMs)}
                 </Text>
               ) : null}
             </View>

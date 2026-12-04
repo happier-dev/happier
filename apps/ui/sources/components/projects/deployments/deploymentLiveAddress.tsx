@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { isTextSharingAvailable, shareTextSafe } from '@/utils/ui/shareText';
 import { t } from '@/text';
@@ -30,6 +31,7 @@ export const DeploymentLiveAddressActions = React.memo(
       checkAgain?: DeploymentLiveAddressCheck | null;
     }>,
   ) {
+    const { theme } = useUnistyles();
     const { url } = props;
     return (
       <View style={styles.actions}>
@@ -53,6 +55,13 @@ export const DeploymentLiveAddressActions = React.memo(
             ? { display: 'secondary' as const }
             : {})}
           title={t('common.open')}
+          trailing={
+            <Icon
+              name="arrow-up-right"
+              size={14}
+              color={props.openEmphasis === 'secondary' ? theme.colors.text.secondary : theme.colors.text.inverse}
+            />
+          }
           onPress={() => {
             void requestOpenExternalUrl(url, {
               serverId: props.serverId,

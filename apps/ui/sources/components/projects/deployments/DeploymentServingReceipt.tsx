@@ -3,8 +3,12 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 
-import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import {
+  HappierFactStrip,
+  HappierPressable,
+  type HappierFactStripFact,
+  type HappierFactStripTextProps,
+} from '@happier-dev/plugin-ui/presentation';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -18,7 +22,6 @@ import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { useDeploymentReceiptBuiltOn } from './DeploymentUploadProvenance';
 import {
   deploymentDurationMs,
@@ -202,6 +205,7 @@ export const DeploymentServingReceipt = React.memo(
             {run.steps.length > 0 ? (
               <View style={styles.tracks}>
                 <DeploymentStepStrip variant="full" narrow={props.phone} dimmed={run.dimmed === true} steps={run.steps}
+                  activeStepStartedAtMs={run.kind === 'running' ? run.startedAtMs : null}
                   testID="project-deployments.environment.run.steps" />
               </View>
             ) : runQueued(run) ? (
@@ -263,8 +267,10 @@ export const DeploymentServingReceipt = React.memo(
               // under an empty heading (PAGE-ACCEPT-176 R3-D9).
               style={props.address ? styles.part : styles.firstPart}
             >
-              <FactStrip
+              <HappierFactStrip
                 testID="project-deployments.environment.serving.cells"
+                Text={ServingFactText}
+                ruleColor={theme.colors.border.subtle}
                 layout="columns"
                 narrow={props.phone}
                 // A phone leads with the commit, whole width, then two cells to a row (lab `envOvp`).
@@ -314,16 +320,19 @@ function RunTitle(props: Readonly<{ run: DeploymentCardRun; variant: 'heading' |
   );
 }
 
-/**
- * The time the running deploy has taken, in tabular figures so it never shifts as it counts. Before it starts, its place
- * is held, so the card does not grow when the count begins (R9 D4).
- */
-function RunElapsed(props: Readonly<{ startedAtMs: number | null }>) {
-  const seconds = useElapsedTime(props.startedAtMs);
+/** Fact text for the serving card: keeps commit and other values on one truncated line (f-e14). */
+function ServingFactText(props: HappierFactStripTextProps) {
   return (
-    <Text variant="meta" style={[styles.elapsed, props.startedAtMs === null ? styles.reserved : null]}
-      aria-hidden={props.startedAtMs === null} testID="project-deployments.environment.run.elapsed">
-      {formatElapsedDuration(props.startedAtMs === null ? 0 : seconds * 1000)}
+    <Text
+      variant={props.role === 'headline' ? 'title' : props.role === 'value' ? 'label' : 'meta'}
+      style={[
+        props.role === 'label' ? styles.factLabel : props.role === 'detail' ? styles.factDetail : styles.factValue,
+        props.tone === 'danger' ? styles.factDanger : props.tone === 'attention' ? styles.factAttention : null,
+      ]}
+      numberOfLines={props.role === 'value' ? 1 : props.numberOfLines}
+      ellipsizeMode={props.role === 'value' ? 'tail' : undefined}
+    >
+      {props.children}
     </Text>
   );
 }
@@ -334,17 +343,15 @@ const runQueued = (run: DeploymentCardRun) => run.kind === 'running' && run.star
 const RESERVED_STEPS: readonly DeploymentStepV1[] = [{ id: 'reserved', label: ' ', state: 'pending' }];
 
 function hasRunActions(run: DeploymentCardRun) {
-  return run.action !== null || Boolean(run.secondaryAction) || run.kind === 'running';
+  return run.action !== null || Boolean(run.secondaryAction);
 }
 
-/** Elapsed time leads the deploy's actions while it runs (lab siaR3 Q8, dt10: "0:41  Cancel"), then its ways forward. */
+/** The deploy's actions while it runs or after it fails (elapsed time lives under the active step in the strip). */
 function RunActions(props: Readonly<{ run: DeploymentCardRun }>) {
   const { action, secondaryAction } = props.run;
-  const running = props.run.kind === 'running';
-  if (!action && !secondaryAction && !running) return null;
+  if (!action && !secondaryAction) return null;
   return (
     <View style={styles.runActions}>
-      {running ? <RunElapsed startedAtMs={props.run.startedAtMs} /> : null}
       {secondaryAction ? (
         <RoundButton testID={secondaryAction.testID} size="small" display="secondary"
           title={secondaryAction.label} onPress={secondaryAction.onPress} />
@@ -386,7 +393,7 @@ function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | n
 }
 
 /** The cells every serving receipt has (Version, Deployed), pending as the facts strip's pending cells are. */
-function pendingServingCells(): FactStripFact[] {
+function pendingServingCells(): HappierFactStripFact[] {
   return [
     { key: 'version', testID: 'project-deployments.environment.serving.cells.version',
       label: t('projects.deployments.overviewStatus.cellVersion'), value: '—' },
@@ -399,11 +406,11 @@ function servingCells(
   receipt: DeploymentServingReceiptValue,
   byYou: boolean,
   settledAt: number,
-): FactStripFact[] {
+): HappierFactStripFact[] {
   const { content, deployment, facts } = receipt;
   const revision = facts.source ? deploymentRevisionLabel(facts.source) : null;
   const kept = facts.retainedRollbackTarget;
-  const cells: FactStripFact[] = [];
+  const cells: HappierFactStripFact[] = [];
   if (revision)
     cells.push({
       key: 'version',
@@ -437,18 +444,15 @@ function servingCells(
       value: `#${pullRequest}`,
     });
   const duration = deploymentDurationMs(deployment);
+  const rawRelative = formatRelativeTime(settledAt);
+  const relative = rawRelative.length > 0 ? `${rawRelative[0]!.toUpperCase()}${rawRelative.slice(1)}` : rawRelative;
   cells.push({
     key: 'deployed',
     testID: 'project-deployments.environment.serving.cells.deployed',
     label: t('projects.deployments.overviewStatus.cellDeployed'),
-    value: formatRelativeTime(settledAt),
-    ...(duration !== null
-      ? {
-          detail: t('projects.deployments.took', {
-            duration: formatElapsedDuration(duration),
-          }),
-        }
-      : {}),
+    value: duration !== null
+      ? `${relative} · ${t('projects.deployments.took', { duration: formatElapsedDuration(duration) })}`
+      : relative,
   });
   return cells;
 }
@@ -529,4 +533,9 @@ const styles = StyleSheet.create((theme) => ({
   receiptText: { color: theme.colors.text.secondary, flexShrink: 1 },
   // Held places of what a queued deploy has not recorded yet: measured, never seen.
   reserved: { opacity: 0 },
+  factDetail: { color: theme.colors.text.secondary },
+  factLabel: { color: theme.colors.text.tertiary },
+  factValue: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  factDanger: { color: theme.colors.state.danger.textForeground },
+  factAttention: { color: theme.colors.state.attention.textForeground },
 }));

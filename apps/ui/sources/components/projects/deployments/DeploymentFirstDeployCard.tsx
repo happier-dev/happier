@@ -15,6 +15,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -23,6 +24,7 @@ import {
   DeploymentServingReceipt,
   type DeploymentCardRun,
 } from './DeploymentServingReceipt';
+import { normalizeCancelledSteps } from './DeploymentStepStrip';
 import { DeploymentReceiptLogBand, DeploymentStepLogs } from './DeploymentStepLogs';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
 import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
@@ -37,6 +39,8 @@ import {
   deploymentRevisionLabel,
   deploymentStateLabel,
   deploymentStateNotice,
+  formatDeploymentClockTime,
+  readDeploymentMachineOfflineSinceMs,
   readDeploymentMachineOnline,
 } from './deploymentPresentation';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
@@ -142,6 +146,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const runtime = detail?.runtimeTargetLink ?? null;
   const singleHostMachineId = runtime?.source.kind === 'host' && runtime.machines.length === 1 ? runtime.machines[0]! : null;
   const machineOnline = useServerScopedMachine(props.serverId, singleHostMachineId, readDeploymentMachineOnline);
+  const machineOfflineSinceMs = useServerScopedMachine(props.serverId, singleHostMachineId, readDeploymentMachineOfflineSinceMs);
   const machineLabel = useServerScopedMachineLabel(props.serverId, singleHostMachineId);
   const activeId = runtime?.activeDeploymentId ?? null;
   const receipt = useReceiptRead(
@@ -174,8 +179,12 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const running = latest === null || isDeploymentAttemptGoing(latest.state);
   // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
   // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
+  // Offline mid-run stays in the in-sheet running card with the offline state line instead of the outcome-unknown banner (f-e6).
+  const offlineMidRun = !props.platformTitle && machineOnline === false
+    && (latest === null || isDeploymentAttemptGoing(latest.state) || latest.state === 'outcome_unknown');
   const phase: DeploymentFirstDeployPhase =
     latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
+      : offlineMidRun ? 'deploying'
       : latest?.state === 'outcome_unknown' ? 'unconfirmed' : running ? 'deploying' : 'live';
   // A canceled redeploy leaves the earlier deploy serving: it keeps its receipt and address (R8 D2).
   const serving = firstDeployCardServes({ phase, latestId: latest?.id ?? null, activeId, activeReceipt: activeReceipt !== null });
@@ -214,27 +223,31 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // A platform release is built, never run, by whoever built it: "NLDW6 builds main", "Vercel builds main".
   const builder = recordedBuilder ? { name: recordedBuilder.name, machine: false } : subject.builder;
   const servingMachineName = machineLabel ?? subject.builder?.name ?? t('projects.deployments.aMachine');
+  const platformObs = runningReceipt?.content?.platform?.observation;
+  const isProviderBuild = Boolean(
+    phase === 'deploying'
+    && props.platformTitle
+    && platformObs?.providerDeploymentId
+    && platformObs.uploadProvenance?.build.location !== 'controller',
+  );
   const derivedRunCaption = ((): DeploymentCardRun['caption'] => {
     if (phase === 'cancelled' && !serving) {
       return { text: t('projects.deployments.nothingChanged') };
     }
     if (phase !== 'deploying') return null;
-    const platformObs = runningReceipt?.content?.platform?.observation;
-    if (
-      props.platformTitle
-      && platformObs?.providerDeploymentId
-      && platformObs.uploadProvenance?.build.location !== 'controller'
-    ) {
-      const providerUrl = platformObs.urls?.[0] ?? null;
+    if (isProviderBuild && props.platformTitle) {
+      const providerUrl = platformObs?.urls?.[0] ?? null;
       return {
-        text: t('newApp.deploy.liveProviderBuildCaption', { platform: props.platformTitle }),
+        text: subject.what
+          ? t('projects.deployments.receipt.providerBuildCaption', { platform: props.platformTitle, branch: subject.what })
+          : t('newApp.deploy.liveProviderBuildCaption', { platform: props.platformTitle }),
         ...(providerUrl ? {
           trailing: (
             <TextLinkButton
               testID="newApp.deploy.live.openProvider"
               tone="quiet"
               size="meta"
-              label={t('projects.deployments.platformLink.openProvider')}
+              label={t('projects.deployments.receipt.openOnPlatform', { platform: props.platformTitle })}
               onPress={() => {
                 void requestOpenExternalUrl(providerUrl, {
                   serverId: props.serverId,
@@ -249,7 +262,14 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     if (!runningReceipt?.content?.platform && machineOnline === false) {
       return {
         leading: <StatusDot color={theme.colors.text.tertiary} size={6} />,
-        text: t('projects.deployments.machineOffline', { machine: servingMachineName }),
+        text: t('projects.deployments.receipt.machineOfflineWaiting', { machine: servingMachineName }),
+        ...(machineOfflineSinceMs !== null ? {
+          trailing: (
+            <Text variant="meta" style={{ color: theme.colors.text.tertiary }} testID="newApp.deploy.live.offlineSince">
+              {t('projects.deployments.receipt.sinceTime', { time: formatDeploymentClockTime(machineOfflineSinceMs) })}
+            </Text>
+          ),
+        } : {}),
       };
     }
     return null;
@@ -262,7 +282,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     const words = kind === 'cancelled'
       ? {
           title: t('projects.deployments.deployCanceledLine'),
-          lead: t('projects.deployments.deployCanceledBody', { name: subject.environmentTitle }),
+          lead: t('projects.deployments.deployCanceledBody', { name: subject.appName ?? subject.environmentTitle }),
         }
       : deploymentCardRunWords(latest, kind, latest?.failure ?? null);
     // Running, the card is about the app Setup named, and its facts line says who builds which branch at which commit
@@ -274,9 +294,24 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
         { builder: builder.name, what: subject.what, version }) : words.lead,
     } : words;
     // The history attempt carries its steps once recorded; until then the running receipt's own steps (a Machine build's
-    // Clone and Build) show, so an upload's tracks are never empty while its receipt has them.
+    // Clone and Build) show, or the 4-step platform strip for a provider-side build (f-e7).
     const runningSteps = runningReceipt?.content?.steps;
-    const steps = latest?.steps?.length ? latest.steps : kind === 'running' && runningSteps?.length ? runningSteps : NO_STEPS;
+    const providerBuildSteps: readonly DeploymentStepV1[] = isProviderBuild && props.platformTitle
+      ? [
+          { id: 'push', label: t('projects.deployments.receipt.platformStepPush'), state: 'succeeded' },
+          { id: 'build', label: t('projects.deployments.receipt.platformStepBuildOn', { platform: props.platformTitle }), state: 'running' },
+          { id: 'promote', label: t('projects.deployments.receipt.platformStepPromote'), state: 'pending' },
+          { id: 'route', label: t('projects.deployments.receipt.platformStepRoute'), state: 'pending' },
+        ]
+      : NO_STEPS;
+    const rawSteps = latest?.steps?.length
+      ? latest.steps
+      : kind === 'running' && runningSteps?.length
+        ? runningSteps
+        : kind === 'running' && providerBuildSteps.length
+          ? providerBuildSteps
+          : NO_STEPS;
+    const steps = kind === 'cancelled' ? normalizeCancelledSteps(rawSteps) : rawSteps;
     const band = (placement: StyleProp<ViewStyle>) =>
       latest ? (
         <DeploymentReceiptLogBand
@@ -344,15 +379,10 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     if (!pendingDomain) return null;
     const pendingUrl = readDeploymentDomainServingUrlV1(pendingDomain.content);
     if (!pendingUrl) return null;
-    const dns = projectDeploymentDomainDnsReadinessV1(pendingDomain.domain.dnsHealth);
     return {
       text: formatDeploymentLiveAddress(pendingUrl),
-      status: dns.state === 'missing'
-        ? t('projects.deployments.domainDnsRowMissing')
-        : t('projects.deployments.domainStateSettingUp'),
-      hint: activeReceipt?.content.platform
-        ? t('newApp.deploy.liveDnsCnameHint')
-        : t('projects.deployments.domainDnsMissingBody', { machine: servingMachineName }),
+      status: t('projects.deployments.receipt.dnsPending'),
+      hint: t('newApp.deploy.liveDnsCnameHint'),
       action: {
         label: t('projects.deployments.domainCheckAgain'),
         testID: 'newApp.deploy.live.checkAgain',
