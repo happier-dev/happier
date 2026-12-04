@@ -99,7 +99,7 @@ export type {
 export type ActionId = ActionSpec['id'];
 
 /** Canonical definition result projected by the host Workflow Action. */
-export type PluginActionWorkflowDefinitionV1 = PluginActionResultById['workflow.definition.get']['definition'];
+export type { PluginActionWorkflowDefinitionV1 } from './dtos/pluginActionDtoSupport.generated.js';
 
 /** Evaluates the declaration's read-only fact through the canonical invocation owner. */
 export const pluginActionDeclarationIsReadOnlyForInput: (

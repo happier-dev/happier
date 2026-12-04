@@ -34,7 +34,7 @@ import type {
   PluginUiIconTokenV1,
   PluginUiViewV2Input,
 } from './ui/publicContract.js';
-import type { WorkflowsActionResultById } from './actions/dtos/workflowsActionDtos.generated.js';
+import type { PluginActionWorkflowDefinitionV1 } from './actions/dtos/pluginActionDtoSupport.generated.js';
 import type { PluginDragSourceContributionV1, PluginDropTargetContributionV1, PluginRegistrySourceContributionV1 } from '@happier-dev/protocol';
 import type { MachineProvisionerContributionV1 } from './machineProvisioners.js';
 import type { AccessProviderContributionV1 } from './accessProviders.js';
@@ -56,7 +56,7 @@ export type PluginWorkflowContributionV1 = Readonly<{
   id: string;
   title: string;
   description?: string;
-  definition: WorkflowsActionResultById['workflow.definition.get']['definition'];
+  definition: PluginActionWorkflowDefinitionV1;
 }>;
 
 /** Typed input declarations use the incumbent Resource and UI-view families. */

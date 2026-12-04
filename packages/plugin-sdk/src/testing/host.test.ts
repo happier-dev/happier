@@ -2,7 +2,9 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type {
   MessageActionAvailableSnapshotV1,
   PluginMachineMaterializationRefV1,
+  PluginManifestV2,
 } from '@happier-dev/protocol';
+import type { createPluginRegistrationScope } from '@happier-dev/cli-common/plugins/registration/scope';
 
 import type { PluginManifest } from '../manifest.js';
 import type { JsonValue } from '../identity.js';
@@ -14,7 +16,7 @@ import type {
   AdmittedTargetedOperationExecutionHandle,
 } from '../actions/service.js';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '../actions/index.js';
-import { definePlugin } from '../definePlugin.js';
+import { definePlugin, DEFINE_PLUGIN_FAMILY_POLICY_V2 } from '../definePlugin.js';
 import type { PresentationService } from '../interactions.js';
 import type {
   PluginApi,
@@ -580,19 +582,24 @@ const sessionRunnerFactory = Object.freeze({
   runtimeApiVersion: 1 as const,
 });
 
-type MissingPluginTestkitRegistrationFamily = {
+type PublicRuntimeRegistrationFamily = {
   [TFamily in PluginRuntimeRegistration['family']]:
+  (typeof DEFINE_PLUGIN_FAMILY_POLICY_V2)[TFamily] extends { readonly hostPrivate: true } ? never : TFamily;
+}[PluginRuntimeRegistration['family']];
+
+type MissingPluginTestkitRegistrationFamily = {
+  [TFamily in PublicRuntimeRegistrationFamily]:
   PluginTestkit['registration'] extends (
     family: TFamily,
     localId: string,
   ) => Extract<PluginRuntimeRegistration, { family: TFamily }>['value'] | undefined
     ? never
     : TFamily;
-}[PluginRuntimeRegistration['family']];
+}[PublicRuntimeRegistrationFamily];
 
 type UnexpectedPluginTestkitRegistrationFamily = Exclude<
   keyof PluginTestkitRegistrationByFamily,
-  PluginRuntimeRegistration['family']
+  PublicRuntimeRegistrationFamily
 >;
 
 function assertPublicRegistrationLookupTypes(testkit: PluginTestkit): void {
@@ -2132,6 +2139,35 @@ describe('createPluginTestkit', () => {
     expectTypeOf<MissingPluginTestkitRegistrationFamily>().toEqualTypeOf<never>();
     expectTypeOf<UnexpectedPluginTestkitRegistrationFamily>().toEqualTypeOf<never>();
     expectTypeOf<PluginTestkitRegistrationByFamily>().toHaveProperty('requestInterceptors');
+  });
+
+  it('lists author registrations while keeping host-private device pools out of the public inventory', async () => {
+    type HostApi = ReturnType<typeof createPluginRegistrationScope>['api'];
+    const devicePools = [
+      { id: 'ios-pool', partOf: 'devices', displayName: 'iOS pool', platform: 'ios' },
+    ] satisfies NonNullable<PluginManifestV2['contributes']>['devicePools'];
+    const hostManifest = {
+      ...manifest,
+      contributes: {
+        ...manifest.contributes,
+        devicePools,
+      },
+    };
+    const testkit = await createPluginTestkit({
+      manifest: hostManifest,
+      module: {
+        activate(api) {
+          api.actions.register('echo', async () => null);
+          const daemonApi = api as PluginApi & Extract<HostApi, { devicePools: unknown }>;
+          daemonApi.devicePools.register('ios-pool', {});
+        },
+      },
+    });
+    try {
+      expect(testkit.registrations()).toEqual([{ family: 'actions', localId: 'echo' }]);
+    } finally {
+      await testkit.dispose();
+    }
   });
 
   it('retrieves Event and MCP discovery registrations with their exact public handler identities', () => {

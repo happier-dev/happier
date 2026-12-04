@@ -24,6 +24,7 @@ import type {
 import type { PluginCleanup } from '../activation.js';
 import { readPluginActionInputParser, readPluginActionResultParser, readPluginActionReadObserver } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
 import type { PluginActionReadInvalidation } from '../actions/contracts.js';
+import { DEFINE_PLUGIN_FAMILY_POLICY_V2 } from '../definePlugin.js';
 import type { Disposable } from '../lifecycle.js';
 import { createActionObservationScope } from './actionObservation.js';
 import { PluginError } from '../errors.js';
@@ -445,6 +446,13 @@ function createPluginServices(
         composerContent: fixtureService(fixture, 'composerContent'),
         backgroundServices: fixtureService(fixture, 'backgroundServices'),
     });
+}
+
+function isPublicTestkitRegistrationFamily(
+    family: PluginRuntimeRegistration['family'],
+): family is keyof PluginTestkitRegistrationByFamily {
+    const policy = DEFINE_PLUGIN_FAMILY_POLICY_V2[family];
+    return !('hostPrivate' in policy && policy.hostPrivate);
 }
 
 function registrationValue<F extends keyof PluginTestkitRegistrationByFamily>(
@@ -1484,8 +1492,8 @@ export async function createPluginTestkit(
 
     const testkit: PluginTestkit = Object.freeze({
         registrations(): readonly PluginTestkitRegistration[] {
-            return Object.freeze(registrations.map(({ family, localId }) => (
-                Object.freeze({ family, localId })
+            return Object.freeze(registrations.flatMap(({ family, localId }) => (
+                isPublicTestkitRegistrationFamily(family) ? [Object.freeze({ family, localId })] : []
             )));
         },
         registration<F extends keyof PluginTestkitRegistrationByFamily>(

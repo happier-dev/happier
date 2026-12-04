@@ -311,21 +311,10 @@ export type OpenableContentReadRequestInputV1 = {
     maxBytes?: number;
 };
 
-export type OpenableContentStatResultV1 =
-    | {
-        status: 'ready';
-        mimeType: string;
-        contentClass: 'text' | 'image' | 'audio' | 'video' | 'pdf' | 'binary';
-        extension?: string;
-        sizeBytes: number;
-        revision: string;
-    }
-    | { status: 'unavailable' | 'unsupported' | 'cancelled' };
-
-export type OpenableContentReadResultV1 =
-    | { status: 'ready'; content: OpenableContentBodyV1; revision: string }
-    | { status: 'tooLarge'; sizeBytes: number }
-    | { status: 'unavailable' | 'changed' | 'unsupported' | 'cancelled' };
+export type {
+    OpenableContentReadResultV1,
+    OpenableContentStatResultV1,
+} from '@happier-dev/protocol/plugins/openableContent';
 
 export type PluginUiTargetedContributionSelectionV1 = ProtocolPluginUiTargetedContributionSelectionV1;
 
