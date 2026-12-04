@@ -367,6 +367,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         <UsagePlansNothingRead
           testID={`${props.testID}.none`}
           slice={props.slice}
+          noPlansConnected={projection.noPlansConnected}
           ownsCause
           promise={t('usage.board.plans.capacityNoneConnectedPromise')}
           onRetry={props.model.refresh}

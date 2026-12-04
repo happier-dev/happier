@@ -61,7 +61,7 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
           testID={`${props.testID}.none`}
           replacesContent={props.slice.planInsights?.recordedWeek.status !== 'available'}
           slice={props.slice}
-          promise={t('usage.board.plans.planFitNoneConnected')}
+          noPlansConnected={projection.noPlansConnected}
           onRetry={props.model.refresh}
         />
         {props.slice.planInsights?.recordedWeek.status === 'available'

@@ -297,7 +297,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
         <UsagePlansNothingRead
           testID={`${props.testID}.none`}
           slice={props.slice}
-          promise={t('usage.board.plans.projectionsNoneConnected')}
+          noPlansConnected={projection.noPlansConnected}
           onRetry={props.model.refresh}
         />
       </View>

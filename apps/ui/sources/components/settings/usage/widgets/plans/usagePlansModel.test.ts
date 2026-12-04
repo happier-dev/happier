@@ -15,6 +15,16 @@ import {
 import { deriveProviderAccountUsageDayQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { projectUsageDailyQuotaHistory } from './usageDailyQuotaHistoryModel';
 
+it('distinguishes a settled empty quota read from unavailable or loading plans', () => {
+  expect(projectUsagePlans([], NOW, undefined, [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(true);
+  for (const status of ['pending', 'error', 'partial', 'stale', 'not_loaded'] as const) {
+    expect(projectUsagePlans([], NOW, undefined, [{ source: 'quota', status }]).noPlansConnected).toBe(false);
+  }
+  expect(projectUsagePlans(undefined, NOW, undefined, [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(false);
+  expect(projectUsagePlans([quotaRead({ accountId: 'connected', meters: [] })], NOW, undefined,
+    [{ source: 'quota', status: 'available' }]).noPlansConnected).toBe(false);
+});
+
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const NOW = Date.UTC(2026, 9, 8, 12);

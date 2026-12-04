@@ -1900,8 +1900,8 @@ it('states one unreadable-order cause once under every pool that shares it (H30)
 
 it('greets an Account with nothing connected with the shared empty state, its connect scene and the one sign-in (58d AF1)', async () => {
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-  // Nothing connected: the quota read settles with no account, and a history page marker can still be partial.
-  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota: { status: 'partial', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
+  // Nothing connected: the quota read settles with no account, and the producer establishes the inventory.
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota: { status: 'available', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false,
     refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
   const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
@@ -2056,7 +2056,7 @@ it('uses the no-upcoming-resets line when the last reading has no reset and its 
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetsNoneConnected'));
 });
 
-it('says "nothing connected" once: Capacity owns the cause, the widgets derived from it say what they will show (Plans ×4)', async () => {
+it('says "nothing connected" once across the four Plans widgets', async () => {
   const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
   const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now(), quota: { status: 'available', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null, freshness: 'fresh', updatingPreviousPeriod: false,
@@ -2075,15 +2075,8 @@ it('says "nothing connected" once: Capacity owns the cause, the widgets derived 
   const cause = t('usage.board.plans.capacitySignInTitle');
   expect(screen.getTextContent().split(cause).length - 1).toBe(1);
   const titles = screen.findAllByType(SurfaceStateCard).map((state) => state.props.title);
-  expect(titles).toEqual([
-    cause,
-    t('usage.board.plans.projectionsNoneConnected'),
-    t('usage.board.plans.resetsNoneConnected'),
-    t('usage.board.plans.planFitNoneConnected'),
-  ]);
-  // Only the cause draws the connect scene; each derived widget is one quiet line beside it (R8 #3).
-  expect(screen.findAllByType(SurfaceStateCard).map((state) => [state.props.scene ?? null, state.props.size ?? null]))
-    .toEqual([['connectAccount', null], [null, 'line'], [null, 'line'], [null, 'line']]);
+  expect(titles).toEqual([cause]);
+  expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.scene)).toEqual(['connectAccount']);
 });
 
 it('asks whose order to show when several Machines are in scope, instead of calling the order unreadable (QA U2)', async () => {

@@ -475,12 +475,9 @@ export function UsagePlansNothingRead(
     replacesContent?: boolean;
     /** Unsupported secondary insights share one quiet statement, without another empty card. */
     missing?: readonly string[];
-    /**
-     * With nothing connected: Capacity owns the cause ("No plans connected") and says under it what it will show
-     * (owner 10-31 first-run rules). A widget derived from the same allowances says only a short line of its own
-     * ("No projections yet"), so a view of several explains once and never repeats a paragraph (Plans ×4, 78 N9).
-     */
-    promise: string;
+    /** The admitted quota projection settled with zero connected plans. */
+    noPlansConnected?: boolean;
+    promise?: string;
     ownsCause?: boolean;
     onRetry?: UsageRetryRead;
   }>,
@@ -489,7 +486,7 @@ export function UsagePlansNothingRead(
   const text = usePlanText();
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const signInVisible = !props.missing && !!props.slice && props.replacesContent !== false && !!props.ownsCause
-    && readUsageCoverageGaps(props.slice, ['quota']).every(gap => gap.status !== 'error' && gap.status !== 'pending' && gap.status !== 'not_loaded');
+    && props.noPlansConnected === true;
   const commands = useCurrentUiContextLocalCommands(signInVisible ? [{ key: 'signIn', title: t('usage.board.plans.capacitySignIn'),
     invoke: () => router.push(SETTINGS_ROUTES.connectedServicesAgentSignIn as Parameters<typeof router.push>[0]) }] : []);
   if (props.missing) return props.missing.length ? (
@@ -516,11 +513,8 @@ export function UsagePlansNothingRead(
   const reading = <UsageBodyReading testID={`${props.testID}.loading`} />;
   if (outstanding && pageHasDetail) return reading;
   if (outstanding) return <>{reading}{coverage}</>;
-  // Settled with no account and nothing failed: nothing is connected. Capacity owns the cause and carries the one
-  // sign-in under its scene (58d AF1). The widgets derived from it say only a short line of their own:
-  // the scene belongs to the cause, so a page with Limits never draws a second empty scene beside it.
-  if (props.replacesContent !== false && !gaps.some((gap) => gap.status === 'error')) {
-    if (!props.ownsCause) return <UsagePlanPromiseLine testID={props.testID} promise={props.promise} />;
+  if (props.noPlansConnected) {
+    if (!props.ownsCause || props.replacesContent === false) return null;
     return (
       <SurfaceStateCard
         testID={props.testID}
