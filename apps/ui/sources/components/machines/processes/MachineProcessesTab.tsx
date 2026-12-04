@@ -62,11 +62,15 @@ import { useProcessOwnerTitles } from './processOwnerIdentity';
 import {
   applyProcessOrder,
   buildMachineProcessesView,
+  listMachineProcessesKinds,
   mergeStableProcessOrder,
+  PROCESS_OWNER_KIND_TITLE_KEYS,
   selectMachineProcessesTotals,
+  type ProcessOwnerKind,
   type ProcessesItem,
   type ProcessesSort,
 } from './processesPresentation';
+import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { MachinePortActionsProvider } from '@/components/machines/localServices/MachinePortActions';
 import {
   ProcessesControllerContext,
@@ -254,6 +258,7 @@ function MachineProcessesTree(
 
   const [scope, setScope] = React.useState<Scope>(props.params.scope === 'all' ? 'all' : 'happier');
   const [query, setQuery] = React.useState('');
+  const [kind, setKind] = React.useState<ProcessOwnerKind | null>(null);
   const [unfolded, setUnfolded] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -359,15 +364,16 @@ function MachineProcessesTree(
             hidden: controller.hidden,
             unfolded,
             leftBehindOnly,
+            kind: wireScope === 'happier' ? kind : null,
           })
         : null,
-    [answer, controller.hidden, leftBehindOnly, query, sort, titles, unfolded, wireScope],
+    [answer, controller.hidden, kind, leftBehindOnly, query, sort, titles, unfolded, wireScope],
   );
   const fresh = React.useMemo(() => view?.items ?? [], [view]);
   const freshKeys = React.useMemo(() => fresh.map(keyOf), [fresh]);
   const stableOrder = useStableProcessOrder(
     freshKeys,
-    `${sort.key}:${sort.direction}:${wireScope}:${query}`,
+    `${sort.key}:${sort.direction}:${wireScope}:${query}:${kind ?? ''}`,
   );
   const items = React.useMemo(() => (allOff ? [] : applyProcessOrder(fresh, stableOrder.order)), [allOff, fresh, stableOrder.order]);
   itemsRef.current = items;
@@ -786,7 +792,32 @@ function MachineProcessesTree(
     ],
     [language],
   );
-  // The scope switch leads; on a phone the freshness chip, then (inside the table's header) the search end the row (lab b2).
+  // Kind narrows Happier's own work by what started it (lab b2 "Kind · All"): the kinds this answer holds, plus the
+  // chosen one while it holds none, so the field never names a choice it no longer offers.
+  const kinds = React.useMemo(() => {
+    const held = answer ? listMachineProcessesKinds(answer) : [];
+    return kind !== null && !held.includes(kind) ? [...held, kind] : held;
+  }, [answer, kind]);
+  const kindChoices = React.useMemo(
+    () => [{ id: 'all', title: t('machineProcesses.kind.all') },
+      ...kinds.map((id) => ({ id, title: t(PROCESS_OWNER_KIND_TITLE_KEYS[id]) }))],
+    [kinds, language],
+  );
+  const kindSelect = wireScope === 'happier' && answer ? (
+    <View style={styles.kind}>
+      <PolicyValueSelect
+        testID="machine-processes-kind"
+        label={t('machineProcesses.kind.label')}
+        value={t('machineProcesses.kind.trigger', { value: kind === null ? t('machineProcesses.kind.all') : t(PROCESS_OWNER_KIND_TITLE_KEYS[kind]) })}
+        choices={kindChoices}
+        selectedId={kind ?? 'all'}
+        onSelect={(id) => setKind(id === 'all' ? null : id as ProcessOwnerKind)}
+        fieldSpan="content"
+      />
+    </View>
+  ) : null;
+  // The scope switch leads, then Kind; on a phone the freshness chip, then (inside the table's header) the search end
+  // the row (lab b2).
   const renderToolbar = (search: React.ReactNode) => (
     <View style={[styles.toolbar, compact ? styles.toolbarCompact : null]}>
       {recipient ? (
@@ -801,6 +832,7 @@ function MachineProcessesTree(
           testIDPrefix="machine-processes-scope"
         />
       )}
+      {kindSelect}
       {/* With the search here, the chip and the search share one line (lab `rp` H); the toolbar itself still wraps. */}
       <View style={[styles.toolbarEnd, search ? styles.toolbarEndOneLine : null]}>
         {wireScope === 'all' ? (
@@ -1107,6 +1139,10 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: 'nowrap',
     flexGrow: 1,
     justifyContent: 'flex-end',
+  },
+  // Its own line on a phone, hugging its field rather than stretching across the toolbar.
+  kind: {
+    alignSelf: 'flex-start',
   },
   // The chip says its whole line; the search gives way first.
   chip: {

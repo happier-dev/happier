@@ -100,6 +100,22 @@ describe('Machine → Scheduled (lab mSched; MACH-SCHEDULED-READ-1112)', () => {
     expect(screen.getTextContent()).toContain(t('machineScheduled.sheetDescription', { machine: 'hetzner-fsn1' }));
   });
 
+  it('leads each job with when it runs, then whose it is and where it was read', async () => {
+    const { Item } = await import('@/components/ui/lists/Item');
+    const { formatCronSentence } = await import('@/components/workflows/triggers/formatTriggerSummary');
+    const screen = await renderScreen(<MachineScheduledList machineName="machine" onRefresh={() => {}} onMore={() => {}}
+      state={{ status: 'ready', snapshot: { kind: 'snapshot', revision: 1, nextOffset: null, sources: [
+        { source: 'cron:/etc/crontab', kind: 'available', totalJobs: 2, jobs: [
+          { id: 'nightly', name: 'root', schedule: '30 3 * * *' },
+          { id: 'paused', name: 'root', schedule: '17 * * * *', enabled: false },
+        ] },
+      ] } }} />);
+    const row = (id: string) => screen.findAllByType(Item).find((node) => node.props.testID === `machine-scheduled.job.${id}`)!;
+    expect(row('nightly').props.title).toBe(formatCronSentence('30 3 * * *'));
+    expect(row('nightly').props.subtitle).toBe(`root · ${t('machineScheduled.systemCrontab')}`);
+    expect(row('paused').props.title).toBe(`${formatCronSentence('17 * * * *')} · ${t('machineScheduled.off')}`);
+  });
+
   it('says an unreadable source with no jobs once, never also as none', async () => {
     const screen = await renderScreen(
       <MachineScheduledList machineName="m" onRefresh={() => {}} onMore={() => {}} state={{ status: 'ready', snapshot: {

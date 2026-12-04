@@ -551,6 +551,7 @@ export function MachineAcceptWorkCard(props: MachineWorkCardProps) {
                     control: (
                       <PolicyValueSelect
                         testID={`${testID}.capacity.select`}
+                        fieldSpan="content"
                         label={t('projectWorkers.capacity')}
                         value={!value ? t('common.loading') : value.runAtMost === null ? t('projectWorkers.noLimit') : String(value.runAtMost)}
                         choices={capacityChoices}

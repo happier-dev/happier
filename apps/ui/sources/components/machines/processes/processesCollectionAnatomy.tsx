@@ -601,7 +601,9 @@ export function useProcessesCollectionAnatomy(
             ? [
                 {
                   key: 'trend',
-                  title: t('machineProcesses.columns.trend'),
+                  // The sparks speak for themselves (lab b2): no header word over them; the Columns menu still names it.
+                  title: '',
+                  description: t('machineProcesses.columns.trend'),
                   minWidth: 84,
                   priority: 1,
                   render: (item: ProcessesItem) => (

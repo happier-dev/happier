@@ -35,7 +35,7 @@ function sourceTitle(source: string): string {
 
 /**
  * Scheduled (machine-surfaces-1204 b3): one sheet of what the system runs on a schedule, read when shown, with Read
- * again in its head. Each job is one row: what it runs (its name or unit) over its schedule and where it was read,
+ * again in its head. Each job is one row: when it runs, over whose it is (the user or unit) and where it was read,
  * its next run trailing. A source that could not be read says so once, on its own row (never also "None"); empty
  * sources add nothing. Never command text; no polling. Renders the store owner's reported state only.
  */
@@ -84,14 +84,16 @@ export function MachineScheduledList(
       );
     }
     for (const job of source.jobs) {
+      const schedule = (source.source.startsWith('cron') ? formatCronSentence(job.schedule) : null) ?? job.schedule;
       rows.push(
         <Item
           key={job.id}
           testID={`machine-scheduled.job.${job.id}`}
           icon={clock}
-          title={job.enabled === false ? `${job.name} · ${t('machineScheduled.off')}` : job.name}
-          // A cron line reads as its sentence where it can be said ("Every day at 03:30"); anything else as written.
-          subtitle={`${(source.source.startsWith('cron') ? formatCronSentence(job.schedule) : null) ?? job.schedule} · ${sourceTitle(source.source)}`}
+          // When it runs leads (lab b3): a cron line as its sentence where it can be said ("Every day at 03:30"),
+          // anything else as written; whose it is (the cron user or unit the daemon names) and where it was read follow.
+          title={job.enabled === false ? `${schedule} · ${t('machineScheduled.off')}` : schedule}
+          subtitle={`${job.name} · ${sourceTitle(source.source)}`}
           detail={job.nextRun ? t('machineScheduled.nextRun', { time: job.nextRun })
             : job.lastRun ? t('machineScheduled.lastRun', { time: job.lastRun }) : undefined}
           mode="info"

@@ -4,6 +4,7 @@ import { createProcessesAnswer, processRow } from './testkit/processesAnswerFixt
 import {
   buildMachineProcessesView,
   isProcessRowEmphasized,
+  listMachineProcessesKinds,
   mergeStableProcessOrder,
   selectMachineProcessesTotals,
   type ProcessesItem,
@@ -309,6 +310,24 @@ describe('the Left behind filter (widgets\u2019 Clean up)', () => {
     expect(only.items.every((item) => item.kind === 'leftBehind')).toBe(true);
     expect(only.items.map((item) => item.key)).toEqual(all.items.filter((item) => item.kind === 'leftBehind').map((item) => item.key));
     expect(only.leftBehind).toEqual(all.leftBehind);
+  });
+});
+
+describe('the Kind select', () => {
+  const sort = { key: 'memory', direction: 'descending' } as const;
+  it('offers the owner kinds the answer holds, in the owner union order', () => {
+    expect(listMachineProcessesKinds(createProcessesAnswer())).toEqual(['session', 'service', 'happier']);
+  });
+  it('keeps only owners of the chosen kind, and the Left behind rows they left', () => {
+    const answer = createProcessesAnswer();
+    const services = buildMachineProcessesView({ answer, scope: 'happier', sort, kind: 'service' });
+    const owners = services.items.filter((item) => item.kind === 'owner');
+    expect(owners.length).toBeGreaterThan(0);
+    expect(owners.every((item) => item.kind === 'owner' && item.owner.owner.kind === 'service')).toBe(true);
+    expect(services.items.some((item) => item.kind === 'leftBehind')).toBe(false);
+    expect(services.leftBehind.count).toBe(0);
+    const sessions = buildMachineProcessesView({ answer, scope: 'happier', sort, kind: 'session' });
+    expect(sessions.leftBehind).toEqual(buildMachineProcessesView({ answer, scope: 'happier', sort }).leftBehind);
   });
 });
 

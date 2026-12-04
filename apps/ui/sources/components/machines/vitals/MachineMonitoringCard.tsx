@@ -99,6 +99,7 @@ export const MachineMonitoringCard = React.memo(function MachineMonitoringCard(
               control={editable ? (
                 <PolicyValueSelect
                   testID="machine-monitoring-interval-select"
+                  fieldSpan="content"
                   label={t('machineVitals.monitoring.interval')}
                   value={seconds(shown.intervalMs)}
                   choices={intervals}

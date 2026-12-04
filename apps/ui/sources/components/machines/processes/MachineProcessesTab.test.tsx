@@ -676,6 +676,17 @@ describe('MachineProcessesTab', () => {
     ).toBe('5.13 GiB');
   });
 
+  it('narrows Happier\u2019s work to one Kind from the toolbar select, offering only the kinds it holds', async () => {
+    const { screen } = await mount();
+    const select = () => screen.root.findAll((node) => node.props.testID === 'machine-processes-kind' && Array.isArray(node.props.choices))[0]!;
+    expect(select().props.choices.map((choice: { id: string }) => choice.id)).toEqual(['all', 'session', 'service', 'happier']);
+    await act(async () => { select().props.onSelect('service'); });
+    expect(screen.findByTestId('machine-processes-row-o:service:website')).not.toBeNull();
+    expect(screen.findByTestId('machine-processes-row-o:session:refactor')).toBeNull();
+    await act(async () => { select().props.onSelect('all'); });
+    expect(screen.findByTestId('machine-processes-row-o:session:refactor')).not.toBeNull();
+  });
+
   it('keeps the totals figures on a phone, where the rows say memory beside their name', async () => {
     device.type = 'phone';
     try {

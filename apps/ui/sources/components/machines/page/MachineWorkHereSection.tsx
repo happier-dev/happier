@@ -94,6 +94,8 @@ function MachineWorkHereRows(
           testID={`machine-work-here-${page}`}
           title={t(MACHINE_SUB_PAGE_TITLE_KEYS[page])}
           subtitle={summaries[page]}
+          // Sessions opens the Sessions list filtered to this machine, not a page of its own (lab b1 "Open in Sessions").
+          detail={page === 'sessions' ? t('machineDetailPage.workHere.openInSessions') : undefined}
           icon={<Icon name={ROW_ICONS[page]} />}
           showChevron
           disabled={page === 'sessions' && !props.accountScope}

@@ -120,8 +120,8 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
                             testID={`${id}.open`}
                             size="small"
                             display="ghost"
-                            style={styles.openAction}
-                            title={t('allMachines.openMachine', { machine: entry.name })}
+                            // The row's head names the machine; the action says what it does, so it never truncates.
+                            title={t('allMachines.openMachine')}
                             onPress={() => onOpen(machinePageHref({ door: 'rail', target }), 'SidebarMachines.needsYouOpen')}
                         />
                     </View>
@@ -295,11 +295,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
-    },
-    // A long machine name shortens "Open <machine>" on the readings' end edge instead of running past it.
-    openAction: {
-        flexShrink: 1,
-        minWidth: 0,
     },
     folded: {
         marginLeft: ROW_TEXT_EDGE,
