@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1453,6 +1454,7 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const ru: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['ru'],
     sessionRowLayout: {
         title: "Настроить строки",
         description: "Выберите, что и где показывает каждая строка сессии. Действует на всех устройствах.",

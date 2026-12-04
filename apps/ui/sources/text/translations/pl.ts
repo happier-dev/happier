@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1452,6 +1453,7 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const pl: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['pl'],
     sessionRowLayout: {
         title: "Dostosuj wiersze",
         description: "Wybierz, co pokazuje każdy wiersz sesji i gdzie. Dotyczy wszystkich urządzeń.",

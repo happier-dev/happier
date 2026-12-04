@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -25991,6 +25992,7 @@ const enSessionRowLayout = {
 };
 
 export const en: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
     sessionRowLayout: enSessionRowLayout,
     keepOrLetGo: enKeepOrLetGo,
     transcriptExport: enTranscriptExport,

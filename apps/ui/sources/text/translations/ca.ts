@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1406,6 +1407,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  * Must match the exact structure of the English translations
  */
 export const ca: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
     sessionRowLayout: {
         title: "Personalitza les files",
         description: "Tria què mostra cada fila de sessió i on. S'aplica a tots els dispositius.",

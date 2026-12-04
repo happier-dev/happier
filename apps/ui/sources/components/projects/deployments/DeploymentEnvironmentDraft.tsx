@@ -83,6 +83,7 @@ import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/d
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
@@ -615,6 +616,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       explicitTarget: targetKey !== null && targetKey !== OWN_SERVER_TARGET && !connectServerSelected ? { id: targetKey, targetClass: 'platform' } : undefined });
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
     const onPlatform = targetKey !== null && recommendation.target?.targetClass === 'platform';
+    // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
+    // runs before Create so a refused or pending purchase creates nothing.
+    const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
+    const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
+    const lookedAfterMachineOnline = chosenPresence === 'online';
+    const lookedAfterMachine = React.useMemo(() => lookedAfterMachineId !== null && lookedAfterMachineName !== null
+      ? { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline } : null,
+    [lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
+    const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
+      testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
       && source?.repository != null;
@@ -736,6 +747,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       }
       if (!valid || !actions || !chosen?.installationId || saving || !props.lifetime) return;
       setSaving(true);
+      // Always-On first (lab f-d3/f-d5): a plan checkout, an added server or the enrollment; nothing is created when
+      // it stops, and its typed outcome is said under the field.
+      if (!retryLink && !await alwaysOn.apply(props.lifetime.scope)) {
+        setSaving(false);
+        return;
+      }
       if (!retryLink) setRefusal(null);
       setNameConflict(null);
       let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? null;
@@ -1177,7 +1194,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
         ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : reviewingDeploy ? t('newApp.deploy.deploy')
             : createOutcomeUnknown || partialEnvironment ? saveAction.title
-            : platformSetup?.primary ?? t('newApp.deploy.deploy'),
+            : platformSetup?.primary ?? alwaysOn.chargeTitle(true) ?? t('newApp.deploy.deploy'),
           disabled: checkoutLocation.request ? !checkoutLocation.input
             // The same place and name already hold an Environment: pressing again only finds it again (R6 D10).
             : saveAction.disabled || (stepped && conflictingEnvironment !== null)
@@ -2123,15 +2140,17 @@ export const DeploymentEnvironmentDraft = React.memo(
           <FieldCardRowsContext.Provider value>
             {(() => {
               const targetControl = placeMachine ? (machineEmpty ?? controllerField) : onPlatform ? platformEditor : null;
-              if (targetControl && props.alwaysOnSlot) {
+              const alwaysOnSlot = props.alwaysOnSlot ?? alwaysOn.field;
+              if (targetControl && alwaysOnSlot) {
                 return (
                   <HappierFieldRow testID="project-deployments.draft.pair.target">
-                    {[targetControl, props.alwaysOnSlot]}
+                    {[targetControl, alwaysOnSlot]}
                   </HappierFieldRow>
                 );
               }
-              return <>{targetControl}{props.alwaysOnSlot}</>;
+              return <>{targetControl}{alwaysOnSlot}</>;
             })()}
+            {alwaysOn.notice}
             {placeMachine ? hostNeedsSetupLine : null}
             {placeMachine && onPlatform ? platformEditor : null}
             <HappierFieldRow testID="project-deployments.draft.pair.environment">
@@ -2172,6 +2191,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               }
               return setupProductionField;
             })()}
+            {/* What the Home costs once it looks after the Machine (lab f-d3 Pro · Always-On, f-d5 one more server). */}
+            {alwaysOn.billing}
             {moreSettings}
           </FieldCardRowsContext.Provider>
         </View>

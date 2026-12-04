@@ -38,10 +38,14 @@ export type AlwaysOnOffer =
       managedServerCapacity: number;
       /** The plan that carries Always-On ("Pro"), as the Home names it; null when the Home names none. */
       planName: string | null;
+      /** That plan's offer id, which its checkout opens; null when the Home lists no such plan (or it is already active). */
+      planId: string | null;
       /** Machines the Home looks after for this Account now; null when the Home does not report it. */
       activeManagedServers: number | null;
       /** One more managed server per month, from the Home's add-on config; null when not sold. */
       extraServerPrice: AlwaysOnPrice | null;
+      /** Managed servers bought on top of the plan's included ones; an add-on change sets this total. */
+      managedServerAddOnUnits: number;
       /** One pack of cloud checks per month, from the Home's add-on config; null when not sold. */
       checkPack: Readonly<{ checks: number; price: AlwaysOnPrice }> | null;
       /** The plan's other advantages, from its limits; a fact the plan does not set is left out. */
@@ -157,8 +161,10 @@ export function resolveAlwaysOnOffer(
       ? plan.limits.managedServers ?? includedManagedServers + (homeOffer?.managedServers.addOnUnits ?? 0)
       : 0,
     planName: (active ? plan.plan?.name : offered?.name) ?? offered?.name ?? null,
+    planId: active ? null : offered?.id ?? null,
     activeManagedServers: homeOffer ? homeOffer.managedServers.active : null,
     extraServerPrice: minorPrice(homeOffer?.managedServers.unitPriceCents, currency, input.locale),
+    managedServerAddOnUnits: homeOffer?.managedServers.addOnUnits ?? 0,
     checkPack: (() => {
       const packPrice = minorPrice(homeOffer?.serverMonitors.packPriceCents, currency, input.locale);
       return homeOffer && packPrice ? { checks: homeOffer.serverMonitors.addOnPackSize, price: packPrice } : null;

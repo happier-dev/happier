@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1439,6 +1440,7 @@ function plural({
  * Must match the exact structure of the English translations
  */
 export const es: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['es'],
     sessionRowLayout: {
         title: "Personalizar filas",
         description: "Elige qué muestra cada fila de sesión y dónde. Se aplica en todos los dispositivos.",

@@ -112,8 +112,8 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FIELD_ROW_METRICS, HappierChoiceField, HappierField, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierTextField } from '@happier-dev/plugin-ui/presentation';
-import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, resolveAlwaysOnOffer, type AlwaysOnOffer, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
-import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { Checkbox, HomeTokenInformation, LookedAfterByField, ManagedServerBillingBlock, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
+import { useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
@@ -1836,14 +1836,6 @@ function ManagedFlowCheckbox(props: Readonly<{ label: string; hint: string; chec
     </View>;
 }
 
-const selectAccountPlan = (entry: AccountPlanEntry) => entry.data;
-
-/** The Home's Always-On offer, read once from its plan (the one owner every Always-On surface reads). */
-function useFlowAlwaysOnOffer(homeName: string): AlwaysOnOffer {
-    const plan = useAccountPlan(selectAccountPlan);
-    return React.useMemo(() => resolveAlwaysOnOffer({ plan, homeName, locale: getPreferredLanguage() }), [plan, homeName]);
-}
-
 /**
  * "Managed from" (lab o-2mf / o-2home): Deploy's "Looked after by" field. One of the person's machines creates and wakes
  * it, or the Home (Happier Cloud, or a self-hosted Home's own name) does, priced from its plan.
@@ -1856,7 +1848,7 @@ function ManagedFlowManagedFrom(props: Readonly<{
     disabled: boolean;
     onHosted: (hosted: boolean) => void;
 }>) {
-    const offer = useFlowAlwaysOnOffer(props.homeName);
+    const offer = useAlwaysOnOffer(props.homeName);
     const machines = React.useMemo(() => props.selection.candidates.map(candidate => ({ id: candidate.target.machineId,
         name: candidate.displayName, online: candidate.availability === 'online' })), [props.selection.candidates]);
     const value: LookedAfterByChoice = props.hosted || !props.controllerMachineId ? { kind: 'home' }
@@ -1876,7 +1868,7 @@ function ManagedFlowManagedFrom(props: Readonly<{
 
 /** Happier Cloud chosen: how it keeps the provider's token (Deploy's token info, unchanged; lab o-2cloud). */
 function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName: string; machineName: string }>) {
-    const offer = useFlowAlwaysOnOffer(props.homeName);
+    const offer = useAlwaysOnOffer(props.homeName);
     return <CorePluginUiPresentationScope>
         <HomeTokenInformation offer={offer} providerName={props.providerName} machineName={props.machineName} canControlPower
             testID="managed-config.flow.token" />
@@ -1888,7 +1880,7 @@ function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName
  * and no block (15:42 ruling); at its limit the hosted acquire's typed refusal says so where Start is refused.
  */
 function ManagedFlowHostedBilling(props: Readonly<{ homeName: string }>) {
-    const offer = useFlowAlwaysOnOffer(props.homeName);
+    const offer = useAlwaysOnOffer(props.homeName);
     if (offer.kind !== 'hosted' || offer.status !== 'available') return null;
     return <CorePluginUiPresentationScope>
         <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID="managed-config.flow.billing" />

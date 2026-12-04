@@ -1,3 +1,4 @@
+import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1218,6 +1219,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  * - New translation keys must be added to ALL language files
  */
 export const de: TranslationStructure = {
+    alwaysOnLookAfter: alwaysOnLookAfterTranslations['de'],
     sessionRowLayout: {
         title: "Zeilen anpassen",
         description: "Wähle, was jede Sitzungszeile zeigt und wo. Gilt auf allen Geräten.",

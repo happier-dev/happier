@@ -25,6 +25,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useMachinePageState } from './machinePageContext';
 import { MachineSetupTiles } from './MachineSetupTiles';
 import { MachineWorkHereSection } from './MachineWorkHereSection';
+import { MachineLookedAfterBySection } from './MachineLookedAfterBySection';
 import { useMachinesDoor } from './machinesDoor';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import type { MachinePageTabBodyProps } from './machinePageTabQuery';
@@ -164,6 +165,10 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
 
             {/* What runs here (pfc-redesign mOv): the Environments this Machine runs, with the one environment row. */}
             <MachineWhatRunsHereSection serverId={props.serverId} machineId={props.machineId} lifetime={binding ?? null} />
+
+            {/* Always-On (lab f-f1): this Machine looks after itself, or the Home does, at the plan's price. */}
+            <MachineLookedAfterBySection serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
+                online={props.online === true} accountScope={machineAccountScope} />
 
             {/* The page answers first; the agent is there when it is not enough: one line and its prompts (lab b1 `ask`). */}
             <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
