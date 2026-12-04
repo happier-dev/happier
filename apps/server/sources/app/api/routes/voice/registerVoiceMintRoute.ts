@@ -4,8 +4,8 @@ import {
     defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePersonaIdSchema, hostedVoicePurposeSchema,
 } from "@happier-dev/protocol/voice/hostedVoice";
 import { log } from "@/utils/logging/log";
-import { AsyncLock } from "@/utils/runtime/lock";
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, type Tx } from "@/storage/inTx";
+import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { parseIntEnv } from "@/config/env";
@@ -27,11 +27,6 @@ type VoiceDenyReason =
     | "too_many_sessions"
     | "misconfigured"
     | "upstream_error";
-
-// Both mint aliases share the global quota census. Queue local contenders before
-// they acquire a connection and take a snapshot. Serializable isolation still
-// coordinates with settlement and writers in other server processes.
-const globalPostgresMintAdmission = new AsyncLock();
 
 function createVoiceProviderBindingNonce(): string {
     return randomBytes(32).toString("base64url");
@@ -148,7 +143,7 @@ export function registerVoiceMintRoute(
         void pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now }).catch(() => {});
 
         try {
-            const reserve = () => inTx(async (tx) => {
+            const result = await inHostedVoiceWrite(async (tx) => {
                 if (isPostgres) await lockAccountForMint(tx, userId);
                 const now = new Date();
                 const quota = await readHostedVoiceQuota(tx, userId, env, now);
@@ -212,10 +207,7 @@ export function registerVoiceMintRoute(
                 });
                 if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
-            }, { isolationLevel: "Serializable" });
-            const result = isPostgres && globalMaxMinutesPerDay > 0
-                ? await globalPostgresMintAdmission.inLock(reserve)
-                : await reserve();
+            }, { serializeLocally: globalMaxMinutesPerDay > 0 });
 
             if (!result.ok) {
                 return reply.code(result.statusCode).send({ allowed: false, reason: result.reason });

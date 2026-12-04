@@ -1,16 +1,16 @@
 import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { completeVoiceSession } from "@/app/api/routes/voice/voiceSessionComplete";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { hostedVoiceLeaseHeartbeatWhere, voiceReconnectWindowMs } from "./hostedVoiceLeaseLifecycle";
+import { inHostedVoiceWrite } from "./inHostedVoiceWrite";
 
 /** Recover lost callback/crashed bridge claims; settlement stays with the completion owner. */
 export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean> {
     const unsettled = { providerId: hostedRealtimeBridgeProviderId, conversation: null };
     const claimed = { claimedAt: { not: null }, providerConversationId: { not: null } };
-    await inTx(async tx => {
+    await inHostedVoiceWrite(async tx => {
         const stale = await tx.voiceSessionLease.findMany({
             where: { ...unsettled, endedAt: null, claimedAt: { not: null }, ...hostedVoiceLeaseHeartbeatWhere(now, "stale") },
             select: { id: true, providerConversationId: true, lastHeartbeatAt: true, claimedAt: true, expiresAt: true },
@@ -24,7 +24,7 @@ export async function sweepHostedVoiceLeases(now = new Date()): Promise<boolean>
                 data: { endedAt: new Date(Math.min(lease.expiresAt.getTime(), lastHeartbeatAt.getTime() + voiceHeartbeatGraceMs)) },
             });
         }
-    }, { isolationLevel: "Serializable" });
+    });
     const ready = await db.voiceSessionLease.findMany({
         where: { ...unsettled, ...claimed, OR: [
             { expiresAt: { lte: now } },

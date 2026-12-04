@@ -1,12 +1,15 @@
 import { expect, it } from "vitest";
 import { auth } from "@/app/auth/auth";
+import { startVoiceBridgeInternalApi } from "@/app/api/voiceBridgeInternalApi";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { initiateShutdown } from "@/utils/process/shutdown";
 import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
 
-it("admits a burst under the global voice cap without replaying local reservations", async () => {
+it("admits and settles a hosted voice burst without replaying local writes", async () => {
     let inserts = 0;
+    let closes = 0;
+    let settlements = 0;
     const harness = await createDatabaseIntegrationHarness({
         tempDirPrefix: "voice-mint-burst-",
         initAuth: true,
@@ -26,9 +29,15 @@ it("admits a burst under the global voice cap without replaying local reservatio
         },
         onPostgresStatement({ query }) {
             if (/^INSERT INTO "public"\."VoiceSessionLease"/.test(query)) inserts++;
+            if (query.startsWith('UPDATE "public"."VoiceSessionLease" SET "attestedDurationSeconds"') && query.includes('"endedAt" = $3')) closes++;
+            if (query.startsWith('UPDATE "public"."VoiceSessionLease" SET "providerId"')) settlements++;
         },
     });
+    let callbacks: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
     try {
+        callbacks = await startVoiceBridgeInternalApi();
+        if (!callbacks) throw new Error("Missing private voice callback listener");
+        const internalApi = callbacks;
         const { startApi } = await import("@/app/api/api");
         const app = await startApi();
         const tokens = [];
@@ -45,7 +54,8 @@ it("admits a burst under the global voice cap without replaying local reservatio
             payload: { purpose: index % 2 === 0 ? "conversation" : "dictation" },
         });
 
-        expect((await mint(tokens[0]!, 0)).statusCode).toBe(200);
+        const control = await mint(tokens[0]!, 0);
+        expect(control.statusCode).toBe(200);
         expect(inserts).toBe(1);
         inserts = 0;
         const outcomes = await Promise.all([
@@ -59,8 +69,52 @@ it("admits a burst under the global voice cap without replaying local reservatio
         expect(capped.statusCode).toBe(503);
         expect(capped.json()).toMatchObject({ reason: "voice_global_cap_reached" });
         expect(inserts).toBe(15);
+
+        const admitted = [control, ...outcomes].flatMap((response, index) => {
+            if (response.statusCode !== 200) return [];
+            const { leaseId, purpose } = response.json<{ leaseId: string; purpose: string }>();
+            return [{ leaseId, purpose, token: tokens[index < 15 ? index : 16]!, sessionId: `socket-${index}` }];
+        });
+        const callback = (entry: typeof admitted[number], action: "claim" | "close", payload = {}) => internalApi.inject({
+            method: "POST",
+            url: `/internal/voice/leases/${entry.leaseId}/${action}`,
+            headers: { authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}` },
+            payload: { sessionId: entry.sessionId, ...payload },
+        });
+        const complete = (entry: typeof admitted[number]) => app.inject({
+            method: "POST",
+            url: "/v1/voice/session/complete",
+            headers: { authorization: `Bearer ${entry.token}` },
+            payload: { leaseId: entry.leaseId, providerConversationId: entry.sessionId },
+        });
+        const startedAtMs = Date.now() - 3_000;
+        const close = (entry: typeof admitted[number]) => callback(entry, "close", {
+            startedAtMs, endedAtMs: startedAtMs + 3_000, durationSeconds: 3,
+        });
+        const [first, ...burst] = admitted;
+        expect((await callback(first!, "claim")).statusCode).toBe(200);
+        expect((await close(first!)).statusCode).toBe(200);
+        expect((await complete(first!)).statusCode).toBe(200);
+        expect({ closes, settlements }).toEqual({ closes: 1, settlements: 1 });
+        closes = settlements = 0;
+
+        const claims = await Promise.all(burst.map(entry => callback(entry, "claim")));
+        expect(claims.every(response => response.statusCode === 200)).toBe(true);
+        const closed = await Promise.all(burst.map(close));
+        expect(closed.every(response => response.statusCode === 200)).toBe(true);
+        const completed = await Promise.all(burst.flatMap(entry => [complete(entry), complete(entry)]));
+        expect(completed.every(response => response.statusCode === 200)).toBe(true);
+        const stored = await db.voiceConversation.findMany({
+            where: { leaseId: { in: burst.map(entry => entry.leaseId) } },
+            select: { leaseId: true, durationSeconds: true, billedUnits: true },
+        });
+        expect(stored).toEqual(expect.arrayContaining(burst.map(({ leaseId, purpose }) => ({
+            leaseId, durationSeconds: 3, billedUnits: purpose === "dictation" ? 2 : 3,
+        }))));
+        expect(stored).toHaveLength(burst.length);
+        expect({ closes, settlements }).toEqual({ closes: burst.length, settlements: burst.length });
     } finally {
-        try { await initiateShutdown("voice mint burst contract"); }
+        try { await Promise.all([callbacks?.close(), initiateShutdown("voice burst contract")]); }
         finally { await harness.close(); }
     }
 });

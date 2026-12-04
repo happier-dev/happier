@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterTx, inTx } from "@/storage/inTx";
+import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { hostedVoiceLeaseHeartbeatWhere, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -90,7 +91,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
     }, async (request, reply) => {
         const { leaseId } = request.params;
         const { sessionId, durationSeconds, providerUsage } = request.body;
-        const found = await inTx(async tx => {
+        const found = await inHostedVoiceWrite(async tx => {
             const now = new Date();
             const where = { ...admitted(leaseId, sessionId), ...hostedVoiceLeaseHeartbeatWhere(now, "live"), expiresAt: { gt: now } };
             const lease = await tx.voiceSessionLease.findFirst({ where,
@@ -103,7 +104,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
                     lastHeartbeatAt: now, providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) },
             });
             return true;
-        }, { isolationLevel: "Serializable" });
+        });
         // Repeated or out-of-order reports are safe no-ops.
         return found ? reply.send({ ok: true as const }) : reply.code(404).send(notFound);
     });
@@ -119,7 +120,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
         const { leaseId } = request.params;
         const { sessionId, durationSeconds, startedAtMs, endedAtMs, providerUsage } = request.body;
         if (endedAtMs < startedAtMs) return reply.code(404).send(notFound);
-        const found = await inTx(async tx => {
+        const found = await inHostedVoiceWrite(async tx => {
             const lease = await tx.voiceSessionLease.findFirst({
                 where: { ...forProvider(leaseId), providerConversationId: sessionId },
                 select: { claimedAt: true, endedAt: true, expiresAt: true, reservedSeconds: true, attestedDurationSeconds: true, providerUsage: true },
@@ -135,7 +136,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
                 },
             });
             return true;
-        }, { isolationLevel: "Serializable" });
+        });
         return found ? reply.send({ ok: true as const }) : reply.code(404).send(notFound);
     });
 }

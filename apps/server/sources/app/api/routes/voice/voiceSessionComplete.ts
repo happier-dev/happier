@@ -1,6 +1,6 @@
 import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
@@ -27,6 +27,18 @@ const completedConversationSelect = {
     grantedBy: true,
     grantPeriodKey: true,
 } as const;
+
+function hasCanonicalVoiceSettlement<T extends {
+    providerConversationKey: string | null;
+    grantedBy: string | null;
+    grantPeriodKey: string | null;
+}>(row: T | null, key: string): row is T & {
+    providerConversationKey: string;
+    grantedBy: string;
+    grantPeriodKey: string;
+} {
+    return row?.providerConversationKey === key && row.grantedBy !== null && row.grantPeriodKey !== null;
+}
 
 /** Reads the account-scoped settlement context shared by completion and release. */
 export async function readVoiceSessionCompletionLease(userId: string, leaseId: string) {
@@ -66,11 +78,7 @@ export async function completeVoiceSession(input: Readonly<{
     // A replay of a retired provider can still read its stored, keyed result.
     try {
         const completedForLease = lease.conversation;
-        if (
-            completedForLease?.providerConversationKey === providerIdentity.providerConversationKey &&
-            completedForLease.grantedBy !== null &&
-            completedForLease.grantPeriodKey !== null
-        ) {
+        if (hasCanonicalVoiceSettlement(completedForLease, providerIdentity.providerConversationKey)) {
             assertVoiceProviderConversationIdentityExactMatch({
                 expected: providerIdentity,
                 stored: {
@@ -106,7 +114,7 @@ export async function completeVoiceSession(input: Readonly<{
         return { ok: false, reason: "not_found" };
     }
     try {
-        const result = await inTx(async (tx) => {
+        const result = await inHostedVoiceWrite(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
             const [currentLease, existingForConversationByKey, legacyExistingForConversation] = await Promise.all([
@@ -225,6 +233,11 @@ export async function completeVoiceSession(input: Readonly<{
                 return "not_found" as const;
             }
 
+            // A concurrent completion can commit after the initial replay read.
+            if (hasCanonicalVoiceSettlement(existingForConversation, providerIdentity.providerConversationKey)) {
+                return { kind: "completed" as const, durationSeconds: existingForConversation.durationSeconds };
+            }
+
             let durationSeconds: number;
             let startedAt: Date | null = null;
             let endedAt: Date | null = null;
@@ -324,7 +337,7 @@ export async function completeVoiceSession(input: Readonly<{
                 kind: "completed" as const,
                 durationSeconds,
             };
-        }, { /* Lease-to-conversation transfer participates with the voice mint quota census. */ isolationLevel: "Serializable" });
+        });
         if (typeof result === "string") return { ok: false, reason: result };
         return { ok: true, durationSeconds: result.durationSeconds };
     } catch (e) {
