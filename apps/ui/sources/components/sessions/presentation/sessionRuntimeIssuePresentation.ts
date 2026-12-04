@@ -1,6 +1,7 @@
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
+    AGENT_STARTUP_FAILURE_PREVIEWS,
     readAgentStartupFailureCode,
     readRequesterSessionRuntimeRefusalCode,
     readSessionPreparationFailureCode,
@@ -230,6 +231,15 @@ export function presentSessionStartupFailureCause(
         if (correction) return redactBugReportSensitiveText(correction).trim() || null;
     }
     const message = resolveSessionStartupFailureCause(code, issue, failureCause);
+    if (failureCause && executionRunMessage !== undefined) {
+        const phaseSentence = message ?? t(`session.startFailure.phase.${failureCause.phase}`);
+        const raw = failureCause.providerErrorMessage ?? (message ? undefined : executionRunMessage);
+        const reason = raw && redactBugReportSensitiveText(raw).trim();
+        const generic = !reason || reason === code || reason === failureCause.code
+            || reason === 'Session launch failed' || reason === 'Failed to spawn session'
+            || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
+        return generic ? phaseSentence : `${phaseSentence}: ${reason}`;
+    }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
     const preparationMessage = message ?? issue?.sanitizedPreview;
     const presented = preparationCause && preparationMessage

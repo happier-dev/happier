@@ -9066,6 +9066,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "Nie udało się wczytać domyślnych kont",
+    agentSignInUnavailable: "Nie udało się ustalić logowania agenta",
+    phase: {"authentication": "Nie udało się zalogować", "client_start": "Nie udało się uruchomić agenta", "thread_open": "Nie udało się otworzyć rozmowy", "turn_start": "Nie udało się rozpocząć tury", "turn": "Nie udało się ukończyć tury"},
         queuedInputCause: {
           team_credential_binding_not_current: "Połączenie z modelem zespołu na tej maszynie zostało zresetowane. Użyj przycisku wysyłania przy wiadomości z kolejki, aby ją dostarczyć i wznowić sesję.",
         },

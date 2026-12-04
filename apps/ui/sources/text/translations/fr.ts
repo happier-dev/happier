@@ -9066,6 +9066,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "Impossible de charger les comptes par défaut",
+    agentSignInUnavailable: "Impossible de déterminer la connexion de l’agent",
+    phase: {"authentication": "Impossible de se connecter", "client_start": "Impossible de démarrer l’agent", "thread_open": "Impossible d’ouvrir la conversation", "turn_start": "Impossible de démarrer le tour", "turn": "Impossible de terminer le tour"},
         queuedInputCause: {
           team_credential_binding_not_current: "La connexion au modèle de l’équipe sur cette machine a été réinitialisée. Utilisez le bouton d’envoi de votre message en attente pour le remettre et reprendre la session.",
         },

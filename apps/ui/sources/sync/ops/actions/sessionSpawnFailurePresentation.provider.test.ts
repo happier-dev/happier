@@ -1,15 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 
 installReactNativeWebMock();
-const { preloadTranslations, t } = await import('@/text');
+const { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
 const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
 const { createPresentedFirstTurnSettlement } = await import('@/components/sessions/new/modules/presentedFirstTurnSettlement');
 
 describe('Provider causes in Session-start failures', () => {
+    it('translates every canonical launch phase in every locale', async () => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            for (const phase of SessionRuntimeFailureCauseV1Schema.shape.phase.options) {
+                const message = t(`session.startFailure.phase.${phase}`);
+                expect(message, `${language}:${phase}`).not.toContain('session.startFailure.phase.');
+                expect(resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false,
+                    launchError: { kind: 'launch_error', code: 'AGENT_START_FAILED', message: 'Session launch failed',
+                        failureCause: { phase, failureReason: 'unknown' } },
+                })).toContain(message);
+            }
+        }
+        setPreferredLanguageFromSettings('en');
+    });
     it('presents the typed reconnect reason in a direct Action refusal', async () => {
         await preloadTranslations('en');
         const code = 'connected_service_credential_reconnect_required';
@@ -52,6 +68,37 @@ describe('Provider causes in Session-start failures', () => {
             expect(message).toContain(code);
             expect(message).toContain(t('session.startFailure.requestId', { id: requestId }));
             expect(message).not.toContain('spawn_failed');
+        },
+    );
+
+    it.each(['WORKSPACE_SETUP_FAILED', 'Session launch failed', 'Permission denied: token=secret-value']) (
+        'localizes the launch phase and redacts daemon explanation %s', async explanation => {
+            await preloadTranslations('en');
+            const code = 'WORKSPACE_SETUP_FAILED';
+            const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { kind: 'launch_error', code, message: explanation,
+                    failureCause: { phase: 'client_start', failureReason: 'unknown' } },
+            });
+            if (result.type !== 'error') throw new Error('Expected refusal');
+            const message = resolveSessionSpawnNewResultFailureMessage(result);
+            expect(message).toContain("Couldn’t start the agent");
+            expect(message?.split(code)).toHaveLength(2);
+            expect(message).not.toContain('Session launch failed');
+            expect(message).not.toContain('secret-value');
+        },
+    );
+
+    it.each(['WORKSPACE_SETUP_FAILED', 'Session launch failed', 'Permission denied: token=secret-value'])(
+        'filters the Provider explanation at the same owner: %s', async providerErrorMessage => {
+            await preloadTranslations('en');
+            const message = resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { kind: 'launch_error', code: 'WORKSPACE_SETUP_FAILED', message: 'Session launch failed',
+                    failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorMessage } },
+            });
+            expect(message).toContain('Couldn’t start the agent');
+            expect(message.split('WORKSPACE_SETUP_FAILED')).toHaveLength(2);
+            expect(message).not.toContain('Session launch failed');
+            expect(message).not.toContain('secret-value');
         },
     );
 

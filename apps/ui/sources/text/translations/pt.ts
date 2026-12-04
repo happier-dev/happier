@@ -9332,6 +9332,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "Não foi possível carregar as contas padrão",
+    agentSignInUnavailable: "Não foi possível determinar o acesso do agente",
+    phase: {"authentication": "Não foi possível iniciar sessão", "client_start": "Não foi possível iniciar o agente", "thread_open": "Não foi possível abrir a conversa", "turn_start": "Não foi possível iniciar o turno", "turn": "Não foi possível concluir o turno"},
         queuedInputCause: {
           team_credential_binding_not_current: "A conexão com o modelo da equipe nesta máquina foi redefinida. Use o botão de enviar da sua mensagem na fila para entregá-la e retomar a sessão.",
         },

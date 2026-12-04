@@ -9689,6 +9689,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "Не удалось загрузить учётные записи по умолчанию",
+    agentSignInUnavailable: "Не удалось определить вход агента",
+    phase: {"authentication": "Не удалось войти", "client_start": "Не удалось запустить агента", "thread_open": "Не удалось открыть разговор", "turn_start": "Не удалось начать ход", "turn": "Не удалось завершить ход"},
         queuedInputCause: {
           team_credential_binding_not_current: "Подключение к модели команды на этой машине было сброшено. Нажмите кнопку отправки у сообщения в очереди, чтобы доставить его и возобновить сессию.",
         },

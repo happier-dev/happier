@@ -9226,6 +9226,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "No se pudieron cargar las cuentas predeterminadas",
+    agentSignInUnavailable: "No se pudo resolver el acceso del agente",
+    phase: {"authentication": "No se pudo iniciar sesión", "client_start": "No se pudo iniciar el agente", "thread_open": "No se pudo abrir la conversación", "turn_start": "No se pudo iniciar el turno", "turn": "No se pudo completar el turno"},
         queuedInputCause: {
           team_credential_binding_not_current: "La conexión con el modelo del equipo en esta máquina se restableció. Usa el botón de enviar de tu mensaje en cola para entregarlo y reanudar la sesión.",
         },

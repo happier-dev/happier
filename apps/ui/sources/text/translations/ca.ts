@@ -8540,6 +8540,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           },
         },
         startFailure: {
+    defaultAccountsUnavailable: "No s’han pogut carregar els comptes predeterminats",
+    agentSignInUnavailable: "No s’ha pogut resoldre l’accés de l’agent",
+    phase: {"authentication": "No s’ha pogut iniciar la sessió", "client_start": "No s’ha pogut iniciar l’agent", "thread_open": "No s’ha pogut obrir la conversa", "turn_start": "No s’ha pogut iniciar el torn", "turn": "No s’ha pogut completar el torn"},
           queuedInputCause: {
             team_credential_binding_not_current: "La connexió amb el model de l’equip en aquesta màquina s’ha restablert. Fes servir el botó d’enviar del missatge a la cua per lliurar-lo i reprendre la sessió.",
           },

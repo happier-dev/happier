@@ -1,3 +1,4 @@
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -295,21 +296,20 @@ function resolveSessionSpawnNewResultFailureBody(
         // Prefer localized recovery; otherwise retain the launch owner's redacted explanation.
         const cause = result.code === 'spawn_failed' ? result.launchError?.code : undefined;
         const message = presentSessionStartupFailureCause(cause, undefined,
-            result.code === 'spawn_failed' ? result.launchError?.failureCause : undefined);
+            result.code === 'spawn_failed' ? result.launchError?.failureCause : undefined,
+            result.code === 'spawn_failed' ? result.launchError?.message : undefined);
         const launchError = result.code === 'spawn_failed' ? result.launchError : undefined;
         const presented = presentSessionStartupFailureRecovery([cause])?.message ?? (message !== null && cause !== undefined
             ? t('errors.errorWithCode', { message, code: cause })
             : t('errors.errorWithCode', {
                 // SessionSpawnLaunchErrorV1 carries the producer's redacted launch explanation.
-                message: launchError?.message ?? t(key),
+                message: launchError?.message && launchError.message !== launchError.code && launchError.message !== 'Session launch failed'
+                    ? redactBugReportSensitiveText(launchError.message) : t(key),
                 code: launchError?.code ?? sessionSpawnFailureDisplayCode(projectSessionSpawnNewRefusalFailureV1(result)),
             }));
         const defaultFailure = result.code === 'spawn_failed'
             ? result.launchError?.failureCause?.connectedServicesDefault : undefined;
-        const providerMessage = result.code === 'spawn_failed'
-            ? result.launchError?.failureCause?.providerErrorMessage : undefined;
-        const withProviderMessage = providerMessage ? `${presented}\n\n${providerMessage}` : presented;
-        return defaultFailure ? `${withProviderMessage}\n\n${defaultFailure.phase}${defaultFailure.catalogReason ? `: ${defaultFailure.catalogReason}` : ''}` : withProviderMessage;
+        return defaultFailure ? `${presented}\n\n${defaultFailure.phase}${defaultFailure.catalogReason ? `: ${defaultFailure.catalogReason}` : ''}` : presented;
     }
     return t(key);
 }

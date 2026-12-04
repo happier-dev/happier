@@ -9455,6 +9455,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "Impossibile caricare gli account predefiniti",
+    agentSignInUnavailable: "Impossibile determinare l’accesso dell’agente",
+    phase: {"authentication": "Impossibile accedere", "client_start": "Impossibile avviare l’agente", "thread_open": "Impossibile aprire la conversazione", "turn_start": "Impossibile avviare il turno", "turn": "Impossibile completare il turno"},
         queuedInputCause: {
           team_credential_binding_not_current: "La connessione al modello del team su questa macchina è stata reimpostata. Usa il pulsante di invio del messaggio in coda per consegnarlo e riprendere la sessione.",
         },

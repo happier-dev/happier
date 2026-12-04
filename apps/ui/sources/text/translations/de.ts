@@ -9248,6 +9248,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           },
         },
         startFailure: {
+    defaultAccountsUnavailable: "Standardkonten konnten nicht geladen werden",
+    agentSignInUnavailable: "Agent-Anmeldung konnte nicht ermittelt werden",
+    phase: {"authentication": "Anmeldung fehlgeschlagen", "client_start": "Agent konnte nicht gestartet werden", "thread_open": "Unterhaltung konnte nicht geöffnet werden", "turn_start": "Durchgang konnte nicht gestartet werden", "turn": "Durchgang konnte nicht abgeschlossen werden"},
             queuedInputCause: {
               team_credential_binding_not_current: "Die Verbindung zum Team-Modell auf dieser Maschine wurde zurückgesetzt. Nutze den Senden-Button deiner wartenden Nachricht, um sie zuzustellen und die Sitzung fortzusetzen.",
             },

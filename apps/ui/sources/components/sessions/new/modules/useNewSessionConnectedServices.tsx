@@ -23,7 +23,6 @@ import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } 
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
-import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -99,6 +98,14 @@ function resolveDefaultAuthWarningLabel(warningCode: ConnectedServicesAuthWarnin
   return key ? t(key) : undefined;
 }
 
+
+/** The catalog read owns whether a retry can help; the strip consumes its short cause and detail. */
+export function buildConnectedAccountDefaultsBlockLine(reason: string | null | undefined, retry?: () => void): AgentSessionStartBlockLine {
+  const code = reason ?? 'connected_account_purpose_catalog_unavailable';
+  const message = t(retry ? 'session.startFailure.defaultAccountsUnavailable' : 'session.startFailure.agentSignInUnavailable');
+  return { text: message, detail: t('errors.errorWithCode', { message, code }),
+    action: retry ? { label: t('common.retry'), testID: 'new-session-catalog.retry', onPress: retry } : undefined };
+}
 
 export function useNewSessionConnectedServices(params: Readonly<{
   placementId?: string;
@@ -236,18 +243,12 @@ export function useNewSessionConnectedServices(params: Readonly<{
         : purposeCatalog.status === 'loading' ? 'loading' : 'unavailable';
   const connectedAccountDefaultsBlockLine = React.useMemo<AgentSessionStartBlockLine | null>(() => {
     if (connectedAccountDefaultsStatus !== 'unavailable') return null;
-    const code = purposeCatalog.reason ?? 'connected_account_purpose_catalog_unavailable';
-    return {
-      text: `${resolveConnectedServiceSettingsErrorMessage({ code })} (${code})`,
-      action: {
-        label: t('common.retry'),
-        testID: 'new-session-catalog.retry',
-        disabled: !purposeScope,
-        onPress: () => { if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes',
-          { sourceMachineId: params.sourceMachineId }); },
-      },
-    };
-  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeScope, params.sourceMachineId]);
+    const canRetry = Boolean(purposeScope && defaultAuthAgentId && defaultAuthConsumer
+      && (purposeCatalog.status === 'unavailable' || purposeCatalog.status === 'partial'));
+    return buildConnectedAccountDefaultsBlockLine(purposeCatalog.reason, canRetry ? () => {
+      if (purposeScope) void refreshConnectedAccountCatalog(purposeScope, 'purposes', { sourceMachineId: params.sourceMachineId });
+    } : undefined);
+  }, [connectedAccountDefaultsStatus, purposeCatalog.reason, purposeCatalog.status, purposeScope, defaultAuthAgentId, defaultAuthConsumer, params.sourceMachineId]);
   const requireConnectedAccountDefaultsReady = React.useCallback(() => {
     if (hasOptimisticBindings && !areServerAccountScopesEqual(getActiveServerAccountScope(), activeScope)) {
       throw new ConnectedAccountCatalogOperationError('connected_account_purpose_catalog_unavailable');

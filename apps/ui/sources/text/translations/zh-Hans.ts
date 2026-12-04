@@ -8913,6 +8913,9 @@ export const zhHans: TranslationStructure = {
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "无法加载默认账户",
+    agentSignInUnavailable: "无法确定智能体登录状态",
+    phase: {"authentication": "无法登录", "client_start": "无法启动智能体", "thread_open": "无法打开对话", "turn_start": "无法开始本轮", "turn": "无法完成本轮"},
         queuedInputCause: {
           team_credential_binding_not_current: "此机器上的 Team 模型连接已重置。请点按排队消息的发送按钮，将其送达并恢复会话。",
         },

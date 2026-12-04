@@ -7649,6 +7649,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
           },
           startFailure: {
+            defaultAccountsUnavailable: '無法載入預設帳戶',
+            agentSignInUnavailable: '無法確定代理程式登入狀態',
+            phase: { authentication: '無法登入', client_start: '無法啟動代理程式', thread_open: '無法開啟對話', turn_start: '無法開始本輪', turn: '無法完成本輪' },
             queuedInputCause: {
               team_credential_binding_not_current: "此機器上的 Team 模型連線已重設。請按佇列中訊息的傳送按鈕，將其送達並繼續工作階段。",
             },

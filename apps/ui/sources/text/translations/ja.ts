@@ -9535,6 +9535,9 @@ localTailscale: {
       },
     },
     startFailure: {
+    defaultAccountsUnavailable: "既定のアカウントを読み込めませんでした",
+    agentSignInUnavailable: "エージェントのサインインを確認できませんでした",
+    phase: {"authentication": "サインインできませんでした", "client_start": "エージェントを起動できませんでした", "thread_open": "会話を開けませんでした", "turn_start": "ターンを開始できませんでした", "turn": "ターンを完了できませんでした"},
         queuedInputCause: {
           team_credential_binding_not_current: "このマシンの Team モデルへの接続がリセットされました。キューにあるメッセージの送信ボタンで届けると、セッションが再開します。",
         },

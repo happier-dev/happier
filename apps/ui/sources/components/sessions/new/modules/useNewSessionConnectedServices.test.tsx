@@ -263,7 +263,9 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const { en } = await import('@/text/translations/en');
     return createTextModuleMock({
-        translate: (key: string, params) => key === 'machineAgents.useConnectedAccount' && typeof params?.account === 'string'
+        translate: (key: string, params) => key === 'errors.errorWithCode'
+            ? en.errors.errorWithCode({ message: String(params?.message), code: String(params?.code) })
+            : key === 'machineAgents.useConnectedAccount' && typeof params?.account === 'string'
             ? en.machineAgents.useConnectedAccount({ account: params.account })
             : key === 'connectedServices.authChip.runsThrough' && typeof params?.source === 'string'
             ? en.connectedServices.authChip.runsThrough({ source: params.source })
@@ -808,6 +810,11 @@ describe('New Session purpose catalog authority', () => {
             await act(async () => { applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'unavailable', reason: 'account-mode-mismatch' }, true); });
             expect(hook.getCurrent()).toMatchObject({ connectedAccountDefaultsStatus: 'unavailable', connectedServicesBindingsPayload: null });
             expect(requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label).toBe('common.unavailable');
+            expect(hook.getCurrent().connectedAccountDefaultsBlockLine).toMatchObject({
+                text: 'session.startFailure.defaultAccountsUnavailable',
+                detail: expect.stringContaining('account-mode-mismatch'),
+                action: { label: 'common.retry' },
+            });
             expect(withdrawnLabels.every((label) => !label.includes('Work'))).toBe(true);
             withdrawing = false;
             await hook.rerender({ agentOptionState: { connectedServicesBindingsByServiceId: { [CLAUDE_SERVICE_KEY]: { source: 'native' } } }, connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS });
@@ -837,6 +844,7 @@ describe('New Session purpose catalog authority', () => {
         }), { initialProps: null });
         try {
             expect(hook.getCurrent()).toMatchObject({ connectedAccountDefaultsStatus: 'unavailable', connectedServicesBindingsPayload: null });
+            expect(hook.getCurrent().connectedAccountDefaultsBlockLine?.action).toBeUndefined();
             await hook.rerender({ connectedServicesBindingsByServiceId: { [CLAUDE_SERVICE_KEY]: { source: 'native' } } });
             expect(hook.getCurrent()).toMatchObject({ connectedAccountDefaultsStatus: 'ready' });
         } finally { await hook.unmount(); await connection.dispose(); bridge.dispose(); }
