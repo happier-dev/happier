@@ -8,7 +8,7 @@ import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { Tx } from "@/storage/inTx";
-import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
+import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { defaultSupporterOffer } from "./plansConfig";
@@ -110,7 +110,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             billingReference,
             ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {
                 homeKind: alwaysOnCapacity.selfHosted ? "self_hosted" as const : "cloud" as const,
-                homeName: resolveJoinScreenHomeDisplayName(params.env),
+                homeName: resolvePublishedHomeDisplayName(params.env),
                 alwaysOn: {
                     status: alwaysOnCapacity.status,
                     monthlyPriceCents: alwaysOnCapacity.monthlyOffer?.price.amountMinor ?? null,

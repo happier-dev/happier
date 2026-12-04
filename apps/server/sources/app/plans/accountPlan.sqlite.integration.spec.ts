@@ -142,6 +142,12 @@ describe("Account plan state on a real database", () => {
             managedServers: { included: null, unitPriceCents: null },
             serverMonitors: { included: null, packPriceCents: null },
         } } });
+        // An unnamed Home publishes no name: the client names it ("This Home"), never by its host.
+        delete process.env.HAPPIER_HOME_DISPLAY_NAME;
+        process.env.HAPPIER_CANONICAL_SERVER_URL = "https://home-host.example.test:53443";
+        try {
+            expect(await read()).toMatchObject({ offers: { alwaysOn: { homeKind: "self_hosted", homeName: null } } });
+        } finally { delete process.env.HAPPIER_CANONICAL_SERVER_URL; }
     });
 
     });

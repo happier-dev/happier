@@ -13,6 +13,7 @@ import { isSessionSystemRecordsProtocolV1Active } from '@/app/session/systemReco
 import { resolveAuthPolicyFromEnv } from '@/app/auth/authPolicy';
 import { resolveEffectiveHomeSignInServicePolicy } from '@/app/auth/methods/signInServicePolicy';
 import { resolveSetupSurfacePolicyFeature } from '../setupSurfacePolicyFeature';
+import { resolvePublishedHomeDisplayName } from '@/app/teams/invitations/joinScreenHome';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -74,7 +75,7 @@ function assembleServerFeaturePayload(
     const accountServicePresentation = accountDirectoryCapable
         ? authPolicy.accountServicePresentation ?? undefined
         : undefined;
-    const homeDisplayName = env.HAPPIER_HOME_DISPLAY_NAME?.trim();
+    const homeDisplayName = resolvePublishedHomeDisplayName(env);
 
     // Startup converts historical anchor projections automatically. The route
     // retains per-Session barriers for any legacy or inconsistent rows.
