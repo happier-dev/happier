@@ -2,6 +2,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -20,12 +21,7 @@ import { t } from '@/text';
 export const JourneyPanePresentationContext = React.createContext<'pane' | 'step' | 'sheet'>('pane');
 
 /** A pane's one primary, handed to a host that draws it in its own footer (the Add a Home sheet). */
-export type JourneyPanePrimary = Readonly<{
-    label: string;
-    disabled?: boolean;
-    loading?: boolean;
-    onPress: () => void | Promise<void>;
-}>;
+export type JourneyPanePrimary = HostedStepPrimary;
 
 export function PaneHeader(props: Readonly<{ title: string; lead: string; testID?: string }>) {
     const presentation = React.useContext(JourneyPanePresentationContext);

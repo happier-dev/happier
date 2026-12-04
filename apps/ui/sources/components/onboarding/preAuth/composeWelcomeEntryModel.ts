@@ -55,6 +55,8 @@ export type WelcomeEntryModel = Readonly<{
     showHomeStatus: boolean;
     /** The first catalog is still loading: the primary door keeps its place until the ways in are known. */
     primaryDoorPending?: boolean;
+    /** The actions are one Home's ways in as a single list to choose from (context `ways`), not doors and quiet ways. */
+    waysList?: true;
     targetContext?: Readonly<{ label: string }>;
     actions: readonly Readonly<{
         id: string;
@@ -87,8 +89,12 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
     observedHomeServerIdentityId?: string;
     /** An admitted Home catalog observed at the exact selected service endpoint, never a fallback Home. */
     observedHomeAtServiceEndpoint?: Readonly<{ home: HomeTargetInput; label: string }>;
+    /**
+     * `ways`: one Home's ways in as one list (the Add a Home sheet's Sign in): every direct way and a new account, the
+     * way this device used last first on a returning device, the new account first on a first one.
+     */
     context:
-        | Readonly<{ kind: 'home' | 'restore' }>
+        | Readonly<{ kind: 'home' | 'restore' | 'ways' }>
         | Readonly<{ kind: 'team' | 'invitation'; label: string; dominantActionId: string | null }>;
     terminalWaiting?: boolean;
     allowedNavigation: Readonly<{
@@ -130,6 +136,11 @@ function targetIdentity(target: HomeTargetInput | null): string {
 
 function methodAction(request: WelcomeAuthenticationMethod, labelRole: 'new_here' | 'method' = 'method'): WelcomeAction {
     return { kind: 'authenticate', request, labelRole };
+}
+
+/** The external provider a catalog row signs in with, if it is one. */
+function oauthProviderOf(row: WelcomeAuthenticationMethod): string | null {
+    return row.execution.kind === 'oauth' ? row.execution.providerId : null;
 }
 
 function isRecordedMethod(row: WelcomeAuthenticationMethod, methodId: string): boolean {
@@ -214,8 +225,9 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     const serviceMethods = withoutSameServerDuplicates(input);
     const actions: WelcomeAction[] = [];
     const isRestore = input.context.kind === 'restore';
+    const waysList = input.context.kind === 'ways';
     const firstTime = input.userHistory === 'first_time';
-    const oneTapProvision = firstTime && (input.context.kind === 'home' || isRestore)
+    const oneTapProvision = firstTime && (input.context.kind === 'home' || isRestore || waysList)
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
@@ -253,7 +265,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
 
     if (isRestore) {
         const directWays = homeDirect.filter((row) => row.execution.kind !== 'key_entry');
-        const provider = (row: WelcomeAuthenticationMethod) => row.execution.kind === 'oauth' ? row.execution.providerId : null;
+        const provider = oauthProviderOf;
         const ways = [...directWays, ...remainingProvision.filter((row) =>
             provider(row) !== null && !directWays.some((direct) => provider(direct) === provider(row)))];
         const github = ways.find((row) => provider(row) === 'github');
@@ -267,6 +279,21 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.selectService) actions.push({ kind: 'choose_sign_in_service' });
         if (input.allowedNavigation.openTerminalLink) actions.push({ kind: 'open_terminal_link' });
         if (primaryProvision) actions.push({ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' });
+    } else if (waysList) {
+        const ways = [...homeDirect, ...remainingProvision.filter((row) => oauthProviderOf(row) !== null
+            && !homeDirect.some((direct) => oauthProviderOf(direct) === oauthProviderOf(row)))];
+        const record = firstTime ? null : input.lastSignInMethodId ?? null;
+        const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
+        const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
+        const others = ways.filter((row) => row !== recorded).map((row): WelcomeAction => (
+            row.execution.kind === 'email_password' && row.action.id !== 'provision' && emailProvision
+                ? { kind: 'authenticate', request: row, labelRole: 'method', emailProvision }
+                : methodAction(row)));
+        const lastUsed: WelcomeAction[] = recorded ? [{ kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true }] : [];
+        const newAccount: WelcomeAction[] = primaryProvision
+            ? [{ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' }]
+            : [];
+        actions.push(...(firstTime ? [...newAccount, ...others] : [...lastUsed, ...others, ...newAccount]));
     } else if (catalogPending) {
         if (input.allowedNavigation.scanOrPasteHome) actions.push(pairingLogin);
     } else if (oneTapProvision && homeLogin) {
@@ -391,6 +418,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         },
         showHomeStatus: !isRestore && showHomeStatus,
         ...(preservePrimaryDoor ? { primaryDoorPending: true } : {}),
+        ...(waysList ? { waysList: true as const } : {}),
         ...(input.target.kind === 'none'
             ? input.serviceCatalogState.kind === 'ready' ? { targetContext: { label: input.serviceCatalogState.name } } : {}
             : { targetContext: { label: input.target.label } }),

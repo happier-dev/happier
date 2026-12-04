@@ -106,6 +106,29 @@ export type AddFlowsTranslation = Readonly<{
     homeSshNote: string;
     linkOrAddressLabel: string;
     linkOrAddressPlaceholder: string;
+    homeOnThisComputerSubtitle: string;
+    homeOverSshSubtitle: string;
+    homeThisComputerNote: string;
+    homeSignInTitle: (params: Readonly<{ home: string; }>) => string;
+    homeSignInSubtitle: string;
+    signInLastUsed: string;
+    signInKeyTitle: string;
+    signInKeySubtitle: string;
+    signInKeySubmit: string;
+    signInKeyNote: string;
+    signInEmailTitle: string;
+    signInEmailSubtitle: string;
+    signInEmailSubmit: string;
+    signInProviderSubtitle: (params: Readonly<{ provider: string; }>) => string;
+    signInProviderSubmit: (params: Readonly<{ provider: string; }>) => string;
+    signInCertificateTitle: string;
+    signInCertificateSubmit: string;
+    signInNewAccountTitle: string;
+    signInNewAccountSubtitle: string;
+    signInNewAccountSubmit: string;
+    signInNewAccountNote: string;
+    signInHomeUnchangedNote: string;
+    resultSignedInWith: string;
 }>;
 
 
@@ -215,4 +238,27 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSshNote: 'Nothing is installed until it connects',
         linkOrAddressLabel: 'Link or address',
         linkOrAddressPlaceholder: 'Paste a pairing link or https://home.example.com',
+        homeOnThisComputerSubtitle: 'Keeps your data on this computer',
+        homeOverSshSubtitle: 'A dev box or VPS you control, set up over SSH',
+        homeThisComputerNote: 'Nothing leaves this computer',
+        homeSignInTitle: ({ home }) => `How will you sign in to ${home}?`,
+        homeSignInSubtitle: 'Use an account you already have there, or make a new one.',
+        signInLastUsed: 'Last used',
+        signInKeyTitle: 'Recovery key',
+        signInKeySubtitle: 'Paste the key you saved when you made your account',
+        signInKeySubmit: 'Sign in with key',
+        signInKeyNote: 'Your key stays on this device',
+        signInEmailTitle: 'Email and password',
+        signInEmailSubtitle: 'Sign in with the email you used before',
+        signInEmailSubmit: 'Sign in with email',
+        signInProviderSubtitle: ({ provider }) => `Sign in on ${provider}, then come back here`,
+        signInProviderSubmit: ({ provider }) => `Continue with ${provider}`,
+        signInCertificateTitle: 'Certificate',
+        signInCertificateSubmit: 'Sign in with certificate',
+        signInNewAccountTitle: 'New account',
+        signInNewAccountSubtitle: 'Starts an empty account, with its key made on this device',
+        signInNewAccountSubmit: 'Create account',
+        signInNewAccountNote: 'Nothing is created yet',
+        signInHomeUnchangedNote: 'Your current Home won’t change',
+        resultSignedInWith: 'Signed in with',
     } } satisfies Pick<Readonly<Record<string, AddFlowsTranslation>>, "en">;

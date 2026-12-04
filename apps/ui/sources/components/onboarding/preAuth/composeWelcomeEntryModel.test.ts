@@ -40,6 +40,25 @@ describe('composeWelcomeEntryModel', () => {
         if (userHistory === 'first_time') expect(model.actions).toHaveLength(2);
     });
 
+    it('lists one Home\'s ways in as one list: the last-used way first when returning, a new account first when new', () => {
+        const ways = {
+            ...ownHome,
+            target: { kind: 'explicit_home', home: target, label: 'Home A' },
+            homeMethods: [method('key_challenge', 'provision', 'keyed'), method('key_challenge', 'login', 'keyed'),
+                method('email', 'login', 'keyless'), method('github', 'login', 'keyless')],
+            context: { kind: 'ways' },
+            allowedNavigation: { changeHome: false, selectService: false, scanOrPasteHome: false, createPersonalHome: false },
+        } as const;
+        const shape = (model: ReturnType<typeof composeWelcomeEntryModel>) => model.actions.map(({ action }) => (
+            action.kind === 'authenticate' ? `${action.request.method.id}:${action.request.action.id}:${action.labelRole}` : action.kind));
+        const returning = composeWelcomeEntryModel({ ...ways, userHistory: 'returning', lastSignInMethodId: 'github' });
+        expect(returning.waysList).toBe(true);
+        expect(shape(returning)).toEqual(['github:login:login', 'key_challenge:login:method', 'email:login:method', 'key_challenge:provision:new_account']);
+        expect(returning.actions[0]?.action).toMatchObject({ lastUsed: true });
+        const first = composeWelcomeEntryModel({ ...ways, userHistory: 'first_time' });
+        expect(shape(first)).toEqual(['key_challenge:provision:new_account', 'key_challenge:login:method', 'email:login:method', 'github:login:method']);
+    });
+
     it('keeps the Home picker in the corner after selecting a custom Home', () => {
         const custom = composeWelcomeEntryModel({ ...ownHome, selectedHomeAddress: 'relay.example.test:8443' });
         expect(custom.homeCorner).toEqual({ kind: 'selected', address: 'relay.example.test:8443' });

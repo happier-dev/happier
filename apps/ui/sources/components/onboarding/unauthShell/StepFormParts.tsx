@@ -12,6 +12,19 @@ import { t } from '@/text';
 export const STEP_DOOR_WIDTH_PX = 380;
 
 /**
+ * A step's one primary, handed to a host that draws it in its own footer (a flow sheet such as Add a Home): the form
+ * publishes what the button shows and its press, and draws no button of its own.
+ */
+export type HostedStepPrimary = Readonly<{
+    label: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress: () => void | Promise<void>;
+    /** The footer's one quiet line about what pressing it does (or keeps), when the step has one. */
+    note?: string;
+}>;
+
+/**
  * The drawn height of every field on a signed-out step (a link, an address, an email, a password, a select), set once
  * by the signed-out shell for everything in it: the drawn height of the step's call to action (`StepPrimaryButton`,
  * a `large` pill, 42 px with its border; the first-open lab draws its fields at 42 too), so a field and the button

@@ -1,9 +1,17 @@
-import { HAPPIER_BALANCED_TEXT_WRAP, HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import {
+    HAPPIER_BALANCED_TEXT_WRAP,
+    HAPPIER_CHOICE_ROW_METRICS,
+    HappierBodyEdgeContext,
+    HappierRadioChoiceList,
+    type HappierRadioChoiceOption,
+} from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StepMotionLayer, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -44,15 +52,76 @@ const inertAdmission: WelcomeActionAdmission = { pendingActionId: null, run: asy
 
 /** The live Welcome and the opening replica share this presentation. */
 export const WelcomeEntryView = React.memo(function WelcomeEntryView({
-    model, compact, interaction, waysLeading,
+    model, compact, interaction, waysLeading, chosenWay,
 }: Readonly<{
     model: WelcomeEntryViewModel;
     compact: boolean;
     interaction?: WelcomeEntryViewInteraction;
     /** Marks the host puts first on the ways row. They can remain visible during approval. */
     waysLeading?: React.ReactNode;
+    /**
+     * A ways list's chosen way (`model.ways`) and what it holds once chosen (its form), shown in its row. Choosing a
+     * row is `interaction.onAction(index)`; the host keeps the choice and draws the step's primary.
+     */
+    chosenWay?: Readonly<{ index: number; detail?: React.ReactNode }>;
 }>) {
     useUnistyles();
+    if (model.ways) return <WelcomeWaysList model={model} ways={model.ways} interaction={interaction} chosen={chosenWay} />;
+    return <WelcomeDoors model={model} compact={compact} interaction={interaction} waysLeading={waysLeading} />;
+});
+
+/**
+ * One Home's ways in as a flow sheet's choice rows (lab home-signin-1204 layout A): each way its mark, name, "Last
+ * used" tag and one line, the chosen one holding its form in place. The sheet's head asks the question and its footer
+ * draws the chosen way's primary, so the list draws neither.
+ */
+function WelcomeWaysList({ model, ways, interaction, chosen }: Readonly<{
+    model: WelcomeEntryViewModel;
+    ways: NonNullable<WelcomeEntryViewModel['ways']>;
+    interaction?: WelcomeEntryViewInteraction;
+    chosen?: Readonly<{ index: number; detail?: React.ReactNode }>;
+}>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const glyphSize = HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx;
+    const options = ways.map(({ index, display }): HappierRadioChoiceOption<string> => ({
+        id: String(index),
+        testID: display.testID,
+        title: display.title,
+        ...(display.subtitle ? { description: display.subtitle } : {}),
+        ...(display.tag ? { tag: display.tag } : {}),
+        ...(display.iconName ? { leading: <Icon name={display.iconName} size={glyphSize} color={theme.colors.text.primary} /> } : {}),
+        detail: chosen?.index === index ? chosen.detail : undefined,
+    }));
+    return (
+        <View testID="welcome-way-rows" style={stylesheet.waysList}>
+            {model.notices.map((notice) => <WelcomeNotice key={notice.slot} notice={notice} onAction={interaction?.onNoticeAction} />)}
+            {model.policy?.kind === 'managed' ? <OrganizationPolicyManagedLine display={model.policy.display}
+                testID={`organization-policy-${model.policy.field}`} supportUrl={interaction?.policySupportUrl} /> : null}
+            {options.length > 0 ? (
+                <HappierRadioChoiceList<string>
+                    presentation="rows"
+                    theme={pluginTheme}
+                    accessibilityLabel={t('welcome.placeHeadingTitle')}
+                    value={chosen ? String(chosen.index) : null}
+                    disabled={!interaction || interaction.admission.pendingActionId !== null}
+                    onChange={(id) => { void interaction?.onAction(Number(id)); }}
+                    options={options}
+                />
+            ) : null}
+        </View>
+    );
+}
+
+/** The welcome's doors: its heading, the door cards, the round ways under a centred "or", and its notices. */
+function WelcomeDoors({
+    model, compact, interaction, waysLeading,
+}: Readonly<{
+    model: WelcomeEntryViewModel;
+    compact: boolean;
+    interaction?: WelcomeEntryViewInteraction;
+    waysLeading?: React.ReactNode;
+}>) {
     const styles = stylesheet;
     const actionIdAt = (index: number) => interaction?.getActionId(index) ?? `welcome-action-${index}`;
     const renderAction = ({ index, display }: WelcomeEntryViewModel['doors'][number]) => {
@@ -187,7 +256,7 @@ export const WelcomeEntryView = React.memo(function WelcomeEntryView({
             {separateNotices ? notices : null}
         </View>
     );
-});
+}
 
 /**
  * The Home this welcome is for can't be used (owner 2026-12-01): where the doors stand, the Home by name with its cause,
@@ -306,6 +375,11 @@ function WelcomeNotice({ notice, onAction }: Readonly<{
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
+    // A flow sheet's body: a notice above the rows on the column's edge, a group apart.
+    waysList: {
+        width: '100%',
+        gap: theme.space.s12,
+    },
     // Direction A: one centred column over the planet; the headline is art-directed, the doors narrower than it.
     root: {
         flex: 1,

@@ -11,7 +11,10 @@ import {
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
+import { FactStrip } from '@/components/ui/lists/FactStrip';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions, type ModalCardFlowBack } from '@/modal/components/card/ModalCardFooterActions';
@@ -55,7 +58,11 @@ export function useAddHomeSheetSlots() {
   );
   const [setupBack, setSetupBack] = React.useState<SetupBack | null>(null);
   const [place, setPlace] = React.useState<ServerHomePlace>('thisComputer');
+  // The way the person signed in to the Home just added, for the result's facts.
+  const [signedInWith, setSignedInWith] = React.useState<string | null>(null);
   return {
+    signedInWith,
+    setSignedInWith,
     primary,
     setPrimary,
     setupHeading,
@@ -165,8 +172,8 @@ export function HomeAddFlowSheet(
           ),
           description: t(
             ssh
-              ? 'homesJourneys.addServerHomeSubtitle'
-              : 'setupOnboarding.personalHomeOfferSubtitle',
+              ? 'addFlows.homeOverSshSubtitle'
+              : 'addFlows.homeOnThisComputerSubtitle',
           ),
           leading: (
             <Icon
@@ -196,16 +203,33 @@ export function HomeAddFlowSheet(
   const primaryDisabled = slots.primary?.disabled === true;
   const primaryLoading = slots.primary?.loading === true;
   const sshChosen = step === 'where' && chosen === 'server_home.ssh';
+  const hasBack =
+    step === 'sign_in' ||
+    (step === 'set_up' &&
+      slots.setupBack !== null &&
+      !slots.setupBack.hidden &&
+      slots.setupBack.onPress !== undefined);
+  // The footer's quiet line: what the step's primary does or keeps (the pane's own, else the chosen place's).
+  const footerNote =
+    slots.primary?.note ??
+    (sshChosen
+      ? t('addFlows.homeSshNote')
+      : step === 'where' && chosen === 'server_home.thisComputer'
+        ? t('addFlows.homeThisComputerNote')
+        : null);
   const testID = props.testID;
   // A phone sheet draws no Cancel (its close and drag dismiss it): with nothing else to show it has no footer.
   const phoneSheet = useIsBottomSheet();
-  const emptyOnPhone = phoneSheet && primaryLabel === null && !sshChosen;
+  const emptyOnPhone = phoneSheet && primaryLabel === null && footerNote === null;
   const flowFooter = React.useMemo(
     () =>
       step === 'result' || emptyOnPhone ? null : (
         <ModalCardFooterActions
-          note={sshChosen ? t('addFlows.homeSshNote') : null}
-          cancel={{ onPress: onClose, testID: `${testID}.cancel` }}
+          note={footerNote}
+          // A step with Back pairs it with the primary (the head's close still dismisses); the first step's way out is Cancel.
+          cancel={
+            hasBack ? undefined : { onPress: onClose, testID: `${testID}.cancel` }
+          }
         >
           {primaryLabel !== null ? (
             <RoundButton
@@ -222,11 +246,12 @@ export function HomeAddFlowSheet(
       ),
     [
       emptyOnPhone,
+      footerNote,
+      hasBack,
       onClose,
       primaryDisabled,
       primaryLabel,
       primaryLoading,
-      sshChosen,
       step,
       testID,
     ],
@@ -247,13 +272,17 @@ export function HomeAddFlowSheet(
     [back, setupBackPress, step, testID],
   );
 
+  const signInHome =
+    flow.pane.pane === 'home_sign_in'
+      ? resolveHomeDisplayLabel(flow.pane.profile, flow.pane.profile.id)
+      : null;
   const title =
     step === 'where'
       ? t('addFlows.whereHomeTitle')
       : step === 'set_up'
         ? (slots.setupHeading?.title ?? '')
-        : step === 'sign_in'
-          ? t('welcome.placeHeadingTitle')
+        : step === 'sign_in' && signInHome
+          ? t('addFlows.homeSignInTitle', { home: signInHome })
           : '';
   const subtitle =
     step === 'where'
@@ -261,7 +290,7 @@ export function HomeAddFlowSheet(
       : step === 'set_up'
         ? (slots.setupHeading?.subtitle ?? '')
         : step === 'sign_in'
-          ? t('welcome.placeHeadingSubtitle')
+          ? t('addFlows.homeSignInSubtitle')
           : '';
 
   const hadBack = React.useRef(false);
@@ -299,6 +328,8 @@ export function HomeAddFlowSheet(
         onClose={onClose}
         onFocusedHome={props.onFocusedHome}
         onShowAllHomes={props.onShowAllHomes}
+        signedInWith={slots.signedInWith}
+        gutter={gutter}
       />
     );
   }
@@ -308,10 +339,13 @@ export function HomeAddFlowSheet(
         testID={`${testID}.${flow.pane.pane}`}
         style={[styles.body, { paddingHorizontal: gutter }]}
       >
-        <JourneyPanePresentationContext.Provider value="sheet">
-          {props.notice}
-          {props.pane}
-        </JourneyPanePresentationContext.Provider>
+        {/* A step's choice rows and fields (Sign in's ways) are the shared parts, in core's presentation scope. */}
+        <CorePluginUiPresentationScope>
+          <JourneyPanePresentationContext.Provider value="sheet">
+            {props.notice}
+            {props.pane}
+          </JourneyPanePresentationContext.Provider>
+        </CorePluginUiPresentationScope>
       </View>
     );
   }
@@ -339,7 +373,10 @@ export function HomeAddFlowSheet(
   );
 }
 
-/** The result: every dot done with the Home's address above its name, and the two ways on in the footer. */
+/**
+ * The result (lab home-signin-1204 s7, grammar §9): every dot done, the Home's name as the title, then its address as
+ * the hero (a field with Copy) and the plain facts the flow knows, and the two ways on in the footer.
+ */
 function AddHomeSheetResult(
   props: Readonly<{
     testID: string;
@@ -350,6 +387,8 @@ function AddHomeSheetResult(
     onClose: () => void;
     onFocusedHome?: () => void;
     onShowAllHomes?: () => void;
+    signedInWith: string | null;
+    gutter: number;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -386,19 +425,13 @@ function AddHomeSheetResult(
             ink: theme.colors.text.primary,
             faint: theme.colors.border.strong,
           }}
-          gap={theme.space.s6}
-          fact={
-            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
-              {address}
-            </Text>
-          }
         />
       ),
       footer: (
         <ModalCardFooterActions>
           <RoundButton
             testID="add-home.show-all-homes"
-            display="inverted"
+            display="secondary"
             title={t('homeAdd.showAllHomes')}
             disabled={opening}
             onPress={() => {
@@ -416,18 +449,31 @@ function AddHomeSheetResult(
         </ModalCardFooterActions>
       ),
     });
-  }, [address, home, opening, props.hadBack, setChrome, theme]);
-  return actions.openFailed ? (
-    <View style={styles.result}>
-      <Text
-        testID="add-home.open-failed"
-        variant="body"
-        style={{ color: theme.colors.text.secondary }}
-      >
-        {t('errors.operationFailed')}
-      </Text>
+  }, [home, opening, props.hadBack, setChrome, theme]);
+  const facts = props.signedInWith
+    ? [{ key: 'signedInWith', label: t('addFlows.resultSignedInWith'), value: props.signedInWith }]
+    : [];
+  return (
+    <View style={[styles.result, { paddingHorizontal: props.gutter }]}>
+      <CopyValueField
+        testID="add-home.address"
+        value={address}
+        accessibilityLabel={t('setupOnboarding.homeAddressStep.title')}
+      />
+      {facts.length > 0 ? (
+        <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
+      ) : null}
+      {actions.openFailed ? (
+        <Text
+          testID="add-home.open-failed"
+          variant="body"
+          style={{ color: theme.colors.text.secondary }}
+        >
+          {t('errors.operationFailed')}
+        </Text>
+      ) : null}
     </View>
-  ) : null;
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -435,7 +481,9 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     minWidth: 0,
   },
+  // The address on the column's edge, then its facts, a group apart.
   result: {
-    alignItems: 'center',
+    minWidth: 0,
+    gap: theme.space.s16,
   },
 }));

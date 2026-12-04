@@ -154,11 +154,13 @@ export function HomeAddForm(props: Readonly<{
         </ListPresentationProvider>
     ) : null;
 
-    const signedIn = React.useCallback(async () => {
+    const { setSignedInWith } = slots;
+    const signedIn = React.useCallback(async (signedInWith?: string) => {
         if (flow.pane.pane !== 'home_sign_in') return onClose();
+        setSignedInWith(signedInWith ?? null);
         const result = await flow.onConnected(flow.pane.profile);
         if (result.kind === 'focused') (onFocusedHome ?? onClose)();
-    }, [flow, onClose, onFocusedHome]);
+    }, [flow, onClose, onFocusedHome, setSignedInWith]);
 
     if (homePolicy.disabled) {
         return <View testID={props.testID} style={props.layout === 'sheet' ? styles.sheet : styles.page}>
@@ -186,7 +188,8 @@ export function HomeAddForm(props: Readonly<{
                 pane = <ServicePathPane service={service} shouldFocusNewHome={flow.shouldFocusNewHome} onChangeService={() => flow.choosePath('other_service')} onDone={onClose} />;
                 break;
             case 'other_service':
-                pane = <OtherServicePathPane initialAddress={flow.pane.initialAddress} onUseService={() => flow.choosePath('service')} onConnectAsHome={flow.connectAsHome} />;
+                pane = <OtherServicePathPane initialAddress={flow.pane.initialAddress} onUseService={() => flow.choosePath('service')} onConnectAsHome={flow.connectAsHome}
+                    onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
                 break;
             case 'direct':
                 pane = <DirectHomePathPane
@@ -201,8 +204,8 @@ export function HomeAddForm(props: Readonly<{
                 />;
                 break;
             case 'home_sign_in':
-                pane = <HomeSignInPane profile={flow.pane.profile} onBack={flow.back} onDone={() => { void signedIn(); }}
-                    backControl={hostBack || sheetFlow ? 'host' : 'pane'} />;
+                pane = <HomeSignInPane profile={flow.pane.profile} onBack={flow.back} onDone={(signedInWith) => { void signedIn(signedInWith); }}
+                    backControl={hostBack || sheetFlow ? 'host' : 'pane'} onPrimaryChange={sheetFlow ? slots.setPrimary : undefined} />;
                 break;
             case 'use_service_as_home':
                 pane = <UseServiceAsHomeBody shouldFocusNewHome={flow.shouldFocusNewHome} onDone={onClose} />;

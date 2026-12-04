@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import { useAccountServiceSelection } from '@/components/account/auth/useAccountServiceSelection';
 import { readAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { formatAccountServiceHost } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import {
@@ -17,7 +19,7 @@ import {
 import { t } from '@/text';
 
 import { StepFieldHelp, StepFieldLabel } from '@/components/onboarding/unauthShell/StepFormParts';
-import { PaneConfirmed, PaneHeader, PaneIdentityRow } from './journeyPaneKit';
+import { JourneyPanePresentationContext, PaneConfirmed, PaneHeader, PaneIdentityRow, type JourneyPanePrimary } from './journeyPaneKit';
 
 type Verified = Extract<CheckAccountServiceEndpointResult, { kind: 'verified' }>;
 
@@ -34,7 +36,15 @@ export function OtherServicePathPane(props: Readonly<{
     initialAddress?: string;
     onUseService: () => void;
     onConnectAsHome: (address: string) => void;
+    /**
+     * A host with its own footer (the Add a Home sheet) draws this path's one primary there: Check, then Use the
+     * service it found, or Connect as a Home when the address is a Home. The pane then draws no button of its own.
+     */
+    onPrimaryChange?: (primary: JourneyPanePrimary | null) => void;
 }>) {
+    const isSheet = React.useContext(JourneyPanePresentationContext) === 'sheet';
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const policy = readOrganizationPolicyFieldState('accountService');
     const [verified, setVerified] = React.useState<Verified | null>(null);
@@ -73,6 +83,68 @@ export function OtherServicePathPane(props: Readonly<{
         }
     }, [props.onUseService, using, verified]);
 
+    // The one next step, whichever control draws it: the footer in the sheet, the buttons below otherwise.
+    const { onConnectAsHome, onPrimaryChange } = props;
+    const primary: JourneyPanePrimary = verified && verifiedName
+        ? { label: t('homesJourneys.useThisService', { service: verifiedName }), disabled: policy.disabled, loading: using, onPress: use }
+        : homeAddress
+            ? { label: t('homesJourneys.connectAsHome'), onPress: () => onConnectAsHome(homeAddress) }
+            : { label: t('settingsAccount.accountServiceCheck'), disabled: policy.disabled, loading: checking, onPress: check };
+    const primaryRef = React.useRef(primary);
+    primaryRef.current = primary;
+    const { label: primaryLabel, disabled: primaryDisabled, loading: primaryLoading } = primary;
+    React.useLayoutEffect(() => {
+        onPrimaryChange?.({ label: primaryLabel, disabled: primaryDisabled, loading: primaryLoading, onPress: () => primaryRef.current.onPress() });
+    }, [onPrimaryChange, primaryDisabled, primaryLabel, primaryLoading]);
+    React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
+
+    const changeAddress = (value: string) => {
+        setAddress(value);
+        setVerified(null);
+        setHomeAddress(null);
+        if (selection.error) selection.clearError();
+    };
+
+    if (isSheet && onPrimaryChange) {
+        // The sheet's row (lab coherence-map-r2): the address field on the shared field part, what the check found
+        // under it, and the next step in the footer. Return takes that same step.
+        return (
+            <View style={styles.sheetPane} testID="already-use-happier.pane.other-service">
+                <OrganizationPolicyFieldNotice field="accountService" />
+                <HappierField
+                    label={t('homesJourneys.serviceAddressLabel')}
+                    hint={selection.error ? undefined : homeAddress ? t('homesJourneys.addressIsNotAService')
+                        : verified ? undefined : t('settingsAccount.accountServiceChooserAddressHelp')}
+                    issue={selection.error ?? undefined}
+                    theme={pluginTheme}
+                >
+                    <FieldTextInput
+                        testID="already-use-happier.service-address"
+                        editable={!policy.disabled}
+                        accessibilityHint={policy.accessibilityHint}
+                        value={address}
+                        onChangeText={changeAddress}
+                        accessibilityLabel={t('homesJourneys.serviceAddressLabel')}
+                        placeholder={t('common.urlPlaceholder')}
+                        keyboardType="url"
+                        autoCapitalize="none"
+                        returnKeyType="go"
+                        onSubmitEditing={policy.disabled ? undefined : () => { void primaryRef.current.onPress(); }}
+                    />
+                </HappierField>
+                {verified && verifiedName ? (
+                    <PaneIdentityRow
+                        testID="already-use-happier.service-found"
+                        mark={<AccountServiceMark url={verified.endpoint.url} size={24} fallback="cloud" />}
+                        title={verifiedName}
+                        subtitle={formatAccountServiceHost(verified.endpoint.url)}
+                        trailing={<PaneConfirmed label={t('homesJourneys.serviceFound')} />}
+                    />
+                ) : null}
+            </View>
+        );
+    }
+
     return (
         <View style={styles.pane} testID="already-use-happier.pane.other-service">
             <OrganizationPolicyFieldNotice field="accountService" />
@@ -85,12 +157,7 @@ export function OtherServicePathPane(props: Readonly<{
                         editable={!policy.disabled}
                         accessibilityHint={policy.accessibilityHint}
                         value={address}
-                        onChangeText={(value) => {
-                            setAddress(value);
-                            setVerified(null);
-                            setHomeAddress(null);
-                            if (selection.error) selection.clearError();
-                        }}
+                        onChangeText={changeAddress}
                         accessibilityLabel={t('homesJourneys.serviceAddressLabel')}
                         accessibilityLabelledBy={ADDRESS_LABEL_ID}
                         placeholder={t('common.urlPlaceholder')}
@@ -153,9 +220,13 @@ export function OtherServicePathPane(props: Readonly<{
     );
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
     pane: {
         gap: 14,
+    },
+    // As Direct's sheet row: the field, then what the check found, a group apart.
+    sheetPane: {
+        gap: theme.space.s12,
     },
     field: {
         gap: 6,

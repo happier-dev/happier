@@ -18,6 +18,7 @@ import { t } from '@/text';
 import { trackAccountRestored } from '@/track';
 import { recordRecoveryKeyEntered } from '@/components/account/useRecoveryKeyReminder';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { SecretKeyEntryForm, type SecretKeyEntrySubmitResult } from './SecretKeyEntryForm';
 import {
     presentFirstKeyCredentialLifecycle,
@@ -40,6 +41,8 @@ export type SecretKeyLoginFormProps = Readonly<{
     autoFocus?: boolean;
     /** The quiet way on under Sign in (Lost your key?). */
     secondaryAction?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+    /** A host draws Sign in in its own footer (`SecretKeyEntryForm`'s hosted presentation). */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
 } & (
     | { target: SecretKeyLoginTarget; onAuthenticated: (credentials: AuthCredentials) => void | Promise<void> }
     | { target?: undefined; onAuthenticated?: undefined }
@@ -178,6 +181,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 onSubmit={handleLogin}
                 autoFocus={props.autoFocus}
                 secondaryAction={props.secondaryAction}
+                onPrimaryChange={props.onPrimaryChange}
             />
         </View>
     );

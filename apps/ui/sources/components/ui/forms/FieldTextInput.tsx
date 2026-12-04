@@ -10,7 +10,7 @@ import {
     useHappierHitArea,
     type HappierFieldTextBoxProps,
 } from '@happier-dev/plugin-ui/presentation';
-import { Platform, type StyleProp, type TextInputProps as RNTextInputProps, type ViewStyle } from 'react-native';
+import { Platform, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
@@ -191,6 +191,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         // prose ("Whole repository") on an ordinary configuration field, unless it is the value
                         // the empty field stands for.
                         props.monospace && (props.value || props.placeholderIsValue) ? styles.inputMono : null,
+                        // A one-line field too narrow for its placeholder ends it with an ellipsis, never a clipped word.
+                        Platform.OS === 'web' && !props.multiline ? WEB_ONE_LINE_OVERFLOW : null,
                         grows && contentHeight !== null ? { height: Math.max(contentHeight, 0) } : null,
                         props.textAlign ? { textAlign: props.textAlign, fontVariant: ['tabular-nums'] } : null,
                         // A right-aligned value keeps a word space before its trailing unit.
@@ -203,6 +205,9 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
         );
     },
 ));
+
+/** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
+const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
 const stylesheet = StyleSheet.create((theme) => ({
     input: {

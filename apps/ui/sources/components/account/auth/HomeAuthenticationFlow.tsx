@@ -25,6 +25,7 @@ import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBac
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeArrival } from '@/components/account/auth/useExactHomeDestination';
+import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from './OAuthBrowserWaitStep';
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -38,6 +39,10 @@ import {
 } from '@/components/settings/account/openAccountSecurityForHome';
 
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
+const methodPresentationOf = (homeAction: HomeAuthenticationAction) => {
+    const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
+    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName });
+};
 const methodLayer = 'home-auth-method';
 
 type HomeAuthenticationFlowProps = Readonly<{
@@ -81,6 +86,14 @@ type HomeAuthenticationFlowProps = Readonly<{
      * door, the others as round ways behind a centred "or". `cards` (default): one card per method.
      */
     methodsLayout?: 'cards' | 'doorAndWays';
+    /**
+     * With `openChosenAction`: a host with its own footer (the Add a Home sheet's Sign in) draws the chosen way's
+     * primary there. A form publishes its submit; a one-tap way publishes its run (under `primaryLabel`) instead of
+     * running on arrival, and draws nothing until it waits on a browser or fails.
+     */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
+    /** The chosen way's primary as the host names it ("Sign in with key", "Continue with GitHub"). */
+    primaryLabel?: string;
 }>;
 
 export function HomeAuthenticationFlow(props: HomeAuthenticationFlowProps): React.ReactElement {
@@ -210,12 +223,33 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     // A chosen one-tap action is already the person's decision, so it runs on arrival through
     // the same admission as its card. The card stays as the retry if the run does not finish.
     const arrivalRunRef = React.useRef(false);
+    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !keyRequest && !passwordRequest;
     React.useEffect(() => {
-        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current) return;
+        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
         arrivalRunRef.current = true;
         void admission.run(homeActionTestId(chosenAction), () => runHomeAction(chosenAction));
         // eslint-disable-next-line react-hooks/exhaustive-deps -- arrival runs once for the chosen action
     }, []);
+
+    // A host's footer draws the one-tap way's run while it is the step's next press (not while a browser or a
+    // certificate problem holds the row).
+    const { onPrimaryChange } = props;
+    const oneTapId = chosenAction ? homeActionTestId(chosenAction) : '';
+    const runChosenRef = React.useRef(() => {});
+    runChosenRef.current = () => {
+        if (chosenAction) void admission.run(oneTapId, () => runHomeAction(chosenAction));
+    };
+    const oneTapLabel = hostedOneTap && arrival.state.kind === 'idle' && !browserWait && !certificateFailure && chosenAction
+        ? props.primaryLabel ?? methodPresentationOf(chosenAction).title
+        : null;
+    const oneTapLoading = pendingActionId !== null;
+    React.useLayoutEffect(() => {
+        if (!hostedOneTap) return;
+        onPrimaryChange?.(oneTapLabel === null ? null
+            : { label: oneTapLabel, loading: oneTapLoading, onPress: () => runChosenRef.current() });
+    }, [hostedOneTap, onPrimaryChange, oneTapLabel, oneTapLoading]);
+    React.useLayoutEffect(() => (hostedOneTap && onPrimaryChange ? () => onPrimaryChange(null) : undefined),
+        [hostedOneTap, onPrimaryChange]);
 
     if (arrival.state.kind !== 'idle') {
         const arrivalState = arrival.state;
@@ -255,7 +289,10 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             }} onAuthenticated={async (credentials) => {
                 if (cancellation.signal.aborted) return;
                 await props.onAuthenticated({ homeServerIdentityId: resolvedTarget.serverIdentityId, credentials });
-            }} onSuccess={() => {}} />
+            }} onSuccess={() => {}} {...(props.onPrimaryChange ? {
+                onPrimaryChange: props.onPrimaryChange,
+                ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
+            } : {})} />
             {chosenAction ? null : (
                 <WelcomeActionCard testID="home-auth-key-back" title={t('common.back')} iconName="arrow-left" escape
                     onPress={backToMethods} />
@@ -314,14 +351,17 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 onBack={chosenAction ? leave : backToMethods}
                 // The caller's step already carries the way back, so the form adds none of its own.
                 showBackAction={chosenAction === null}
+                {...(props.onPrimaryChange ? {
+                    onPrimaryChange: props.onPrimaryChange,
+                    ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
+                } : {})}
             />
         </WelcomeActionList>, 'email-password-back');
     }
 
-    const methodPresentation = (homeAction: HomeAuthenticationAction) => {
-        const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
-        return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName });
-    };
+    // A hosted one-tap way's row and footer are the host's; the flow draws nothing until it waits or fails.
+    if (hostedOneTap) return <></>;
+    const methodPresentation = methodPresentationOf;
     if (props.methodsLayout === 'doorAndWays' && !chosenAction && props.actions.length > 0) {
         const [door, ...ways] = props.actions;
         const doorPresentation = methodPresentation(door!);

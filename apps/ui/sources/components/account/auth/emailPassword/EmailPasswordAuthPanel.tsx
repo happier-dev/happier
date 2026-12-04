@@ -32,7 +32,9 @@ import {
     StepQuietAction,
     StepQuietActions,
     stepFieldLabelStyle,
+    type HostedStepPrimary,
 } from '@/components/onboarding/unauthShell/StepFormParts';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { StepPrimaryButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -111,6 +113,13 @@ export type EmailPasswordAuthPanelProps = Readonly<{
      * `onBack` still serves the flows that leave the surface (recovery key).
      */
     showBackAction?: boolean;
+    /**
+     * A host with its own footer (a flow sheet's choice row) draws the sign-in or create submit there: the panel
+     * publishes it and draws its fields and quiet links with no heading (the row names the way) and no buttons.
+     */
+    onPrimaryChange?: (primary: HostedStepPrimary | null) => void;
+    /** The sign-in submit's label where the host names the way ("Sign in with email"). */
+    submitTitle?: string;
 }>;
 
 type PanelView =
@@ -568,6 +577,44 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         />
     );
 
+    // A host's footer draws the sign-in or create submit; the other views keep their own actions.
+    const hostedForm = props.onPrimaryChange !== undefined && (view.kind === 'login' || view.kind === 'provision');
+    const hostedProvisioning = view.kind === 'provision';
+    const hostedCollects = !hostedProvisioning || !mailboxProofFirst;
+    const hostedSubmitRef = React.useRef(submitLogin);
+    hostedSubmitRef.current = hostedProvisioning ? submitProvision : submitLogin;
+    const hostedLabel = !hostedForm ? null : hostedProvisioning
+        ? t(hostedCollects ? 'settingsAccount.nativePassword.createAccount' : 'settingsAccount.nativePassword.sendVerification')
+        : props.submitTitle ?? t('settingsAccount.nativePassword.signIn');
+    const { onPrimaryChange } = props;
+    React.useLayoutEffect(() => {
+        onPrimaryChange?.(hostedLabel === null ? null
+            : { label: hostedLabel, loading: busy, onPress: () => hostedSubmitRef.current() });
+    }, [busy, hostedLabel, onPrimaryChange]);
+    React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
+    if (hostedForm) {
+        return (
+            <WelcomeActionAdmissionContext.Provider value={actionAdmission}>
+                <View style={styles.hosted}>
+                    {credentialFields(hostedProvisioning, hostedCollects)}
+                    {formProblem}
+                    {progressNotice}
+                    {!hostedProvisioning ? (
+                        <View style={styles.hostedLinks}>
+                            <TextLinkButton testID="email-password-forgot" size="meta"
+                                label={t('settingsAccount.nativePassword.forgotPassword')} onPress={() => setView({ kind: 'forgot' })} />
+                            {props.onOpenEmailProvision ? (
+                                <TextLinkButton testID="email-password-open-provision" size="meta"
+                                    label={t('settingsAccount.nativePassword.signUpWithEmail')}
+                                    onPress={() => { void props.onOpenEmailProvision?.(); }} />
+                            ) : null}
+                        </View>
+                    ) : null}
+                </View>
+            </WelcomeActionAdmissionContext.Provider>
+        );
+    }
+
     if (stepPresentation) {
         const stepHeading = (title: string, extra?: Readonly<{ mark?: IconName; subtitle?: string }>) => (
             <UnauthenticatedStepHeading
@@ -863,6 +910,9 @@ const styles = StyleSheet.create((theme) => ({
     // Direction A rhythm: heading, fields and actions a section apart; fields a group apart.
     stepRoot: { width: '100%', gap: theme.space.s24 },
     stepActions: { width: '100%', alignItems: 'center', gap: theme.space.s16 },
+    // In a host's row: the fields and the quiet links on one left edge, a group apart.
+    hosted: { width: '100%', gap: theme.space.s12 },
+    hostedLinks: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16 },
     inlineHeading: { gap: theme.space.s4 },
     title: { ...Typography.variant('title'), color: theme.colors.text.primary },
     hint: { ...Typography.variant('body'), color: theme.colors.text.secondary },

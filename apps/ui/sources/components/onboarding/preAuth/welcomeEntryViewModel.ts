@@ -23,6 +23,16 @@ type Action = Readonly<{
     accentColor?: string | null;
 }>;
 
+/** One way in on a Home's single list (lab home-signin-1204): its row, and what the step's footer says when it is chosen. */
+type Way = Readonly<{
+    index: number;
+    display: Action & Readonly<{ tag?: string }>;
+    /** The step's one primary while this way is chosen ("Sign in with key", "Create account"). */
+    submit: string;
+    /** The footer's quiet line while this way is chosen. */
+    note: string;
+}>;
+
 type Notice = Readonly<{
     slot: 'signup' | 'home' | 'service' | 'home_change';
     testID: string;
@@ -60,6 +70,8 @@ export type WelcomeEntryViewModel = Readonly<{
     /** The primary door's place is held while the first catalog loads (the doors below it stay where they settle). */
     primaryDoorPending?: boolean;
     quietWays: readonly Readonly<{ index: number; display: Action }>[];
+    /** The Home's ways in as one list to choose from (a `waysList` model); `doors` and `quietWays` are then empty. */
+    ways?: readonly Way[];
     notices: readonly Notice[];
     /**
      * The Home this welcome is for can't be used (owner 2026-12-01): it leads where the doors stand, by name, with its
@@ -160,6 +172,39 @@ function describeAction(
     }
 }
 
+/** A way in named by what it is (Recovery key, GitHub, New account), not by the door it would be on a welcome. */
+function describeWay(row: WelcomeEntryModel['actions'][number], index: number): Way | null {
+    const action = row.action;
+    if (action.kind !== 'authenticate') return null;
+    const { execution, method } = action.request;
+    const provider = method.presentation?.displayName ?? getAuthProvider(method.id)?.displayName ?? method.id;
+    const presentation = describeHomeAuthenticationAction({ execution, providerName: provider });
+    const tag = action.labelRole === 'login' && action.lastUsed ? t('addFlows.signInLastUsed') : undefined;
+    const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({
+        index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
+    });
+    if (action.labelRole === 'new_account' || execution.kind === 'generated_key') {
+        return way({ title: t('addFlows.signInNewAccountTitle'), iconName: 'plus',
+            subtitle: execution.kind === 'generated_key' ? t('addFlows.signInNewAccountSubtitle') : presentation.description },
+        t('addFlows.signInNewAccountSubmit'), t('addFlows.signInNewAccountNote'), 'new-account');
+    }
+    const unchanged = t('addFlows.signInHomeUnchangedNote');
+    switch (execution.kind) {
+        case 'key_entry':
+            return way({ title: t('addFlows.signInKeyTitle'), subtitle: t('addFlows.signInKeySubtitle'), iconName: 'key' },
+                t('addFlows.signInKeySubmit'), t('addFlows.signInKeyNote'));
+        case 'email_password':
+            return way({ title: t('addFlows.signInEmailTitle'), subtitle: t('addFlows.signInEmailSubtitle'), iconName: 'envelope' },
+                t('addFlows.signInEmailSubmit'), unchanged);
+        case 'mtls':
+            return way({ title: t('addFlows.signInCertificateTitle'), subtitle: presentation.description, iconName: presentation.iconName },
+                t('addFlows.signInCertificateSubmit'), unchanged);
+        case 'oauth':
+            return way({ title: provider, subtitle: t('addFlows.signInProviderSubtitle', { provider }), iconName: presentation.iconName,
+                accentColor: method.presentation?.connectButtonColor }, t('addFlows.signInProviderSubmit', { provider }), unchanged);
+    }
+}
+
 /** The way on from a sign-in service that cannot sign in here. */
 export const CHOOSE_ANOTHER_SERVICE_TEST_ID = 'welcome-account-service-choose-another';
 
@@ -194,7 +239,8 @@ export function projectWelcomeEntryViewModel(
     const retry = (testID: string) => ({ testID, label: t('common.retry'), glyph: 'retry' as const });
     const doors: WelcomeEntryViewModel['doors'][number][] = [];
     const quietWays: WelcomeEntryViewModel['quietWays'][number][] = [];
-    model.actions.forEach((row, index) => {
+    const ways = model.waysList ? model.actions.flatMap((row, index) => describeWay(row, index) ?? []) : undefined;
+    if (!model.waysList) model.actions.forEach((row, index) => {
         const display = describeAction(row, index, model, home, service);
         if (display) (row.emphasis === 'tertiary' ? quietWays : doors).push({ index, display });
     });
@@ -297,6 +343,7 @@ export function projectWelcomeEntryViewModel(
         doors,
         ...(model.primaryDoorPending ? { primaryDoorPending: true } : {}),
         quietWays,
+        ...(ways ? { ways } : {}),
         notices,
         ...(homeBlocked ? { homeBlocked } : {}),
         selfHosting: model.homeCorner ? {
