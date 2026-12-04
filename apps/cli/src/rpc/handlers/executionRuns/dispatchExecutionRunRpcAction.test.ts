@@ -19,6 +19,7 @@ import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/autom
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
@@ -714,7 +715,21 @@ describe('createExecutionRunRpcActionExecutor', () => {
       callId: 'call_workflow_1',
       sidechainId: 'sidechain_workflow_1',
     }));
-    const executor = createAgentExecutionRunStartExecutor(start);
+    const sessionId = AGENT_EXECUTION_RUN_START_REQUEST.sessionId;
+    const machineId = CURRENT_SESSION_AGENT_START_CONTEXT.baseline.machineId;
+    const executor = createActionExecutor({
+      ...createExecutionRunRpcActionDeps({
+        manager: createUnusedExecutionRunBridge({ start }),
+        context: { sessionId, cwd: '/workspace' },
+        policy: resolveExecutionRunPolicy({
+          defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null },
+        }),
+        isExecutionRunsEnabled: () => true,
+      }),
+      sessionStatusGet: async ({ sessionId: requestedSessionId }) => requestedSessionId === sessionId
+        ? { session: { machineId } }
+        : { ok: false, errorCode: 'unavailable', error: 'unavailable' },
+    });
     const actionCaller = {
       kind: 'workflowRun' as const,
       runId: 'workflow_run_1',
@@ -743,6 +758,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT,
       actionCaller,
       sessionInputSource: launchOrigin,
+      expectedSessionMachineId: machineId,
       agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT,
         caller: { kind: 'originless', runId: actionCaller.runId, runDepth: 0, runOriginSessionId: 'sess_1' } },
       actionRequestId: 'workflow-input-v2:stable:execution-run-start',
@@ -1448,7 +1464,10 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ok: false,
       errorCode: 'permission_exceeds_ceiling',
       error: 'permission_exceeds_ceiling',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      details: {
+        agentStartRefusal: { code: 'permission_exceeds_ceiling' },
+        executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+      },
     });
     expect(start).not.toHaveBeenCalled();
 
