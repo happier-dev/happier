@@ -11413,6 +11413,8 @@ const machineDetailPageTranslations = { it: translated({
             off: "Disattivato",
             lineOn: "La protezione è attiva.",
             lineOff: "La protezione è disattivata.",
+            lineOnDetail: ({ level, sustain }) => `Interviene quando la pressione sulla memoria resta ${level} per ${sustain}.`,
+            lineOffDetail: "Non viene fermato nulla per la memoria.",
             custom: "Personalizzato…",
             saveFailed: ({ machine }) => `Non salvato: ${machine} non ha risposto. Non è cambiato nulla.`,
             tryAgain: "Riprova",

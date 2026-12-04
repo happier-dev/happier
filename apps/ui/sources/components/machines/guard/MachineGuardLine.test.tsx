@@ -27,7 +27,7 @@ const before = storage.getState();
 beforeEach(async () => { await home.reset(); machineGuardStore.reset(); network.rpc.mockReset(); });
 afterEach(async () => { standardCleanup(); machineGuardStore.reset(); storage.setState(before); await home.reset(); });
 
-it('reads operational rules and details from the shared Guard watch, keeping an unanswered view unknown', async () => {
+async function mountLine() {
     const serverId = await home.addHome({ name: 'Guard line', serverUrl: 'https://guard-line.test',
         serverIdentityId: 'srv_guard_line', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
@@ -43,6 +43,11 @@ it('reads operational rules and details from the shared Guard watch, keeping an 
         const reply = createDeferred<unknown>(); replies.push(reply); return reply.promise;
     });
     const screen = await renderScreen(<MachineGuardLine serverId={serverId} machineId="machine" onOpenGuard={() => {}} />);
+    return { screen, replies };
+}
+
+it('reads operational rules and details from the shared Guard watch, keeping an unanswered view unknown', async () => {
+    const { screen, replies } = await mountLine();
     expect(screen.getTextContent()).not.toContain(t('machineGuard.lineOn'));
     expect(screen.findByTestId('machine-processes-guard-open')).not.toBeNull();
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
@@ -51,6 +56,8 @@ it('reads operational rules and details from the shared Guard watch, keeping an 
     await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
     const expected = describeMemoryGuardRow(resolveMemoryGuardRowState(view.policy, view.state, Date.now()), view.policy, t('machine.thisMachineInSentence'));
     await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(expected)); });
+    // Guard is the subject: the line says it is on before what the memory rule does.
+    expect(screen.getTextContent()).toContain(`${t('machineGuard.lineOn')} ${expected}`);
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(2)); });
     const receipt = { v: 1, id: 'stop', at: Date.now(), kind: 'closed_browser', rule: 'memory_guard', outcome: 'done',
         freedBytes: 2 * 1024 ** 3, attribution: { kind: 'unknown' } } as const;
@@ -58,5 +65,17 @@ it('reads operational rules and details from the shared Guard watch, keeping an 
     const described = describeGuardActivityRow(receipt);
     await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(described.title)); });
     expect(screen.getTextContent()).toContain(described.figure);
+    await screen.unmount();
+});
+
+it('says "Guard is off." with Guard as the subject, never a bare "Off."', async () => {
+    const { screen, replies } = await mountLine();
+    await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(1)); });
+    const base = createMachineGuardViewFixture();
+    const view = createMachineGuardViewFixture({ policy: { ...base.policy, memoryGuard: { ...base.policy.memoryGuard, enabled: false } } });
+    await act(async () => { replies[0]!.resolve({ changed: true, since: 1, view }); });
+    await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineGuard.lineOff'))); });
+    expect(screen.getTextContent()).toContain(`${t('machineGuard.lineOff')} ${t('machineGuard.lineOffDetail')}`);
+    expect(screen.getTextContent()).not.toContain(t('machineGuard.memory.off'));
     await screen.unmount();
 });

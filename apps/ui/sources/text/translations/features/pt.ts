@@ -11400,6 +11400,8 @@ const machineDetailPageTranslations = { pt: translated({
             off: "Desativado",
             lineOn: "A proteção está ativada.",
             lineOff: "A proteção está desativada.",
+            lineOnDetail: ({ level, sustain }) => `Age quando a pressão de memória fica ${level} por ${sustain}.`,
+            lineOffDetail: "Nada é parado por causa da memória.",
             custom: "Personalizado…",
             saveFailed: ({ machine }) => `Não foi salvo: ${machine} não respondeu. Nada mudou.`,
             tryAgain: "Tentar novamente",

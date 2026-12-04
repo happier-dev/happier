@@ -11300,6 +11300,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             off: "关",
             lineOn: "守护已开启。",
             lineOff: "守护已关闭。",
+            lineOnDetail: ({ level, sustain }) => `内存压力持续 ${sustain} 处于${level}时介入。`,
+            lineOffDetail: "不会因内存而停止任何内容。",
             custom: "自定义…",
             saveFailed: ({ machine }) => `未保存：${machine} 没有响应。没有任何更改。`,
             tryAgain: "重试",

@@ -11440,6 +11440,8 @@ const machineDetailPageTranslations = { pl: translated({
             off: "Wyłączone",
             lineOn: "Ochrona jest włączona.",
             lineOff: "Ochrona jest wyłączona.",
+            lineOnDetail: ({ level, sustain }) => `Działa, gdy presja pamięci pozostaje ${level} przez ${sustain}.`,
+            lineOffDetail: "Nic nie jest zatrzymywane z powodu pamięci.",
             custom: "Własne…",
             saveFailed: ({ machine }) => `Nie zapisano: ${machine} nie odpowiedziała. Nic się nie zmieniło.`,
             tryAgain: "Spróbuj ponownie",

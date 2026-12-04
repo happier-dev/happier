@@ -1951,6 +1951,8 @@ export const english = {
         off: 'Off',
         lineOn: "Guard is on.",
         lineOff: "Guard is off.",
+        lineOnDetail: ({ level, sustain }: { level: string; sustain: string }) => `Acts when memory pressure stays ${level} for ${sustain}.`,
+        lineOffDetail: "Nothing is stopped for memory.",
         custom: 'Custom…',
         saveFailed: ({ machine }: { machine: string }) => `Didn’t save: ${machine} didn’t answer. Nothing changed.`,
         tryAgain: 'Try again',

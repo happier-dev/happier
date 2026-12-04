@@ -11417,6 +11417,8 @@ const machineDetailPageTranslations = { de: translated({
             off: "Aus",
             lineOn: "Der Schutz ist an.",
             lineOff: "Der Schutz ist aus.",
+            lineOnDetail: ({ level, sustain }) => `Greift ein, wenn der Speicherdruck ${sustain} lang ${level} bleibt.`,
+            lineOffDetail: "Für den Speicher wird nichts beendet.",
             custom: "Eigene…",
             saveFailed: ({ machine }) => `Nicht gespeichert: ${machine} hat nicht geantwortet. Nichts wurde geändert.`,
             tryAgain: "Erneut versuchen",

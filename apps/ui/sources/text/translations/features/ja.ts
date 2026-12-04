@@ -11360,6 +11360,8 @@ const machineDetailPageTranslations = { ja: translated({
             off: "オフ",
             lineOn: "ガードはオンです。",
             lineOff: "ガードはオフです。",
+            lineOnDetail: ({ level, sustain }) => `メモリ圧迫が ${sustain} ${level} のままなら動作します。`,
+            lineOffDetail: "メモリを理由に何も停止されません。",
             custom: "カスタム…",
             saveFailed: ({ machine }) => `保存できませんでした: ${machine} が応答しませんでした。何も変更されていません。`,
             tryAgain: "再試行",

@@ -126,6 +126,19 @@ export function describeMemoryGuardRow(row: MemoryGuardRowState, policy: Machine
     }
 }
 
+/**
+ * The Processes Guard line (lab b2): Guard is the subject ("Guard is on." / "Guard is off."), then what the memory
+ * rule does now. The row's own state word ("Off.", "On.") is left to the subject so it is not said twice.
+ */
+export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: MachineGuardPolicyV1, machine: string): Readonly<{ lead: string; detail: string }> {
+    const lead = t(policy.memoryGuard.enabled ? 'machineGuard.lineOn' : 'machineGuard.lineOff');
+    if (row.kind === 'off') return { lead, detail: t('machineGuard.lineOffDetail') };
+    if (row.kind === 'on_unread') {
+        return { lead, detail: t('machineGuard.lineOnDetail', { level: guardLevelWord(policy.memoryGuard.actAt), sustain: formatGuardDuration(policy.memoryGuard.sustainMs) }) };
+    }
+    return { lead, detail: describeMemoryGuardRow(row, policy, machine) };
+}
+
 // ── The ladder ───────────────────────────────────────────────────────────────────────────────────────
 
 export const GUARD_RUNGS: readonly GuardRung[] = ['browsers', 'devServers', 'idleSessions'];

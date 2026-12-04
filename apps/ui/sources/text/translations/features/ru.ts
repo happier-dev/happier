@@ -11442,6 +11442,8 @@ const machineDetailPageTranslations = { ru: translated({
             off: "Выкл.",
             lineOn: "Защита включена.",
             lineOff: "Защита выключена.",
+            lineOnDetail: ({ level, sustain }) => `Срабатывает, если давление на память остаётся ${level} ${sustain}.`,
+            lineOffDetail: "Из-за памяти ничего не останавливается.",
             custom: "Своё…",
             saveFailed: ({ machine }) => `Не сохранено: ${machine} не ответила. Ничего не изменилось.`,
             tryAgain: "Повторить",

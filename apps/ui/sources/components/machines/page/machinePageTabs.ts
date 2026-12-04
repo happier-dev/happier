@@ -4,7 +4,7 @@ import { HappierStorageCategoryIdV1Schema } from '@happier-dev/protocol/storage/
 
 import { GuardBarAccessory } from '@/components/machines/guard/GuardBarAccessory';
 import { GuardTab } from '@/components/machines/guard/GuardTab';
-import { MachineProcessesTab, parseMachineProcessesParams } from '@/components/machines/processes/MachineProcessesTab';
+import { MachineProcessesTab, parseMachineProcessesParams, ProcessesBarAccessory } from '@/components/machines/processes/MachineProcessesTab';
 import { MachineStorageTab, StorageTabBarAccessory } from '@/components/machines/storage/MachineStorageTab';
 import { MachineSandboxesTab } from '@/components/machines/sandboxes/MachineSandboxesTab';
 import { MACHINE_ISOLATION_WORK_KINDS } from '@/components/machines/security/isolation/machineIsolationChoices';
@@ -114,7 +114,8 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
 // so switching tabs and opening a link still render synchronously.
 export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
     { id: 'overview', icon: 'desktop', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, parseParams: () => OVERVIEW_PARAMS },
-    { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', get Body() { return MachineProcessesTab; }, hiddenMode: 'activity', parseParams: raw => parseMachineProcessesParams(raw) },
+    { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', get Body() { return MachineProcessesTab; }, hiddenMode: 'activity',
+        get BarAccessory() { return ProcessesBarAccessory; }, parseParams: raw => parseMachineProcessesParams(raw) },
     { id: 'storage', icon: 'hard-drives', titleKey: 'machineStorage.tab', get Body() { return MachineStorageTab; }, hiddenMode: 'activity',
         get BarAccessory() { return StorageTabBarAccessory; }, parseParams: parseStorageParams,
         ownsScroll: params => params.id === 'storage' && params.page === 'suggestions' },

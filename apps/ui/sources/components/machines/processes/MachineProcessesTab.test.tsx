@@ -80,7 +80,7 @@ const { machineProcessesStore } =
 const { MachinePageStateContext } =
   await import('@/components/machines/page/machinePageContext');
 const { MachinePortActionsProvider, useMachinePortEntry } = await import('@/components/machines/localServices/MachinePortActions');
-const { MachineProcessesTab } = await import('./MachineProcessesTab');
+const { MachineProcessesTab, ProcessesBarAccessory } = await import('./MachineProcessesTab');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { measureMountedCollections } = await import('@/dev/testkit/render/renderInCollectionLayout');
 const { PROCESS_ROW_EXIT_MS } = await import('./processesMotion');
@@ -134,6 +134,8 @@ async function mount(
     askBeforeStop?: boolean;
     askBeforePortStop?: boolean;
     sharedPort?: number;
+    /** A wide page: the tab bar's end draws the tab's accessory beside the body. */
+    barAccessory?: boolean;
   }> = {},
 ) {
   const serverId = await home.addHome({
@@ -224,6 +226,13 @@ async function mount(
 <ModalProvider>
       <MachinePageStateContext.Provider value={pageState}>
         {options.sharedPort === undefined ? (
+        <>
+        {options.barAccessory ? (
+          <Pressable testID="test-tab-bar-end">
+            <ProcessesBarAccessory serverId={serverId} machineId="machine" online={options.online === undefined ? true : options.online}
+              params={options.params ?? { id: 'processes' }} setParams={setParams} />
+          </Pressable>
+        ) : null}
         <MachineProcessesTab
           serverId={serverId}
           machineId="machine"
@@ -231,7 +240,9 @@ async function mount(
           online={options.online === undefined ? true : options.online}
           params={options.params ?? { id: 'processes' }}
           setParams={setParams}
+          barAccessoryShown={options.barAccessory === true}
         />
+        </>
         ) : (
           <MachinePortActionsProvider serverId={serverId} machineId="machine">
             <SharedPortConsumer port={options.sharedPort} />
@@ -547,6 +558,23 @@ describe('MachineProcessesTab', () => {
     } });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-older')).not.toBeNull()); });
     expect(screen.findByTestId('machine-processes-error')).toBeNull();
+  });
+
+  it('leads with the tiles and the Guard line, then the scope and search toolbar over the table (lab b2)', async () => {
+    const { screen } = await mount();
+    const ids = screen.root.findAll((node) => typeof node.props.testID === 'string').map((node) => node.props.testID as string);
+    const at = (id: string) => ids.indexOf(id);
+    expect(at('machine-processes-tile-memory')).toBeGreaterThan(-1);
+    expect(at('machine-processes-guard-line')).toBeGreaterThan(at('machine-processes-tile-memory'));
+    expect(at('machine-processes-scope:happier')).toBeGreaterThan(at('machine-processes-guard-line'));
+  });
+
+  it('says its freshness once, at the end of a wide page\'s tab bar, and leaves the body without it', async () => {
+    const { screen } = await mount({ barAccessory: true });
+    await act(async () => {
+      await vi.waitFor(() => expect(textOf(screen.findByTestId('test-tab-bar-end'))).toContain(t('machineProcesses.sampledWhileLooking')));
+    });
+    expect(textOf(screen.findByTestId('machine-processes'))).not.toContain(t('machineProcesses.sampledWhileLooking'));
   });
 
   it('shows checking until the first process answer arrives, then becomes live', async () => {

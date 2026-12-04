@@ -11300,6 +11300,8 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             off: "關",
             lineOn: "守護已開啟。",
             lineOff: "守護已關閉。",
+            lineOnDetail: ({ level, sustain }) => `記憶體壓力持續 ${sustain} 處於${level}時介入。`,
+            lineOffDetail: "不會因記憶體而停止任何內容。",
             custom: "自定義…",
             saveFailed: ({ machine }) => `未儲存：${machine} 沒有回應。沒有任何變更。`,
             tryAgain: "重試",

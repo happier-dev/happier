@@ -7798,6 +7798,35 @@ describe('Collection nesting', () => {
     expect(list.query('total')!.textContent).toBe('Happier in total9.9 GB');
     list.unmount();
   });
+
+  it('draws a wide page table that closes on totals as one sheet, where a table without totals lies on the page', () => {
+    const radius = `${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`;
+    const sheetAround = (view: ReturnType<typeof mountTree>): HTMLElement | null => {
+      for (let node = view.rowElement('s1').parentElement; node !== null; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.borderTopLeftRadius === radius && Number.parseFloat(style.borderTopWidth || '0') > 0) return node;
+      }
+      return null;
+    };
+    const summaryRows = [{ key: 'total', title: 'Happier in total', cells: { memory: '9.9 GB' }, testID: 'total' }];
+    const totals = mountTree({ scroll: 'page', summaryRows });
+    totals.measure(1440);
+    const sheet = sheetAround(totals);
+    expect(sheet).not.toBeNull();
+    // One sheet: the bar, every row, then the totals.
+    expect(sheet!.contains(totals.rowElement('orphan'))).toBe(true);
+    expect(sheet!.contains(totals.query('total'))).toBe(true);
+    totals.unmount();
+    const bare = mountTree({ scroll: 'page' });
+    bare.measure(1440);
+    expect(sheetAround(bare)).toBeNull();
+    bare.unmount();
+    // A phone's ungrouped list keeps the same sheet while it closes on totals (it does not come and go with a group).
+    const phone = mountTree({ presentation: 'list', scroll: 'page', ungrouped: true, summaryRows });
+    phone.measure(390);
+    expect(sheetAround(phone)).not.toBeNull();
+    phone.unmount();
+  });
 });
 
 /**

@@ -11406,6 +11406,8 @@ const machineDetailPageTranslations = { ca: translated({
             off: "Desactivat",
             lineOn: "La protecció està activada.",
             lineOff: "La protecció està desactivada.",
+            lineOnDetail: ({ level, sustain }) => `Actua quan la pressió de memòria es manté ${level} durant ${sustain}.`,
+            lineOffDetail: "No s’atura res per la memòria.",
             custom: "Personalitzat…",
             saveFailed: ({ machine }) => `No s’ha desat: ${machine} no ha respost. No ha canviat res.`,
             tryAgain: "Torna-ho a provar",

@@ -2833,9 +2833,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
-  // Page-section lists still use their own sheet where the section anatomy calls for it.
-  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge
-    && rowGeometry !== 'table' && pageSections && !catalogDirectory && (!narrowRows || pageTable);
+  // Page-section lists still use their own sheet where the section anatomy calls for it. Totals sum every row, so a
+  // page collection that closes on them is one table on one sheet, wide or listed, grouped or not, rather than gaining
+  // and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
+  const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
+  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
+    && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
   // A page-section list's `listColumn` fields stand as end columns where the row has room (never on a phone, where the
   // byline carries them); a page table keeps its own bar.
   const columnsShown = pageSections && !pageTable && !catalogDirectory && rowGeometry === 'list'

@@ -22,7 +22,7 @@ const closedTabModules = [
     'MachineServicesTab', 'MachineScheduledTab', 'MachineProcessesTab', 'MachineStorageTab',
     'GuardTab', 'GuardBarAccessory', 'MachineSecurityTab', 'MachineSetupTab', 'MachineSandboxesTab', 'MachinePluginPageTab',
     // Services, Agents & tools, Security and Settings compose folded tabs (machine-surfaces-1204).
-    'MachineTabCompositions',
+    'MachineTabCompositions', 'MachineToolsTab', 'MachineSettingsTab',
 ];
 const securityPageModules = ['MachineNetworkSection', 'MachineIsolationPage', 'MachineSharingSection', 'MachineWorkSummaryReader'];
 
@@ -48,10 +48,10 @@ describe.each(['ios', 'web'] as const)('Machine page Metro evaluation (%s)', pla
             expect(modules().filter(name => closedTabModules.some(module => module === name))).toEqual(expected);
         };
         expectOpen({ tab: 'services', page: 'service', service: 'web' }, ['MachineTabCompositions']);
-        expectOpen({ tab: 'tools' }, ['MachineTabCompositions']);
-        expectOpen({ tab: 'settings' }, ['MachineTabCompositions']);
+        expectOpen({ tab: 'tools' }, ['MachineToolsTab']);
+        expectOpen({ tab: 'settings' }, ['MachineSettingsTab']);
         expectOpen({ tab: 'scheduled' }, ['MachineScheduledTab']);
-        expectOpen({ tab: 'processes', filter: 'leftBehind' }, ['MachineProcessesTab']);
+        expectOpen({ tab: 'processes', filter: 'leftBehind' }, ['MachineProcessesTab'], true);
         expectOpen({ tab: 'storage', page: 'worktrees' }, ['MachineStorageTab'], true);
         expectOpen({ tab: 'guard', page: 'activity' }, ['GuardTab', 'GuardBarAccessory'], true);
         expectOpen({ tab: 'security', page: 'network' }, ['MachineTabCompositions']);
