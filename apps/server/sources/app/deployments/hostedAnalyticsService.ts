@@ -76,6 +76,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const normalizeEvents = createAnalyticsEventNormalizer();
+    const inFlightEvents = new Map<string, Promise<void>>();
 
     async function admitPublic(input: PublicRequest) {
         const supplied = input.authorization === undefined ? input.key : /^Bearer (\S+)$/iu.exec(input.authorization)?.[1];
@@ -146,58 +147,78 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             seenInBatch.add(event.id);
             return true;
         });
-        let existing: ReadonlySet<string>;
-        try {
-            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
-        } catch {
-            return storeUnavailable;
+        const inflightKeys = uniqueEvents.map(event => `${partition}\0${event.id}`);
+        // Serialize concurrent requests sharing any (partition, eventId) so only one charges HostedUsageBucket.
+        for (;;) {
+            const pending = inflightKeys.map(k => inFlightEvents.get(k)).filter((p): p is Promise<void> => p !== undefined);
+            if (!pending.length) break;
+            await Promise.all(pending);
         }
-        const events = uniqueEvents.filter(event => !existing.has(event.id));
-        if (!events.length) return { status: 200, body: { ok: true, accepted: 0 } };
-        const delta = events.length;
-        const key: HostedUsageBucketKey = {
-            ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
-            metric: 'analytics_events', period: formatUtcUsagePeriod(now),
-        };
-        const reservation = await inTx(async tx => {
-            // The plan admits a batch against the entitlement. The bucket decides remaining monthly capacity.
-            const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
-                0, delta, env, now);
-            if (!allowance.ok) {
-                return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
-                    allowance.error, { limit: allowance.limit, current: allowance.current });
+        let releaseInFlight!: () => void;
+        const gate = new Promise<void>(resolve => { releaseInFlight = resolve; });
+        for (const k of inflightKeys) inFlightEvents.set(k, gate);
+        try {
+            let existing: ReadonlySet<string>;
+            try {
+                existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
+            } catch {
+                return storeUnavailable;
             }
-            const limit = allowance.allowance.kind === 'unlimited' ? Infinity
-                : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-            const reserved = await reserveHostedUsageBucketInTx(tx, { ...key, delta, limit, now });
-            return reserved.ok ? undefined : refuse(429, 'hosted_analytics_events_limit', { limit: reserved.limit, current: reserved.used });
-        }, usageTx);
-        if (reservation) return reservation;
+            const events = uniqueEvents.filter(event => !existing.has(event.id));
+            if (!events.length) return { status: 200, body: { ok: true, accepted: 0 } };
+            const delta = events.length;
+            const key: HostedUsageBucketKey = {
+                ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
+                metric: 'analytics_events', period: formatUtcUsagePeriod(now),
+            };
+            const reservation = await inTx(async tx => {
+                // The plan admits a batch against the entitlement. The bucket decides remaining monthly capacity.
+                const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
+                    0, delta, env, now);
+                if (!allowance.ok) {
+                    return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
+                        allowance.error, { limit: allowance.limit, current: allowance.current });
+                }
+                const limit = allowance.allowance.kind === 'unlimited' ? Infinity
+                    : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
+                const reserved = await reserveHostedUsageBucketInTx(tx, { ...key, delta, limit, now });
+                return reserved.ok ? undefined : refuse(429, 'hosted_analytics_events_limit', { limit: reserved.limit, current: reserved.used });
+            }, usageTx);
+            if (reservation) return reservation;
 
-        const settlement = { ...key, now, reservedDelta: delta };
-        let accepted: number;
-        try {
-            ({ accepted } = await clickhouse.ingest(partition, events));
-        } catch {
+            const settlement = { ...key, now, reservedDelta: delta };
+            let accepted: number;
             try {
-                await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
+                ({ accepted } = await clickhouse.ingest(partition, events));
             } catch {
-                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                try {
+                    await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
+                } catch {
+                    log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+                }
+                return storeUnavailable;
             }
-            return storeUnavailable;
-        }
-        try {
-            await inTx(tx => settleHostedUsageBucketInTx(tx, { ...settlement, settledDelta: accepted }), usageTx);
-        } catch {
-            try {
-                await inTx(tx => releaseHostedUsageBucketInTx(tx, settlement), usageTx);
-            } catch {
-                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
+            // ClickHouse already persisted the events: retry transient settlement errors and NEVER release
+            // the reservation after a durable write (reserved units remain counted against monthly capacity).
+            let settled = false;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    await inTx(tx => settleHostedUsageBucketInTx(tx, { ...settlement, settledDelta: accepted }), usageTx);
+                    settled = true;
+                    break;
+                } catch {
+                    // Retry transient serialization / DB errors before surfacing 503.
+                }
             }
-            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_settlement_failed' });
-            return refuse(503, 'hosted_analytics_usage_settlement_failed');
+            if (!settled) {
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_settlement_failed' });
+                return refuse(503, 'hosted_analytics_usage_settlement_failed');
+            }
+            return { status: 200, body: { ok: true, accepted } };
+        } finally {
+            for (const k of inflightKeys) inFlightEvents.delete(k);
+            releaseInFlight();
         }
-        return { status: 200, body: { ok: true, accepted } };
     }
 
     async function queryHostedAnalytics(actorAccountId: string, authentication: DeploymentAuthentication,

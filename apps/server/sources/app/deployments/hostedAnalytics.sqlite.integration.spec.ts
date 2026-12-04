@@ -286,24 +286,57 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 2 } });
     });
 
-    it('releases reserved HostedUsageBucket capacity if settlement fails so retries do not strand quota', async () => {
+    it('retries transient settlement errors and never leaves persisted events unmetered on persistent failure', async () => {
         await start();
         const f = await fixture();
-        const spy = vi.spyOn(await import('@/app/plans/hostedUsageBucket'), 'settleHostedUsageBucketInTx')
+        const bucketMod = await import('@/app/plans/hostedUsageBucket');
+        // 1. Transient settlement failure recovers automatically on retry -> 200 and settled: 1.
+        const transientSpy = vi.spyOn(bucketMod, 'settleHostedUsageBucketInTx')
             .mockRejectedValueOnce(new Error('transient_settlement_db_error'));
+        try {
+            const recovered = await ingest(f, { origin, 'idempotency-key': 'settle-transient-batch' });
+            expect(recovered.statusCode).toBe(200);
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        } finally {
+            transientSpy.mockRestore();
+        }
+        // 2. Persistent settlement failure after ClickHouse write keeps reserved counted (never unmetered cap bypass).
+        const persistentSpy = vi.spyOn(bucketMod, 'settleHostedUsageBucketInTx')
+            .mockRejectedValue(new Error('persistent_settlement_db_error'));
         try {
             const failed = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
             expect(failed.statusCode).toBe(503);
             expect(failed.json()).toMatchObject({ code: 'hosted_analytics_usage_settlement_failed' });
-            // Reserved capacity was released (not stranded).
-            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
-            // Subsequent retry sees the event already persisted in ClickHouse and returns 200 without stranding quota.
+            expect(await usage(f)).toMatchObject({ reserved: 1, settled: 1 });
+            // Retry sees the persisted event in ClickHouse and does not double-charge.
             const retry = await ingest(f, { origin, 'idempotency-key': 'settle-fail-batch' });
             expect(retry.statusCode).toBe(200);
-            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
+            expect(await usage(f)).toMatchObject({ reserved: 1, settled: 1 });
         } finally {
-            spy.mockRestore();
+            persistentSpy.mockRestore();
         }
+    });
+
+    it('coalesces concurrent retries with the same event ID without double-charging HostedUsageBucket', async () => {
+        await start();
+        const f = await fixture();
+        let releaseInsert!: () => void;
+        const insertStarted = new Promise<void>(resolve => {
+            onInsert = async () => {
+                resolve();
+                await new Promise<void>(done => { releaseInsert = done; });
+            };
+        });
+        const first = ingest(f, { origin, 'idempotency-key': 'concurrent-retry' });
+        await insertStarted;
+        const second = ingest(f, { origin, 'idempotency-key': 'concurrent-retry' });
+        releaseInsert();
+        const [r1, r2] = await Promise.all([first, second]);
+        expect(r1.statusCode).toBe(200);
+        expect(r2.statusCode).toBe(200);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        expect((await query(f)).json()).toMatchObject({ result: { totalEvents: 1 } });
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
