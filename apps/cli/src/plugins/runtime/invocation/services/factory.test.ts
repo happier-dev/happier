@@ -156,6 +156,16 @@ describe('unavailable plugin invocation services factory', () => {
         }
     });
 
+    it('rejects an unavailable Settings read through the async invocation service contract', async () => {
+        const services = createUnavailablePluginServicesFactory()(
+            seed,
+            createUnavailablePluginInvocationServiceBinding('7', 'binding'),
+        );
+
+        await expect(services.settings.forScope({ kind: 'account' }).get('enabled'))
+            .rejects.toMatchObject({ code: 'plugin_service_unavailable' });
+    });
+
     it('projects Composer content through the canonical service descriptor and fails closed when unbound', async () => {
         const services = createUnavailablePluginServicesFactory()(
             seed,

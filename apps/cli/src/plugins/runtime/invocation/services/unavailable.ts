@@ -456,11 +456,12 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         id: 'settings', publicProperty: 'settings', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
         createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): SettingsService {
             const fail = unavailableMethod('settings', code, diagnostic);
+            const reject = async () => fail();
             const scoped: ScopedSettingsService = Object.freeze({
-                snapshot: fail,
-                get: fail,
-                set: fail,
-                reset: fail,
+                snapshot: reject,
+                get: reject,
+                set: reject,
+                reset: reject,
                 describe: fail,
                 watch: fail,
             });
