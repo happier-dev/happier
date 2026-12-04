@@ -17945,7 +17945,7 @@ settingsSession: {
             factReportedByProvider: "Costo riportato dal provider",
             factEstimated: "Stime registrate",
             factUnpriced: "Senza prezzo API",
-            costRowPartUnpriced: "In parte senza prezzo API",
+            costRowPartUnpriced: "Alcuni token non hanno un prezzo",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} token con un prezzo attuale`,
             factUnpricedOverlap: "Stime o report registrati possono comunque coprire questi token",
             factsOverlap: "Queste cifre si sovrappongono; non sommarle.",
@@ -18991,6 +18991,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "L’uso nativo viene conteggiato dopo aver aggiunto una fonte",
+            privacyShort: "Happier conserva i numeri di utilizzo, mai prompt, risposte o file",
             coveragePurpose: "Cosa riporta la cronologia selezionata",
             unpricedPurpose: "Token senza prezzo",
             coverageAvailable: "Registrato",
@@ -19038,7 +19039,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Conteggiata · letta ${time}`,
             machinesUnreadable: "Impossibile leggere i loro file di utilizzo degli agenti",
             machineReadFailed: 'Impossibile aggiornare queste fonti. Viene mostrato l’ultimo elenco.',
-            quotaAutomationPartial: "L’automazione delle quote ha ignorato alcuni dati di utilizzo dell’account illeggibili.",
+            quotaAutomationPartial: "Non è stato possibile leggere i limiti di alcuni account del piano",
             quotaAutomationSettingsUnavailable: "L’automazione delle quote non è disponibile perché non è stato possibile caricare le impostazioni dell’account.",
             quotaAutomationHydrationFailed: "L’automazione delle quote non è disponibile perché non è stato possibile ripristinare i dati di utilizzo salvati.",
             quotaAutomationStartFailed: "Impossibile avviare l’automazione delle quote.",

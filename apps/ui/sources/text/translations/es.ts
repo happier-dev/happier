@@ -17570,7 +17570,7 @@ settingsSession: {
             factReportedByProvider: "Coste informado por el proveedor",
             factEstimated: "Estimaciones registradas",
             factUnpriced: "Sin precio de API",
-            costRowPartUnpriced: "Una parte sin precio de API",
+            costRowPartUnpriced: "Algunos tokens no tienen precio",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens con precio actual`,
             factUnpricedOverlap: "Las estimaciones o informes registrados aún pueden cubrir estos tokens",
             factsOverlap: "Estas cifras se solapan; no las sumes.",
@@ -18616,6 +18616,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "El uso nativo se cuenta después de añadir una fuente",
+            privacyShort: "Happier guarda cifras de uso, nunca prompts, respuestas ni archivos",
             coveragePurpose: "Lo que informa el historial seleccionado",
             unpricedPurpose: "Tokens sin precio",
             coverageAvailable: "Registrado",
@@ -18663,7 +18664,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Contada · leída ${time}`,
             machinesUnreadable: "No se pudieron leer sus archivos de uso de agentes",
             machineReadFailed: 'No se pudieron actualizar estas fuentes. Se muestra la última lista.',
-            quotaAutomationPartial: "La automatización de cuotas omitió algunos registros de uso de la cuenta que no se pudieron leer.",
+            quotaAutomationPartial: "No se pudieron leer los límites de algunas cuentas de plan",
             quotaAutomationSettingsUnavailable: "La automatización de cuotas no está disponible porque no se pudo cargar la configuración de la cuenta.",
             quotaAutomationHydrationFailed: "La automatización de cuotas no está disponible porque no se pudo restaurar el uso guardado de la cuenta.",
             quotaAutomationStartFailed: "No se pudo iniciar la automatización de cuotas.",

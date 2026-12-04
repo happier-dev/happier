@@ -12,7 +12,7 @@ import { resolveExternalSessionBrowseTargetForQualifiedSource } from '@/componen
 import { useExternalSessionBrowseCandidates, readExternalSessionBrowseCandidateKey, readExternalSessionBrowseCandidatePath,
     type ExternalSessionBrowseCandidate } from '@/components/sessions/external/browse/useExternalSessionBrowseCandidates';
 import { resolveExternalSessionBrowseCandidateIdentityPresentation } from '@/components/sessions/presentation/externalSessionIdentityPresentation';
-import { UsageAgentMark, UsageShowAllRows, usageAgentTitle, useUsagePluginTheme } from './usageBodyKit';
+import { UsageAgentMark, UsageShowAllRows, leadingUsageRows, usageAgentTitle, useUsagePluginTheme } from './usageBodyKit';
 import { cancelExternalSessionCandidateOpen, openExternalSessionCandidate, type ExternalSessionCandidateOpenState } from '@/components/sessions/external/browse/openExternalSessionCandidate';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -166,9 +166,9 @@ export function UsageExternalSessionCandidates(props: Readonly<{
 
 /**
  * Outside sessions under their Source: a titled, counted section of rows (Agent mark, the session's title or
- * "Untitled session", when and how long, Continue at the row's end). History that arrived through consent stays
- * folded behind its count, so it never pushes the page's other cards away (USAGE-VISUAL-80B B1); a list the person
- * asked for with Browse opens as it arrives.
+ * its first date and folder, when and how long, Continue at the row's end). History that arrived through consent leads
+ * with its most recent rows and keeps the rest one Show all away, so it never pushes the page's other cards away
+ * (USAGE-VISUAL-80B B1, 81 R8); a list the person asked for with Browse opens whole as it arrives.
  */
 function UsageOutsideCandidateList(props: Readonly<{
     candidates: readonly ExternalSessionBrowseCandidate[];
@@ -188,12 +188,13 @@ function UsageOutsideCandidateList(props: Readonly<{
     const theme = useUsagePluginTheme();
     const [toggled, setToggled] = React.useState<boolean | null>(null);
     const open = toggled ?? props.openOnArrival;
+    // A short list leads with its most recent rows; the rest is one Show all away (81 R8), as every led Usage list.
+    const { rows, hidden } = leadingUsageRows(props.candidates, open);
     const title = t('externalSessions.settingsTitle');
     return <View testID={props.testID} style={styles.list}>
         <HappierList accessibilityLabel={title}>
-            <HappierListSection title={title} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined} action={<UsageShowAllRows label={title} total={props.candidates.length}
-                hidden={open ? 0 : props.candidates.length} expanded={open} onToggle={() => setToggled(!open)} testID={`${props.testID}.more`} />}>
-                {open ? props.candidates.map(candidate => {
+            <HappierListSection title={title} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined}>
+                {rows.map(candidate => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
                     const identity = resolveExternalSessionBrowseCandidateIdentityPresentation({ remoteSessionId: candidate.remoteSessionId,
                         title: candidate.title, path: readExternalSessionBrowseCandidatePath(candidate), homeDir: props.homeDir,
@@ -208,10 +209,12 @@ function UsageOutsideCandidateList(props: Readonly<{
                             accessibilityLabel={`${t('usage.board.sources.continueInHappier')}: ${identity.title}`}
                             testID={`${props.testID}.continue.${key}`} loading={props.linking === key} disabled={!props.canContinue}
                             onPress={() => props.onContinue(key)} />} />;
-                }) : null}
+                })}
             </HappierListSection>
         </HappierList>
-        {open && props.hasMore ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}
+        <UsageShowAllRows label={title} total={props.candidates.length} hidden={hidden} expanded={toggled === true}
+            onToggle={() => setToggled(!open)} testID={`${props.testID}.more`} />
+        {hidden === 0 && props.hasMore ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}
             loading={props.loadingMore} onPress={props.onMore} /></View> : null}
     </View>;
 }

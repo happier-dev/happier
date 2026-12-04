@@ -17678,7 +17678,7 @@ settingsSession: {
             factReportedByProvider: "Custo informado pelo provedor",
             factEstimated: "Estimativas registradas",
             factUnpriced: "Sem preço de API",
-            costRowPartUnpriced: "Parte sem preço de API",
+            costRowPartUnpriced: "Alguns tokens não têm preço",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens com preço atual`,
             factUnpricedOverlap: "Estimativas ou relatórios registrados ainda podem cobrir estes tokens",
             factsOverlap: "Estes valores se sobrepõem; não os some.",
@@ -18724,6 +18724,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "O uso nativo é contado após adicionar uma fonte",
+            privacyShort: "O Happier guarda números de uso, nunca prompts, respostas ou ficheiros",
             coveragePurpose: "O que o histórico selecionado informa",
             unpricedPurpose: "Tokens sem preço",
             coverageAvailable: "Informado",
@@ -18771,7 +18772,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Contada · lida ${time}`,
             machinesUnreadable: "Não foi possível ler os arquivos de uso de agentes",
             machineReadFailed: 'Não foi possível atualizar estas fontes. A mostrar a última lista.',
-            quotaAutomationPartial: "A automatização de quotas ignorou alguns registos de utilização da conta que não foi possível ler.",
+            quotaAutomationPartial: "Não foi possível ler os limites de algumas contas de plano",
             quotaAutomationSettingsUnavailable: "A automatização de quotas não está disponível porque não foi possível carregar as definições da conta.",
             quotaAutomationHydrationFailed: "A automatização de quotas não está disponível porque não foi possível restaurar a utilização guardada da conta.",
             quotaAutomationStartFailed: "Não foi possível iniciar a automatização de quotas.",

@@ -136,6 +136,8 @@ export function UsageUnpricedWidget(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
+  // On a page the header already says "Partial history" once, with its Details (81 R9).
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!props.slice.accounting) return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
   const facts = props.slice.costFactTotals?.filter(fact => fact.kind === 'unpriced');
   const measured = facts?.map(fact => resolveUsageMeasuredTokens(fact.tokens));
@@ -146,7 +148,7 @@ export function UsageUnpricedWidget(props: UsageBodyProps) {
       label={t('usage.board.sources.unpricedPurpose')} value={total ?? '—'} unit={t('usage.board.page.tokensUnit')}
       valueFormatter={formatTokenCount} caption={total === undefined ? t('usage.board.page.notMeasuredYet')
         : [t('usage.board.page.unpricedCaption'),
-          facts?.some(fact => !fact.complete) ? t('usage.board.page.factIncomplete') : null].filter(Boolean).join(' · ')} />
+          !pageHasDetail && facts?.some(fact => !fact.complete) ? t('usage.board.page.factIncomplete') : null].filter(Boolean).join(' · ')} />
     <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />
     <UsageCoverageLine slice={props.slice} sources={['accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
   </View>;

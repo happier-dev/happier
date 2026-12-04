@@ -17444,7 +17444,7 @@ settingsSession: {
             factReportedByProvider: "Coût signalé par le fournisseur",
             factEstimated: "Estimations enregistrées",
             factUnpriced: "Sans prix API",
-            costRowPartUnpriced: "En partie sans prix API",
+            costRowPartUnpriced: "Certains jetons n’ont pas de prix",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} jetons avec un prix actuel`,
             factUnpricedOverlap: "Des estimations ou rapports enregistrés peuvent encore couvrir ces jetons",
             factsOverlap: "Ces chiffres se recoupent ; ne les additionnez pas.",
@@ -18490,6 +18490,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "L’usage natif est compté après l’ajout d’une source",
+            privacyShort: "Happier conserve les chiffres d’usage, jamais les prompts, réponses ou fichiers",
             coveragePurpose: "Ce que rapporte l’historique sélectionné",
             unpricedPurpose: "Jetons sans tarif",
             coverageAvailable: "Rapporté",
@@ -18537,7 +18538,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Comptée · lue ${time}`,
             machinesUnreadable: "Impossible de lire leurs fichiers d'utilisation d'agent",
             machineReadFailed: 'Impossible d’actualiser ces sources. Dernière liste affichée.',
-            quotaAutomationPartial: "L’automatisation des quotas a ignoré des données d’utilisation du compte illisibles.",
+            quotaAutomationPartial: "Les limites de certains comptes d’offre n’ont pas pu être lues",
             quotaAutomationSettingsUnavailable: "L’automatisation des quotas est indisponible, car les paramètres du compte n’ont pas pu être chargés.",
             quotaAutomationHydrationFailed: "L’automatisation des quotas est indisponible, car les données d’utilisation enregistrées n’ont pas pu être restaurées.",
             quotaAutomationStartFailed: "L’automatisation des quotas n’a pas pu démarrer.",

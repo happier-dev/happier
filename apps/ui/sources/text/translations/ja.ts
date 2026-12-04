@@ -17851,7 +17851,7 @@ settingsSession: {
             factReportedByProvider: "プロバイダー報告のコスト",
             factEstimated: "記録された見積もり",
             factUnpriced: "API 価格なし",
-            costRowPartUnpriced: "一部は API 価格なし",
+            costRowPartUnpriced: "一部のトークンに価格がありません",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `現在の価格がある ${tokens} トークン`,
             factUnpricedOverlap: "記録された見積もりやレポートがこれらのトークンを含む場合があります",
             factsOverlap: "これらの数値は重複しています。合算しないでください。",
@@ -18900,6 +18900,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "ネイティブの使用量はソース追加後に集計されます",
+            privacyShort: "Happier が保存するのは使用量の数値だけで、プロンプト・返信・ファイルは保存しません",
             coveragePurpose: "選択した履歴が報告する内容",
             unpricedPurpose: "価格がないトークン",
             coverageAvailable: "報告済み",
@@ -18947,7 +18948,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `集計済み · ${time} に読み込み`,
             machinesUnreadable: "エージェントの使用状況ファイルを読み込めませんでした",
             machineReadFailed: 'これらのソースを更新できませんでした。前回のリストを表示しています。',
-            quotaAutomationPartial: "クォータの自動処理では、読み取れないアカウント使用量の記録を一部スキップしました。",
+            quotaAutomationPartial: "一部のプランアカウントの上限を読み取れませんでした",
             quotaAutomationSettingsUnavailable: "アカウント設定を読み込めなかったため、クォータの自動処理を利用できません。",
             quotaAutomationHydrationFailed: "保存したアカウント使用量を復元できなかったため、クォータの自動処理を利用できません。",
             quotaAutomationStartFailed: "クォータの自動処理を開始できませんでした。",

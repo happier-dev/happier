@@ -419,14 +419,30 @@ describe('Usage shared outside-session candidates', () => {
             ? { ok: true, candidates: [{ remoteSessionId: 'outside', title: 'Native work', updatedAtMs: 100, messageCount: 12 },
                 { remoteSessionId: untitled, cwd: '/root/fixture-project', createdAtMs: Date.UTC(2026, 9, 14, 12), updatedAtMs: Date.UTC(2026, 9, 15, 12) }], nextCursor: null } : transport?.(call));
         const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
-        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.more.toggle')).toBeTruthy(); });
-        expect(screen.findByTestId('outside.continue.outside')).toBeNull();
-        await screen.pressByTestIdAsync('outside.more.toggle');
-        expect(screen.findByTestId('outside.continue.outside')).toBeTruthy();
+        // A short list reads whole, with no fold (81 R8).
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.outside')).toBeTruthy(); });
+        expect(screen.findByTestId('outside.more.toggle')).toBeNull();
         expect(screen.findByTestId(`outside.continue.${untitled}`)).toBeTruthy();
         const texts = screen.findByTestId('outside')!.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string);
         expect(texts).toEqual(expect.arrayContaining(['Native work', expect.stringMatching(/Oct 14, 2026.*fixture-project/)]));
         expect(texts.some(text => text.includes(untitled))).toBe(false);
+    });
+    it('leads a long consented list with its first rows and keeps the rest one Show all away (81 R8)', async () => {
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) };
+        const source = { serverId, machineId: 'machine-1', sourceId: 'source', agent: { pluginId: 'acme.review', localId: 'archive' },
+            externalSessionSource: { kind: 'archive' }, root: { kind: 'default' as const, path: '/root' },
+            consent: 'enabled' as const, status: 'ready' as const, coverage: 'unknown' as const, pendingCount: 0, asOfMs: null };
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
+            ? { ok: true, candidates: Array.from({ length: 12 }, (_, index) => ({ remoteSessionId: `s${index}`, title: `Work ${index}`,
+                updatedAtMs: 1000 - index })), nextCursor: null } : transport?.(call));
+        const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.s0')).toBeTruthy(); });
+        const shown = () => Array.from({ length: 12 }, (_, index) => screen.findByTestId(`outside.continue.s${index}`)).filter(Boolean).length;
+        expect(shown()).toBeLessThan(12);
+        await screen.pressByTestIdAsync('outside.more.toggle');
+        expect(shown()).toBe(12);
     });
     it('retains page Browse intent for an offscreen Source without mounting its controls', async () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,

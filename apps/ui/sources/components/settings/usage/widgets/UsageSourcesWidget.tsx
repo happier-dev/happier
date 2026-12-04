@@ -56,6 +56,7 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useUsageDisclosureCommand } from './usageMountedControls';
+import { useUsageOpenView } from '../usageDrill';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
@@ -342,15 +343,18 @@ function usageSourceImportLabel(run: UsageSourceImportV1): string {
   return t('usage.board.sources.importRange', { result: label, range: from === to ? from : `${from} – ${to}` });
 }
 
+/**
+ * What leaves the machine, said in one line; the server's exact disclosure (what Stop and Delete history keep) is one
+ * press away, as the page header's Details are (81 R9).
+ */
 function ConsentDisclosure(props: Readonly<{ testID: string }>) {
-  const text = usePlanText();
-  const { theme } = useUnistyles();
-  return (
-    <View testID={props.testID} style={styles.disclosure}>
-      <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-      <Text style={[styles.note, text.detail, styles.disclosureText]}>{USAGE_SOURCE_CONSENT_DISCLOSURE}</Text>
-    </View>
-  );
+  const [expanded, setExpanded] = React.useState(false);
+  const detailsLabel = t('common.details');
+  const onToggle = React.useCallback(() => setExpanded(open => !open), []);
+  useUsageDisclosureCommand(detailsLabel, expanded, onToggle);
+  return <SurfaceFreshnessLine testID={props.testID} tone="neutral" glyph="lock"
+    reason={expanded ? USAGE_SOURCE_CONSENT_DISCLOSURE : t('usage.board.sources.privacyShort')}
+    action={{ label: expanded ? t('usage.showLess') : detailsLabel, testID: `${props.testID}.detail`, onPress: onToggle }} />;
 }
 
 const quotaAutomationReasonLabels = {
@@ -410,9 +414,13 @@ const MachineSources = React.memo(function MachineSources(
   const counted = scoped.filter(source => source.consent === 'enabled').length;
   const discovering = snapshot.pending.some(operation => operation.actionId === USAGE_SOURCE_DISCOVER_ACTION_ID);
   const quotaAutomation = useMachineField(props.machineId, 'daemonState', 'quotaAutomation', { serverId: props.serverId });
+  // Plan accounts it could not read are reviewed where plans are: the warning leads there (81 R9).
+  const openPlans = useUsageOpenView('plans');
   const quotaAutomationWarning = quotaAutomation ? (
     <SurfaceFreshnessLine testID={`${props.testID}.quotaAutomation`} tone="warning"
-      reason={t(quotaAutomationReasonLabels[quotaAutomation.reason])} />
+      reason={t(quotaAutomationReasonLabels[quotaAutomation.reason])}
+      {...(quotaAutomation.reason === 'invalid_local_usage_source' ? { action: { label: t('usage.board.plans.plansAndResets'),
+        testID: `${props.testID}.quotaAutomation.plans`, onPress: openPlans } } : {})} />
   ) : null;
   // One status per machine: an unreadable machine is never also "looking", and a machine with
   // nothing to show joins its group's single line instead of drawing a header of its own.
@@ -918,16 +926,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s12,
-  },
-  disclosure: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s8,
-    paddingTop: theme.space.s8,
-  },
-  disclosureText: {
-    flex: 1,
-    minWidth: 0,
   },
   sourceMark: {
     paddingTop: theme.space.s2,

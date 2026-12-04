@@ -71,6 +71,8 @@ it('shows the Machine quota automation warning without hiding healthy Sources', 
     status: 'running', quotaAutomation: { status: 'partial', reason: 'invalid_local_usage_source' },
   } }));
   expect(screen.getTextContent()).toContain('usage.board.sources.quotaAutomationPartial');
+  // A warning names its next move: the plan accounts it could not read are reviewed in Plans (81 R9).
+  expect(screen.findByTestId(`${warningId}.plans`)).toBeTruthy();
 
   await act(async () => apply({ ...machine, daemonStateVersion: 4 }));
   expect(screen.findByTestId(warningId)).toBeFalsy();
@@ -625,9 +627,13 @@ describe('Usage Sources body', () => {
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.claude-default';
     await vi.waitFor(() => expect(screen.findByTestId(card)).toBeTruthy());
-    expect(screen.getTextContent()).not.toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
+    expect(screen.getTextContent()).not.toContain('usage.board.sources.privacyShort');
     const readable = await mount(machineBoundary().executor);
     await vi.waitFor(() => expect(readable.findByTestId(`${card}.add`)).toBeTruthy());
+    // One line at rest; the server's exact disclosure is one press away (81 R9).
+    expect(readable.getTextContent()).toContain('usage.board.sources.privacyShort');
+    expect(readable.getTextContent()).not.toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
+    await readable.pressByTestIdAsync('sources.disclosure.detail');
     expect(readable.getTextContent()).toContain(USAGE_SOURCE_CONSENT_DISCLOSURE);
   });
 
@@ -753,7 +759,7 @@ describe('Usage Sources body', () => {
     const boundary = machineBoundary(found, [found, second]);
     const screen = await mount(boundary.executor);
     await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-work.add')).toBeTruthy());
-    expect(screen.getTextContent().split(USAGE_SOURCE_CONSENT_DISCLOSURE)).toHaveLength(2);
+    expect(screen.getTextContent().split('usage.board.sources.privacyShort')).toHaveLength(2);
   });
 
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {

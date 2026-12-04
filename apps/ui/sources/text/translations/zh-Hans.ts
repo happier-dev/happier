@@ -17212,7 +17212,7 @@ settingsSession: {
             factReportedByProvider: "提供方上报的费用",
             factEstimated: "已记录的估算",
             factUnpriced: "无 API 价格",
-            costRowPartUnpriced: "部分无 API 价格",
+            costRowPartUnpriced: "部分 token 没有价格",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} 个有当前价格的 token`,
             factUnpricedOverlap: "已记录的估算或报告仍可能涵盖这些 token",
             factsOverlap: "这些数字相互重叠，请勿相加。",
@@ -18261,6 +18261,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "添加来源后才会统计原生用量",
+            privacyShort: "Happier 只保存用量数字，不保存提示、回复或文件",
             coveragePurpose: "所选历史记录报告的内容",
             unpricedPurpose: "没有价格的 token",
             coverageAvailable: "已报告",
@@ -18308,7 +18309,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `已统计 · 读取于 ${time}`,
             machinesUnreadable: "无法读取其代理使用文件",
             machineReadFailed: '无法刷新这些来源。正在显示上次的列表。',
-            quotaAutomationPartial: "配额自动化跳过了部分无法读取的账户用量记录。",
+            quotaAutomationPartial: "部分套餐账户的限额无法读取",
             quotaAutomationSettingsUnavailable: "无法加载账户设置，配额自动化不可用。",
             quotaAutomationHydrationFailed: "无法恢复已保存的账户用量，配额自动化不可用。",
             quotaAutomationStartFailed: "无法启动配额自动化。",

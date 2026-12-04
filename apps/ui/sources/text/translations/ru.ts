@@ -17515,7 +17515,7 @@ settingsSession: {
             factReportedByProvider: "Стоимость по данным провайдера",
             factEstimated: "Записанные оценки",
             factUnpriced: "Без цены API",
-            costRowPartUnpriced: "Частично без цены API",
+            costRowPartUnpriced: "У части токенов нет цены",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} токенов с текущей ценой`,
             factUnpricedOverlap: "Записанные оценки или отчёты всё же могут покрывать эти токены",
             factsOverlap: "Эти значения пересекаются, не складывайте их.",
@@ -18564,6 +18564,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "Нативное использование учитывается после добавления источника",
+            privacyShort: "Happier хранит цифры использования, но не промпты, ответы или файлы",
             coveragePurpose: "Что сообщает выбранная история",
             unpricedPurpose: "Токены без цены",
             coverageAvailable: "Зарегистрировано",
@@ -18611,7 +18612,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Учтено · прочитано ${time}`,
             machinesUnreadable: "Не удалось прочитать их файлы использования агентов",
             machineReadFailed: 'Не удалось обновить эти источники. Показан последний список.',
-            quotaAutomationPartial: "Автоматизация квот пропустила некоторые записи об использовании аккаунта, которые не удалось прочитать.",
+            quotaAutomationPartial: "Не удалось прочитать лимиты некоторых аккаунтов тарифа",
             quotaAutomationSettingsUnavailable: "Автоматизация квот недоступна, так как не удалось загрузить настройки аккаунта.",
             quotaAutomationHydrationFailed: "Автоматизация квот недоступна, так как не удалось восстановить сохранённые данные об использовании аккаунта.",
             quotaAutomationStartFailed: "Не удалось запустить автоматизацию квот.",

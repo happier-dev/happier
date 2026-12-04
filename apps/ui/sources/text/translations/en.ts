@@ -20884,7 +20884,7 @@ const enUsage = {
       factReportedByProvider: "Provider-reported cost",
       factEstimated: "Recorded estimates",
       factUnpriced: "Without an API price",
-      costRowPartUnpriced: "Part without an API price",
+      costRowPartUnpriced: "Some tokens have no price",
       factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} tokens with a current price`,
       factUnpricedOverlap: "Recorded estimates or reports may still cover these tokens",
       factsOverlap: "These figures overlap; don't add them.",
@@ -21847,6 +21847,7 @@ const enUsage = {
     sources: {
       // usage-board:sources
       foundCaption: "Native usage is counted after you add a source",
+      privacyShort: "Happier keeps usage numbers, never prompts, replies or files",
       coveragePurpose: "What the selected history reports",
       unpricedPurpose: "Tokens without a price",
       coverageAvailable: PUBLIC_USAGE_ORIGINAL_COPY_EN.sources.coverageAvailable,
@@ -21903,7 +21904,7 @@ const enUsage = {
       importHomeUnavailable: "Home could not accept usage from this source",
       importCancelled: "Import stopped",
       machineReadFailed: "Couldn't refresh these sources. Showing the last list.",
-      quotaAutomationPartial: "Quota automation skipped some unreadable account usage records.",
+      quotaAutomationPartial: "Some plan accounts couldn't be read for limits",
       quotaAutomationSettingsUnavailable: "Quota automation is unavailable because account settings could not be loaded.",
       quotaAutomationHydrationFailed: "Quota automation is unavailable because saved account usage could not be restored.",
       quotaAutomationStartFailed: "Quota automation could not start.",

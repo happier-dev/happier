@@ -17728,7 +17728,7 @@ settingsSession: {
             factReportedByProvider: "Vom Anbieter gemeldete Kosten",
             factEstimated: "Erfasste Schätzungen",
             factUnpriced: "Ohne API-Preis",
-            costRowPartUnpriced: "Teilweise ohne API-Preis",
+            costRowPartUnpriced: "Einige Tokens haben keinen Preis",
             factApiTokens: ({ tokens }: { tokens: string | number }) => `${tokens} Tokens mit aktuellem Preis`,
             factUnpricedOverlap: "Erfasste Schätzungen oder Berichte können diese Tokens dennoch abdecken",
             factsOverlap: "Diese Zahlen überschneiden sich; bitte nicht addieren.",
@@ -18765,6 +18765,7 @@ settingsSession: {
           sources: {
             // usage-board:sources
             foundCaption: "Native Nutzung wird erst nach dem Hinzufügen einer Quelle gezählt",
+            privacyShort: "Happier speichert Nutzungszahlen, nie Prompts, Antworten oder Dateien",
             coveragePurpose: "Was der ausgewählte Verlauf meldet",
             unpricedPurpose: "Tokens ohne Preis",
             coverageAvailable: "Gemeldet",
@@ -18812,7 +18813,7 @@ settingsSession: {
             countedAsOf: ({ time }: { time: string | number }) => `Gezählt · gelesen ${time}`,
             machinesUnreadable: "Ihre Nutzungsdateien von Agents konnten nicht gelesen werden",
             machineReadFailed: 'Diese Quellen konnten nicht aktualisiert werden. Die letzte Liste wird angezeigt.',
-            quotaAutomationPartial: "Die Kontingentautomatisierung hat einige nicht lesbare Kontonutzungsdaten übersprungen.",
+            quotaAutomationPartial: "Die Limits einiger Plan-Konten konnten nicht gelesen werden",
             quotaAutomationSettingsUnavailable: "Die Kontingentautomatisierung ist nicht verfügbar, weil die Kontoeinstellungen nicht geladen werden konnten.",
             quotaAutomationHydrationFailed: "Die Kontingentautomatisierung ist nicht verfügbar, weil die gespeicherte Kontonutzung nicht wiederhergestellt werden konnte.",
             quotaAutomationStartFailed: "Die Kontingentautomatisierung konnte nicht gestartet werden.",
