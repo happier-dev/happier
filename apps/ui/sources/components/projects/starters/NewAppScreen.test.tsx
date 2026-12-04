@@ -653,3 +653,27 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
     }
   });
 });
+
+it('declares dialog Back on chrome.back rather than as a footer child (deploy-flow-final-1203 027cb67c15d)', async () => {
+  const fixture = await starterHome('https://new-app-chrome-back.test');
+  const chromes: Array<Record<string, unknown>> = [];
+  const screen = await renderScreen(
+    <NewAppScreen
+      onClose={() => {}}
+      startOn="describe"
+      setChrome={(chrome) => {
+        if (chrome && typeof chrome === 'object') chromes.push(chrome as Record<string, unknown>);
+      }}
+    />,
+  );
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
+    const latest = chromes[chromes.length - 1]!;
+    const back = latest.back as { testID?: string; title?: string; onPress?: () => void } | undefined;
+    expect(back?.testID).toBe('newApp.back');
+    expect(typeof back?.onPress).toBe('function');
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});

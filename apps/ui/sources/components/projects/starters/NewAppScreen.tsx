@@ -1279,6 +1279,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             header: 'question' as const,
             screenKey,
             scrollHost: fitsContent ? 'bounded' as const : 'body' as const,
+            ...(showBack ? {
+              back: {
+                testID: 'newApp.back',
+                title: t('common.back'),
+                onPress: () => backRef.current(),
+              },
+            } : {}),
             title: headingTitle,
             subtitle: headingDescription,
             headerTop: (
@@ -1304,19 +1311,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   <RoundButton testID={deploySecondary.testID} size="small" display="inverted" title={deploySecondary.title}
                     onPress={() => deploySecondaryRef.current?.press()} />
                 ) : null}
-                {showBack ? (
-                  <RoundButton
-                    testID="newApp.back"
-                    size="small"
-                    display="inverted"
-                    title={t('common.back')}
-                    onPress={() => backRef.current()}
-                  />
-                ) : null}
                 {primary ? (
                   <RoundButton
                     testID={primary.testID}
-                    size="small"
                     title={primary.title}
                     disabled={primary.disabled}
                     loading={'loading' in primary ? primary.loading : false}
